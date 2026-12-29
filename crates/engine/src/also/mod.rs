@@ -1620,8 +1620,13 @@ fn run_phases(
             if r.own_exports.is_empty() && r.export_root.is_some() {
                 r.own_exports.push(spec.location.clone());
             }
-            r.also_paths_changed = !spec.pbr_only.is_empty();
+            r.also_paths_changed.clear();
             for (key, path) in &spec.pbr_only {
+                if let OutputKey::File(name) = key {
+                    if r.output_paths.get(key) != path.as_ref() {
+                        r.also_paths_changed.insert(name.clone());
+                    }
+                }
                 r.prefixed_outputs.remove(key);
                 match path {
                     Some(p) => r.output_paths.insert(key.clone(), p.clone()),

@@ -3302,3 +3302,31 @@ packing.fill.ao = 40
         }
     }
 }
+
+#[test]
+fn a_late_recipe_with_mismatched_sources_has_no_rival() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = unassigned_fuzz(d.path());
+    GrayImage::from_fn(16, 8, |x, _| Luma([(x * 9) as u8]))
+        .save(d.path().join("textures/pbr/zinc_roughness.png"))
+        .unwrap();
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    m.edit_docs("Recipe", None, true, |p, _| {
+        p.restore(&format!(
+            "[defaults]\npacking.recipe = \"rmaos\"\n{}",
+            p.text()
+        ));
+    });
+    idle(&mut m);
+    assert!(
+        m.items.iter().any(|i| i
+            .job
+            .as_ref()
+            .is_some_and(|j| engine::pack::plan::refused_name(j).is_some()
+                && j.output.ends_with("zinc_rmaos.dds")
+                && j.warnings.iter().any(|w| w.code == Code::PackSizeMismatch))),
+        "{}",
+        text(&m)
+    );
+    assert!(!m.messages.entries().any(|e| e.text == NAME_TAKEN));
+}

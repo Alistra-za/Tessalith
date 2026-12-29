@@ -1,5 +1,6 @@
 //! Panic log: `tessalith.exe` has no console (`windows_subsystem = "windows"`), so a panic message would be lost.
-use std::collections::BTreeSet;
+use engine::publish::{entry_identity, EntryId};
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -1096,65 +1097,102 @@ pub fn forget_written(file: &Path) {
 /// Whether `at` still holds the recovery text of this hash. The right to remove it ends when it does not: a file
 /// there later is another recovery, also with the same text.
 pub fn holds(at: &Path, sha256: &str) -> bool {
-    std::fs::symlink_metadata(at).is_ok_and(|m| m.is_file())
-        && std::fs::read(at).is_ok_and(|b| engine::publish::sha256_hex(&b) == sha256)
+    check_text(at, sha256).unwrap_or(false)
+}
+
+pub(crate) fn check_text(at: &Path, sha256: &str) -> std::io::Result<bool> {
+    Ok(std::fs::symlink_metadata(at)?.is_file()
+        && engine::publish::sha256_hex(&std::fs::read(at)?) == sha256)
+}
+
+/// A lock can outlast a rotation. Even the same text back at the plain name can be another window's file.
+pub type Offered = BTreeMap<(PathBuf, String), Option<EntryId>>;
+
+#[derive(PartialEq, Eq)]
+enum Offer {
+    Same,
+    NoFullId,
+    Other,
+}
+
+fn offer(offered: &Offered, pair: &(PathBuf, String)) -> Offer {
+    match offered.get(pair) {
+        Some(id) if id.is_none_or(|id| !id.is_full()) => Offer::NoFullId,
+        Some(Some(id)) if entry_identity(&pair.0).is_ok_and(|now| now == *id) => Offer::Same,
+        _ => Offer::Other,
+    }
 }
 
 #[derive(Default)]
 struct SavedCandidates {
     remove: Vec<(PathBuf, String)>,
-    rotated: Vec<(PathBuf, String)>,
+    rotated: Option<(PathBuf, String)>,
+    retry: Option<String>,
 }
 
 /// Only an exact offer or a write here grants removal (SH3). A later crash rotates
 /// the plain name to a dated one. The record follows the hash, the right to delete does not.
-fn saved_candidates(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> SavedCandidates {
+fn saved_candidates(file: &Path, offered: &Offered, retry: Option<&String>) -> SavedCandidates {
+    let rec = recovery_path(file);
+    let hash = retry.or_else(|| offered.keys().find(|(p, _)| *p == rec).map(|(_, sha)| sha));
     let mut saved = SavedCandidates::default();
     let Some(index) = Indexed::load(file) else {
+        saved.retry = hash.cloned();
         return saved;
     };
     let (all, unread) = candidates(file, &index.index);
-    let rec = recovery_path(file);
-    let moved = offered.iter().find(|(p, sha)| {
-        *p == rec && !unread.contains(p) && !all.iter().any(|c| c.path == *p && c.sha256 == *sha)
-    });
+    // The record is shared by hash. A later crash at the plain name may need it too.
+    let moved = hash.filter(|sha| !all.iter().any(|c| c.path == rec && &c.sha256 == *sha));
+    if !unread.is_empty() {
+        saved.retry = moved.cloned();
+    }
+    let moved =
+        moved.filter(|_| !unread.contains(&rec) && !unread.iter().any(|p| p == folder_of(file)));
     for c in all {
         let pair = (c.path, c.sha256);
-        if offered.contains(&pair) || written_here(file, &pair.0, &pair.1) {
+        if offer(offered, &pair) == Offer::Same || written_here(file, &pair.0, &pair.1) {
             saved.remove.push(pair);
-        } else if moved.is_some_and(|(_, sha)| *sha == pair.1)
+        } else if moved == Some(&pair.1)
             && pair
                 .0
                 .extension()
                 .and_then(|e| e.to_str())
                 .is_some_and(is_dated)
         {
-            saved.rotated.push(pair);
+            saved.rotated = Some(pair);
         }
     }
     saved
 }
 
 /// A saved document's recovery files that the user has seen are stale: [`discard_recovery`] each.
-pub fn discard_on_save(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> Vec<String> {
-    let found = saved_candidates(file, offered);
+pub fn discard_on_save(
+    file: &Path,
+    offered: &Offered,
+    retry: Option<&String>,
+) -> (Vec<String>, Option<String>) {
+    let mut found = saved_candidates(file, offered, retry);
     let mut notes = vec![];
-    for (path, sha) in found.rotated {
-        release(file, &sha, &mut notes);
-        notes.push(format!(
-            "The restored edits moved to {}. Tessalith kept that file.",
-            path.display()
-        ));
+    if let Some((path, sha)) = found.rotated {
+        if release(file, &sha, &mut notes) {
+            found.retry = None;
+            notes.push(format!(
+                "The restored edits moved to {}. Tessalith kept that file.",
+                path.display()
+            ));
+        } else {
+            found.retry = Some(sha);
+        }
     }
     if !found.remove.is_empty() {
         notes.extend(discard(file, &found.remove));
     }
-    notes
+    (notes, found.retry)
 }
 
 /// Whether [`discard_on_save`] has anything to remove for `file` (Review lists the document then, FS-C95).
-pub fn removed_on_save(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> bool {
-    !saved_candidates(file, offered).remove.is_empty()
+pub fn removed_on_save(file: &Path, offered: &Offered) -> bool {
+    !saved_candidates(file, offered, None).remove.is_empty()
 }
 fn discard(file: &Path, found: &[(PathBuf, String)]) -> Vec<String> {
     use engine::publish::Removed;
@@ -1208,12 +1246,35 @@ pub enum Recovery {
 }
 
 impl RecoveryFound {
+    /// The toast can outlive a Save. A replacement keeps its record even if it holds the same text.
+    pub(crate) fn discard_on_undo(mut self, offered: &mut Offered) -> Vec<String> {
+        let mut notes = vec![];
+        self.candidates.retain(|pair| match offer(offered, pair) {
+            Offer::Same => true,
+            Offer::NoFullId if holds(&pair.0, &pair.1) => {
+                if release(&self.file, &pair.1, &mut notes) {
+                    offered.remove(pair);
+                }
+                notes.push(format!(
+                    "Tessalith kept {} because it could not verify the file's identity.",
+                    pair.0.display()
+                ));
+                false
+            }
+            _ => false,
+        });
+        if !self.candidates.is_empty() {
+            notes.extend(discard_recovery(&self));
+        }
+        notes
+    }
+
     /// A Save can make an edit already named in Messages too old to offer again.
     /// Retire only its record, never its file. Undo does not change the document's age.
     pub(crate) fn retire_named(
         &self,
         file: &Path,
-        offered: &BTreeSet<(PathBuf, String)>,
+        offered: &Offered,
         held: Option<&str>,
     ) -> Vec<String> {
         let mut notes = vec![];
@@ -1222,7 +1283,7 @@ impl RecoveryFound {
             || !self
                 .candidates
                 .iter()
-                .any(|c| c.0 == self.chosen && offered.contains(c))
+                .any(|c| c.0 == self.chosen && offer(offered, c) == Offer::Same)
         {
             return notes;
         }
@@ -1697,10 +1758,14 @@ mod tests {
         }
     }
     /// Every indexed recovery of `doc`, as though each had been shown.
-    fn every(doc: &Path) -> BTreeSet<(PathBuf, String)> {
+    fn every(doc: &Path) -> Offered {
         let index = Indexed::load(doc).map(|i| i.index).unwrap_or_default();
         let all = candidates(doc, &index).0.into_iter();
-        all.map(|c| (c.path, c.sha256)).collect()
+        all.map(|c| {
+            let id = entry_identity(&c.path).ok();
+            ((c.path, c.sha256), id)
+        })
+        .collect()
     }
 
     #[test]
@@ -2013,7 +2078,7 @@ mod tests {
         std::fs::write(&at, "edited\n").unwrap();
         assert_eq!(found(&doc), None, "its bytes match no record");
         assert!(!removed_on_save(&doc, &every(&doc)));
-        discard_on_save(&doc, &every(&doc));
+        discard_on_save(&doc, &every(&doc), None);
         assert_eq!(std::fs::read_to_string(&at).unwrap(), "edited\n");
         assert_eq!(std::fs::read_to_string(&rec).unwrap(), "theirs\n");
     }
@@ -2094,7 +2159,7 @@ mod tests {
         let rec = recovery_path(&doc);
         write_recovery_one(&doc, "crash\n").unwrap();
         let f = found(&doc).expect("found");
-        discard_on_save(&doc, &every(&doc));
+        discard_on_save(&doc, &every(&doc), None);
         assert!(!rec.exists() && !index_path(&doc).exists(), "precondition");
         std::fs::write(&rec, "crash\n").unwrap();
         discard_recovery(&f);
@@ -2334,7 +2399,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
         assert_eq!(found(&doc).map(|f| f.chosen), Some(at.clone()));
         assert!(removed_on_save(&doc, &every(&doc)));
-        discard_on_save(&doc, &every(&doc));
+        discard_on_save(&doc, &every(&doc), None);
         assert!(!at.exists());
         assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
         assert!(
@@ -2367,7 +2432,7 @@ mod tests {
         made.unwrap();
         assert_eq!(found(&doc), None);
         assert!(!removed_on_save(&doc, &every(&doc)));
-        discard_on_save(&doc, &every(&doc));
+        discard_on_save(&doc, &every(&doc), None);
         assert!(std::fs::symlink_metadata(&rec)
             .unwrap()
             .file_type()
@@ -2405,7 +2470,7 @@ mod tests {
         junction(&rec, &target);
         assert_eq!(found(&doc), None);
         assert!(!removed_on_save(&doc, &every(&doc)));
-        discard_on_save(&doc, &every(&doc));
+        discard_on_save(&doc, &every(&doc), None);
         assert!(engine::publish::link_at(&rec).unwrap(), "the link stays");
     }
 

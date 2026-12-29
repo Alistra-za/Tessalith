@@ -995,15 +995,6 @@ pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<(Format, String)> {
     }
 }
 
-/// The target `skip_of` judges a write of `field` by. The other fields' choices come from the landed jobs.
-fn judged_by(m: &AppModel, field: &str) -> Target {
-    if matches!(field, "subtype" | "format" | "color.tag") {
-        m.type_target()
-    } else {
-        m.target
-    }
-}
-
 /// Whether a write of the row `field` is judged by the landed type, so it waits while another one is planned. Not the
 /// type itself, nor the format and its tag, which the write guard judges by the type written (Note IP3).
 fn waits_for_type(field: &str) -> bool {
@@ -1067,7 +1058,7 @@ fn plan_edit(
 ) -> Vec<(String, Change)> {
     let locked = locked_items(m);
     let dirty = m.dirty_folded();
-    let target = judged_by(m, field);
+    let target = m.type_target();
     let type_off = type_change_offs(m, field, op);
     keys.iter()
         .map(|k| {
@@ -1419,7 +1410,7 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
             let view = if row.field == fields[n].0 {
                 views.get(n)
             } else {
-                other = job.and_then(|j| field_view(m.target, j, row.field));
+                other = job.and_then(|j| field_view(target, j, row.field));
                 other.as_ref()
             };
             let bake = is_bake(row.field);
@@ -1627,14 +1618,14 @@ pub fn type_reach(m: &AppModel, keys: &[String], types: &[Subtype]) -> Vec<usize
     #[cfg(feature = "test-hooks")]
     TYPE_REACHES.set(TYPE_REACHES.get() + 1);
     let locked = locked_items(m);
-    let target = judged_by(m, "subtype");
+    let target = m.type_target();
     let index = std::cell::OnceCell::new();
     let index = || index.get_or_init(|| m.view_index()).clone();
     // [any other type, skin albedo]
     let mut takes = [0; 2];
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
-        let view = job.and_then(|j| field_view(m.target, j, "subtype"));
+        let view = job.and_then(|j| field_view(target, j, "subtype"));
         let lock = locked.get(k).map(String::as_str);
         if skip_of(job, view.as_ref(), "subtype", None, lock, target, None).is_some() {
             continue;
@@ -1892,8 +1883,15 @@ impl AppModel {
 
     /// Whether the picker offers `st` for texture `key` under the target (`complex_grass` only in a grass context).
     pub fn type_offered_to(&self, key: &str, st: Subtype) -> bool {
-        self.grass_of(key)
-            .is_some_and(|grass| engine::policy::offered_for(self.target, st, grass))
+        self.type_offer()(key, st)
+    }
+
+    pub(super) fn type_offer(&self) -> impl Fn(&str, Subtype) -> bool + '_ {
+        let target = self.type_target();
+        move |key, st| {
+            self.grass_of(key)
+                .is_some_and(|grass| engine::policy::offered_for(target, st, grass))
+        }
     }
 
     /// Whether texture `key` is in a grass context; `None` without a job, which is offered no type.
@@ -1916,9 +1914,10 @@ impl AppModel {
         if self.fix_off().is_some() {
             return;
         }
-        let eligible = in_order_once(keys, &self.selected_undecided(), |k| {
-            self.type_offered_to(k, st)
-        });
+        let eligible = {
+            let offered = self.type_offer();
+            in_order_once(keys, &self.selected_undecided(), |k| offered(k, st))
+        };
         if eligible.is_empty() {
             return;
         }
@@ -2002,7 +2001,7 @@ impl AppModel {
         };
         let mut plan = plan;
         let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
-        let target = judged_by(self, field);
+        let target = self.type_target();
         let changed = self.batch_edit(&format!("{verb} {label} on {}", textures(written)), |m| {
             if field == "subtype" && matches!(op, BulkOp::Set(_)) {
                 m.note_type_picks(&plan);
@@ -2094,6 +2093,7 @@ impl AppModel {
     /// in `apply_copy_settings` keeps its locked filter so it never turns one back into Write. Do not remove that
     /// filter.
     fn rejudge(&self, writes: &mut [CopyWrite], to: &[String], is_field: impl Fn(&str) -> bool) {
+        let target = self.type_target();
         for (n, k) in to.iter().enumerate() {
             let Some(job) = self.item(k).and_then(|i| i.job.as_ref()) else {
                 continue;
@@ -2102,8 +2102,7 @@ impl AppModel {
                 if !is_field(&writes[i].0) || writes[i].2[n].1 != Change::Write {
                     continue;
                 }
-                if let Some(why) = verdict_beside(self.target, writes, i, n, job, facts_of(self, k))
-                {
+                if let Some(why) = verdict_beside(target, writes, i, n, job, facts_of(self, k)) {
                     writes[i].2[n].1 = Change::Skip(why);
                 }
             }
@@ -2207,6 +2206,7 @@ impl AppModel {
             (!is_bake(f) && self.row_off(k, f).is_some())
                 || (f == "subtype" && type_off.contains(k))
         };
+        let target = self.type_target();
         loop {
             let mut flipped = false;
             for (n, k) in to.iter().enumerate() {
@@ -2234,18 +2234,10 @@ impl AppModel {
                         .filter(|w| w.2[n].1 == Change::Write)
                         .map(|w| (w.0.as_str(), &w.1))
                         .collect();
-                    let pj = projected(job, self.target, &landed, f);
-                    let view = field_view(self.target, &pj, f);
+                    let pj = projected(job, target, &landed, f);
+                    let view = field_view(target, &pj, f);
                     let op = BulkOp::Set(v.clone());
-                    match skip_of(
-                        Some(&pj),
-                        view.as_ref(),
-                        f,
-                        Some(&op),
-                        None,
-                        judged_by(self, f),
-                        facts,
-                    ) {
+                    match skip_of(Some(&pj), view.as_ref(), f, Some(&op), None, target, facts) {
                         None => {
                             writes[i].2[n].1 = Change::Write;
                             flipped = true;
@@ -2787,16 +2779,16 @@ impl AppModel {
         let grass = (undecided.0.iter())
             .try_fold(true, |all, k| Some(self.grass_of(k)? && all))
             .filter(|_| !undecided.0.is_empty());
+        let target = self.type_target();
         let offered_to_all: Vec<Subtype> = grass.map_or_else(Vec::new, |grass| {
             (Subtype::ALL.into_iter())
-                .filter(|&s| engine::policy::offered_for(self.target, s, grass))
+                .filter(|&s| engine::policy::offered_for(target, s, grass))
                 .collect()
         });
         let job = self.bulk_job(&keys);
         let floor_stop = rows.iter().find_map(|r| r.floor_stop.as_deref());
         let size_no_effect = floor_stop.or(size_no_effect);
         let groups = job.map_or_else(Vec::new, |j| {
-            let target = self.type_target();
             BULK_GROUPS
                 .into_iter()
                 .filter(|&g| rows.iter().any(|r| panel_group(r.field) == Some(g)))

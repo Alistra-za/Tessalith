@@ -2506,9 +2506,17 @@ fn a_shared_landscape_height_is_looked_up_not_walked() {
     assert!(seen > 0 && seen <= 4 * packed, "{seen}");
 }
 
-/// As in sdc convert with Also, there are no GUI paths. Both phases must report both inputs.
 #[test]
 fn also_clash_unchanged_paths_keep_duplicate_reports() {
+    unchanged_duplicates(false);
+}
+
+#[test]
+fn also_clash_an_unrelated_prefix_keeps_duplicate_reports() {
+    unchanged_duplicates(true);
+}
+
+fn unchanged_duplicates(prefix: bool) {
     let (_d, inputs, loc) = also_support::project(|root| {
         also_support::steel(root);
         png(
@@ -2518,8 +2526,15 @@ fn also_clash_unchanged_paths_keep_duplicate_reports() {
             [165, 115, 240, 255],
         );
     });
-    let req = request(&inputs, &loc, Target::Cs);
-    let spec = also_support::spec(&loc, &[engine::presets::AlsoTarget::Vanilla]);
+    let mut req = request(&inputs, &loc, Target::Cs);
+    let mut spec = also_support::spec(&loc, &[engine::presets::AlsoTarget::Vanilla]);
+    if prefix {
+        also_support::dirt(&inputs);
+        let key = engine::sets::OutputKey::File("textures/landscape/dirt_n.png".into());
+        req.output_paths
+            .insert(key.clone(), "textures/pbr/landscape/dirt_n.dds".into());
+        spec.pbr_only.insert(key, None);
+    }
     let (result, events) = also_support::also(req, &spec);
     assert!(result.unwrap().error.is_none());
     let mut duplicates = events
@@ -2808,4 +2823,230 @@ fn float_albedo_matches_png_and_only_its_legacy_recipe_is_stale() {
         "{differences:?}, {rewrites:?}"
     );
     assert_eq!(rewrites, [(1, true); 2]);
+}
+
+fn height_clash(
+    plain: &str,
+) -> (
+    tempfile::TempDir,
+    BatchRequest,
+    engine::also::AlsoSpec,
+    String,
+) {
+    use engine::sets::OutputKey;
+    let (d, inputs, loc) = also_support::project(|root| {
+        landscape(root, "stone", true);
+        let dir = root.join("textures/landscape");
+        png(
+            &dir.join(format!("{plain}_p.png")),
+            16,
+            16,
+            [171, 171, 171, 255],
+        );
+    });
+    let mut req = request(&inputs, &loc, Target::Cs);
+    let mut spec = also_support::spec(&loc, &[engine::presets::AlsoTarget::Vanilla]);
+    req.set_shaders
+        .insert("textures/landscape/stone".into(), Shader::PbrLandscape);
+    req.set_shaders
+        .insert(format!("textures/landscape/{plain}"), Shader::Landscape);
+    let key = OutputKey::File("textures/landscape/stone_p.png".into());
+    let output = format!("textures/landscape/{plain}_p.dds");
+    req.output_paths.insert(
+        key.clone(),
+        format!("textures/pbr/landscape/{plain}_p.dds").into(),
+    );
+    spec.pbr_only.insert(key, Some(output.clone().into()));
+    (d, req, spec, output)
+}
+
+#[test]
+fn also_clash_plain_height_wins_over_a_kept_landscape_height() {
+    for plain in ["brick", "wall"] {
+        let (_d, req, spec, output) = height_clash(plain);
+        let loc = &spec.location;
+        let (result, events) = also_support::also(req, &spec);
+        assert!(result.unwrap().error.is_none());
+        let pbr = std::fs::read(loc.join("Mod PBR").join(&output)).unwrap();
+        let vanilla = loc.join("Mod Vanilla").join(&output);
+        let skipped = events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EventKind::FileSkipped { code, reason, .. }
+                    if e.job.as_deref()?.starts_with("Mod Vanilla/") =>
+                {
+                    Some((e.path.as_deref()?, *code, reason))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(vanilla.exists(), "{skipped:?}");
+        assert!(std::fs::read(&vanilla).unwrap() == pbr);
+        assert!(
+            skipped
+                .iter()
+                .any(|(p, code, why)| p.ends_with("stone_p.png")
+                    && *code == Some(Code::DerivePathConflict)
+                    && why.contains(&output)),
+            "{skipped:?}"
+        );
+    }
+}
+
+#[test]
+fn also_clash_plain_winner_reexports_as_listed() {
+    use engine::inventory::{inventory, OutputState};
+    use engine::publish::{path_key, sha256_hex, NotWrittenReason};
+    let mut wrong = vec![];
+    for change in [
+        "source",
+        "setting",
+        "foreign",
+        "approved",
+        "overwrite",
+        "landscape",
+    ] {
+        let (_d, mut req, mut spec, output) = height_clash("brick");
+        let source = req.inputs[0].join("textures/landscape/brick_p.png");
+        let vanilla = spec.location.join("Mod Vanilla").join(&output);
+        let mut pbr = spec.location.join("Mod PBR").join(&output);
+        if change == "setting" {
+            // Different paths force a Vanilla encode even when the profiles match.
+            let key = engine::sets::OutputKey::File("textures/landscape/brick_p.png".into());
+            let other = PathBuf::from("textures/landscape/other_p.dds");
+            pbr = spec.location.join("Mod PBR").join(&other);
+            req.output_paths.insert(key.clone(), other);
+            spec.pbr_only.insert(key, Some(output.clone().into()));
+        }
+        if change == "landscape" {
+            std::fs::remove_file(&source).unwrap();
+        }
+        assert!(also_support::also(req.clone(), &spec)
+            .0
+            .unwrap()
+            .error
+            .is_none());
+        let old = std::fs::read(&vanilla).unwrap();
+        let foreign = b"another tool";
+        match change {
+            "source" | "landscape" => {
+                png(&source, 32, 32, [73, 73, 73, 255]);
+            }
+            "setting" => req
+                .overrides
+                .push(parse_set("file:**/brick_p.png.format=rgba8").unwrap()),
+            _ => {
+                std::fs::write(&vanilla, foreign).unwrap();
+                if change == "approved" {
+                    let entry = (path_key(&vanilla), (vanilla.clone(), sha256_hex(foreign)));
+                    req.overwrite = OverwriteScope::Approved([entry].into());
+                } else if change == "overwrite" {
+                    req.on_existing = OnExisting::Overwrite;
+                }
+            }
+        }
+        let before = std::fs::read(&vanilla).unwrap();
+        let row = inventory(
+            &Engine::new().unwrap(),
+            &AnalysisCache::default(),
+            req.clone(),
+            Some(&spec),
+            &CancelToken::default(),
+        )
+        .unwrap()
+        .outputs
+        .into_iter()
+        .find(|r| r.output == vanilla && r.source == source)
+        .unwrap();
+        assert_eq!(row.copied_from.is_none(), change == "setting", "{change}");
+        assert!(std::fs::read(&vanilla).unwrap() == before);
+        let (summary, events) = also_support::also(req, &spec);
+        assert!(summary.unwrap().error.is_none());
+        let new = std::fs::read(pbr).unwrap();
+        let disk = std::fs::read(vanilla).unwrap();
+        let mut winner = events.iter().filter(|e| {
+            e.path.as_ref().is_some_and(|p| p.ends_with("brick_p.png"))
+                && e.job
+                    .as_ref()
+                    .is_some_and(|j| j.starts_with("Mod Vanilla/"))
+        });
+        let wrote = winner
+            .clone()
+            .any(|e| matches!(e.kind, EventKind::FileDone { .. }));
+        let agrees = if change == "foreign" {
+            row.state == OutputState::Kept(NotWrittenReason::Changed.to_string())
+                && winner.any(|e| {
+                    matches!(&e.kind, EventKind::FileSkipped { reason, .. }
+                    if reason == &NotWrittenReason::Changed.to_string())
+                })
+                && !wrote
+                && disk == foreign
+        } else {
+            let listed = match row.state {
+                OutputState::WillWrite { exists: true } => true,
+                OutputState::DecidedByRun(_) => row.copied_from.is_some() && change != "approved",
+                _ => false,
+            };
+            listed
+                && wrote
+                && disk == new
+                && disk != before
+                && (matches!(change, "approved" | "overwrite") || new != old)
+        };
+        if !agrees {
+            wrong.push((change, row.state, wrote, disk == new, new != old));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+#[test]
+fn also_clash_plain_failure_ends_the_kept_height_once() {
+    let (_d, req, spec, _) = height_clash("brick");
+    std::fs::write(
+        req.inputs[0].join("textures/landscape/brick_p.png"),
+        b"broken",
+    )
+    .unwrap();
+    let (_, events) = also_support::also(req, &spec);
+    let vanilla = |name: &str| {
+        events
+            .iter()
+            .filter(|e| {
+                e.job
+                    .as_ref()
+                    .is_some_and(|j| j.starts_with("Mod Vanilla/"))
+                    && e.path.as_ref().is_some_and(|p| p.ends_with(name))
+            })
+            .map(|e| &e.kind)
+            .collect::<Vec<_>>()
+    };
+    assert!(vanilla("brick_p.png")
+        .iter()
+        .any(|e| matches!(e, EventKind::FileFailed { .. })));
+    assert!(spec
+        .location
+        .join("Mod Vanilla/textures/landscape/stone.dds")
+        .exists());
+    let ends: Vec<_> = vanilla("stone_p.png")
+        .into_iter()
+        .filter(|k| {
+            matches!(
+                k,
+                EventKind::FileDone { .. }
+                    | EventKind::FileFailed { .. }
+                    | EventKind::FileSkipped { .. }
+            )
+        })
+        .collect();
+    assert!(
+        matches!(
+            ends.as_slice(),
+            [EventKind::FileSkipped {
+                code: Some(Code::DerivePathConflict),
+                ..
+            }]
+        ),
+        "{ends:?}"
+    );
 }

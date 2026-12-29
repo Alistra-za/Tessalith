@@ -233,8 +233,8 @@ pub struct BatchRequest {
     /// Track A (DECISIONS Note CN): replace each PBR set's jobs with derived vanilla or complex-material jobs. `None`
     /// (the default) plans as before (C6).
     pub derive: Option<crate::derive::DeriveRequest>,
-    /// The Also phase changed output paths from the PBR plan, so new clashes need TA12.
-    pub also_paths_changed: bool,
+    /// File keys whose output path changed in this Also phase. Only their duplicate groups need TA12.
+    pub also_paths_changed: BTreeSet<String>,
     /// Track A (Note CN): the folder discovery skips in place of `output_root` (the Also export location, which
     /// holds the PBR, Vanilla and CM folders). `None` skips `output_root` as before.
     pub skip_root: Option<PathBuf>,
@@ -355,7 +355,7 @@ impl BatchRequest {
             profile: None,
             low_detail: LowDetailMode::Off,
             derive: None,
-            also_paths_changed: false,
+            also_paths_changed: BTreeSet::new(),
             skip_root: None,
             own_exports: vec![],
             own_layout_only: false,
@@ -2100,7 +2100,7 @@ pub(crate) struct ClaimSpec {
     legacy_stamp: Option<SourceStamp>,
     approved_sha256: Option<String>,
     any: bool,
-    no_clobber: bool,
+    pub(crate) no_clobber: bool,
     pub(crate) first: Option<Observation>,
 }
 
@@ -2881,6 +2881,8 @@ pub(crate) struct Prepared {
     pub(crate) hand: Arc<Vec<Option<crate::helper::HelperRole>>>,
     pub(crate) typed: Arc<BTreeSet<usize>>,
     pub(crate) dup_idx: Arc<BTreeSet<usize>>,
+    /// Kept landscape input index to the plain input winning its path.
+    plain_winners: BTreeMap<usize, usize>,
     /// The detail maps in `dup_idx`, a list per set.
     details: Arc<Vec<Vec<usize>>>,
     pub(crate) gen_replaced: Arc<Vec<SkippedFile>>,
@@ -3856,12 +3858,32 @@ impl Engine {
                 && (f.kind != InputKind::Dds || reencodes(&ctx, f))
         };
         let mut dups = crate::group::duplicate_outputs_with(&files, counts);
-        let changed = req.also_paths_changed && !dups.is_empty();
-        if let Some(d) = req.derive.as_ref().filter(|_| changed) {
-            let replaced = crate::derive::plan::replaced_members(d);
+        let mut plain_winners = BTreeMap::new();
+        let changed = !req.also_paths_changed.is_empty() && !dups.is_empty();
+        if let (Some(d), Some(root)) = (
+            req.derive.as_ref().filter(|_| changed),
+            scope_root.as_deref(),
+        ) {
+            let moved = crate::sets::changed_files(&files, root, &req.also_paths_changed);
+            let members = crate::derive::plan::members(d);
+            let kept = crate::derive::plan::kept_members(d);
             dups.retain_mut(|group| {
-                group.retain(|&i| !replaced.contains(files[i].path.as_path()));
-                group.len() > 1
+                if !group.iter().any(|i| moved.contains(i)) {
+                    return true;
+                }
+                let plain = |i: usize| !members.contains(files[i].path.as_path());
+                group.retain(|&i| plain(i) || kept.contains(files[i].path.as_path()));
+                if group.len() < 2 {
+                    return false;
+                }
+                // Keep every loser refused even when the plain file fails later. Two plain
+                // files or two kept maps alone have no winner (VH6).
+                let mut writers = group.iter().copied().filter(|&i| plain(i));
+                if let (Some(winner), None) = (writers.next(), writers.next()) {
+                    group.retain(|&i| i != winner);
+                    plain_winners.extend(group.iter().map(|&i| (i, winner)));
+                }
+                true
             });
         }
         // Note GW1: two detail maps of one host write different files for one slot.
@@ -3893,6 +3915,7 @@ impl Engine {
             hand: Arc::new(hand),
             typed: Arc::new(typed),
             dup_idx: Arc::new(dup_idx),
+            plain_winners,
             details: Arc::new(details),
             gen_replaced: Arc::new(gen_replaced),
             packed_outputs: Arc::new(packed_outputs),
@@ -3961,8 +3984,19 @@ impl Engine {
                 path: files[i].path.clone(),
                 output: files[i].output.clone(),
                 set: set_of.get(&i).map(|k| k.to_string()),
-                code: Some(Code::InDuplicate),
-                reason: "two inputs map to one output; exclude one".into(),
+                code: Some(if p.plain_winners.contains_key(&i) {
+                    Code::DerivePathConflict
+                } else {
+                    Code::InDuplicate
+                }),
+                reason: match p.plain_winners.get(&i) {
+                    Some(&winner) => format!(
+                        "{} is reserved for {}",
+                        slash(&files[i].output),
+                        slash(&files[winner].path)
+                    ),
+                    None => "two inputs map to one output; exclude one".into(),
+                },
             })
             .collect();
         skipped.extend(
@@ -6065,11 +6099,18 @@ impl Engine {
                 },
             );
         }
-        // A file a recipe packs (the kept landscape `_p`'s raw height, Note CN26) already ends with that event.
+        // The conflict skip ends a kept map even when the winner failed before it got a job (VH6).
+        // A file a recipe packs already ends with the pack event (CN26).
         let mut derive_read: BTreeSet<&Path> = plan
             .derive_own
             .iter()
             .map(PathBuf::as_path)
+            .chain(
+                plan.skipped
+                    .iter()
+                    .filter(|s| s.code == Some(Code::DerivePathConflict))
+                    .map(|s| s.path.as_path()),
+            )
             .chain(
                 plan.scoped_jobs()
                     .filter_map(|j| j.pack.as_ref())

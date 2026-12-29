@@ -703,10 +703,11 @@ impl AppModel {
             .into_iter()
             .flatten()
             .filter_map(|p| without_ext(p.virtual_key.as_deref()?))
-            .any(|name| {
-                name.ends_with("_rfaos")
-                    && self.pack_claim(&name.to_lowercase()) == Some(PackClaim::Disputed)
-            })
+            .any(|name| name.ends_with("_rfaos") && self.disputed_pack(name))
+    }
+
+    pub(super) fn disputed_pack(&self, name: &str) -> bool {
+        self.pack_claim(&name.to_lowercase()) == Some(PackClaim::Disputed)
     }
 
     pub(super) fn reserved_pack(&self, bare: &str) -> bool {

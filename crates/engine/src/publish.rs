@@ -858,16 +858,16 @@ fn file_id(file: &File) -> io::Result<FileId> {
 
 /// The test seam for [`file_id`] on this thread: `Err` when a test makes ids fail, `true` when it forces the 64-bit
 /// fallback form.
-#[cfg(test)]
+#[cfg(feature = "test-hooks")]
 fn id_seam() -> io::Result<bool> {
-    match tests::IDS.with(std::cell::Cell::get) {
-        tests::Ids::Real => Ok(false),
-        tests::Ids::Fallback => Ok(true),
-        tests::Ids::Fail => Err(io::Error::other("test: no file id")),
+    match test_support::IDS.with(std::cell::Cell::get) {
+        test_support::Ids::Real => Ok(false),
+        test_support::Ids::Fallback => Ok(true),
+        test_support::Ids::Fail => Err(io::Error::other("test: no file id")),
     }
 }
 
-#[cfg(not(test))]
+#[cfg(not(feature = "test-hooks"))]
 #[inline(always)]
 fn id_seam() -> io::Result<bool> {
     Ok(false)
@@ -913,6 +913,13 @@ pub fn link_at(path: &Path) -> io::Result<bool> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EntryId(FileId);
 
+impl EntryId {
+    /// A fallback id can compare equal for different files and cannot authorize deletion.
+    pub fn is_full(self) -> bool {
+        self.0.full
+    }
+}
+
 /// FS-C34: the [`EntryId`] of `path` itself, file or folder; a link there is not followed.
 pub fn entry_identity(path: &Path) -> io::Result<EntryId> {
     entry_id(path).map(EntryId)
@@ -931,7 +938,7 @@ fn entry_id(path: &Path) -> io::Result<FileId> {
     Ok(FileId {
         volume: m.dev(),
         file: u128::from(m.ino()),
-        full: true,
+        full: !id_seam()?,
     })
 }
 
@@ -1549,8 +1556,8 @@ impl FileLock {
     }
 }
 
-/// A real second process for the lock tests (Tasks 6 and 13): an in-process pair is already serialised by the
-/// process's own mutexes and proves nothing.
+/// File identity and lock tests. The lock tests need a real second process (Tasks 6 and 13):
+/// an in-process pair is already serialised by the process's own mutexes and proves nothing.
 #[cfg(feature = "test-hooks")]
 pub mod test_support {
     use super::FileLock;
@@ -1559,6 +1566,27 @@ pub mod test_support {
     use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
     const VAR: &str = "SDC_LOCK_CHILD";
+
+    thread_local! {
+        pub(super) static IDS: std::cell::Cell<Ids> = const { std::cell::Cell::new(Ids::Real) };
+    }
+
+    /// What `file_id` gives on this thread (`id_seam`).
+    #[derive(Clone, Copy)]
+    pub enum Ids {
+        Real,
+        // The 64-bit form of a volume without `FILE_ID_INFO`.
+        Fallback,
+        Fail,
+    }
+
+    /// `f` with `file_id` giving `ids` on this thread.
+    pub fn with_ids<T>(ids: Ids, f: impl FnOnce() -> T) -> T {
+        let previous = IDS.replace(ids);
+        let out = f();
+        IDS.set(previous);
+        out
+    }
 
     /// The child's half, run by a test binary's `lock_child` test: with `SDC_LOCK_CHILD=<lock path>` it takes that
     /// lock, prints `locked` and holds it until `release` (or the end of stdin); without the variable it does nothing.
@@ -1872,6 +1900,7 @@ fn run_hook(_: Kind, _: &Path) {}
 
 #[cfg(test)]
 mod tests {
+    use super::test_support::{with_ids, Ids, IDS};
     use super::*;
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1880,24 +1909,6 @@ mod tests {
     thread_local! {
         pub(super) static PATH_STATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         pub(super) static HASHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        pub(super) static IDS: std::cell::Cell<Ids> = const { std::cell::Cell::new(Ids::Real) };
-    }
-
-    /// What `file_id` gives on this thread (`id_seam`).
-    #[derive(Clone, Copy)]
-    pub(super) enum Ids {
-        Real,
-        // The 64-bit form of a volume without `FILE_ID_INFO`.
-        Fallback,
-        Fail,
-    }
-
-    /// `f` with `file_id` giving `ids` on this thread, set back to the real ids after.
-    fn with_ids<T>(ids: Ids, f: impl FnOnce() -> T) -> T {
-        IDS.with(|i| i.set(ids));
-        let out = f();
-        IDS.with(|i| i.set(Ids::Real));
-        out
     }
 
     fn sha(b: &[u8]) -> String {

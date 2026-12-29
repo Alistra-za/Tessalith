@@ -35,7 +35,7 @@ pub(super) fn exact_text<T: egui::emath::Numeric>(
 
 /// A number box named `name`; true once its value settles and differs from a known value (always after a failed plan): a drag ended, or typed
 /// text was accepted by leaving the box (Enter, Tab or a click away; Esc keeps the old value). Typing "200" is one
-/// edit, not three (Note FN2). After failure we parse each keystroke locally so an invalid draft cannot step.
+/// edit, not three (Note FN2). Parse locally throughout focus so a plan change cannot hide an invalid draft.
 /// The in-progress value of a drag, or of arrow keys on the focused box, is held in egui memory, so a caller that
 /// rebuilds `value` from the model each frame still gets the final value on release or when the box is left. While
 /// `busy` (a re-plan is out) a settled value stays on show until the model hands it back (Backlog R2); `scope` (the
@@ -56,11 +56,7 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
     let edited = id.with("edited");
     // DragValue consumes Up/Down and discards even an invalid draft before the parser sees it.
     let draft = ui.data_mut(|d| d.remove_temp::<bool>(edited));
-    if !failed && draft.is_some() {
-        // A step away from the landed value also has an unsent number in held.
-        ui.data_mut(|d| d.remove::<(f64, bool)>(id));
-    }
-    if failed && draft == Some(false) && ui.memory(|m| m.has_focus(ui.next_auto_id())) {
+    if draft == Some(false) && ui.memory(|m| m.has_focus(ui.next_auto_id())) {
         ui.input_mut(|i| {
             i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
             i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
@@ -78,7 +74,7 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
                     parsed.set(Some(n.is_some()));
                     n
                 })
-                .update_while_editing(failed),
+                .update_while_editing(true),
         );
         let x = v.to_f64();
         r.widget_info(|| {
@@ -90,28 +86,26 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
         r
     });
     *value = shown;
-    if !failed {
-        return out.is_some();
-    }
     // A valid edit back to the landed value has no output from held. An untouched blur
     // also parses, so only a change during focus may arm that extra commit (VD4).
     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         return false;
     }
-    if r.drag_stopped() || r.lost_focus() || out.is_some() {
-        if draft == Some(false) {
-            ui.data_mut(|d| d.remove::<(f64, bool)>(id));
-            return false;
-        }
-        return out.is_some() || r.drag_stopped() || draft == Some(true);
-    }
-    if r.has_focus() {
+    // DragValue keeps its text edit across window switches. A drag in it selects text.
+    if ui.memory(|m| m.has_focus(r.id)) {
         let edit = parsed
             .get()
             .or_else(|| (r.changed() && !r.dragged()).then_some(true));
         if let Some(valid) = edit.or(draft) {
             ui.data_mut(|d| d.insert_temp(edited, valid));
         }
+    } else if r.drag_stopped() || r.lost_focus() || out.is_some() {
+        if parsed.get().or(draft) == Some(false) {
+            ui.data_mut(|d| d.remove::<(f64, bool)>(id));
+            *value = came_in;
+            return false;
+        }
+        return out.is_some() || (failed && (r.drag_stopped() || draft.is_some()));
     }
     false
 }
@@ -172,9 +166,9 @@ pub(super) fn held<T: egui::emath::Numeric>(
     } else if r.changed() {
         pending = Some((x.to_f64(), false));
     }
-    let settled = r.drag_stopped()
-        || r.lost_focus()
-        || (r.changed() && !r.dragged() && !(on_blur && r.has_focus()));
+    let settled = r.lost_focus()
+        || ((r.drag_stopped() || (r.changed() && !r.dragged()))
+            && !(on_blur && ui.memory(|m| m.has_focus(r.id))));
     let mut out = None;
     if let Some((pv, false)) = pending {
         if settled && pv != cur {
@@ -226,7 +220,7 @@ pub(super) mod gesture {
         }
     }
 
-    fn harness(draw: fn(&mut egui::Ui, &mut St)) -> egui_kittest::Harness<'static, St> {
+    pub(super) fn harness(draw: fn(&mut egui::Ui, &mut St)) -> egui_kittest::Harness<'static, St> {
         let st = St {
             cur: 0.0,
             commits: vec![],
@@ -303,6 +297,7 @@ mod tests {
     use super::gesture::{arrow, typed, St};
     use super::*;
     use eframe::egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable as _;
 
     fn settled(ui: &mut egui::Ui, s: &mut St) {
         let mut v = s.cur;
@@ -344,8 +339,7 @@ mod tests {
 
     #[test]
     fn failed_fill_edits_end_with_the_gesture() {
-        use egui::{Event, Key, Modifiers, PointerButton};
-        use egui_kittest::kittest::Queryable as _;
+        use egui::{Event, Key};
         let edits = [
             "caret",
             "invalid",
@@ -393,24 +387,11 @@ mod tests {
                         h.run();
                     }
                     if case == "drag" {
-                        let from = h.get_by_role(Role::SpinButton).rect().center();
-                        let to = from - egui::vec2(20.0, 0.0);
-                        let button = |pos, pressed| Event::PointerButton {
-                            pos,
-                            pressed,
-                            button: PointerButton::Primary,
-                            modifiers: Modifiers::NONE,
-                        };
-                        for event in [
-                            Event::PointerMoved(from),
-                            button(from, true),
-                            Event::PointerMoved(to),
-                            button(to, false),
-                        ] {
-                            h.event(event);
-                            h.run();
-                        }
-                        assert_eq!(h.state().1.len(), 1);
+                        drag_across(&mut h, Role::SpinButton);
+                        assert!(h.state().1.is_empty());
+                        h.key_press(Key::Tab);
+                        h.run();
+                        assert_eq!(h.state().1, [93]);
                     }
                     h.state_mut().0 = false;
                     h.run_steps(2);
@@ -427,8 +408,215 @@ mod tests {
         });
         assert_eq!(
             edits,
-            [vec![], vec![], vec![], vec![93], vec![], vec![], vec![]]
+            [vec![], vec![], vec![], vec![93], vec![], vec![94], vec![]]
         );
+    }
+
+    fn fill_draft(failed: bool, text: &str) -> egui_kittest::Harness<'static, Vec<u8>> {
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .build_ui_state(
+                move |ui, commits: &mut Vec<u8>| {
+                    let mut v = 93;
+                    if settled_drag(ui, &mut v, failed, 0..=255, "fill", false, "t") {
+                        commits.push(v);
+                    }
+                },
+                vec![],
+            );
+        h.run();
+        h.get_by_role(Role::SpinButton).click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run();
+        for c in text.chars() {
+            h.event(egui::Event::Text(c.to_string()));
+            h.run();
+        }
+        h
+    }
+
+    fn drag_across<T>(h: &mut egui_kittest::Harness<'_, T>, role: Role) {
+        use egui::{Event, Modifiers, PointerButton};
+        let rect = h.get_by_role(role).rect().shrink(2.0);
+        let from = rect.left_center();
+        let to = rect.right_center();
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            pressed,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        for event in [
+            Event::PointerMoved(from),
+            button(from, true),
+            Event::PointerMoved(to),
+            button(to, false),
+        ] {
+            h.event(event);
+            h.run();
+        }
+        h.run_steps(2);
+    }
+
+    #[test]
+    fn selecting_fill_text_preserves_the_draft_until_enter_or_escape() {
+        use egui::Key;
+        let mut wrong = vec![];
+        for failed in [false, true] {
+            for draft in ["123", "12x"] {
+                for key in [Key::Enter, Key::Escape] {
+                    let mut h = fill_draft(failed, draft);
+                    drag_across(&mut h, Role::SpinButton);
+                    let shown = h.output().shapes.iter().any(
+                        |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == draft),
+                    );
+                    let early = h.state().len();
+                    h.key_press(key);
+                    h.run_steps(4);
+                    let want = (draft == "123" && key == Key::Enter).then_some(123);
+                    if !shown || early != 0 || h.state() != want.as_slice() {
+                        wrong.push((failed, draft, key, shown, early, h.state().clone()));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    #[test]
+    fn switching_windows_preserves_the_fill_draft() {
+        let mut wrong = vec![];
+        for failed in [false, true] {
+            for (draft, want) in [
+                ("123", Some(123)),
+                ("12x", None),
+                ("93", failed.then_some(93)),
+            ] {
+                let mut h = fill_draft(failed, draft);
+                for focused in [false, true] {
+                    h.input_mut().focused = focused;
+                    h.event(egui::Event::WindowFocused(focused));
+                    h.run_steps(2);
+                }
+                assert!(h.state().is_empty());
+                h.key_press(egui::Key::Enter);
+                h.run_steps(4);
+                if h.state() != want.as_slice() {
+                    wrong.push((failed, draft, h.state().clone()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    #[test]
+    fn a_focused_slider_commits_on_drag_release() {
+        let mut h = super::gesture::harness(slider_box);
+        h.get_by_role(Role::Slider).focus();
+        h.run();
+        drag_across(&mut h, Role::Slider);
+        assert_eq!(h.state().commits, [100.0]);
+    }
+
+    #[test]
+    fn invalid_text_after_step_discards_the_number_in_every_plan_state() {
+        use egui::{Event, Key, Modifiers};
+        let mut writes = vec![];
+        for (start, typing, end) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, true),
+            (false, true, true),
+            (false, false, true),
+            (true, true, false),
+        ] {
+            for empty in [false, true] {
+                let mut h = egui_kittest::Harness::builder()
+                    .with_context_setup(|ctx| {
+                        crate::fonts::install_system_fonts(ctx).expect("system fonts");
+                    })
+                    .build_ui_state(
+                        |ui, (failed, commits): &mut (bool, Vec<u8>)| {
+                            let mut v = 93;
+                            if settled_drag(ui, &mut v, *failed, 0..=255, "fill", false, "t") {
+                                commits.push(v);
+                            }
+                        },
+                        (start, vec![]),
+                    );
+                h.run();
+                h.get_by_role(Role::SpinButton).click();
+                h.run();
+                h.key_press(Key::ArrowUp);
+                h.run();
+                h.state_mut().0 = typing;
+                h.run();
+                h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+                h.run();
+                if empty {
+                    h.key_press(Key::Backspace);
+                } else {
+                    h.event(Event::Text("abc".into()));
+                }
+                h.run();
+                h.state_mut().0 = end;
+                h.run();
+                h.key_press(Key::Enter);
+                h.run_steps(4);
+                if !h.state().1.is_empty() {
+                    writes.push((start, typing, end, empty, h.state().1.clone()));
+                }
+            }
+        }
+        assert!(writes.is_empty(), "{writes:?}");
+    }
+
+    #[test]
+    fn a_failed_fill_uses_the_last_keystroke_on_blur() {
+        use egui::{Event, Key, Modifiers};
+        let edits = [
+            ("x", "74", Key::Enter),
+            ("74", "x", Key::Enter),
+            ("74", "85", Key::Escape),
+        ]
+        .map(|(first, last, key)| {
+            let mut h = egui_kittest::Harness::builder()
+                .with_context_setup(|ctx| {
+                    crate::fonts::install_system_fonts(ctx).expect("system fonts");
+                })
+                .build_ui_state(
+                    |ui, commits: &mut Vec<u8>| {
+                        let mut v = 93;
+                        if settled_drag(ui, &mut v, true, 0..=255, "fill", false, "t") {
+                            commits.push(v);
+                        }
+                    },
+                    vec![],
+                );
+            h.run();
+            h.get_by_role(Role::SpinButton).click();
+            h.run();
+            h.event(Event::Text(first.into()));
+            h.run();
+            h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            h.run();
+            h.input_mut().events.extend([
+                Event::Text(last.into()),
+                Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            h.run_steps(4);
+            h.state().clone()
+        });
+        assert_eq!(edits, [vec![74], vec![], vec![]]);
     }
 
     fn slider_box(ui: &mut egui::Ui, s: &mut St) {
@@ -442,18 +630,7 @@ mod tests {
     /// FY1: a click on a slider settles it, and commits once.
     #[test]
     fn a_click_on_a_slider_commits_once() {
-        use egui_kittest::kittest::Queryable as _;
-        let st = St {
-            cur: 0.0,
-            commits: vec![],
-        };
-        let mut h = egui_kittest::Harness::builder()
-            .with_context_setup(|ctx| {
-                crate::fonts::install_system_fonts(ctx).expect("system fonts");
-            })
-            .with_size(egui::vec2(300.0, 100.0))
-            .build_ui_state(slider_box, st);
-        h.run();
+        let mut h = super::gesture::harness(slider_box);
         h.get_by_role(Role::Slider).click();
         h.run();
         h.run();

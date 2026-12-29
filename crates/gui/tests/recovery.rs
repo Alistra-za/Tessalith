@@ -171,6 +171,95 @@ fn toast_undo_reverts_and_deletes_the_file() {
 }
 
 #[test]
+fn toast_undo_keeps_an_offer_without_a_full_id_once() {
+    use engine::publish::test_support::{with_ids, Ids};
+    let results = [Ids::Fallback, Ids::Fail].map(|ids| {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, file, rec) = crashed(d.path(), ORIGINAL, CRASHED);
+        let sha = engine::publish::sha256_hex(CRASHED.as_bytes());
+        with_ids(ids, || m.offer_recovery(&rec, &sha));
+        with_ids(Ids::Fallback, || m.undo_crash_restore());
+        assert_eq!(text(&m), ORIGINAL);
+        let named = |m: &AppModel| {
+            warnings(m)
+                .iter()
+                .filter(|w| w.contains(&*rec.to_string_lossy()))
+                .count()
+        };
+        let kept = std::fs::read_to_string(&rec).ok().as_deref() == Some(CRASHED);
+        let indexed = file
+            .with_file_name("sdc.toml.recovery.index.json")
+            .try_exists()
+            .unwrap();
+        let again = open(file.parent().unwrap().to_owned());
+        (
+            kept,
+            indexed,
+            named(&m),
+            restore_toast(&again),
+            named(&again),
+        )
+    });
+    assert_eq!(results, [(true, false, 1, false, 0); 2]);
+}
+
+#[test]
+fn save_with_fallback_ids_keeps_the_file_without_repeated_notices() {
+    use engine::publish::test_support::{with_ids, Ids};
+    for changed in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, file, rec) = crashed(d.path(), "# before\n", CRASHED);
+        if changed {
+            m.set_target(engine::config::Target::Vanilla);
+        }
+        with_ids(Ids::Fallback, || {
+            m.offer_recovery(&rec, &engine::publish::sha256_hex(CRASHED.as_bytes()));
+            m.save().unwrap();
+        });
+        let saved = if changed { ORIGINAL } else { CRASHED };
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), saved);
+        assert_eq!(std::fs::read_to_string(&rec).unwrap(), CRASHED);
+        for first in [true, false] {
+            let again = open(file.parent().unwrap().to_owned());
+            assert_eq!(text(&again), saved);
+            assert!(!restore_toast(&again));
+            let named = warnings(&again)
+                .iter()
+                .any(|w| w.contains("sdc.toml.recovery"));
+            assert_eq!(named, first && changed);
+            if changed {
+                assert_eq!(std::fs::read_to_string(&rec).unwrap(), CRASHED);
+            }
+        }
+    }
+}
+
+#[test]
+fn toast_undo_without_an_id_needs_the_offered_text_to_release_it() {
+    use engine::publish::test_support::{with_ids, Ids};
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, rec) = crashed(d.path(), ORIGINAL, CRASHED);
+    let sha = engine::publish::sha256_hex(CRASHED.as_bytes());
+    with_ids(Ids::Fail, || m.offer_recovery(&rec, &sha));
+    std::fs::write(&rec, "another edit").unwrap();
+    m.undo_crash_restore();
+    assert_eq!(std::fs::read_to_string(rec).unwrap(), "another edit");
+    let index = file.with_file_name("sdc.toml.recovery.index.json");
+    assert!(std::fs::read_to_string(index).unwrap().contains(&sha));
+}
+
+#[test]
+fn toast_undo_leaves_a_replacement_and_its_record_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, rec) = crashed(d.path(), ORIGINAL, CRASHED);
+    assert!(engine::publish::rename_noclobber(&rec, &file.with_file_name("aside")).unwrap());
+    crash(&file, CRASHED);
+    m.undo_crash_restore();
+    assert_eq!(std::fs::read_to_string(rec).unwrap(), CRASHED);
+    assert!(restore_toast(&open(file.parent().unwrap().to_owned())));
+}
+
+#[test]
 fn toast_undo_of_sets_only_recovery_leaves_the_files_document_clean() {
     let d = tempfile::tempdir().unwrap();
     let root = mod_folder(d.path());
@@ -1242,6 +1331,85 @@ fn an_index_that_cannot_be_written_keeps_the_recovery_and_warns_again() {
         );
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn save_retries_the_offered_recovery_after_a_lock() {
+    let mut left = vec![];
+    for locked in ["index", "recovery"] {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, file, rec) = crashed(d.path(), ORIGINAL, CRASHED);
+        let index = file.with_file_name("sdc.toml.recovery.index.json");
+        let held = std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(if locked == "index" { &index } else { &rec })
+            .unwrap();
+        m.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), CRASHED);
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&rec).unwrap(), CRASHED);
+        m.set_target(engine::config::Target::Vanilla);
+        m.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), ORIGINAL);
+        if rec.try_exists().unwrap() || index.try_exists().unwrap() {
+            left.push(locked);
+        }
+    }
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[cfg(windows)]
+fn retry_rotation(locked: &str, share: u32) {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, _) = crashed(d.path(), ORIGINAL, CRASHED);
+    let newer = crash(&file, "# another crash\n");
+    let dated = file_holding(&file, CRASHED);
+    let index = file.with_file_name("sdc.toml.recovery.index.json");
+    let path = match locked {
+        "primary" => &newer,
+        "dated" => &dated,
+        _ => &index,
+    };
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(share)
+        .open(path)
+        .unwrap();
+    let moved = |m: &AppModel| {
+        warnings(m)
+            .iter()
+            .filter(|w| w.contains("restored edits moved"))
+            .count()
+    };
+    m.save().unwrap();
+    let early = moved(&m);
+    drop(held);
+    m.set_target(engine::config::Target::Vanilla);
+    m.save().unwrap();
+    assert_eq!((early, moved(&m)), (0, 1), "{locked}");
+    assert_eq!(std::fs::read_to_string(dated).unwrap(), CRASHED);
+    assert_eq!(std::fs::read_to_string(newer).unwrap(), "# another crash\n");
+    let records = std::fs::read_to_string(index).unwrap();
+    assert!(!records.contains(&engine::publish::sha256_hex(CRASHED.as_bytes())));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_rotated_restore_waits_for_the_index_write() {
+    retry_rotation("index", 1);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_rotated_restore_waits_for_a_readable_file() {
+    for path in ["primary", "dated", "index"] {
+        retry_rotation(path, 0);
+    }
+}
+
 /// The first document's Save must not forget what the load showed for the second.
 #[test]
 fn a_save_keeps_a_rotated_restore_but_never_offers_it_again() {
@@ -2419,4 +2587,30 @@ fn saving_after_a_single_reload_retires_the_other_files_named_alternative() {
     assert!(!chosen.exists());
     assert_eq!(holding(&root, older).len(), 1);
     assert!(!index.exists(), "the named alternative stayed indexed");
+}
+
+#[cfg(windows)]
+#[test]
+fn rotation_retry_does_not_claim_a_later_copy_at_the_plain_name() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, file, _) = crashed(d.path(), ORIGINAL, CRASHED);
+    let newer = crash(&file, "# another crash\n");
+    let dated = file_holding(&file, CRASHED);
+    let held = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&newer)
+        .unwrap();
+    m.save().unwrap();
+    drop(held);
+    crash(&file, CRASHED);
+    m.set_target(engine::config::Target::Vanilla);
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(newer).unwrap(), CRASHED);
+    assert_eq!(std::fs::read_to_string(dated).unwrap(), CRASHED);
+    let index = file.with_file_name("sdc.toml.recovery.index.json");
+    assert!(std::fs::read_to_string(index)
+        .unwrap()
+        .contains(&engine::publish::sha256_hex(CRASHED.as_bytes())));
 }

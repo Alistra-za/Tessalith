@@ -36,15 +36,23 @@ pub fn explain(message: &str) -> String {
         .join("\n")
 }
 
-fn field_hint(word: &str) -> String {
+fn field_hint(word: &str, key: &str) -> String {
     if word.is_empty() {
         return String::new();
     }
-    let completions: Vec<_> = fields()
+    let file = key.starts_with("file:");
+    let subtype = key.starts_with("subtype:");
+    let choices = || {
+        fields().filter(|&f| {
+            (file || !f.starts_with("helper."))
+                && (!subtype || !matches!(f, "subtype" | "reencode"))
+        })
+    };
+    let completions: Vec<_> = choices()
         .filter(|&f| f != word && f.starts_with(word))
         .collect();
     if completions.is_empty() {
-        did_you_mean(word, fields())
+        did_you_mean(word, choices())
     } else {
         format!("; did you mean '{}'?", completions.join("', '"))
     }
@@ -56,8 +64,8 @@ fn hint(line: &str) -> String {
     let named = |open: &str, close: &str| Some(line.strip_suffix(close)?.rsplit_once(open)?.1);
 
     if let Some(x) = named("unknown field '", "'") {
-        if line.starts_with("--set '") {
-            field_hint(x)
+        if let Some(set) = line.strip_prefix("--set '") {
+            field_hint(x, set)
         } else {
             did_you_mean(x, fields())
         }
@@ -73,10 +81,20 @@ fn hint(line: &str) -> String {
         // Where the glob ends is unknown, since it can hold dots too, so each `.` is tried.
         let key = engine::overrides::split_set(set).map_or(set, |(key, _)| key);
         let tail = field_tail(key);
-        tail.match_indices('.')
-            .map(|(at, _)| field_hint(&tail[at + 1..]))
-            .find(|h| !h.is_empty())
-            .unwrap_or_default()
+        for (at, _) in tail.match_indices('.') {
+            let word = &tail[at + 1..];
+            let hint = field_hint(word, key);
+            let group = word.rsplit_once('.').is_some_and(|(prefix, _)| {
+                fields().any(|f| {
+                    f.strip_prefix(prefix)
+                        .is_some_and(|tail| tail.starts_with('.'))
+                })
+            });
+            if group || !hint.is_empty() {
+                return hint;
+            }
+        }
+        String::new()
     } else {
         serde_hint(line).unwrap_or_default()
     }

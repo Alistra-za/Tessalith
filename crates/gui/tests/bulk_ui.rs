@@ -2293,3 +2293,75 @@ fn a_blank_inside_a_mixed_threshold_writes_nothing() {
     assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
     assert_eq!(h.state_mut().bulk_view().rows, before);
 }
+
+#[test]
+fn the_undecided_card_follows_a_failed_mode_switch() {
+    use engine::config::Target;
+    let picks = [Target::Vanilla, Target::Cs].map(|to| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = nine_waiting(d.path());
+        if to == Target::Cs {
+            m.set_target(Target::Vanilla);
+            assert!(m.wait_idle(WAIT));
+        }
+        assert_ne!(m.target, to);
+        m.select_all_visible();
+        m.hold_plan_results = true;
+        m.set_target(to);
+        crate::sets_model::fail_the_plan(&mut m);
+        let st = Subtype::PbrAlbedo;
+        let view = m.bulk_view();
+        let mut h = harness(m);
+        h.run();
+        h.get_by_label("Type for 9 textures").click();
+        h.run();
+        let listed = h
+            .query_by_label(&sdc_gui::ui::settings_panel::subtype_label(st))
+            .is_some();
+        let keys = &view.undecided.0;
+        let m = h.state_mut();
+        m.decide_many(keys, st);
+        let written = keys
+            .iter()
+            .filter(|k| {
+                m.project.as_ref().unwrap().file_value(k, "subtype") == Some(serde_json::json!(st))
+            })
+            .count();
+        (view.offered_to_all.contains(&st), listed, written)
+    });
+    assert_eq!(picks, [(false, false, 0), (true, true, 9)]);
+}
+
+#[test]
+fn bulk_slot_names_follow_a_failed_mode_switch() {
+    use eframe::egui::accesskit::Role;
+    use engine::config::Target;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(d.path(), &["a.png", "b.png"],
+        "[defaults]\nresize = \"half\"\nresize_floor = 4\nresize_relative_to = \"slot6\"\n[files.\"a.png\"]\nsubtype = \"pbr_albedo\"\n[files.\"b.png\"]\nsubtype = \"pbr_albedo\"\n");
+    m.select_all_visible();
+    assert_eq!(m.target, Target::Cs);
+    m.hold_plan_results = true;
+    m.set_target(Target::Vanilla);
+    crate::sets_model::fail_the_plan(&mut m);
+    let view = m.bulk_view();
+    let size = view.groups.iter().find(|g| g.0.title() == "Size").unwrap();
+    let slot = "Slot 6 · Env mask";
+    assert!(size.1.text.contains(slot), "{}", size.1.text);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Relative to").scroll_to_me();
+    h.run();
+    let y = h.get_by_label("Relative to").rect().center().y;
+    let combo = h
+        .query_all_by_role(Role::ComboBox)
+        .find(|n| n.rect().min.y <= y && y <= n.rect().max.y)
+        .unwrap();
+    combo.click();
+    h.run();
+    assert!(
+        h.query_by_label(slot).is_some(),
+        "RMAOS offered: {}",
+        h.query_by_label("Slot 6 · RMAOS").is_some()
+    );
+}

@@ -1537,9 +1537,10 @@ pub struct AppModel {
     // named recovery, now older than the document, is not offered, and the load names it as kept; persist the hash
     // beside the document if users ask for it back.
     held_recovery: std::collections::BTreeMap<PathBuf, String>,
-    /// Note SH3: the recovery files the last load put before the user, as `(path, sha256)`: with those this process wrote, the only
-    /// ones a Save removes.
-    offered_recovery: std::collections::BTreeSet<(PathBuf, String)>,
+    /// Note SH3: only the recoveries shown by this load or written by this process may go on Save.
+    offered_recovery: crate::crash_log::Offered,
+    /// VH8: a saved document's hash may retire a dated record but never authorizes deletion.
+    recovery_release: std::collections::BTreeMap<PathBuf, String>,
     /// Bumped by `open_folder` and a new export: the drawer then forgets its cached file checks.
     pub drawer_epoch: u64,
     /// Bumped by `open_folder`: the UI then drops its Sets column modal and Slot commands (trace-debug #52).
@@ -2254,6 +2255,7 @@ impl AppModel {
             restored_files: Vec::new(),
             held_recovery: Default::default(),
             offered_recovery: Default::default(),
+            recovery_release: Default::default(),
             drawer_epoch: 0,
             folder_epoch: 0,
             user_config: None,
@@ -4193,7 +4195,8 @@ impl AppModel {
         let xpmf = self.pending_xpmf.take();
         self.finish_xpmf(xpmf);
         // The end check can serve the Overwrite only if it can start in this poll.
-        self.export.queued_readers = self.export.queued.is_some() && !self.full_plan_pending();
+        self.export.queued_readers =
+            (self.export.queued.is_some() && !self.full_plan_pending()).then_some(self.generation);
         self.refresh_left_profiles();
         let skin = self.pending_cs_skin.take();
         self.finish_guarded(skin);
@@ -4389,7 +4392,7 @@ impl AppModel {
         }
         self.export.leave_out(same_name);
         if in_flight {
-            self.export.queued_readers = false;
+            self.export.queued_readers = None;
             self.export.queued = Some(intent);
             return Ok(());
         }
@@ -4460,7 +4463,7 @@ impl AppModel {
             return self.drop_queued_overwrite(dropped::PROJECT);
         }
         if self.export.in_flight() {
-            self.export.queued_readers = false;
+            self.export.queued_readers = None;
             return;
         }
         let void = if self.export.cancelled {
@@ -4471,7 +4474,15 @@ impl AppModel {
             Some(dropped::ALSO_FAILED)
         } else if self.dialog.is_some() {
             Some(dropped::QUESTION)
-        } else if self.export_queued() {
+        } else if self.export_queued()
+            || self
+                .export
+                .queued_readers
+                .is_some_and(|g| g != self.generation)
+            || self
+                .votes_pending
+                .is_some_and(|(_, after_plan)| !after_plan)
+        {
             // The user's own export waits for a plan; it stays.
             Some(dropped::PLAN)
         } else {
@@ -4481,7 +4492,7 @@ impl AppModel {
             return self.drop_queued_overwrite(why);
         }
         if self.full_plan_pending() {
-            if !self.export.queued_readers {
+            if self.export.queued_readers.is_none() {
                 self.drop_queued_overwrite(dropped::PLAN);
             }
             return;
@@ -4489,11 +4500,11 @@ impl AppModel {
         let scope = self.export.queued.as_ref().and_then(|i| i.scope.as_ref());
         let scope = scope.map(|s| self.hosted(s));
         if slot_paths::answers_due(self, scope.as_ref()) {
-            self.export.queued_readers = false;
+            self.export.queued_readers = None;
             return;
         }
-        if !self.export.queued_readers {
-            self.export.queued_readers = true;
+        if self.export.queued_readers.is_none() {
+            self.export.queued_readers = Some(self.generation);
             self.look_at_profiles();
         }
         if self.profile_look.is_some() || self.full_plan_pending() {
@@ -8362,6 +8373,7 @@ impl AppModel {
         self.restored_files.clear();
         // What an earlier load showed: a document this one opens read-only shows nothing, so its files stay.
         self.offered_recovery.clear();
+        self.recovery_release.clear();
         let paths = [
             self.project.as_ref().map(|p| p.path().to_path_buf()),
             self.sets_doc.as_ref().map(|s| s.path().to_path_buf()),
@@ -8485,7 +8497,10 @@ impl AppModel {
                 .found
                 .as_ref()
                 .map(|(_, r)| (r.chosen.clone(), r.chosen_sha256().to_string()));
-            self.offered_recovery.extend(chosen.clone());
+            if let Some(pair) = &chosen {
+                self.offered_recovery
+                    .insert(pair.clone(), engine::publish::entry_identity(&pair.0).ok());
+            }
             // Note SH3: after the loop, which restores at most one.
             let offered = chosen.as_ref().map(|(p, s)| (p.as_path(), s.as_str()));
             waits.extend(half.waits.clone());
@@ -8547,7 +8562,7 @@ impl AppModel {
         self.prune_recipe_marks();
         let [project, sets] = found;
         let before = self.history.undo.len();
-        // Only a document whose text really changed counts as restored: the toast's Undo deletes the file of each.
+        // Only a document whose text really changed counts as restored for the toast's Undo.
         let mut restored = vec![];
         // Note JS7 (N8-h): the restore reinstates the list as the snapshot recorded it: no unlisting, no follow-on.
         self.automatic_step = Some(AutomaticStep::Recovery);
@@ -8592,9 +8607,8 @@ impl AppModel {
         self.crash_restore == Some((self.history.undo.len(), self.history.pushes))
     }
 
-    /// The restore toast's Undo (Note FB5): takes back the restore step and discards the recoveries it restored (Note
-    /// LY: each file only while it holds the text written), since the user rejected them. Once another edit sits on top of the step it only says so and changes nothing. (A plain
-    /// Ctrl+Z keeps the files.)
+    /// The restore toast's Undo rejects the restored edits (FB5, VH8). Once another edit sits on
+    /// top of the step it only says so and changes nothing. A plain Ctrl+Z keeps the files.
     pub fn undo_crash_restore(&mut self) {
         if self.crash_restore.is_none() {
             return;
@@ -8612,10 +8626,8 @@ impl AppModel {
         self.crash_restore = None;
         let files = std::mem::take(&mut self.restored_files);
         self.undo();
-        for mut rec in files {
-            // The toast still stands after a Save, which may have ended the right (Note SH3).
-            rec.candidates.retain(|c| self.offered_recovery.contains(c));
-            for note in crate::crash_log::discard_recovery(&rec) {
+        for rec in files {
+            for note in rec.discard_on_undo(&mut self.offered_recovery) {
                 self.messages.log(messages::Severity::Warning, note);
             }
         }
@@ -10141,8 +10153,10 @@ impl AppModel {
     /// Test seam: as `apply_recovery` after it has put the recovery at `at` before the user.
     #[cfg(feature = "test-hooks")]
     pub fn offer_recovery(&mut self, at: &Path, sha256: &str) {
-        self.offered_recovery
-            .insert((at.to_path_buf(), sha256.to_string()));
+        self.offered_recovery.insert(
+            (at.to_path_buf(), sha256.to_string()),
+            engine::publish::entry_identity(at).ok(),
+        );
     }
 
     /// `crash_log::discard_on_save` for the document at `path`, with its notes logged.
@@ -10153,7 +10167,13 @@ impl AppModel {
                 self.messages.log(messages::Severity::Warning, note);
             }
         }
-        for note in crate::crash_log::discard_on_save(path, &self.offered_recovery) {
+        let pending = self.recovery_release.remove(path);
+        let (notes, retry) =
+            crate::crash_log::discard_on_save(path, &self.offered_recovery, pending.as_ref());
+        if let Some(sha) = retry {
+            self.recovery_release.insert(path.to_owned(), sha);
+        }
+        for note in notes {
             self.messages.log(messages::Severity::Warning, note);
         }
         self.retire_gone_recoveries(Some(path));
@@ -10163,11 +10183,20 @@ impl AppModel {
     fn retire_gone_recoveries(&mut self, saved: Option<&Path>) {
         // The other document may still need its offer to recognize a rotation (TX2).
         let prefix = saved.map(crate::crash_log::recovery_path);
-        self.offered_recovery.retain(|(at, sha256)| {
-            prefix
+        self.offered_recovery.retain(|(at, sha256), id| {
+            if prefix
                 .as_ref()
                 .is_some_and(|p| !at.to_string_lossy().starts_with(&*p.to_string_lossy()))
-                || crate::crash_log::holds(at, sha256)
+            {
+                return true;
+            }
+            match crate::crash_log::check_text(at, sha256) {
+                Ok(true) => !id.is_some_and(|id| {
+                    engine::publish::entry_identity(at).is_ok_and(|now| now != id)
+                }),
+                Ok(false) => false,
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            }
         });
     }
 
@@ -10177,7 +10206,8 @@ impl AppModel {
         let prefix = crate::crash_log::recovery_path(doc);
         let prefix = prefix.to_string_lossy();
         self.offered_recovery
-            .retain(|(at, _)| !at.to_string_lossy().starts_with(&*prefix));
+            .retain(|(at, _), _| !at.to_string_lossy().starts_with(&*prefix));
+        self.recovery_release.remove(doc);
         crate::crash_log::forget_written(doc);
     }
 
@@ -12468,6 +12498,31 @@ mod tests {
         m.export.not_written[1].selected = true;
         m.overwrite_not_written().unwrap();
         assert_eq!(waiting(&m), [(files[1].0.into(), "22".into())]);
+    }
+
+    #[test]
+    fn an_overwrite_waiting_for_readers_drops_on_an_unrelated_plan() {
+        let d = reader_folder();
+        let mut m = bare_model();
+        m.open_folder(d.path().to_owned());
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        m.defer_profile_answers = true;
+        m.export.queued = Some(ExportIntent {
+            approvals: [("a".into(), (d.path().join("a.dds"), "ab".into()))].into(),
+            scope: None,
+            revision: m.project_revision(),
+            nif_approvals: Approvals::new(),
+        });
+        m.start_queued_overwrite();
+        assert!(m.profile_look.is_some() && m.export.queued.is_some());
+        m.replan();
+        assert!(m.full_plan_pending());
+        m.start_queued_overwrite();
+        assert!(m.export.queued.is_none());
+        assert!(m
+            .messages
+            .entries()
+            .any(|e| e.text == "Not overwritten (1 file): a new plan is needed first"));
     }
 
     /// Note RD: an Overwrite that would wait for a scan-finished database read is dropped whole: the read lands on

@@ -837,3 +837,79 @@ fn an_undecided_set_does_not_make_its_entries_wrong() {
     assert_eq!(notices(&o), [glob_line("**/nope.png")], "{e}");
     assert_eq!(unmatched_keys(&o), ["gone.png"], "{e}");
 }
+
+#[test]
+fn set_hints_stay_in_the_named_group_and_scope() {
+    let o = sdc()
+        .args([
+            "convert",
+            "in",
+            "--set",
+            "file:a.png.mips.r=1",
+            "--set",
+            "subtype:diffuse.s=1",
+            "--set",
+            "subtype:diffuse.r=1",
+            "--set",
+            "file:a.png.packing.fill.r=1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 2);
+    let error = text(&o.stderr);
+    assert!(error.contains("packing.fill.roughness"), "{error}");
+    assert!(error.contains("'resize'"), "{error}");
+    assert!(
+        !error.contains("'subtype'") && !error.contains("'reencode'"),
+        "{error}"
+    );
+    assert_eq!(error.matches("did you mean").count(), 2, "{error}");
+}
+
+#[test]
+fn set_hints_skip_group_names_in_dotted_globs() {
+    let o = sdc()
+        .args([
+            "convert",
+            "in",
+            "--set",
+            "file:rock.color.png.formt=bc7",
+            "--set",
+            "file:leaf.alpha.png.resiz=half",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 2);
+    let error = text(&o.stderr);
+    assert!(
+        error.contains("'format'") && error.contains("'resize'"),
+        "{error}"
+    );
+}
+
+#[test]
+fn set_hints_offer_helpers_only_for_files() {
+    let o = sdc()
+        .args([
+            "convert",
+            "in",
+            "--set",
+            "helper.rol=ao",
+            "--set",
+            "h=1",
+            "--set",
+            "file:a.png.helper.rol=ao",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 2);
+    let error = text(&o.stderr);
+    assert!(error.contains("'header'"), "{error}");
+    assert_eq!(error.matches("'helper.role'").count(), 1, "{error}");
+    assert!(
+        error
+            .lines()
+            .any(|s| s.contains("file:a.png") && s.contains("'helper.role'")),
+        "{error}"
+    );
+}

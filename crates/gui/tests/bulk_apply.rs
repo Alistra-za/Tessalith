@@ -2274,3 +2274,31 @@ fn bulk_format_and_tag_follow_a_failed_mode_switch() {
         });
     assert_eq!(choices, [(false, None, 0, true), (true, Some(2), 2, true)]);
 }
+
+#[test]
+fn copy_retries_the_tag_under_the_new_mode() {
+    use engine::config::Target;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::textures_fixture(
+        d.path(),
+        &["a.png", "b.png"],
+        "[files.\"a.png\"]\nsubtype = \"diffuse\"\n[files.\"b.png\"]\nsubtype = \"diffuse\"\n",
+    );
+    m.set_target(Target::Vanilla);
+    idle_long(&mut m);
+    assert_eq!(m.target, Target::Vanilla);
+    m.hold_plan_results = true;
+    m.set_target(Target::Cs);
+    m.edit_docs("Source", None, true, |p, _| {
+        p.set_file_value("a.png", "subtype", &json!("pbr_albedo"));
+        p.set_file_value("a.png", "color.tag", &json!("srgb"));
+    });
+    crate::sets_model::fail_the_plan(&mut m);
+    m.apply_copy_settings(
+        "a.png",
+        &strings(&["b.png"]),
+        &strings(&["subtype", "color.tag"]),
+    );
+    assert_eq!(file(&m, "b.png", "subtype"), Some(json!("pbr_albedo")));
+    assert_eq!(file(&m, "b.png", "color.tag"), Some(json!("srgb")));
+}
