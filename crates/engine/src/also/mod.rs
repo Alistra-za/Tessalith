@@ -1201,6 +1201,7 @@ fn do_copies(
                 kind,
                 code,
                 reason,
+                check_passed: None,
                 not_written: None,
             });
             sum.skipped += 1;
@@ -1211,6 +1212,7 @@ fn do_copies(
                 kind: SkipKind::UpToDate,
                 code: None,
                 reason: "up to date".into(),
+                check_passed: None,
                 not_written: None,
             });
         };
@@ -2136,6 +2138,7 @@ mod tests {
             kind: SkipKind::UpToDate,
             code: None,
             reason: String::new(),
+            check_passed: None,
             not_written: None,
         };
         for ended in [done, up_to_date] {

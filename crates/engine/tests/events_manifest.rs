@@ -179,6 +179,7 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
             kind: SkipKind::Duplicate,
             code: Some(Code::DimNpot),
             reason: "r".into(),
+            check_passed: None,
             not_written: None,
         },
         EventKind::FileFailed {
@@ -809,6 +810,18 @@ fn batch_ids_are_unique_within_a_process() {
 }
 
 #[test]
+fn a_check_in_place_round_trips_its_verdict_separately_from_the_reason() {
+    for passed in [true, false] {
+        let json = serde_json::json!({
+            "kind":"file_skipped", "skip":"up_to_date", "code":null,
+            "reason":"up to date", "check_passed":passed
+        });
+        let event: EventKind = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(event).unwrap(), json);
+    }
+}
+
+#[test]
 fn a_job_key_and_a_skip_kind_have_an_exact_json_layout() {
     let ev = EngineEvent {
         schema: EVENT_SCHEMA,
@@ -822,6 +835,7 @@ fn a_job_key_and_a_skip_kind_have_an_exact_json_layout() {
             kind: SkipKind::PackedSource,
             code: None,
             reason: "packed into a_rmaos.dds".into(),
+            check_passed: None,
             not_written: None,
         },
     };

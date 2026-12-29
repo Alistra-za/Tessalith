@@ -1882,6 +1882,7 @@ mod tests {
                 kind: engine::events::SkipKind::Blocked,
                 code: Some(engine::codes::Code::CfgUnavailable),
                 reason: blocked("acknowledge with --allow <code> or change the setting"),
+                check_passed: None,
                 not_written: None,
             },
             ..events().remove(0)

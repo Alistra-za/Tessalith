@@ -665,6 +665,7 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
                 kind: sk.kind(),
                 code: sk.code,
                 reason: sk.reason.clone(),
+                check_passed: None,
                 not_written: None,
             },
         );

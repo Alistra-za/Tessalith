@@ -228,6 +228,7 @@ fn a_later_run_overrides_an_earlier_pack_conflict_skip_of_the_same_job() {
         kind: SkipKind::PackConflict,
         code: Some(Code::PackConflict),
         reason: "raw replaces rock_rmaos.png".into(),
+        check_passed: None,
         not_written: None,
     };
     x.on_event(ev(0, "a/rock_rmaos.dds", "a/rock_rmaos.png", skip));
@@ -264,6 +265,7 @@ fn a_skip_after_a_run_does_not_undo_it() {
         kind: SkipKind::PackConflict,
         code: Some(Code::PackConflict),
         reason: "late".into(),
+        check_passed: None,
         not_written: None,
     };
     x.on_event(ev(1, "a/b.dds", "a/b.png", skip));
@@ -277,6 +279,7 @@ fn packed_source_skips_make_no_row_and_cancelled_inputs_mark_their_rows() {
         kind: SkipKind::PackedSource,
         code: None,
         reason: "packed into a/rock_rmaos.dds".into(),
+        check_passed: None,
         not_written: None,
     };
     x.on_event(ev(0, "a/rock_rmaos.dds", "a/rock_roughness.png", packed));
@@ -424,6 +427,7 @@ fn rows_stay_keyed_after_a_packed_source_drop() {
         kind: SkipKind::PackedSource,
         code: None,
         reason: "packed".into(),
+        check_passed: None,
         not_written: None,
     };
     x.on_event(ev(3, "", "a/r_roughness.png", packed));

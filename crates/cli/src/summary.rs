@@ -1425,6 +1425,7 @@ mod tests {
             kind,
             code: None,
             reason: String::new(),
+            check_passed: None,
             not_written: None,
         };
         s.emit(&event(

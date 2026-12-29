@@ -152,6 +152,9 @@ pub enum EventKind {
         kind: SkipKind,
         code: Option<Code>,
         reason: String,
+        /// Result of validation in place. Absent when the file was not checked in place.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_passed: Option<bool>,
         // Note RD: the refusal itself, with the hash an overwrite is bound to, for a sink in this process. Never in the
         // JSON or the schema.
         #[serde(skip)]

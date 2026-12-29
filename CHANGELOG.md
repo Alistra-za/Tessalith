@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Scripts reading `sdc convert --json` can use `check_passed` to tell whether validation in place succeeded.
 - Fixed: Large projects respond faster in Review, during export preparation and with the complex material card open.
 - Fixed: Large projects respond faster when you edit mapped sets, paste CS PBR settings across sets or filter exported files by warnings.
 - Fixed: Review is more responsive with many Undecided textures.

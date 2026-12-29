@@ -1737,6 +1737,12 @@ fn convert_validate_checks_in_place_and_exits_4_on_a_failure() {
     let o = fx.convert_failing_validation(&["--validate"]);
     let err = text(&o.stderr);
     assert_eq!(code(&o), 4, "{err}");
+    let skipped = events(&o)
+        .into_iter()
+        .find(|e| e["kind"] == "file_skipped")
+        .unwrap();
+    assert_eq!(skipped["skip"], "up_to_date");
+    assert_eq!(skipped["check_passed"], false);
     let done = batch_done(&o);
     for (field, n) in [
         ("converted", 0),

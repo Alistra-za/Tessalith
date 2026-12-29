@@ -1634,6 +1634,7 @@ mod tests {
                     kind: SkipKind::PackedSource,
                     code: None,
                     reason: String::new(),
+                    check_passed: None,
                     not_written: None,
                 };
                 // The engine names the packed output's job and the source's path, in the system's separators.
@@ -1677,6 +1678,7 @@ mod tests {
             kind: SkipKind::UpToDate,
             code: None,
             reason,
+            check_passed: None,
             not_written: None,
         };
         m.on_event(event(1, "a/x.dds", skip));
@@ -1730,6 +1732,7 @@ mod tests {
                 kind: SkipKind::UpToDate,
                 code: None,
                 reason: format!("up to date; {CHECKED_IN_PLACE_FAILED}"),
+                check_passed: None,
                 not_written: None,
             },
         );

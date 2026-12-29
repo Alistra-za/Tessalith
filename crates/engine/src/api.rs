@@ -6000,6 +6000,7 @@ impl Engine {
                     kind,
                     code,
                     reason,
+                    check_passed: None,
                     not_written: None,
                 },
             );
@@ -6061,6 +6062,7 @@ impl Engine {
                     kind: SkipKind::PackedSource,
                     code: None,
                     reason: format!("filled into {}", slash(output)),
+                    check_passed: None,
                     not_written: None,
                 },
             );
@@ -6123,6 +6125,7 @@ impl Engine {
                         kind: SkipKind::PackedSource,
                         code: None,
                         reason: format!("{how} into {}", slash(&job.output)),
+                        check_passed: None,
                         not_written: None,
                     },
                 );
@@ -6139,6 +6142,7 @@ impl Engine {
                         kind,
                         code,
                         reason,
+                        check_passed: None,
                         not_written: None,
                     };
                     rep.emit_job(Some(&key(&job.output)), set, path, ended);
@@ -6323,6 +6327,7 @@ impl Engine {
                         kind: SkipKind::UpToDate,
                         code: None,
                         reason,
+                        check_passed: None,
                         not_written: None,
                     },
                 );
@@ -6630,6 +6635,7 @@ pub(crate) fn report_not_written(
         kind: SkipKind::UnknownExisting,
         code: Some(code),
         reason,
+        check_passed: None,
         not_written: Some(Box::new(nw.clone())),
     });
 }
@@ -6662,6 +6668,7 @@ fn check_one(
                 kind: SkipKind::UpToDate,
                 code: None,
                 reason: format!("up to date; {suffix}"),
+                check_passed: Some(report.summary.passed),
                 not_written: None,
             });
             let mut s = lock(state);
