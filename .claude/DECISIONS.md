@@ -5091,3 +5091,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 ## Note TX — Saving, reloading and undoing crash edits (owner and builder, 2026-12-29)
 
 - **TX1 A recovery matches the document** if it has the same text as the editor or disk after line ending normalization, or if Save would write the same bytes over the nonempty file. A changed comment in `sdc.toml` counts as an edit. SY1 still governs the separate value comparison for `sdc-project.toml`.
+- **TX2 Save judges each document separately.** When a crash moved the offered `.recovery` to a dated name, Save retires its record and names the retained file in Messages. Only the matching document and offered hash qualify. Review lists removals as before (SH3, TR5).

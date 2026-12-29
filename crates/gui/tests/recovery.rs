@@ -1171,6 +1171,33 @@ fn an_index_that_cannot_be_written_keeps_the_recovery_and_warns_again() {
         );
     }
 }
+/// The first document's Save must not forget what the load showed for the second.
+#[test]
+fn a_save_keeps_a_rotated_restore_but_never_offers_it_again() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, _) = crashed_both(d.path(), ORIGINAL, CRASHED, SETS_CRASHED);
+    assert_eq!(sets_text(&m), SETS_CRASHED);
+    let root = m.root.clone().unwrap();
+    let sets = root.join("sdc-project.toml");
+    m.set_json_name("later");
+    let saved = sets_text(&m);
+    assert_ne!(saved, SETS_CRASHED);
+    // Another window has saved those very bytes. Save can adopt them without advancing the file's date.
+    std::fs::write(&sets, &saved).unwrap();
+    age(&sets, 86_400);
+    let newer = crash(&sets, "[project]\njson_name = \"other\"\n");
+    let dated = file_holding(&sets, SETS_CRASHED);
+    std::fs::remove_file(newer).unwrap();
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(&sets).unwrap(), saved);
+    assert_eq!(std::fs::read_to_string(&dated).unwrap(), SETS_CRASHED);
+    let reopened = open(root);
+    assert_eq!(sets_text(&reopened), saved);
+    let name = dated.file_name().unwrap().to_str().unwrap();
+    assert_eq!(warnings(&m).iter().filter(|w| w.contains(name)).count(), 1);
+    assert!(!warnings(&reopened).iter().any(|w| w.contains(name)));
+}
+
 /// Note SH3: of two newer recoveries one is put before the user. Neither the Save nor the toast's Undo removes the
 /// other, and the load names it.
 #[test]

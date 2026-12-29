@@ -8363,7 +8363,7 @@ impl AppModel {
                 self.messages.log(messages::Severity::Warning, note);
             }
         }
-        self.retire_gone_recoveries();
+        self.retire_gone_recoveries(None);
     }
 
     /// Redo one step. A step that created a file copies it again from its source.
@@ -9860,13 +9860,19 @@ impl AppModel {
         for note in crate::crash_log::discard_on_save(path, &self.offered_recovery) {
             self.messages.log(messages::Severity::Warning, note);
         }
-        self.retire_gone_recoveries();
+        self.retire_gone_recoveries(Some(path));
     }
 
     /// Note SH3: the right to remove a recovery ends when it is gone.
-    fn retire_gone_recoveries(&mut self) {
-        self.offered_recovery
-            .retain(|(at, sha256)| crate::crash_log::holds(at, sha256));
+    fn retire_gone_recoveries(&mut self, saved: Option<&Path>) {
+        // The other document may still need its offer to recognize a rotation (TX2).
+        let prefix = saved.map(crate::crash_log::recovery_path);
+        self.offered_recovery.retain(|(at, sha256)| {
+            prefix
+                .as_ref()
+                .is_some_and(|p| !at.to_string_lossy().starts_with(&*p.to_string_lossy()))
+                || crate::crash_log::holds(at, sha256)
+        });
     }
 
     /// Note SH3: the document at `doc` was read again without the recovered edits, so its recoveries are no longer
