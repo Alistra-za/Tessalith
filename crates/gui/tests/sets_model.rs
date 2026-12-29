@@ -7646,6 +7646,167 @@ fn type_follow_keeps_a_record_fill() {
     assert!(filled(&m));
 }
 
+#[test]
+fn type_follow_keeps_an_external_record_texture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let path = "textures/vanilla/stone_p.dds";
+    let map = sdc_gui::sets_doc::TxstMap {
+        plugin: "a.esp".into(),
+        formid: "1".into(),
+        edid: "L".into(),
+        slots: std::collections::BTreeMap::from([(4, path.into())]),
+        base: None,
+    };
+    m.edit_docs("record", None, true, |_, s| {
+        s.set_txst("landscape/leaf", Some(&map))
+    });
+    idle(&mut m);
+    let check_record = |m: &sdc_gui::model::AppModel| {
+        let views = set_views(m);
+        assert!(matches!(
+            slot_shown(view(&views, "landscape/leaf"), SlotKind::Height),
+            SlotShown::Record { path: p } if p == path
+        ));
+    };
+    check_record(&m);
+    check_skipped_follow(&mut m, "height", 4);
+    check_record(&m);
+}
+
+fn check_height_command(command: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let id = "landscape/leaf";
+    m.set_field("landscape/leaf.png", "subtype", json!("pbr_albedo"));
+    idle(&mut m);
+    m.set_json_value(id, "slot4", Some(json!(command)));
+    idle(&mut m);
+    let views = set_views(&m);
+    let leaf = view(&views, id);
+    assert_eq!(leaf.settings["slot4"], json!(command));
+    assert_eq!(leaf.linked.contains_key(&4), !command.is_empty());
+    check_skipped_follow(&mut m, "height", 4);
+    assert_eq!(view(&set_views(&m), id).settings["slot4"], json!(command));
+}
+
+#[test]
+fn type_follow_respects_a_link() {
+    check_height_command(r"textures\other\brick_p.dds");
+}
+
+#[test]
+fn type_follow_respects_a_clear() {
+    check_height_command("");
+}
+
+#[test]
+fn type_follow_respects_a_clear_activated_by_the_new_albedo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["a_n.png", "b_p.png"],
+        "[files.'a_n.png']\nsubtype = 'normal'\n[files.'b_p.png']\nsubtype = 'height'\n",
+    );
+    m.edit_docs("share", None, true, |_, s| {
+        s.set_borrow("b", 2, Some("a"));
+        s.set_value("b", "slot1", Some(json!("")));
+    });
+    idle(&mut m);
+    let views = set_views(&m);
+    let b = view(&views, "b");
+    assert!(!b.json);
+    assert_eq!(b.settings["slot1"], json!(""));
+    assert_eq!(slot_shown(b, SlotKind::Diffuse), SlotShown::Empty);
+    m.set_field("a_n.png", "subtype", json!("pbr_albedo"));
+    idle(&mut m);
+    assert_eq!(borrow_of(&m, "b", 1), None);
+    assert_eq!(borrow_of(&m, "b", 2).as_deref(), Some("a"));
+    assert_eq!(
+        lost_lines(&m),
+        ["b shared a_n.png; that slot is empty now."]
+    );
+}
+
+#[test]
+fn type_follow_preserves_shared_skin_cards() {
+    use crate::txst_map::{project, X};
+
+    let d = tempfile::tempdir().unwrap();
+    let normal = "textures/s/head_n.png";
+    let mut m = project(
+        d.path(),
+        &[
+            "textures/s/x_sk.png",
+            "textures/s/x_wet.png",
+            normal,
+            "textures/s/head.png",
+        ],
+    );
+    m.edit_docs("share", None, true, |p, s| {
+        p.set_file_value(normal, "subtype", &json!("normal"));
+        s.set_borrow(X, 2, Some("textures/s/head"));
+    });
+    idle(&mut m);
+    let check_cards = |m: &sdc_gui::model::AppModel| {
+        let views = set_views(m);
+        let face = view(&views, X);
+        assert!(
+            face.shared && !face.skin,
+            "{:?} {:?}",
+            face.shader,
+            face.slots
+        );
+        assert!(editor_cells(face)
+            .iter()
+            .any(|c| c.kind == SlotKind::SkinWet));
+    };
+    check_cards(&m);
+    assert!(
+        matches!(view(&set_views(&m), X).slots.get(&SlotKind::Normal),
+        Some(SlotFill::Borrowed { item, .. }) if item == normal)
+    );
+    let project = m.project.as_ref().unwrap().text();
+    let before = one_step(&mut m, None, |m| {
+        m.set_field(normal, "subtype", json!("height"));
+    });
+    assert_eq!(borrow_of(&m, X, 4), None);
+    assert_eq!(borrow_of(&m, X, 2).as_deref(), Some("textures/s/head"));
+    assert_eq!(
+        lost_lines(&m),
+        ["textures/s/x shared head_n.png; that slot is empty now."]
+    );
+    check_cards(&m);
+    replay_follow(&mut m, &before, &project);
+}
+
+#[test]
+fn a_manual_share_cannot_hide_shared_skin_cards() {
+    use crate::txst_map::{project, X};
+
+    let d = tempfile::tempdir().unwrap();
+    let height = "textures/s/rock_p.png";
+    let mut m = project(
+        d.path(),
+        &[
+            "textures/s/x_sk.png",
+            "textures/s/x_wet.png",
+            height,
+            "textures/s/rock.png",
+        ],
+    );
+    m.set_field(height, "subtype", json!("height"));
+    idle(&mut m);
+    assert!(view(&set_views(&m), X).shared);
+    assert_eq!(slot_of(m.item(height).unwrap()), Some(SlotKind::Height));
+    let outcome = m.drop_borrow(height, "textures/s/rock", X).unwrap();
+    assert!(
+        matches!(&outcome, BorrowOutcome::Refused(why) if why.contains("shared skin")),
+        "{outcome:?}"
+    );
+    assert_eq!(borrow_of(&m, X, 4), None);
+}
+
 fn check_skipped_follow(m: &mut sdc_gui::model::AppModel, ty: &str, slot: u8) {
     let project = m.project.as_ref().unwrap().text();
     let before = one_step(m, None, |m| {
@@ -7665,7 +7826,7 @@ fn wait_and_replan(m: &mut sdc_gui::model::AppModel, id: &str, cmd: SlotCommand)
 }
 
 const CHAIN_WAIT: &str =
-    "Another set shares this slot through yours. Fix the planning error and reopen the folder, then try again.";
+    "Another set shares this slot through yours. Undo the last change or fix the planning error, then try again.";
 
 fn chain_waits(m: &mut sdc_gui::model::AppModel, id: &str, slot: u8, cmd: SlotCommand) {
     let before = m.sets_doc.as_ref().unwrap().text();

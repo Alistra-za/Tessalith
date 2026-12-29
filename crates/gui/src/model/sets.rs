@@ -91,6 +91,12 @@ impl SlotKind {
     pub fn game_slot(self) -> Option<u8> {
         self.slot_number().filter(|&n| n <= LAST_GAME_SLOT)
     }
+    fn shared_skin_map(self) -> bool {
+        matches!(
+            self,
+            Self::Normal | Self::SkinSk | Self::SkinWet | Self::SkinDetail
+        )
+    }
     /// One card: the same kind, or two kinds of one PGPatcher slot (3 or 7, Note AO).
     pub fn shares_card(self, o: SlotKind) -> bool {
         self == o
@@ -1304,12 +1310,7 @@ pub fn shared_cells(v: &SetView, cells: Vec<SlotCell>) -> Vec<SlotCell> {
     }
     cells
         .into_iter()
-        .filter(|c| {
-            matches!(
-                c.kind,
-                SlotKind::Normal | SlotKind::SkinSk | SlotKind::SkinWet | SlotKind::SkinDetail
-            )
-        })
+        .filter(|c| c.kind.shared_skin_map())
         .collect()
 }
 
@@ -1421,19 +1422,13 @@ pub fn link_only_rows<'a>(
 /// is the engine's rule (`group::mark_shared_skin`: `_n`, `_sk`, `_wet`, `_detail_n`), so a set the engine
 /// unmarked after a hand edit (a `_p`, a diffuse, an `_rfaos`) is not shared here either. A lone `_rfaos` is not shared.
 fn is_shared(v: &SetView, aliases: &BTreeMap<String, String>) -> bool {
-    let allowed = |k: &SlotKind| {
-        matches!(
-            k,
-            SlotKind::Normal | SlotKind::SkinSk | SlotKind::SkinWet | SlotKind::SkinDetail
-        )
-    };
     v.shader
         .as_ref()
         .is_some_and(|p| p.shader == Shader::AdvancedSkin)
         && !v.members.is_empty()
         && v.slots
             .iter()
-            .all(|(k, f)| allowed(k) || !f.is_filled())
+            .all(|(k, f)| k.shared_skin_map() || !f.is_filled())
         // Every member is one of those maps. One in a slot is decided by the slot; one in no slot (a kept DDS has no
         // job, so no slot) by its name, as the engine reads it (`member_split`, so a joined `x_wet` counts).
         && v.members.iter().all(|m| {
@@ -1443,7 +1438,7 @@ fn is_shared(v: &SetView, aliases: &BTreeMap<String, String>) -> bool {
                 .find(|(_, f)| f.item() == Some(m.as_str()))
                 .map(|(k, _)| k);
             match slot {
-                Some(k) => allowed(k),
+                Some(k) => k.shared_skin_map(),
                 None => kept_member_is_shared_map(m, aliases),
             }
         })
@@ -1827,7 +1822,7 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     }
     fill_from_records(m, &mut views, &entries, &own_slots);
     for v in &mut views {
-        finish_view(m, v);
+        finish_view(m, v, None);
     }
     let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
     let shorts = short_names(&ids);
@@ -2461,15 +2456,13 @@ pub(super) fn with_proposed(
     then
 }
 
-/// PBR, derived match, prefix.
-fn finish_view(m: &AppModel, v: &mut SetView) {
+/// A projected Share can supply a diffuse whose type pick hasn't landed yet (TE3).
+fn finish_view(m: &AppModel, v: &mut SetView, diffuse_pick: Option<Subtype>) {
     let diffuse = match v.slots.get(&SlotKind::Diffuse) {
         Some(SlotFill::Own { item: k } | SlotFill::Borrowed { item: k, .. }) => m.item(k),
         _ => None,
     };
-    let st = diffuse
-        .and_then(|i| i.job.as_ref())
-        .map(|j| j.profile.subtype);
+    let st = diffuse_pick.or_else(|| diffuse?.job.as_ref().map(|j| j.profile.subtype));
     // AG90: everything that reads `pbr` is PGPatcher JSON.
     v.pbr = st == Some(Subtype::PbrAlbedo);
     v.skin = st == Some(Subtype::SkinAlbedo);
@@ -2624,7 +2617,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         if let Some(e) = entry_of(&entries, &v.id) {
             entry_view(m, &by_key, &mut v, e, &own, &lender_borrow, &mut lent);
         }
-        finish_view(m, &mut v);
+        finish_view(m, &mut v, None);
         v.short.clone_from(&old.short);
         rebuilt.push(v);
     }
@@ -3584,10 +3577,31 @@ fn leaves_locked_slot(v: &SetView, item: &str) -> Result<(), String> {
     lock_refusal(v, slot)
 }
 
+/// A type pick knows the incoming kind before the plan can supply the new file (TE3).
+fn share_slot_allowed(target: &SetView, kind: SlotKind) -> Result<(), String> {
+    if target.shared && !kind.shared_skin_map() {
+        return Err(format!(
+            "{} is a shared skin set and has no {} slot",
+            target.id,
+            kind.label()
+        ));
+    }
+    if matches!(kind, SlotKind::SkinWet | SlotKind::SkinDetail) && !(target.skin || target.shared) {
+        return Err(format!(
+            "{} is not an Advanced skin set; only those use a wet or detail map",
+            target.id
+        ));
+    }
+    if let Some(why) = target.slots.keys().find_map(|&k| slot_conflict(&[k], kind)) {
+        return Err(why);
+    }
+    lock_refusal(target, Some(kind))
+}
+
 /// Why an edit that reads the plan is off when the last plan failed and none runs.
 pub const PLAN_AGAIN: &str = "The plan must run again first.";
 const CHAIN_WAIT: &str =
-    "Another set shares this slot through yours. Fix the planning error and reopen the folder, then try again.";
+    "Another set shares this slot through yours. Undo the last change or fix the planning error, then try again.";
 /// Why an edit that reads the plan is off while a plan or a scan-database read is out.
 const STILL_PLANNING: &str = "Tessalith is still planning. Try again in a moment.";
 
@@ -4213,7 +4227,8 @@ impl AppModel {
     /// Note TE3: where the sharing sets of `item` go when the type `new` gives it another slot number: the lender, the
     /// old and the new number, and the sets that can take the new one. `None` when the place is not certain.
     pub(super) fn slot_follow(&self, item: &str, new: Option<Subtype>) -> Option<SlotFollow> {
-        let to = slot_kind(new?)?.slot_number()?;
+        let kind = slot_kind(new?)?;
+        let to = kind.slot_number()?;
         let entries = self.sets_doc.as_ref()?.entries();
         // A bulk change asks for every file it types: nothing is built where no set shares, and the views are the
         // batch's own, not one build per file.
@@ -4265,11 +4280,14 @@ impl AppModel {
             .iter()
             .filter_map(|v| {
                 let id = candidates.get(&fold_id(&v.id))?;
-                ((to <= LAST_GAME_SLOT || v.skin || v.shared)
-                    && !v.borrows_slot(to)
-                    && !v.locks.contains(&from)
-                    && !v.locks.contains(&to)
-                    && !v.members.iter().any(|k| in_pick(k) || slot(k) == Some(to)))
+                if v.locks.contains(&from) || v.members.iter().any(in_pick) || !takes_files(v) {
+                    return None;
+                }
+                share_slot_allowed(v, kind).ok()?;
+                matches!(
+                    self.borrow_destination(v, kind, item, &lender, new),
+                    Ok(SlotShown::Empty)
+                )
                 .then(|| (*id).clone())
             })
             .collect();
@@ -4929,10 +4947,7 @@ impl AppModel {
         let Some((it, kind, owner)) = source.filter(|(_, _, owner)| same_id(owner, from)) else {
             return Ok(BorrowOutcome::Refused(SHARED_SOURCE_CHANGED.into()));
         };
-        if let Some(why) = self.borrow_command_refusal(&target, kind, item, &owner) {
-            return Err(why);
-        }
-        let shown = slot_shown(&target, kind);
+        let shown = self.borrow_destination(&target, kind, item, &owner, None)?;
         if confirmed
             .is_some_and(|(approved, existing)| approved != kind || !existing.matches(&shown))
         {
@@ -4948,9 +4963,6 @@ impl AppModel {
         {
             self.status_line = format!("{set} already shares {name} from {owner}.");
             return Ok(BorrowOutcome::Joined);
-        }
-        if let Some(why) = slot_conflict(&target.slots.keys().copied().collect::<Vec<_>>(), kind) {
-            return Ok(BorrowOutcome::Refused(why));
         }
         let raw = match self.occupant(&target, Some(kind), None) {
             Ok(raw) => raw,
@@ -4975,16 +4987,22 @@ impl AppModel {
         )
     }
 
-    /// Note JW4: the membership edit can turn on an otherwise dormant slot command, e.g. by lending an albedo.
-    fn borrow_command_refusal(
+    /// Note JW4: even an empty card can have a link or clear that lending an albedo would activate.
+    fn borrow_destination<'a>(
         &self,
-        target: &SetView,
+        target: &'a SetView,
         kind: SlotKind,
         item: &str,
         from: &str,
-    ) -> Option<String> {
-        let n = kind.game_slot()?;
-        let path = slot_string(&target.settings, n)?;
+        pick: Option<Subtype>,
+    ) -> Result<SlotShown<'a>, String> {
+        let shown = slot_shown(target, kind);
+        let Some(n) = kind.game_slot() else {
+            return Ok(shown);
+        };
+        let Some(path) = slot_string(&target.settings, n) else {
+            return Ok(shown);
+        };
         let reason = |v: &SetView| {
             let row = v.linked.get(&n).and_then(|l| l.row).unwrap_or(kind);
             let slot = v.slot_text(row);
@@ -4996,7 +5014,7 @@ impl AppModel {
             }
         };
         if super::pbr_export::writes_entry(self, target) {
-            return Some(reason(target));
+            return Err(reason(target));
         }
         let mut result = target.clone();
         if let Some(SlotFill::Own { item }) = result.slots.insert(
@@ -5008,19 +5026,26 @@ impl AppModel {
         ) {
             result.members.retain(|key| key != &item);
         }
-        finish_view(self, &mut result);
+        finish_view(
+            self,
+            &mut result,
+            pick.filter(|_| kind == SlotKind::Diffuse),
+        );
         if !super::pbr_export::writes_entry(self, &result) {
-            return None;
+            return Ok(shown);
         }
-        if path.is_empty() {
-            return Some(reason(&result));
+        // Only a manual drop needs the projected link's row for its refusal text.
+        if path.is_empty() || pick.is_some() {
+            return Err(reason(&result));
         }
         // Resolve the projected link against every lender's outputs, in normal display order.
         let mut all = set_views(self);
-        let i = all.iter().position(|v| same_id(&v.id, &target.id))?;
+        let Some(i) = all.iter().position(|v| same_id(&v.id, &target.id)) else {
+            return Ok(shown);
+        };
         all[i] = result;
         link_slots(self, &mut all);
-        Some(reason(&all[i]))
+        Err(reason(&all[i]))
     }
 
     /// Note JW6: why the dialog cannot offer this answer. A choice that would ask Replace is usable.
@@ -5217,17 +5242,10 @@ impl AppModel {
         if let Some(why) = choice.slot_refusal(self.item(item).map(|i| i.kind), slot) {
             return Err(why.into());
         }
+        if let (DropChoice::Share, Some(kind)) = (choice, slot) {
+            share_slot_allowed(target, kind)?;
+        }
         match choice {
-            // Final review M4: only a skin set shows (and can clear) cards 9 and 10, and only its JSON reads them.
-            DropChoice::Share
-                if matches!(slot, Some(SlotKind::SkinWet | SlotKind::SkinDetail))
-                    && !(target.skin || target.shared) =>
-            {
-                Err(format!(
-                    "{} is not an Advanced skin set; only those use a wet or detail map",
-                    target.id
-                ))
-            }
             DropChoice::Share if self.set_of_item(item).is_none() => {
                 Err("the texture is in no set".into())
             }
