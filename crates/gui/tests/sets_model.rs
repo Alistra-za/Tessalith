@@ -7452,12 +7452,7 @@ fn a_type_pick_never_lends_the_receiving_slots_borrow() {
         view(&set_views(&m), ROCK).slots.get(&SlotKind::Height),
         Some(SlotFill::Borrowed { .. })
     ));
-    crate::packed_tables::fast_only(&mut m, |m| {
-        m.set_field("landscape/rock01_normal.png", "subtype", json!("height"));
-    });
-    assert_eq!(lost_lines(&m), [LEAF_LOST]);
-    m.hold_plan_results = false;
-    m.replan();
+    m.set_field("landscape/rock01_normal.png", "subtype", json!("height"));
     idle(&mut m);
     assert_eq!(borrow_of(&m, "landscape/leaf", 2).as_deref(), Some(ROCK));
     assert_eq!(borrow_of(&m, "landscape/leaf", 4), None);
@@ -7525,4 +7520,36 @@ fn a_bulk_pick_cannot_merge_two_shares_into_one_height() {
         assert_eq!(borrow_of(&m, id, 4), None);
         assert!(lines.iter().any(|l| l.contains(id)), "{lines:?}");
     }
+    // A second write in another set leaves the lender with one Height.
+    m.undo();
+    idle(&mut m);
+    m.apply_bulk_edit(
+        &[keys[0].clone(), "landscape/odd.png".into()],
+        "subtype",
+        BulkOp::Set(json!("height")),
+    );
+    idle(&mut m);
+    assert_eq!(borrow_of(&m, "landscape/leaf", 4).as_deref(), Some(ROCK));
+}
+
+/// A CS PBR subtype edit needs a full plan. Use a Vanilla normal to check the notification before that plan lands.
+#[test]
+fn a_partial_landing_reports_the_lost_share_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.set_target(engine::config::Target::Vanilla);
+    idle(&mut m);
+    let normal = "landscape/rock01_normal.png";
+    m.edit_docs("share", None, true, |p, s| {
+        p.set_file_value(normal, "subtype", &json!("normal"));
+        s.set_borrow("landscape/leaf", 2, Some(ROCK));
+        s.set_borrow("landscape/leaf", 4, Some("landscape/odd"));
+    });
+    idle(&mut m);
+    crate::packed_tables::fast_only(&mut m, |m| m.set_field(normal, "subtype", json!("height")));
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+    m.hold_plan_results = false;
+    m.replan();
+    idle(&mut m);
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
 }
