@@ -210,7 +210,7 @@ pub fn effective_output_root(root: &Path, export: &Path, own: &[PathBuf]) -> Pat
 }
 
 /// Component-wise prefix test that ignores case, as NTFS does.
-fn is_under(path: &Path, root: &Path) -> bool {
+pub(crate) fn is_under(path: &Path, root: &Path) -> bool {
     let lower = |p: &Path| -> Vec<String> {
         p.components()
             .map(|c| c.as_os_str().to_string_lossy().to_lowercase())

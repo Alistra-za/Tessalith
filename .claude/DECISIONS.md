@@ -4988,7 +4988,7 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 
 ## Note TI — Input folders, derived maps, channel checks and UV masks (owner and agent, 2026-12-28)
 
-- **TI1 One conversion root.** `sdc convert` uses the first input’s effective prefix, empty for a file. Every folder must match that prefix after ASCII case folding. With a nonempty prefix, each file’s parent must match it too. An empty prefix allows individual files from any folder.
+- **TI1 One conversion root.** `sdc convert` uses the first input’s effective prefix, empty for a file. Every folder must match that prefix after ASCII case folding. With a nonempty prefix, each file’s parent must match it too. An empty prefix allows individual files from any folder. In a recursive run an input inside an earlier folder is not compared: its files are read through that folder (BQ1).
 - **TI2 Nested textures folders.** HQ8 keeps the paths. A plan warns once on the project when a nested `textures` folder suppresses the prefix and a discovered input has no `textures` component below its root. The warning names the missing part below the export folder. Writing in place suppresses nothing.
 - **TI3 Refused derived outputs.** If the unfolded path is taken too, the error job uses `_sdc/refused/<set id>/<recipe>` as its event key. Only the winning job can write the DDS.
 - **TI4 Grayscale checks.** Analysis version 10 records which of the six RGBA pairs differ by more than four 8-bit codes at any pixel. EXR with alpha records both the stored and divided comparisons. This lets a mixed swizzle ignore unused channels and include a retained alpha. Version 9 entries lack these comparisons, so each input needs one fresh analysis.

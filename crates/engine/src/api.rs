@@ -399,7 +399,16 @@ impl BatchRequest {
             ))
         })?;
         let first = &self.inputs[0];
+        let whole = |p: &Path| crate::overrides::absolute_or_same(p);
         for (i, input) in self.inputs.iter().enumerate() {
+            // Discovery reads each file once, through the first input that holds it (BQ1).
+            if self.recursive
+                && self.inputs[..i]
+                    .iter()
+                    .any(|f| f.is_dir() && crate::discover::is_under(&whole(input), &whole(f)))
+            {
+                continue;
+            }
             let root = if input.is_dir() {
                 input.as_path()
             } else if expected.as_os_str().is_empty() {
