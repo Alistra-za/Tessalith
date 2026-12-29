@@ -76,7 +76,7 @@ fn search_folds_like_set_ids() {
         );
         assert_eq!(visible_ids(&m), ["landscape/rock01"], "{q:?}");
     }
-    // The key (an absolute export path here) is not searched: only the id and the label.
+    // Only the id is searchable. The absolute export path belongs to the key.
     m.sets_filter.search = "export".into();
     assert!(m.visible_sets().is_empty());
 }
