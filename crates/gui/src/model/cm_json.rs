@@ -384,21 +384,6 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
             continue;
         }
         let text = to_text(&b.values);
-        let doc: Json = serde_json::from_str(&text).expect("to_text writes JSON");
-        // A safety net that should never fire: `to_text` writes only schema keys with their schema types.
-        if let Err(errs) = crate::pgp::validate::validate_cm(&doc) {
-            let why = errs.join("; ");
-            p.notes.push(format!(
-                "set {}: complex material JSON not written: {why}",
-                e.id
-            ));
-            if for_export {
-                p.omissions.push(refuse(why));
-            }
-            p.refused
-                .extend(mine.iter().filter_map(|t| t.rel.clone().ok()));
-            continue;
-        }
         let json_of = |key: &str| {
             let job = m.item(key).and_then(|i| i.job.as_ref());
             job.map(|j| j.output.with_extension("json"))
@@ -418,6 +403,21 @@ fn add_files(
     json_of: impl Fn(&str) -> Option<PathBuf>,
     for_export: bool,
 ) {
+    let doc: Json = serde_json::from_str(text).expect("to_text writes JSON");
+    // A safety net that should never fire: `to_text` writes only schema keys with their schema types.
+    if let Err(errs) = crate::pgp::validate::validate_cm(&doc) {
+        let why = errs.join("; ");
+        p.notes.push(format!(
+            "set {id}: complex material JSON not written: {why}"
+        ));
+        if for_export {
+            p.omissions
+                .push(Omission::failure(FileKind::ComplexMaterial, id, why));
+        }
+        p.refused
+            .extend(mine.iter().filter_map(|t| t.rel.clone().ok()));
+        return;
+    }
     for t in mine {
         match &t.rel {
             Ok(r) => {
@@ -630,6 +630,35 @@ pub fn card_warnings(m: &AppModel, v: &SetView, ts: &[CmTarget]) -> Vec<String> 
 mod refused_target_tests {
     use super::*;
 
+    #[test]
+    fn an_invalid_complex_material_omits_the_set_and_keeps_the_path() {
+        let target = CmTarget {
+            set: "iron".into(),
+            key: "iron_m.png".into(),
+            name: "iron_m".into(),
+            rel: Ok("iron_m.json".into()),
+        };
+        let mut p = PendingCm::default();
+        // The current serializer filters wrong types. Exercise the schema guard at its input.
+        add_files(
+            &mut p,
+            "iron",
+            vec![&target],
+            r#"{"glossiness":"high"}"#,
+            |_| None,
+            true,
+        );
+        assert!(p.files.is_empty());
+        assert_eq!(p.refused, ["iron_m.json"]);
+        assert_eq!(p.omissions.len(), 1);
+        let o = &p.omissions[0];
+        assert_eq!(
+            (o.kind, o.set.as_str(), o.failure),
+            (FileKind::ComplexMaterial, "iron", true)
+        );
+        assert!(o.why.contains("glossiness"), "{o:?}");
+    }
+
     /// A recorded JSON the preparation refuses is told why, and is not reported as one no set writes any more.
     #[test]
     fn a_target_the_preparation_refuses_is_no_leftover() {
@@ -664,7 +693,14 @@ mod refused_target_tests {
             "{:?}",
             p.notes
         );
-        assert_eq!(p.omissions.len(), 1);
+        assert_eq!(
+            p.omissions,
+            [Omission::failure(
+                FileKind::ComplexMaterial,
+                "iron",
+                "a_m: a_m.json is written by two complex _m (names ignore case)"
+            )]
+        );
         let run = |p: &PendingCm, shas: &BTreeMap<String, String>| {
             let mut fin = crate::model::export::Finishing::default();
             let record = finish(p, shas, &Default::default(), &mut fin, &mut vec![]);
