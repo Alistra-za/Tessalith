@@ -3,6 +3,7 @@
 use super::files::{is_nif, resolved, Input, Pick};
 use super::out::usage;
 use super::rows::{Lookup, Row, Usage};
+use crate::model::viewport3d::{oversized, DETAIL_MAX};
 use engine::publish::{is_reparse_point, path_key};
 use modscan::archives::active_bsas;
 use modscan::mo2::{loose_origins, Instance};
@@ -226,6 +227,9 @@ impl Sources {
             }
             let loose = own.iter().chain(&self.roots).map(|r| r.join(rel));
             if let Some(file) = loose.into_iter().find(|p| p.is_file()) {
+                if norm == nif::path::CS_SKIN_DETAIL && oversized(&file, DETAIL_MAX) {
+                    return None;
+                }
                 let read = std::fs::read(&file);
                 return read
                     .map_err(|e| problem(format!("{}: {e}", file.display())))

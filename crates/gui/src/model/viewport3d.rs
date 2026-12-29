@@ -1939,11 +1939,20 @@ impl Drop for Viewport3d {
     }
 }
 
+/// Whether the file at `path` is over `max` bytes, by its metadata: an oversized skin detail map is not read.
+pub(crate) fn oversized(path: &Path, max: u64) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.len() > max)
+}
+
+/// CS's limit on a game resource it reads (`Skin/Editor/Files.cpp`).
+pub(crate) const DETAIL_MAX: u64 = 512 << 20;
+
 /// [`read_source`] that keeps the last file on this thread and reads it again only when its size or date changes:
 /// Community Shaders' skin detail map is not read for every mesh (Note OT).
 fn read_kept(
     src: &FileSource,
     bsas: &RefCell<HashMap<PathBuf, Result<BsaIndex, String>>>,
+    max: u64,
 ) -> Result<Vec<u8>, String> {
     type Stamp = (PathBuf, u64, Option<std::time::SystemTime>);
     thread_local! {
@@ -1954,6 +1963,9 @@ fn read_kept(
         s => s,
     };
     let path = match file {
+        FileSource::Loose(p) if oversized(p, max) => {
+            return Err(format!("{}: too large", p.display()))
+        }
         FileSource::Loose(p) => p,
         FileSource::Bsa { archive, .. } => archive,
         _ => return read_source(file, bsas),
@@ -1980,7 +1992,7 @@ fn resolver<'a>(
     move |norm: &str| {
         let src = map.get(norm)?;
         let read = match norm {
-            nif::path::CS_SKIN_DETAIL => read_kept(src, bsas),
+            nif::path::CS_SKIN_DETAIL => read_kept(src, bsas, DETAIL_MAX),
             _ => read_source(src, bsas),
         };
         match read {
@@ -2632,7 +2644,7 @@ mod tests {
         let p = d.path().join("detail.dds");
         std::fs::write(&p, b"one").unwrap();
         let src = FileSource::Optional(Box::new(FileSource::Loose(p.clone())));
-        let read = || read_kept(&src, &RefCell::default()).unwrap();
+        let read = || read_kept(&src, &RefCell::default(), 8).unwrap();
         assert_eq!(read(), b"one");
         // Same size and date: the kept bytes, so the file was not read.
         let date = std::fs::metadata(&p).unwrap().modified().unwrap();
@@ -2642,6 +2654,9 @@ mod tests {
         assert_eq!(read(), b"one");
         std::fs::write(&p, b"three").unwrap();
         assert_eq!(read(), b"three");
+        // Over the limit it is not read, and counts as absent.
+        std::fs::write(&p, b"ninebytes").unwrap();
+        assert!(read_kept(&src, &RefCell::default(), 8).is_err());
     }
 
     /// Final review: a background error is told once while it holds, a new one is told, and after a frame without

@@ -164,7 +164,7 @@ fn a_material_file_map_wins_and_one_without_a_detail_map_takes_the_installed() {
 }
 
 /// The bundled CS's picture of a skin sphere.
-fn picture(files: &Files) -> Vec<u8> {
+fn picture(files: &Files) -> (Vec<u8>, (i32, u32, i32)) {
     let cache = common::shared_cache();
     let mut r = Renderer::with_gpu_source(
         Gpu::new_warp().unwrap(),
@@ -178,7 +178,8 @@ fn picture(files: &Files) -> Vec<u8> {
     r.set_features(preview_defines(&s, true));
     let rep = load(&mut r, material(5), files);
     assert!(rep.errors.is_empty(), "{rep:?}");
-    r.render(&Scene::neutral(), 64, 64).unwrap()
+    let px = r.render(&Scene::neutral(), 64, 64).unwrap();
+    (px, r.ps_sampler(15).expect("a sampler at s15"))
 }
 
 /// How many channels differ by more than 2 of 255; a few edge pixels always do.
@@ -188,9 +189,13 @@ fn apart(a: &[u8], b: &[u8]) -> usize {
 
 #[test]
 fn the_installed_map_changes_the_picture_and_bc5_draws_as_rgba8_does() {
-    let flat = picture(&textures());
-    let rgb = picture(&with(INSTALLED, rgba8()));
-    let two = picture(&with(INSTALLED, bc5(83)));
+    let (flat, plain) = picture(&textures());
+    let (rgb, detail) = picture(&with(INSTALLED, rgba8()));
+    let (two, _) = picture(&with(INSTALLED, bc5(83)));
+    // CS's sampler with a map: anisotropic (0x55) 16x, wrap (1). Without one the preview's own stays.
+    assert_eq!(detail, (0x55, 16, 1));
+    // Trilinear (0x15) says nothing of anisotropy.
+    assert_eq!((plain.0, plain.2), (0x15, 1));
     assert!(apart(&flat, &rgb) > 2000, "{}", apart(&flat, &rgb));
     // The RGBA8 map stores z = 215/255, BC5 rebuilds the same from x and y. Without `skinMaterialFlags.z` z would
     // be -1, and thousands of channels would differ.

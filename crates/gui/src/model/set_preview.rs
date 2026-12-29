@@ -3456,6 +3456,20 @@ mod tests {
         assert!(map.contains_key("textures/w.dds"), "{:?}", map.keys());
     }
 
+    /// Note OT: the set preview's map gets the installed Community Shaders' skin detail map.
+    #[test]
+    fn the_game_files_include_the_installed_skin_detail_map() {
+        let s = SetPreview::from_settings(None);
+        let detail = nif::path::CS_SKIN_DETAIL;
+        let src = FileSource::Loose("detail.dds".into());
+        s.vfs_cache
+            .borrow_mut()
+            .insert(detail.to_string(), Some(src.clone()));
+        let mut map = HashMap::new();
+        s.add_vfs(&mut map, &[&shape(5, 0, 0)]);
+        assert!(map.get(detail) == Some(&FileSource::Optional(Box::new(src))));
+    }
+
     const STORED: [u64; 2] = [10, 20];
     const REBUILT: [u64; 2] = [11, 21];
 

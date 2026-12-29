@@ -77,10 +77,10 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_BLEND_SRC_COLOR, D3D11_BLEND_ZERO, D3D11_CLEAR_DEPTH, D3D11_COLOR_WRITE_ENABLE_ALL,
     D3D11_COMPARISON_LESS_EQUAL, D3D11_COMPARISON_NEVER, D3D11_CULL_BACK, D3D11_CULL_MODE,
     D3D11_CULL_NONE, D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_WRITE_MASK_ALL,
-    D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_FILL_SOLID, D3D11_FILTER_MIN_MAG_MIP_LINEAR,
-    D3D11_FLOAT32_MAX, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RASTERIZER_DESC,
-    D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC, D3D11_TEXTURE_ADDRESS_CLAMP,
-    D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT,
+    D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_FILL_SOLID, D3D11_FILTER_ANISOTROPIC,
+    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
+    D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC,
+    D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_R16_UINT};
 
@@ -646,6 +646,8 @@ pub struct Renderer {
     sampler: ID3D11SamplerState,
     /// For the slot textures of a shape whose clamp mode isn't wrap both ways, by mode.
     clamped: [ID3D11SamplerState; 3],
+    /// CS's sampler for a bound skin detail map (s15).
+    detail_sampler: ID3D11SamplerState,
     raster: ID3D11RasterizerState,
     /// Same as `raster` with back-face culling (a shape without Double_Sided).
     raster_back: ID3D11RasterizerState,
@@ -897,6 +899,20 @@ impl Renderer {
             clamp_sampler(&gpu, 1)?,
             clamp_sampler(&gpu, 2)?,
         ];
+        // CS Skin::SetupResources: it binds this one only while it has a detail map.
+        let dd = D3D11_SAMPLER_DESC {
+            Filter: D3D11_FILTER_ANISOTROPIC,
+            MaxAnisotropy: 16,
+            ..sd
+        };
+        let mut detail_sampler = None;
+        // SAFETY: descriptor and out-pointer are locals.
+        unsafe {
+            gpu.device
+                .CreateSamplerState(&dd, Some(&mut detail_sampler))
+        }
+        .map_err(|e| format!("CreateSamplerState: {e}"))?;
+        let detail_sampler = detail_sampler.ok_or("no sampler")?;
         Ok(Renderer {
             query,
             last_frame: None,
@@ -980,6 +996,7 @@ impl Renderer {
             scene_shapes: None,
             sampler: s.ok_or("no sampler")?,
             clamped,
+            detail_sampler,
             decals,
             raster: r.ok_or("no rasterizer state")?,
             raster_back: rb.ok_or("no rasterizer state")?,
@@ -3226,6 +3243,20 @@ impl Renderer {
             .map(|(k, _)| *k)
     }
 
+    /// Test hook: (filter, anisotropy, U addressing) of the pixel stage's sampler at `slot`, as the last draw left it.
+    #[cfg(feature = "test-hooks")]
+    #[doc(hidden)]
+    pub fn ps_sampler(&self, slot: u32) -> Option<(i32, u32, i32)> {
+        let mut s = [None];
+        // SAFETY: one out-slot for one sampler; `d` is a live local the call fills in.
+        unsafe {
+            self.gpu.ctx.PSGetSamplers(slot, Some(&mut s));
+            let mut d = D3D11_SAMPLER_DESC::default();
+            s[0].as_ref()?.GetDesc(&mut d);
+            Some((d.Filter.0, d.MaxAnisotropy, d.AddressU.0))
+        }
+    }
+
     /// Test hook: the registers the shape's draw counts as real textures (`Bound`), sorted.
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
@@ -4066,7 +4097,7 @@ impl Renderer {
                         0
                     };
                     uploads += n;
-                    bind_lighting(ctx, s, &self.sampler, &self.clamped);
+                    bind_lighting(ctx, s, &self.sampler, &self.clamped, &self.detail_sampler);
                     // In the pre-pass the default stays: nothing is written but depth.
                     if let (true, Some((_, srv))) =
                         (s.reads_depth && pass.is_some(), &target.depth_copy)
@@ -4177,7 +4208,13 @@ impl Renderer {
                                     continue;
                                 }
                                 uploads += s.update(gpu, &light_inputs);
-                                bind_lighting(ctx, s, &self.sampler, &self.clamped);
+                                bind_lighting(
+                                    ctx,
+                                    s,
+                                    &self.sampler,
+                                    &self.clamped,
+                                    &self.detail_sampler,
+                                );
                                 ctx.DrawIndexed(s.mesh.index_count, 0, 0);
                             }
                         }
@@ -4338,6 +4375,7 @@ unsafe fn bind_lighting(
     s: &ShapeDraw,
     wrap: &ID3D11SamplerState,
     clamped: &[ID3D11SamplerState; 3],
+    detail: &ID3D11SamplerState,
 ) {
     // SAFETY: the caller's contract.
     unsafe {
@@ -4346,6 +4384,9 @@ unsafe fn bind_lighting(
             for slot in s.samplers.iter().filter(|r| s.bound.regs.contains(r)) {
                 ctx.PSSetSamplers(*slot, Some(&[Some(c.clone())]));
             }
+        }
+        if s.bound.regs.contains(&72) && s.samplers.contains(&15) {
+            ctx.PSSetSamplers(15, Some(&[Some(detail.clone())]));
         }
     }
 }
