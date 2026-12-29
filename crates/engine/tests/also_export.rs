@@ -1952,7 +1952,7 @@ fn a_stale_copy_of_a_kept_older_twin_is_kept_with_it() {
 fn a_stale_copy_of_a_twin_kept_for_a_lower_target_is_kept() {
     use engine::ev_scope::EvScope;
     let mut seen = vec![];
-    for stale in ["encode version", "encoder name", "profile"] {
+    for stale in ["encode version", "encoder name", "profile", "route"] {
         for ev in [EvScope::Off, EvScope::All] {
             let (_d, mut req, pbr, van) = an_exported_cup(&[
                 "file:**/cup.png.subtype=generic_data",
@@ -1963,6 +1963,7 @@ fn a_stale_copy_of_a_twin_kept_for_a_lower_target_is_kept() {
             rerecord(&van, CUP, |r| match stale {
                 "encode version" => r.encode_version = Some("0.9.0".into()),
                 "encoder name" => r.encoders.bc7e_patch = None,
+                "route" => r.encoders.bc7e_fixes = Some("bc7e-r1-std".into()),
                 _ => {
                     r.profile.encoder.bc7_weights = None;
                     r.profile_sha256 = engine::manifest::profile_sha256(&r.profile).unwrap();
@@ -2007,6 +2008,44 @@ fn a_copy_of_other_sources_is_not_kept_with_its_twin() {
         let got = copied_and_kept(&req, &sp_for(pbr.parent().unwrap()));
         assert_eq!(got, (0, [(0, 0, 1), (1, 0, 0)]), "single source: {single}");
     }
+}
+
+/// An r1 and an r2 encode can coincide. The upgrade must move the copy's record without replacing its file.
+#[test]
+fn equal_bytes_refresh_the_3_5_0_copy_route() {
+    let (_d, mut req, pbr, van) = an_exported_cup(&[
+        "file:**/cup.png.subtype=generic_data",
+        "file:**/cup.png.encoder.effort=max",
+    ]);
+    let sp = sp_for(pbr.parent().unwrap());
+    let file = |folder: &Path| {
+        let path = folder.join(CUP);
+        (
+            std::fs::read(&path).unwrap(),
+            engine::policy::SourceStamp::of(&path),
+        )
+    };
+    let before = [file(&pbr), file(&van)];
+    for folder in [&pbr, &van] {
+        rerecord(folder, CUP, |r| {
+            r.schema = 2;
+            r.engine_version = "3.5.0".into();
+            r.engine_commit = "bfcb89657db6".into();
+            r.encode_version = Some("3.5.0".into());
+            r.encoders = serde_json::from_value(bare_std_encoders()).unwrap();
+        });
+    }
+    assert_eq!(copied_and_kept(&req, &sp), (0, [(0, 1, 0); 2]));
+    req.ev = engine::ev_scope::EvScope::All;
+    assert_eq!(copied_and_kept(&req, &sp), (0, [(1, 0, 0), (0, 0, 0)]));
+    for folder in [&pbr, &van] {
+        assert_eq!(
+            record(folder, CUP).raw["encoders"]["bc7e_fixes"],
+            "bc7e-r2-pdm"
+        );
+    }
+    assert_eq!([file(&pbr), file(&van)], before);
+    assert_eq!(copied_and_kept(&req, &sp), (0, [(0, 0, 0); 2]));
 }
 
 /// Note PC4: a Max data map 3.5.0 exported (its bytes and its `bc7e-r1-std`) is left alone by a plain run, twin and
