@@ -1114,12 +1114,14 @@ fn rename_keys_over_sets_that_share_members_and_a_texture_in_two_sets() {
         m.rename_keys(RenameMode::Outputs),
         strs(&["landscape/leaf0000"])
     );
+    assert_eq!(m.selected_set_total(), 1);
     m.click_item(ROCK, true, false);
     assert_eq!(m.rename_keys(RenameMode::Inputs), strs(&[LEAF, ROCK]));
     assert_eq!(
         m.rename_keys(RenameMode::Outputs),
         strs(&["landscape/leaf0000"])
     );
+    assert_eq!(m.selected_set_total(), 1);
 }
 
 #[test]

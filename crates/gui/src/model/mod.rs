@@ -457,6 +457,8 @@ pub enum Hot {
     DefaultBuilds,
     /// Files visited to find the live owner of an export warning.
     WarningVisits,
+    /// Set views visited for the texture menu's selection count.
+    SetTotalVisits,
     /// Not a counter: how many there are. Keep it last.
     Count,
 }

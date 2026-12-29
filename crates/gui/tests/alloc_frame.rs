@@ -912,6 +912,23 @@ fn pbr_landscape_sets(dir: &std::path::Path, n: usize, extra: &str) -> sdc_gui::
     support::textures_fixture(dir, &refs, &toml)
 }
 
+#[test]
+fn an_open_texture_menu_visits_each_set_once() {
+    use sdc_gui::model::{bulk::MenuAction, hot_calls, sets::views, Hot};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), PBR_SETS, "");
+    m.select_item("landscape/p0000.png");
+    m.select_all_visible();
+    assert!(m.selected_items().len() >= 3 * PBR_SETS);
+    let before = hot_calls(Hot::SetTotalVisits);
+    let menu = m.item_menu();
+    let visits = hot_calls(Hot::SetTotalVisits) - before;
+    assert!(menu.iter().any(|e| e.action == MenuAction::RenameOutputs));
+    eprintln!("texture menu over {PBR_SETS} sets visited {visits} views");
+    assert_eq!(visits, views(&m).len() as u64);
+}
+
 /// H08 (Note PJ3): the Slot commands dialog describes the eight slots of the set it has found, not of the set it looks
 /// up again by name eight times, each lookup folding ids across the list.
 #[test]

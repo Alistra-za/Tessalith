@@ -701,12 +701,20 @@ impl AppModel {
         if sets > 0 {
             return sets;
         }
-        let items = self.selected_items();
+        let mut remaining: HashSet<_> = self.selected_items().into_iter().collect();
         let views = views(self);
         let mut ids: HashSet<&str> = HashSet::new();
-        for k in &items {
-            if let Some(v) = views.iter().find(|v| v.members.iter().any(|m| m == k)) {
-                ids.insert(&v.id);
+        for v in views.iter() {
+            if remaining.is_empty() {
+                break;
+            }
+            #[cfg(feature = "test-hooks")]
+            super::hot(super::Hot::SetTotalVisits);
+            // Only the first set of a shared texture counts, including sets with no output rename.
+            for k in &v.members {
+                if remaining.remove(k) {
+                    ids.insert(&v.id);
+                }
             }
         }
         ids.len()
