@@ -1275,11 +1275,11 @@ pub struct RowOwn {
     pub alpha: bool,
     /// After a failed plan the switch must toggle the document's pick even if the job still shows its opposite.
     pub parallax_pick: Option<bool>,
+    pub parallax: TableState,
     /// The rows below are answered for a packed output alone.
     pub format_off: Option<&'static str>,
     /// Why an acknowledgement has no table to go to.
     pub ack_off: Option<&'static str>,
-    pub parallax: TableState,
     /// Its fill values, by channel (R to A).
     pub fills: [TableState; 4],
 }
@@ -8670,26 +8670,25 @@ impl AppModel {
                 .owns(doc, "alpha.policy"),
             ..Default::default()
         };
+        let tables = RowTables::Own(tables);
+        let state = |f: &str| TableState {
+            own: tables.owns(doc, f),
+            off: tables.off(doc, f),
+        };
         if self
             .item(item)
             .and_then(|i| i.job.as_ref())
             .is_some_and(|j| j.profile.subtype == Subtype::ComplexMaterial)
         {
-            own.parallax_pick = self
-                .row_tables(item, "alpha.parallax")
+            own.parallax = state("alpha.parallax");
+            own.parallax_pick = tables
                 .value(doc, "alpha.parallax")
                 .and_then(|v| v.as_bool());
         }
         let job = self.packed_job(item);
         if let Some((job, pack)) = job.and_then(|j| Some((j, j.pack.as_ref()?))) {
-            let tables = RowTables::Own(tables);
-            let state = |f: &str| TableState {
-                own: tables.owns(doc, f),
-                off: tables.off(doc, f),
-            };
             own.format_off = tables.off(doc, "format");
             own.ack_off = tables.acknowledge_off(doc);
-            own.parallax = state("alpha.parallax");
             let fill = |r| {
                 let mut names = pack_fills::fill_fields(r);
                 let mut own = names.next().map_or_else(Default::default, |f| state(&f));

@@ -3058,11 +3058,9 @@ fn unslotted(
             .filter(|j| !field_hidden(&j.profile, "alpha.parallax"))
             .and_then(|j| field_view(model.target, j, "alpha.parallax"))
             .map(|mut f| {
-                if item.kind == ItemKind::Packed {
-                    let row = model.row_owns(&item.key).parallax;
-                    f.edited = row.own;
-                    f.lock = f.lock.or(row.off);
-                }
+                let row = model.row_owns(&item.key).parallax;
+                f.edited = row.own;
+                f.lock = f.lock.or(row.off);
                 f
             });
         let fills = match item.kind {
