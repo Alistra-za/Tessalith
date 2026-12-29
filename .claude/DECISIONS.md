@@ -5073,3 +5073,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **TS7** Hover and release judge a move by view index and cached group size. A group’s first member still moves the block.
 - **TS8** The preset editor applies NC9 to branch previews, including the inherited profile. An HDR rule’s n/a tag follows its format out when a later non-HDR format wins without a tag.
 - **TS9** A stem table that belongs to one file now can name a pack before or after a rename. Replay automatic writes to that stem only on the same side of the rename, including when comparing with saved input names.
+- **TS10** Clear input alias restores the set’s first name when the input alias took over a rename (owner, 2026-12-28).
