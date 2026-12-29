@@ -6917,19 +6917,30 @@ pub(crate) fn pre_edit_shaders(
 ) -> BTreeMap<String, Shader> {
     let (mut out, _) = explicit_shaders(req, sets);
     let root = &req.output_root;
+    let renames: Vec<_> = req
+        .set_edits
+        .iter()
+        .filter_map(|edit| match edit {
+            crate::sets::SetEdit::Rename { from, to } => Some((
+                crate::sets::set_key(root, from),
+                crate::sets::set_key(root, to),
+            )),
+            _ => None,
+        })
+        .collect();
+    if renames.is_empty() {
+        return out;
+    }
     for s in sets {
-        let mut after = s.key.clone();
-        for e in &req.set_edits {
-            if let crate::sets::SetEdit::Rename { from, to } = e {
-                let to = crate::sets::set_key(root, to);
-                if after == crate::sets::set_key(root, from) && !sets.iter().any(|t| t.key == to) {
-                    after = to;
-                }
+        let mut after = &s.key;
+        for (from, to) in &renames {
+            if after == from && !sets.iter().any(|t| &t.key == to) {
+                after = to;
             }
         }
-        if after != s.key {
+        if after != &s.key {
             let renamed = TextureSet {
-                key: after,
+                key: after.clone(),
                 members: vec![],
                 suffixes: BTreeSet::new(),
                 shared_skin: false,

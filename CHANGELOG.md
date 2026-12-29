@@ -41,6 +41,7 @@
 - Fixed: Planning large projects does less work after Cancel and when filling alpha from many opacity maps.
 - Fixed: Planning a Vanilla export with many unused raw maps avoids searching every job for each warning.
 - Fixed: Editing one file reuses the project’s no-set list and final shader choices.
+- Fixed: Planning projects with many renamed sets builds each pair of names once.
 
 ## 3.7.0
 

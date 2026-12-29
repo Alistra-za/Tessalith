@@ -1151,6 +1151,20 @@ fn one_set_edit_in_a_large_project_costs_its_set_alone() {
     };
     let none = calls(vec![], "");
     let edit = calls(vec![one], "");
+    let renames = |n| {
+        (0..n)
+            .map(|i| engine::sets::SetEdit::Rename {
+                from: format!("a/s{i:03}"),
+                to: format!("a/r{i:03}"),
+            })
+            .collect()
+    };
+    let first = calls(renames(1), "");
+    let rename = calls(renames(10), "");
+    let extra = rename.saturating_sub(first);
+    eprintln!("ten renames vs one: {rename} - {first}, {extra} extra calls");
+    // 1649 extra calls for nine more renames, plus the usual 10% margin rounded up.
+    assert!(extra <= 1900, "{extra} extra calls for ten renames");
     let per_file = edit.saturating_sub(none) / (2 * SETS as u64);
     eprintln!("one set edit: {none} -> {edit}, {per_file} calls a file");
     assert!(
