@@ -1,6 +1,6 @@
 //! The projects the UI driver runs on, the fake file dialog and the app-level steps (`pick`).
 
-use crate::app_harness::{self, harness, plain_harness, settle, H};
+use crate::app_harness::{self, harness, plain_harness, try_settle, H};
 use crate::oracles::ORACLES;
 use crate::state::{eval_expect, state_json};
 use crate::steps::{ui_step, Step};
@@ -371,7 +371,7 @@ pub fn start_with(fixture: &str, dir: &Path, make: fn(AppModel) -> H) -> Result<
     m.picker.set_backend(picker.clone());
     let mut h = make(m);
     h.state_mut().shell_log = Some(vec![]);
-    settle(&mut h, 10);
+    settled(&mut h, 10)?;
     Ok((
         h,
         Run {
@@ -412,6 +412,13 @@ pub fn evaluate(h: &H, step: &Step) -> Result<Option<String>, String> {
     }
 }
 
+/// A timeout is the step's failure, so its frame and `run.json` are still written.
+pub fn settled(h: &mut H, frames: usize) -> Result<(), String> {
+    let idle = try_settle(h, frames);
+    idle.then_some(())
+        .ok_or_else(|| "model still busy after 60 s".into())
+}
+
 /// Run one step. `Some(note)` is text the caller reports beside the step.
 pub fn app_step(h: &mut H, run: &Run, step: &Step) -> Result<Option<String>, String> {
     match step {
@@ -428,12 +435,12 @@ pub fn app_step(h: &mut H, run: &Run, step: &Step) -> Result<Option<String>, Str
             run.picker.queue(run.dir.join(p));
         }
         Step::Settle { frames } => {
-            settle(h, *frames);
+            settled(h, *frames)?;
         }
         Step::Expect { .. } | Step::Check { .. } => return evaluate(h, step),
         other => {
             ui_step(h, other)?;
-            settle(h, 2);
+            settled(h, 2)?;
         }
     }
     Ok(None)
