@@ -879,8 +879,10 @@ fn views_after_a_partial_equal_a_fresh_build() {
     let d = tempfile::tempdir().unwrap();
     let mut m = open(d.path(), wall);
     m.hold_plan_results = false;
+    // Pinned, so the share keeps slot 2 when the wall's normal changes its slot (TE3).
     m.edit_docs("borrow", None, true, |_, s| {
-        s.set_borrow("landscape/leaf", 2, Some("landscape/wall"))
+        s.set_borrow("landscape/leaf", 2, Some("landscape/wall"));
+        s.set_lock("landscape/leaf", 2, true);
     });
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.hold_plan_results = true;
@@ -922,6 +924,7 @@ fn views_after_a_partial_equal_a_fresh_build() {
     m.edit_docs("chain", None, true, |_, s| {
         s.set_borrow("landscape/leaf", 2, Some("landscape/odd"));
         s.set_borrow("landscape/odd", 2, Some("landscape/wall"));
+        s.set_lock("landscape/odd", 2, true);
     });
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.hold_plan_results = true;
@@ -1219,8 +1222,10 @@ fn views_after_a_full_plan_equal_a_fresh_build() {
     // the borrower outside the edited set follows.
     m.hold_plan_results = false;
     let builds = view_builds(&m);
+    // Pinned, so the share keeps slot 2 when the wall's normal changes its slot (TE3).
     m.edit_docs("borrow", None, true, |_, s| {
-        s.set_borrow("landscape/leaf", 2, Some("landscape/wall"))
+        s.set_borrow("landscape/leaf", 2, Some("landscape/wall"));
+        s.set_lock("landscape/leaf", 2, true);
     });
     assert!(m.wait_idle(Duration::from_secs(60)));
     let _ = views(&m);
