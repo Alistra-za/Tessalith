@@ -1173,9 +1173,28 @@ impl AppModel {
         let Ok(edits) = self.alias_edits(&names) else {
             return;
         };
-        // An automatic PBR normal is itself PBR evidence. Let the new name's set decide without it (TY3).
+        // A listed PBR normal is itself PBR evidence. Its unchanged name still gives a plain
+        // type to start from, even with suggestion acceptance off (VB3).
+        let mut peers = Vec::new();
         let normals: Vec<_> = {
             let safe = super::shared_alpha::safe_subtype_write(self);
+            if let Ok((now, then)) = self.regrouped_under(&names) {
+                let old: HashSet<_> = now.sets.iter().map(|(_, s)| &s.members).collect();
+                for (_, set) in &then.sets {
+                    if old.contains(&set.members) {
+                        continue;
+                    }
+                    for &i in &set.members {
+                        let k = &then.files[i];
+                        if !names.contains_key(k.as_str())
+                            && self.untouched_normal(k).is_some()
+                            && safe(k)
+                        {
+                            peers.push((k.clone(), Some(self.tangent_back(k))));
+                        }
+                    }
+                }
+            }
             names
                 .into_iter()
                 .filter(|&(key, new)| {
@@ -1186,17 +1205,31 @@ impl AppModel {
                 .map(|(key, _)| key.to_owned())
                 .collect()
         };
+        if !peers.is_empty() {
+            self.batch_merge = Some(self.follow_id("input-normal"));
+            self.history.rename_follow.clone_from(&self.batch_merge);
+        }
         self.edit_docs(label, None, true, |p, d| {
+            // Reconsidering an automatic type makes no user claim, including on Undo (VB3).
+            let claim = p.type_alpha_edit;
+            for (key, st) in &peers {
+                p.set_file_value(key, "subtype", &serde_json::json!(st));
+            }
+            super::normal_follow::relist(p, d, &peers);
             for key in &normals {
                 p.clear_file_value(key, "subtype");
                 d.unlist_normal(key);
             }
+            p.type_alpha_edit = claim;
             move_marks(d, packed);
             p.move_file_entries(packed);
             p.edit_aliases(&edits);
         });
         if let Some(batch) = &mut self.batch_once {
             batch.released_normals = normals;
+            batch
+                .released_normals
+                .extend(peers.into_iter().map(|(k, _)| k));
         }
     }
 

@@ -449,8 +449,7 @@ impl AppModel {
         let listing = std::cell::OnceCell::new();
         let mut into_pbr = HashSet::new();
         let spared = super::file_tables::spared(self);
-        // shortcut: an automatic pick alone keeps a recorded PBR normal. It is itself PBR evidence, and an explicit
-        // shader or input name change can release it (TY3). Revisit if removing the other PBR maps strands a set.
+        // A PBR normal is itself evidence. An input alias can release it before this pass (TY3, VB3).
         if let Some(s) = sets.filter(|_| self.target == Target::Cs) {
             let locked = super::sets::locked_items(self);
             for v in super::sets::views(self)
@@ -556,6 +555,11 @@ impl AppModel {
             .reencode_follow
             .take()
             .filter(|k| self.history.undo.last().and_then(|c| c.merge.as_ref()) == Some(k));
+        let rename = self
+            .history
+            .rename_follow
+            .take()
+            .filter(|k| self.history.undo.last().and_then(|c| c.merge.as_ref()) == Some(k));
         // A follow has its own command. If other writes join Re-encode, its replan picks up the follow.
         let mut followed = HashSet::new();
         if writes.is_empty() || join.is_none() {
@@ -650,7 +654,7 @@ impl AppModel {
         // Choose subtype destinations before alpha can create an extension-less sibling table.
         writes.sort_by_key(|w| w.field != "subtype");
         let spared = p.baseline_skipped(&cubes);
-        let protected = super::normal_follow::protected_normals(
+        let mut protected = super::normal_follow::protected_normals(
             p.baseline(),
             &spared,
             sets.baseline(),
@@ -658,6 +662,10 @@ impl AppModel {
             &followed,
             &promoted,
         );
+        // A rename's follow changes only its own step. Undo still compares against the old type (VB3).
+        if rename.is_some() {
+            protected.extend(followed.iter().cloned());
+        }
         let joins_user = join.is_some() && !joins_switch;
         if joins_user {
             p.record_writes(&writes);
@@ -763,9 +771,9 @@ impl AppModel {
                 before,
                 after,
                 label: format!("Set {n} {noun}{s} automatically"),
-                merge: join.clone(),
+                type_alpha: !joins_user && rename.is_none(),
+                merge: join.clone().or(rename),
                 created_file: None,
-                type_alpha: !joins_user,
                 normal_prunes: [BTreeMap::new(), baseline_pruned],
                 follow: Vec::new(),
                 auto_fixed: Vec::new(),

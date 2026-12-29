@@ -91,7 +91,6 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | 14e3608b | crates/gui/src/look.rs | The text-box scan does not see a box added through a helper other than these two. | not stated | One appears. |
 | db4d5b11 | crates/gui/src/look.rs | The colour scan works line by line, so a colour split across two lines is not seen. | not stated | A second colour table appears. |
 | 385085e6 | crates/gui/src/look.rs | The style scan does not see a style set through a variable, re-export or helper. | not stated | One appears. |
-| c59b2255 | crates/gui/src/model/auto_record.rs | An automatic shader change alone keeps a recorded PBR normal. | The normal itself signals PBR. An explicit shader pick or a change of input name can release the recording. | Removing the other PBR maps leaves a set stuck in PBR. |
 | e7a7bf0e | crates/gui/src/model/bottom.rs | The Also-only note row is identified by matching the shared ALSO_ONLY warning text. | not stated | A second row needs a reason flag. |
 | eedf4868 | crates/gui/src/model/bottom.rs | The alias-clash reason is read by parsing the engine's message text. | not stated | A second reader needs the clashing preset ids as typed fields. |
 | 64f051f6 | crates/gui/src/model/bottom.rs | The unreadable entry's parent folder is obtained by parsing the IN-UNREADABLE message. | The warning has no structured data field containing the path. | The engine puts the path in the warning's data field. |
