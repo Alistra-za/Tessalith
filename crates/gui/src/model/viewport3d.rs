@@ -251,6 +251,12 @@ impl Content {
         }
     }
 
+    fn replace_profiles(&mut self, base: Content, files: &SkinFiles) {
+        // The old profile and the textures it named may have disappeared (Note TZ).
+        *self = base;
+        self.add_profiles(files);
+    }
+
     fn load_cmd(&self, id: u64, files: &SkinFiles) -> V3Cmd {
         let mut content = self.clone();
         content.add_profiles(files);
@@ -711,6 +717,7 @@ pub enum V3Cmd {
     /// A late profile augments one load, keeping its material edits, places and swapped textures.
     SkinFiles {
         content: u64,
+        base: Content,
         files: Arc<SkinFiles>,
     },
     /// The debug view (sticky, answered with `Reconfigured`).
@@ -827,6 +834,7 @@ pub struct Viewport3d {
     /// The bundled CS's visual features this preview leaves off (`V3Reply::OffInPreview`), for the panel line.
     pub off_in_preview: Vec<String>,
     pub notice: Option<String>,
+    pub(crate) profile_notice: Option<String>,
     /// The last frame.
     pub frame: Option<Arc<Frame>>,
     /// Render-thread timing of the last frame; the ignored perf gates read it.
@@ -878,6 +886,7 @@ pub struct Viewport3d {
     /// The Advanced Skin card's picks (Note GN), as last set; replayed to a new render thread.
     skins: Arc<SkinPreviews>,
     profiles: Arc<SkinFiles>,
+    profiles_paused: bool,
     profile_rx: Option<Receiver<Result<SkinFiles, String>>>,
     profile_key: Option<(PathBuf, Vec<String>)>,
     last_profiles: Option<Arc<SkinFiles>>,
@@ -944,6 +953,7 @@ impl Viewport3d {
             features_on: true,
             off_in_preview: vec![],
             notice: None,
+            profile_notice: None,
             frame: None,
             #[cfg(feature = "test-hooks")]
             timing: None,
@@ -973,6 +983,7 @@ impl Viewport3d {
             projected_missing: vec![],
             skins: Arc::default(),
             profiles: Arc::default(),
+            profiles_paused: false,
             profile_rx: None,
             profile_key: None,
             last_profiles: None,
@@ -1198,21 +1209,39 @@ impl Viewport3d {
         self.orbit.reset();
     }
 
+    fn stop_profile_read(&mut self) {
+        self.profile_notice = None;
+        // A worker blocked on a dead drive may hold its reader lock indefinitely.
+        if self.profile_rx.take().is_some() {
+            self.profile_reader = Arc::default();
+        }
+    }
+
+    /// Returns true on resuming. A scan disables origins even for a scene built during the scan.
+    pub(crate) fn set_profiles_paused(&mut self, paused: bool) -> bool {
+        let was = std::mem::replace(&mut self.profiles_paused, paused);
+        if paused && !was {
+            self.stop_profile_read();
+            self.last_profiles = None;
+        }
+        was && !paused
+    }
+
     pub(super) fn cancel_profiles(&mut self) {
-        self.profile_rx = None;
+        self.stop_profile_read();
         if !self.profiles.is_empty() {
             self.profiles = Arc::default();
         }
     }
 
     pub(super) fn refresh_profiles(&mut self) {
-        self.cancel_profiles();
+        self.stop_profile_read();
         self.profile_reader = Arc::default();
         self.profile_key = None;
         self.last_profiles = None;
     }
 
-    /// Only a new scene asks. A new receiver cuts off the previous scene, even for a reused mesh id.
+    /// A new scene or a settled scan asks. Parsed scenes carry their own shapes.
     pub(super) fn read_profiles(
         &mut self,
         db: Option<&Path>,
@@ -1221,7 +1250,7 @@ impl Viewport3d {
         let (Some(db), Some(c)) = (db, &self.content) else {
             return;
         };
-        if c.le_mesh() {
+        if self.profiles_paused || c.le_mesh() {
             return;
         }
         let mut paths = Vec::new();
@@ -1305,11 +1334,13 @@ impl Viewport3d {
         self.profile_rx = None;
         let files = match result {
             Err(e) => {
-                self.notice = Some(format!("Skin profile: {e}"));
+                self.profile_notice = Some(format!("Skin profile: {e}"));
                 return true;
             }
             Ok(f) => f,
         };
+        self.profile_notice = None;
+        let replacing = !self.profiles.is_empty();
         self.profiles = Arc::new(files);
         if !self
             .profiles
@@ -1318,13 +1349,18 @@ impl Viewport3d {
         {
             self.last_profiles = Some(self.profiles.clone());
         }
-        if self.profiles.is_empty() {
-            return false;
+        if self.profiles.is_empty() && !replacing {
+            return true;
         }
-        if let (Some(thread), Some(content)) = (&self.thread, self.loaded.or(self.pending_load)) {
+        if let (Some(thread), Some(content), Some(base)) = (
+            &self.thread,
+            self.loaded.or(self.pending_load),
+            &self.content,
+        ) {
             if thread
                 .send(V3Cmd::SkinFiles {
                     content,
+                    base: base.clone(),
                     files: self.profiles.clone(),
                 })
                 .is_ok()
@@ -2595,10 +2631,14 @@ fn render_loop(
                     ack.0 += 1;
                     None
                 }
-                V3Cmd::SkinFiles { content, files } => {
+                V3Cmd::SkinFiles {
+                    content,
+                    base,
+                    files,
+                } => {
                     ack.0 += 1;
                     if let Some((_, c)) = last.as_mut().filter(|(id, _)| *id == content) {
-                        c.add_profiles(&files);
+                        c.replace_profiles(base, &files);
                         reload = true;
                     }
                     None
@@ -2927,20 +2967,145 @@ fn notice_once(told: &mut Option<String>, now: Option<&str>) -> Option<String> {
 mod tests {
     use super::*;
 
+    fn scene(key: u64, ty: u32, name: &str) -> Option<Content> {
+        let mut material = MaterialState::builtin_default();
+        material.shader_type = ty;
+        material.set_slot_raw(0, name);
+        Some(Content::Builtin {
+            key,
+            shape: Builtin::Sphere,
+            material,
+            textures: Arc::default(),
+        })
+    }
+
+    fn skin_scene(key: u64) -> Option<Content> {
+        scene(key, 5, "textures/head.dds")
+    }
+
+    #[test]
+    fn csskin_a_stuck_reader_blocks_only_its_scene() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("scan.db");
+        let _store = modscan::store::Store::open(&db).unwrap();
+        let mut v = Viewport3d::new();
+        v.set_content(skin_scene(1), false);
+        let first = v.profile_reader.clone();
+        let _held = first.lock().unwrap();
+        v.read_profiles(Some(&db), &[]);
+        assert!(v.busy());
+        v.set_content(skin_scene(2), false);
+        let second = v.profile_reader.clone();
+        assert!(second.try_lock().is_ok(), "waiting on the old reader");
+        v.read_profiles(Some(&db), &[]);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while v.busy() {
+            assert!(Instant::now() < deadline);
+            v.poll();
+            std::thread::yield_now();
+        }
+        assert!(v.last_profiles.is_some());
+        v.set_content(skin_scene(3), false);
+        assert!(Arc::ptr_eq(&second, &v.profile_reader));
+    }
+
+    #[test]
+    fn csskin_a_second_answer_replaces_the_renderers_profile() {
+        let mut v = Viewport3d::new();
+        v.set_content(skin_scene(1), false);
+        let mut scene = v.content().unwrap().clone();
+        let cmds = v.attach_test_thread();
+        v.loaded = Some(42);
+        let name = "textures/head.csskin.json";
+        for byte in [Some(3), Some(7), None] {
+            let mut answer = HashMap::new();
+            if let Some(b) = byte {
+                answer.insert(name.to_owned(), FileSource::Profile(Arc::new(Ok(vec![b]))));
+            }
+            v.refresh_profiles();
+            profile_answer(&mut v, Ok(answer));
+            let V3Cmd::SkinFiles {
+                content,
+                base,
+                files,
+            } = cmds.try_recv().unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(content, 42);
+            scene.replace_profiles(base, &files);
+            let bytes = scene.textures().get(name).map(|s| read_file(s).unwrap());
+            assert_eq!(bytes, byte.map(|b| vec![b]));
+        }
+    }
+
+    fn profile_answer(v: &mut Viewport3d, answer: Result<SkinFiles, String>) {
+        let (tx, rx) = channel();
+        v.profile_rx = Some(rx);
+        tx.send(answer).unwrap();
+        v.poll();
+    }
+
+    #[test]
+    fn csskin_notice_ends_with_the_scene_refresh_or_success_only() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::fonts::install_system_fonts(ctx).unwrap();
+            })
+            .build_ui_state(crate::ui::viewport3d::warnings, Viewport3d::new());
+        let mut stale = vec![];
+        for end in ["scene", "refresh", "success"] {
+            let v = h.state_mut();
+            v.set_content(skin_scene(1), false);
+            v.handle(V3Reply::Notice("Other warning".into()));
+            profile_answer(v, Err("busy".into()));
+            h.run_steps(1);
+            h.get_by_label("Skin profile: busy");
+            let v = h.state_mut();
+            match end {
+                "scene" => v.set_content(None, false),
+                "refresh" => v.refresh_profiles(),
+                _ => profile_answer(v, Ok(HashMap::new())),
+            }
+            h.run_steps(1);
+            if h.query_by_label("Skin profile: busy").is_some() {
+                stale.push(end);
+            }
+            h.get_by_label("Other warning");
+        }
+        assert!(stale.is_empty(), "{stale:?}");
+    }
+
+    #[test]
+    fn csskin_a_miss_ends_rendering_in_the_answer_poll() {
+        let mut v = Viewport3d::new();
+        v.set_content(skin_scene(1), false);
+        let cmds = v.attach_test_thread();
+        let (tx, rx) = channel();
+        v.profile_rx = Some(rx);
+        v.request_frame(64, 64);
+        let V3Cmd::LoadBuiltin { id, .. } = cmds.try_recv().unwrap() else {
+            panic!()
+        };
+        v.tx.send(WorkerMsg::Viewport3d(V3Reply::Loaded {
+            id,
+            report: Default::default(),
+            bounds: None,
+        }))
+        .unwrap();
+        v.poll();
+        assert_eq!(v.state, V3State::Rendering);
+        tx.send(Ok(HashMap::new())).unwrap();
+        let changed = v.poll();
+        assert_eq!(v.state, V3State::Ready);
+        assert!(changed && !v.busy());
+        assert!(cmds.try_recv().is_err());
+    }
+
     #[test]
     fn csskin_drops_every_replaced_receiver() {
         let mut v = Viewport3d::new();
-        let scene = |key, ty, name| {
-            let mut material = MaterialState::builtin_default();
-            material.shader_type = ty;
-            material.set_slot_raw(0, name);
-            Some(Content::Builtin {
-                key,
-                shape: Builtin::Sphere,
-                material,
-                textures: Arc::default(),
-            })
-        };
         let name = "textures/head.dds";
         let norm = "textures/head.csskin.json";
         let files = HashMap::from([(norm.to_owned(), FileSource::Profile(Arc::new(Ok(vec![3]))))]);

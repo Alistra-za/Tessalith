@@ -1366,6 +1366,127 @@ fn the_auto_wet_guess_is_in_the_mesh_texture_map() {
     assert!(!map.contains_key("textures/a/body_wet.dds"));
 }
 
+const SKIN_JSON: &str = "textures/white.csskin.json";
+const OLD_SKIN: &[u8] =
+    br#"{"format":"CommunityShaders.SkinMaterial","version":1,"parameters":{"Fuzz":0.1}}"#;
+
+fn skin_mesh() -> (tempfile::TempDir, MeshesModel) {
+    let d = instance("+A\n");
+    let mut b = builder::Nif::new(100);
+    let name = b.string("Head");
+    b.block("BSTriShape", one_tri(name, 1));
+    b.block("BSLightingShaderProperty", scenes::lsp(4, 2));
+    b.block(
+        "BSShaderTextureSet",
+        scenes::texset(&["textures\\white.dds"]),
+    );
+    put(d.path(), "mods/A/meshes/x.nif", Some(&b.bytes()));
+    put(
+        d.path(),
+        "mods/A/textures/white.csskin.json",
+        Some(OLD_SKIN),
+    );
+    let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+    m.procs = sdc_gui::model::meshes::no_procs;
+    scan_and_select(&mut m, d.path());
+    assert!(m.v3.busy(), "{:?} {:?}", m.shapes, m.error);
+    (d, m)
+}
+
+fn wait_for_skin(m: &mut MeshesModel) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while m.v3.busy() {
+        assert!(Instant::now() < deadline);
+        m.v3.poll();
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn csskin_a_paused_scan_resumes_the_selected_mesh() {
+    let (_d, mut m) = skin_mesh();
+    run_scan_with(&mut m, pgpatcher_runs, false);
+    assert!(m.store_untouched && m.store_settled());
+    wait_for_skin(&mut m);
+    let cmds = attach(&mut m);
+    m.v3.request_frame(64, 64);
+    let V3Cmd::Load { spec, .. } = cmds.try_recv().unwrap() else {
+        panic!()
+    };
+    assert!(spec.textures.contains_key(SKIN_JSON));
+}
+
+#[test]
+fn csskin_a_cancelled_scan_keeps_profile_reads_off() {
+    let (d, mut m) = skin_mesh();
+    put(d.path(), "mods/A/meshes/z.nif", Some(&lit_shapes(1)));
+    run_scan_with(&mut m, gated_procs, true);
+    assert!(!m.store_settled() && !m.v3.busy());
+    m.set_txst(0, None).unwrap();
+    assert!(!m.v3.busy(), "the store is still unsettled");
+}
+
+#[test]
+fn csskin_a_rescan_updates_the_open_unsaved_edit_in_place() {
+    use sdc_gui::model::viewport3d::{read_file, SkinEntry};
+    let (d, mut m) = skin_mesh();
+    m.open_edit();
+    std::fs::write(d.path().join("nif-edits"), b"block autosave").unwrap();
+    gloss(&mut m, 12.5);
+    let edits = ops(&m);
+    assert_eq!(edits.len(), 1);
+    m.v3.orbit.yaw = 0.73;
+    let orbit = m.v3.orbit;
+    let pick = SkinEntry {
+        preview: nif::material::SkinPreview {
+            wet: 0.37,
+            ..Default::default()
+        },
+        sources: vec![],
+    };
+    m.v3.set_skin_preview(ShapeId(0), Some(pick.clone()));
+    wait_for_skin(&mut m);
+    let cmds = attach(&mut m);
+    m.v3.request_frame(64, 64);
+    let V3Cmd::LoadParsed { id, textures, .. } = cmds.try_recv().unwrap() else {
+        panic!()
+    };
+    assert_eq!(read_file(&textures[SKIN_JSON]).unwrap(), OLD_SKIN);
+    m.v3.handle(V3Reply::Loaded {
+        id,
+        report: Default::default(),
+        bounds: None,
+    });
+    let changed =
+        br#"{"format":"CommunityShaders.SkinMaterial","version":1,"parameters":{"Fuzz":0.4}}"#;
+    let file = d.path().join("mods/A").join(SKIN_JSON);
+    let stamp = file.metadata().unwrap().modified().unwrap();
+    std::fs::write(&file, changed).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(stamp)
+        .unwrap();
+    run_scan_with(&mut m, sdc_gui::model::meshes::no_procs, false);
+    assert!(m.scan_completed && m.edit.is_some());
+    assert_eq!(ops(&m), edits);
+    assert_eq!(m.v3.orbit, orbit);
+    assert_eq!(m.v3.skin_preview(ShapeId(0)), Some(&pick));
+    assert!(m.v3.busy(), "no new read for the retained edit");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        assert!(Instant::now() < deadline);
+        m.v3.poll();
+        if let Ok(V3Cmd::SkinFiles { content, files, .. }) = cmds.try_recv() {
+            assert_eq!(content, id);
+            assert_eq!(read_file(&files[SKIN_JSON]).unwrap(), changed);
+            break;
+        }
+        std::thread::yield_now();
+    }
+}
+
 /// Note ON: a skin shape's texture map holds its `.csskin.json` and the textures that file names.
 #[test]
 fn a_skin_material_file_and_its_textures_are_in_the_mesh_texture_map() {
@@ -1417,7 +1538,7 @@ fn a_skin_material_file_and_its_textures_are_in_the_mesh_texture_map() {
         assert!(Instant::now() < deadline);
         m.v3.poll();
         if let Some(answer) = cmds.try_iter().find_map(|cmd| match cmd {
-            V3Cmd::SkinFiles { content, files } => Some((content, files)),
+            V3Cmd::SkinFiles { content, files, .. } => Some((content, files)),
             _ => None,
         }) {
             break answer;
@@ -23202,6 +23323,12 @@ fn flip_cost(m: &mut MeshesModel) -> (usize, usize) {
 
 /// Starts a scan with the lister `procs` and polls until it ends.
 fn run_scan_with(m: &mut MeshesModel, procs: fn() -> Vec<String>, cancel: bool) {
+    // Two cancellations must not open each other's gate.
+    static CANCEL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = cancel.then(|| CANCEL.lock().unwrap());
+    if cancel {
+        SCAN_GATE.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
     m.procs = procs;
     m.request_scan();
     assert!(m.take_request());
@@ -23266,7 +23393,6 @@ fn a_reload_drops_the_presence_answers() {
 fn a_cancelled_scan_drops_the_presence_answers() {
     let (d, mut m) = warmed_session();
     put(d.path(), "mods/A/meshes/z.nif", None);
-    SCAN_GATE.store(false, std::sync::atomic::Ordering::SeqCst);
     run_scan_with(&mut m, gated_procs, true);
     assert!(m.status.contains("cancelled"), "{}", m.status);
     assert!(m.edit.is_some(), "the session stays");

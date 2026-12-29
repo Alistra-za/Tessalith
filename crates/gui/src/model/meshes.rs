@@ -1175,7 +1175,7 @@ impl MeshesModel {
                                // Note GC14: a row read still out may read the origins this scan disables; its answer is dropped, and the
                                // lists on screen stay until the scan ends.
         self.rows_rx = None;
-        self.v3.cancel_profiles();
+        self.v3.set_profiles_paused(true);
         // Note GQ4: so is a pill read still out (its answer would be the disabled store's).
         self.project_read = None;
         self.progress = Some(("starting", 0, 0));
@@ -1265,6 +1265,7 @@ impl MeshesModel {
         };
         self.cancel = None;
         self.progress = None;
+        self.v3.set_profiles_paused(self.store_unsettled);
         self.scan_completed = r.is_ok();
         self.store_untouched = false;
         match r {
@@ -1314,6 +1315,10 @@ impl MeshesModel {
         // A settled store again without a completed scan (a PGPatcher pause): a chip that went pending reads its
         // users now (Note GC20). After a completed scan the reload has read them.
         if !self.store_unsettled {
+            if self.store_untouched {
+                self.v3
+                    .read_profiles(self.store_path.as_deref(), &self.shapes);
+            }
             self.refresh_unreadable(); // the export folder may have changed meanwhile
             if let Some((t, None)) = &self.tex_filter {
                 let t = t.clone();
@@ -1406,7 +1411,10 @@ impl MeshesModel {
         // Ruling E6-C: an open edit that may not end keeps its NIF selected; the mod list and rows are read again
         let had_edit = self.edit.is_some();
         let ended = self.clear_nif();
-        if had_edit && ended {
+        if !ended {
+            self.v3
+                .read_profiles(self.store_path.as_deref(), &self.shapes);
+        } else if had_edit {
             self.refresh_doc_badges(); // Note KG: the edit just closed is judged by the new scan too
         }
         match keep {

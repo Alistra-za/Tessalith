@@ -2066,10 +2066,13 @@ impl SetPreview {
             self.fp = None;
             self.gone = None;
         }
+        let resumed = self.v3.set_profiles_paused(m.scan_store_unsettled);
         if self.profile_scan != m.scans_finished {
             self.profile_scan = m.scans_finished;
             self.v3.refresh_profiles();
             self.last_check = None;
+        } else if resumed {
+            self.v3.read_profiles(self.store_path.as_deref(), &[]);
         }
         let stopped = m.preview.stopped();
         match (std::mem::replace(&mut self.stopped, stopped), stopped) {
@@ -3436,6 +3439,22 @@ mod tests {
         [a, b]
     }
 
+    #[test]
+    fn csskin_set_skips_a_cancelled_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("scan.db");
+        let _store = Store::open(&db).unwrap();
+        let mut m = AppModel::new(Default::default(), None, Arc::new(Session::new().unwrap()));
+        let mut s = on_mesh(false, vec![shape(5, 0, 0)]);
+        s.store_path = Some(db);
+        m.scan_started();
+        s.poll(&m);
+        m.scan_finished(false, false);
+        s.poll(&m);
+        s.push_scene();
+        assert!(!s.v3.busy(), "no profile read from a cancelled scan");
+    }
+
     /// Note ON: the set preview's map gets the skin's `.csskin.json` and the textures it names.
     #[test]
     fn the_game_files_of_a_skin_shape_include_its_material_file() {
@@ -3497,6 +3516,7 @@ mod tests {
                 })
                 .unwrap()
         };
+        let mut m = AppModel::new(Default::default(), None, Arc::new(Session::new().unwrap()));
         let map = rendered(&mut s);
         assert_eq!(
             read_file(&map[json]).unwrap(),
@@ -3513,7 +3533,19 @@ mod tests {
             br#"{"format":"CommunityShaders.SkinMaterial","version":1,"parameters":{"Fuzz":0.4}}"#,
         )
         .unwrap();
-        let mut m = AppModel::new(Default::default(), None, Arc::new(Session::new().unwrap()));
+        s.push_scene();
+        m.scan_started();
+        s.poll(&m);
+        m.scan_finished(false, true);
+        s.poll(&m);
+        let kept = rendered(&mut s);
+        assert_ne!(kept[json], map[json], "the pause kept the old profile");
+        assert_eq!(
+            read_file(&kept[json]).unwrap(),
+            std::fs::read(&file).unwrap()
+        );
+        assert!(!kept.contains_key(wet));
+        std::fs::write(&file, b"{}").unwrap();
         m.scan_finished(true, false);
         s.poll(&m);
         s.push_scene();

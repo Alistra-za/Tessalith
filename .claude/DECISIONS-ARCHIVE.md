@@ -4709,3 +4709,9 @@ ARCHIVED (wording before the edit, superseded in part by Note TS, 2026-12-29)
 
 ARCHIVED (withdrawn on review, bug-94 reopened, 2026-12-29)
 - **TS9** A stem table that belongs to one file now can name a pack before or after a rename. Replay automatic writes to that stem only on the same side of the rename, including when comparing with saved input names.
+
+## Note TZ - Skin profiles in the 3D preview (main team, 2026-12-29)
+
+ARCHIVED (wording before the edit, superseded in part by Note TZ, 2026-12-29)
+- **TZ1** Meshes and the set preview use the ON fallback while a worker looks up the profiles and the textures they name. Only the requesting scene takes the answer, once. The worker checks the 1 MiB limit before reading a loose file or extracting an archive entry (both stored and decoded sizes).
+- **TZ2** Each viewport reuses the last successful answer, including misses, for the same scan database and candidate paths. Run **Scan** in Meshes after editing a file or changing the MO2 profile or game folder. A completed scan drops the answers and archive indexes. When a different candidate list needs a lookup, the worker reuses bytes and indexes for unchanged source paths, lengths and modification times. A read error is reported and retried on the next build.
