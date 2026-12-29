@@ -527,7 +527,7 @@ fn edids(
     let suggestions: Vec<(String, String)> = match kind {
         Kind::Txst => match frame.key.map(|k| m.scan_facts(k)) {
             Some(Ok(f)) => {
-                if f.txst_edids.is_empty() && !m.records_unknown() {
+                if f.txst_edids.is_empty() && !f.plugins_unread && !m.records_unknown() {
                     ui.weak(NO_TXST_USES);
                 }
                 f.txst_edids.into_iter().map(|e| (e.clone(), e)).collect()

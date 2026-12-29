@@ -1500,6 +1500,7 @@ fn rock_with_scan(dir: &Path, statics: &[&str], txst_edids: &[&str]) -> AppModel
     m.cs_pbr.facts.borrow_mut().insert(
         set_key(&v).unwrap(),
         Ok(SetFacts {
+            plugins_unread: false,
             txst_edids: txst_edids.iter().map(|s| s.to_string()).collect(),
             statics: statics.iter().map(|s| s.to_string()).collect(),
         }),
@@ -2633,4 +2634,72 @@ fn the_mapping_dialog_of_a_cancelled_plugin_pass_does_not_say_the_mod_is_absent(
     let h = open_dialog(m, &id, 1280.0);
     h.get_by_label(sdc_gui::model::known_paths::PLUGINS_UNREAD);
     assert!(h.query_by_label(RECORDS_NOT_IN_SCAN).is_none());
+}
+
+#[test]
+fn a_stopped_window_recovers_after_another_windows_scan() {
+    let inst = esm_instance();
+    let db = cancelled_plugin_scan(inst.path());
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window_on(d.path(), &db);
+    m.scan_started();
+    m.scan_finished(false, false);
+    m.poll();
+    assert!(m.scan_store_unsettled);
+    run_scan(
+        inst.path(),
+        &std::sync::atomic::AtomicBool::new(false),
+        &|_| {},
+    );
+    m.poll();
+    assert!(!m.scan_store_unsettled);
+    assert!(unread_rows(&m).is_empty());
+    idle(&mut m);
+}
+
+#[test]
+fn a_failed_scan_look_keeps_the_warning_and_retries_at_the_next_checkpoint() {
+    let inst = esm_instance();
+    let db = cancelled_plugin_scan(inst.path());
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window_on(d.path(), &db);
+    assert_eq!(unread_rows(&m).len(), 1);
+    let original = inst.path().join("saved.db");
+    std::fs::rename(&db, &original).unwrap();
+    std::fs::write(&db, b"not a database").unwrap();
+    m.poll();
+    assert_eq!(unread_rows(&m).len(), 1);
+    std::fs::remove_file(&db).unwrap();
+    std::fs::rename(original, &db).unwrap();
+    run_scan(
+        inst.path(),
+        &std::sync::atomic::AtomicBool::new(false),
+        &|_| {},
+    );
+    m.poll();
+    assert!(unread_rows(&m).is_empty());
+    idle(&mut m);
+}
+
+#[test]
+fn a_plugin_unload_in_the_wal_cannot_prove_no_texture_set_uses_a_diffuse() {
+    let inst = esm_instance();
+    run_scan(
+        inst.path(),
+        &std::sync::atomic::AtomicBool::new(false),
+        &|_| {},
+    );
+    let db = inst.path().join("scan.db");
+    let mut writer = modscan::store::Store::open(&db).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_on(d.path(), &db);
+    assert!(unread_rows(&m).is_empty());
+    m.cs_pbr.facts.borrow_mut().clear();
+    let stamp = || std::fs::metadata(&db).unwrap().modified().unwrap();
+    let before = stamp();
+    writer.unload_plugins().unwrap();
+    assert!(writer.plugins_unread().unwrap());
+    assert_eq!(stamp(), before);
+    m.evidence_rev += 1;
+    assert!(!says_no_texture_set(m, "unloaded in the WAL"));
 }

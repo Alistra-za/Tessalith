@@ -608,8 +608,10 @@ pub const STATICS_ROWS: usize = 20_000;
 /// What the scan says about one set's diffuse (design §5.1, §6).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SetFacts {
-    /// EDIDs of the winning TXSTs whose slot matches the set (`txsts_matching`): suggestions; W4 when empty.
+    /// EDIDs of the winning TXSTs whose slot matches the set (`txsts_matching`): suggestions.
     pub txst_edids: Vec<String>,
+    /// An empty list proves nothing if the plugins were unread after the lookup.
+    pub plugins_unread: bool,
     /// Non-LOD winning NIFs whose shapes the set's PGPatcher entry matches (ruling R6).
     pub statics: Vec<String>,
 }
@@ -648,8 +650,12 @@ pub(crate) type Stamp = Option<(Option<SystemTime>, u64, u64)>;
 /// A scan checkpoints when it completes, so one made in another window shows in the file. `scans` is there for what that
 /// can't write: a reader in the middle of a read keeps later commits in the `-wal`.
 pub(crate) fn stamp(db: Option<&Path>, scans: u64) -> Stamp {
-    let md = std::fs::metadata(db?).ok().filter(|m| m.is_file())?;
-    Some((md.modified().ok(), md.len(), scans))
+    match std::fs::metadata(db?) {
+        Ok(md) if md.is_file() => Some((md.modified().ok(), md.len(), scans)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        // A failed stat is not proof of deletion. Keep the warning until the file is readable.
+        _ => Some((None, 0, scans)),
+    }
 }
 
 /// The scan reads of the CS PBR section, the statics rule and the badges, for the session. shortcut: read on the UI
@@ -664,9 +670,13 @@ pub struct CsPbrScan {
     /// Note RG6: `Supply` by canonical path, and whether the scan covers a game's own files.
     supply: RefCell<HashMap<String, Supply>>,
     whole_game: RefCell<Option<bool>>,
-    plugins_unread: RefCell<Option<bool>>,
-    /// The last answer a settled window got from `plugins_unread` (Note OR1).
-    was_unread: Cell<bool>,
+    /// Cache even a failed probe until the stamp moves, Refresh or a landed evidence read.
+    plugins_unread: Cell<Option<Result<bool, ()>>>,
+    /// The two workers land independently. Neither can vouch for the other's read.
+    pub(super) votes_failed: bool,
+    pub(super) paths_failed: bool,
+    /// Last successful probe or the stamp this window already started reading (Note TW1).
+    observed: Option<(Stamp, bool)>,
     /// The database stamp the cached reads came from.
     stamp: RefCell<Stamp>,
     /// This frame's open database (dropped by `new_frame`, so the file is never held across frames).
@@ -754,12 +764,14 @@ pub fn non_lod_nifs(rows: &[MatchRow]) -> Vec<String> {
 }
 
 fn read_facts(s: &Store, key: &TexKey) -> Result<SetFacts, String> {
+    // Check plugin state last so an unload between the two reads counts as unread (TW2).
     let mut txst_edids: Vec<String> = s
         .txsts_matching(key, LIMIT)
         .map_err(|e| e.to_string())?
         .into_iter()
         .filter_map(|t| t.edid)
         .collect();
+    let plugins_unread = s.plugins_unread().map_err(|e| e.to_string())?;
     txst_edids.sort();
     txst_edids.dedup();
     let statics = statics_of(STATICS_ROWS, |n| {
@@ -767,6 +779,7 @@ fn read_facts(s: &Store, key: &TexKey) -> Result<SetFacts, String> {
     })?;
     Ok(SetFacts {
         txst_edids,
+        plugins_unread,
         statics,
     })
 }
@@ -817,7 +830,7 @@ impl CsPbrScan {
     /// Forget the cached reads when `now` (the frame's database stamp) is not the one they came from.
     fn sync(&self, now: Stamp) {
         if *self.stamp.borrow() != now {
-            self.refresh();
+            self.clear_cache();
             *self.stamp.borrow_mut() = now;
         }
     }
@@ -865,39 +878,45 @@ impl CsPbrScan {
         r
     }
 
-    pub fn refresh(&self) {
+    pub fn refresh(&mut self) {
+        self.clear_cache();
+        if self.votes_failed || self.paths_failed {
+            self.observed = Some((*self.stamp.borrow(), true));
+        }
+    }
+
+    fn clear_cache(&self) {
         self.facts.borrow_mut().clear();
         *self.records.borrow_mut() = None;
         self.supply.borrow_mut().clear();
         *self.whole_game.borrow_mut() = None;
-        *self.plugins_unread.borrow_mut() = None;
+        self.plugins_unread.set(None);
         *self.store.borrow_mut() = None;
     }
 
     pub(super) fn forget_unread(&self) {
-        *self.plugins_unread.borrow_mut() = None;
+        self.plugins_unread.set(None);
     }
 
-    /// This window's own finished scan reads everything again itself.
-    pub(super) fn read_again(&self) {
-        self.was_unread.set(false);
+    pub(super) fn scan_ended(&mut self, now: Stamp, completed: bool) {
+        // Busy can arrive after the other window's final checkpoint. Let that same stamp settle us.
+        self.observed = Some((now, !completed));
+        self.forget_unread();
     }
 
-    /// [`Store::plugins_unread`] of the scan; false when it can't be read.
-    fn plugins_unread(&self, db: Option<&Path>, now: Stamp) -> bool {
+    fn plugins_unread(&self, db: Option<&Path>, now: Stamp) -> Result<bool, ()> {
         self.sync(now);
-        let known = *self.plugins_unread.borrow();
-        known.unwrap_or_else(|| {
+        self.plugins_unread.get().unwrap_or_else(|| {
             let opened_here = self.store.borrow().is_none();
-            let u = self
+            let result = self
                 .with_store(db, |s| s.plugins_unread().map_err(|e| e.to_string()))
-                .unwrap_or(false);
-            // `poll` asks too, and no frame may follow it for a while: an open database can't be replaced.
+                .map_err(|_| ());
+            // poll may be the last frame. A handle kept here prevents replacement on Windows.
             if opened_here {
                 self.new_frame();
             }
-            *self.plugins_unread.borrow_mut() = Some(u);
-            u
+            self.plugins_unread.set(Some(result));
+            result
         })
     }
 
@@ -937,24 +956,40 @@ impl AppModel {
         (self.cs_pbr).supply(self.scan_db.as_deref(), self.scan_stamp, norm)
     }
 
-    /// Note OR1: another window's scan has filled what this window read empty: read it again, once.
+    /// A second checkpoint can change the winners without an intervening unread frame (Note TW1).
     pub(super) fn reread_once_the_scan_is_whole(&mut self) {
-        if self.scan_store_unsettled {
+        if self.scan_running || self.scan_db.is_none() {
             return;
         }
-        let unread = (self.cs_pbr).plugins_unread(self.scan_db.as_deref(), self.scan_stamp);
-        if self.cs_pbr.was_unread.replace(unread) && !unread {
+        let now = self.scan_stamp;
+        if now.is_none() {
+            self.cs_pbr.sync(None);
+            self.cs_pbr.observed = Some((None, false));
+            self.scan_store_unsettled = false;
+            return;
+        }
+        let Ok(unread) = self.cs_pbr.plugins_unread(self.scan_db.as_deref(), now) else {
+            self.cs_pbr.observed.get_or_insert((None, false));
+            return;
+        };
+        let previous = self.cs_pbr.observed.replace((now, unread));
+        if !unread && previous.is_some_and(|(then, was_unread)| then != now || was_unread) {
+            self.scan_store_unsettled = false;
             self.refresh_mesh_votes(false);
             self.refresh_known_paths();
         }
     }
 
-    /// An absent record says nothing: the scan is unsettled, or did not read the plugins. Follows the database
-    /// stamp, so it sees another window's scan.
+    /// No database yet has no incomplete scan to warn about. A failed look proves no record absent.
     pub(crate) fn records_unknown(&self) -> bool {
-        // A scan that fails late empties the record winners (`Store::unload_plugins`).
         self.scan_store_unsettled
-            || (self.cs_pbr).plugins_unread(self.scan_db.as_deref(), self.scan_stamp)
+            || (self.scan_stamp.is_some()
+                && (self.cs_pbr.votes_failed
+                    || self.cs_pbr.paths_failed
+                    || self
+                        .cs_pbr
+                        .plugins_unread(self.scan_db.as_deref(), self.scan_stamp)
+                        .unwrap_or(true)))
     }
 
     pub fn scan_records(&self) -> Result<Arc<ScanRecords>, String> {

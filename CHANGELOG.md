@@ -22,6 +22,12 @@
 - Fixed: a cut-off BSA is reported as a corrupt archive, and `sdc bsa list` and `extract` exit 2 for it instead of 3.
 - Fixed: Create refuses a read-only archive it would replace or remove before asking or moving anything, and `sdc bsa create --overwrite` now says `planned to replace or remove`, since a later step can still fail.
 - Fixed: when Create keeps an archive that isn't Tessalith's and unrecorded plugins of the matching name (`.esp`, `.esm` or `.esl`) lie beside it, the warning names them.
+- Fixed: After a plan fails, you can try again in the set editor by picking a setting, even the value still on screen.
+- Fixed: If **Fix path** can no longer find the set after an edit, it names the missing set and leaves the selection alone.
+- Fixed: **Files** labels **Also** outputs. Clicking one follows its source, including any face of a cubemap. A helper opens **Helpers**. A failed packed texture that a helper belongs to opens its own set.
+- Fixed: **Also** files and main export files with the same name have separate warnings, marks and counts. Set your marks on **Also** files again.
+- Fixed: When the scan says the plugins haven’t been read, **Problems**, **CS PBR records** and **PBR Landscape** no longer say that no texture set uses the texture.
+- Fixed: When this window reads new scan results from another window, automatic picks and the **Tag as grass** hint update even after a stopped scan. If the read fails, **Problems** keeps the warning.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.
