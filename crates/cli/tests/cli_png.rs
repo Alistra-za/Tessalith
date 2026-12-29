@@ -563,8 +563,7 @@ fn a_cubemap_is_one_strip_the_importer_cuts_back_into_the_faces() {
     assert_eq!((img.width, img.height), (24, 4));
     let layout = engine::cube::layout::detect(24, 4).unwrap();
     assert_eq!(layout, CubeLayout::Hstrip);
-    let cut =
-        engine::cube::layout::import_raw(&img, layout, &CubemapSpec::default(), true).unwrap();
+    let cut = engine::cube::layout::import_raw(&img, layout, &CubemapSpec::default()).unwrap();
     for (f, face) in cut.iter().enumerate() {
         let got: Vec<u8> = (face.px.iter().flatten())
             .map(|v| (v * 255.0).round() as u8)

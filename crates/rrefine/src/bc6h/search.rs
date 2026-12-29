@@ -7,11 +7,9 @@ use super::block::{
     decode, delta_fits, normalise_anchors, pack, palette, region_of, unpack, Model, MODES,
 };
 use super::guard::PeakGuard;
-#[cfg(feature = "test-hooks")]
-use super::metric::PreselectCounts;
-use super::metric::{
-    fold, prepare_value, Hdr, InRange, Metric, PreparedValue, SelectHooks, WideValue,
-};
+#[cfg(any(test, feature = "test-hooks"))]
+use super::metric::Hdr;
+use super::metric::{fold, prepare_value, InRange, Metric, PreparedValue, SelectHooks, WideValue};
 use crate::Rgb;
 
 pub const ITEM_NEIGH: u32 = 0x02;
@@ -23,8 +21,6 @@ pub const ITEM_REPICK: u32 = 0x10;
 const DELTAS: [i32; 4] = [-1, 1, -2, 2];
 const MAX_SWEEPS: usize = 8;
 
-#[cfg(feature = "test-hooks")]
-use super::metric::ValueAccumulator;
 #[cfg(test)]
 use super::repick::RepickKnobs;
 
@@ -114,13 +110,9 @@ pub(super) struct Observation {
     pub(super) chosen: Vec<u8>,
 
     #[cfg(feature = "test-hooks")]
-    pub(super) accumulator: Option<ValueAccumulator>,
-    #[cfg(feature = "test-hooks")]
     pub(super) qmask: Option<u16>,
     #[cfg(feature = "test-hooks")]
     pub(super) guard_time: Option<std::time::Duration>,
-    #[cfg(feature = "test-hooks")]
-    pub(super) preselect: PreselectCounts,
 }
 /// Region 0's swapped orientation: `normalise_anchors` swaps region 0 when its anchor's index has the top bit set.
 pub(super) fn swap0(m: &Model) -> Model {
@@ -272,21 +264,14 @@ impl<M: Metric> Search<'_, M> {
         }
         count!(self, candidates);
         let mut terr = self.terr;
-        let mut hooks = self.hooks();
-        let indexed = reindex_regions(
+        if !reindex_regions(
             self.metric,
             self.sp,
             &mut cand,
             &mut terr,
             rmask,
-            &mut hooks,
-        );
-        #[cfg(feature = "test-hooks")]
-        {
-            self.observation.accumulator = M::VALUE_ACCUMULATOR;
-            self.observation.preselect += hooks.counts;
-        }
-        if !indexed {
+            &mut self.hooks(),
+        ) {
             count!(self, unrepresentable);
             return false;
         }
@@ -430,6 +415,7 @@ pub fn refine_value_block(src: &[[f32; 3]; 16], base: &[u8; 16]) -> [u8; 16] {
 /// Refines a MaxPeak block with the fixed neighbor and joint moves and peak admission.
 /// Source RGB is canonical unsigned finite binary16 with padding replicated.
 /// The peak comes from the unpadded mip.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn refine_hdr_block(src: &[Rgb; 16], base: &[u8; 16], mip_peak: f32) -> [u8; 16] {
     hdr_search(
         src,
@@ -438,40 +424,6 @@ pub fn refine_hdr_block(src: &[Rgb; 16], base: &[u8; 16], mip_peak: f32) -> [u8;
         ITEM_NEIGH | ITEM_JOINT,
         &mut Observation::default(),
     )
-}
-
-/// Reports the accumulator that evaluated candidate palettes, if re-indexing ran.
-#[cfg(feature = "test-hooks")]
-pub fn refine_value_block_with_accumulator(
-    src: &[[f32; 3]; 16],
-    base: &[u8; 16],
-) -> ([u8; 16], Option<ValueAccumulator>) {
-    let mut observation = Observation::default();
-    let bytes = value_search(src, base, ITEM_JOINT, &mut observation);
-    (bytes, observation.accumulator)
-}
-
-/// `refine_value_block` and the Grid pre-select's counts over the whole search (zero on a Wide block).
-#[cfg(feature = "test-hooks")]
-pub fn refine_value_block_with_preselect_counts(
-    src: &[[f32; 3]; 16],
-    base: &[u8; 16],
-) -> ([u8; 16], PreselectCounts) {
-    let mut observation = Observation::default();
-    let bytes = value_search(src, base, ITEM_JOINT, &mut observation);
-    (bytes, observation.preselect)
-}
-
-/// Returns the qualifying mask used by the guarded search, if the base was valid.
-#[cfg(feature = "test-hooks")]
-pub fn refine_hdr_block_with_mask(
-    src: &[Rgb; 16],
-    base: &[u8; 16],
-    mip_peak: f32,
-) -> ([u8; 16], Option<u16>) {
-    let items = ITEM_NEIGH | ITEM_JOINT;
-    let (out, mask, _) = refine_hdr_block_with_diagnostics(src, base, mip_peak, items, false);
-    (out, mask)
 }
 
 /// `refine_hdr_block_items` with the qualifying mask its guard used and the optional guard setup duration.
@@ -575,6 +527,7 @@ pub(super) fn value_search(
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 pub(super) fn hdr_search(
     src: &[Rgb; 16],
     base: &[u8; 16],
@@ -590,7 +543,6 @@ pub(super) fn hdr_search(
         base,
         Some((src, mip_peak)),
         items,
-        #[cfg(any(test, feature = "test-hooks"))]
         Some(src),
         observation,
     )

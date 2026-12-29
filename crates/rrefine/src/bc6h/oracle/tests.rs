@@ -1,9 +1,7 @@
 use super::super::block::{decode, pack, unpack};
 use super::super::guard::PeakGuard;
 use super::super::metric::{Hdr, InRange, Metric};
-use super::super::{
-    peak_qmask, refine_hdr_block, refine_value_block, tone_table, unpacks, value_grid_source,
-};
+use super::super::{peak_qmask, refine_value_block, tone_table, unpacks, value_grid_source};
 use super::witness::*;
 use super::*;
 use crate::h2f;

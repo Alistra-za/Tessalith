@@ -132,7 +132,7 @@ pub(super) fn preview_writes(
     if link {
         return false;
     }
-    engine::dds::may_replace(path, text, ours).is_ok()
+    engine::dds::may_replace(path, text, ours)
 }
 
 /// E7 (ruling 3c-50): what `guarded_write` does at `path`, asked of the disk now and written nowhere. `text`: the text it

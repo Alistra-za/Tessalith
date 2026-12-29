@@ -806,11 +806,8 @@ fn an_unreadable_file_is_kept() {
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().join("m/x_m.json");
     std::fs::create_dir_all(&dir).unwrap();
-    assert!(may_replace(&dir, b"{}", |_| true)
-        .unwrap_err()
-        .note(&dir)
-        .contains("could not be read"));
-    assert!(may_replace(&d.path().join("absent.json"), b"{}", |_| false).is_ok());
+    assert!(!may_replace(&dir, b"{}", |_| true));
+    assert!(may_replace(&d.path().join("absent.json"), b"{}", |_| false));
 }
 
 /// Fix round 1 (3): an export with a failed job writes no JSON, even where an older `_m` .dds is on disk.

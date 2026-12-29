@@ -173,10 +173,6 @@ pub struct Level {
 #[derive(Clone, Copy, Debug)]
 pub struct Row {
     pub class: RdoClass,
-    pub n: u32,
-    pub knee_db: f32,
-    pub knee_ci: (f32, f32),
-    pub prominence: f32,
     pub levels: [Option<Level>; 3],
 }
 
@@ -543,13 +539,6 @@ mod tests {
 
     #[test]
     fn table_lambdas_are_the_confirmed_bits() {
-        for (row, want) in TABLE.iter().zip(table::KNEES_LAMBDA_BITS) {
-            assert_eq!(
-                row.levels
-                    .map(|entry| entry.map(|level| level.lambda.to_bits())),
-                want
-            );
-        }
         let strong = level_in(&TABLE, RdoClass::Bc1Colour, 2).unwrap();
         assert_eq!(strong.lambda.to_bits(), 0x404787ed);
         assert_eq!((strong.loss_db, strong.saving_pct), (1.91507, 23.26));

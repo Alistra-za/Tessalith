@@ -141,10 +141,6 @@ const STRONG_BC1: f32 = f32::from_bits(0x404787ed);
 const fn row(class: RdoClass, lambdas: [f32; 3]) -> Row {
     Row {
         class,
-        n: 0,
-        knee_db: 0.0,
-        knee_ci: (0.0, 0.0),
-        prominence: 0.0,
         levels: [
             Some(Level {
                 lambda: lambdas[0],

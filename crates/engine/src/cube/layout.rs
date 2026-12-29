@@ -125,12 +125,11 @@ pub(crate) fn refuse_picture(img: &Rgba32F, layout: CubeLayout, alpha: bool) -> 
     Ok(())
 }
 
-/// Cut the six faces out of a cross or strip image. `auto` asks [`refuse_picture`] first.
+/// Cut the six faces out of a cross or strip image. Guessed crosses must be checked before preprocessing (RM3).
 pub fn import_raw(
     img: &Rgba32F,
     layout: CubeLayout,
     spec: &CubemapSpec,
-    auto: bool,
 ) -> Result<[Rgba32F; 6], String> {
     let (w, h) = (img.width, img.height);
     let Some((n, at)) = cells(layout, w, h) else {
@@ -140,9 +139,6 @@ pub fn import_raw(
             format!("{w}x{h} is not a {layout:?} layout: set cubemap.layout for this file")
         });
     };
-    if auto {
-        refuse_picture(img, layout, true)?;
-    }
     Ok(std::array::from_fn(|k| {
         let (c, r) = at[k];
         let mut face = crop(img, c * n, r * n, n);

@@ -542,17 +542,6 @@ pub fn same_file(src: &Path, out: &Path) -> bool {
 /// Failures surface as `io::Error`: for example the rename fails with access denied when the target is read-only
 /// or open elsewhere without delete sharing, and when it is a directory.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let (mut temp, file) = write_temp(path, bytes)?;
-    drop(file);
-    // On Windows std::fs::rename replaces an existing target (MoveFileExW with MOVEFILE_REPLACE_EXISTING).
-    std::fs::rename(&temp.path, path)?;
-    temp.armed = false;
-    Ok(())
-}
-
-/// A temp file beside `path` holding `bytes`, flushed, with its writing handle still open; removed again on any
-/// error here, and when the guard drops while armed.
-fn write_temp(path: &Path, bytes: &[u8]) -> std::io::Result<(TempGuard, std::fs::File)> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -575,46 +564,26 @@ fn write_temp(path: &Path, bytes: &[u8]) -> std::io::Result<(TempGuard, std::fs:
             Err(e) => return Err(e),
         }
     };
-    let guard = TempGuard {
+    let mut temp = TempGuard {
         path: tmp_path,
         armed: true,
     };
     file.write_all(bytes)?;
     file.sync_all()?;
-    Ok((guard, file))
-}
-
-/// Why [`may_replace`] keeps an existing file.
-#[derive(Debug)]
-pub enum Kept {
-    /// Something is there but it cannot be read (never treated as absent).
-    Unreadable(std::io::Error),
-    /// Its bytes are neither the new ones nor ones the caller knows as its own.
-    Foreign,
-}
-
-impl Kept {
-    /// The note a writer shows for the kept file.
-    pub fn note(&self, path: &Path) -> String {
-        match self {
-            Kept::Unreadable(e) => format!("{} kept: it could not be read ({e})", path.display()),
-            Kept::Foreign => format!(
-                "{} kept as edited outside Tessalith (delete it to let Tessalith write it again)",
-                path.display()
-            ),
-        }
-    }
+    drop(file);
+    // On Windows std::fs::rename replaces an existing target (MoveFileExW with MOVEFILE_REPLACE_EXISTING).
+    std::fs::rename(&temp.path, path)?;
+    temp.armed = false;
+    Ok(())
 }
 
 /// The one rule for replacing an existing file Tessalith may not have written (DECISIONS Note BV3): absent → yes;
 /// unreadable → kept; bytes equal to `new` → yes (the caller records it as its own); `ours(bytes)` → yes (the
 /// caller's record says it wrote them); anything else → kept. DDS outputs keep their manifest check in `run`.
-pub fn may_replace(path: &Path, new: &[u8], ours: impl FnOnce(&[u8]) -> bool) -> Result<(), Kept> {
+pub fn may_replace(path: &Path, new: &[u8], ours: impl FnOnce(&[u8]) -> bool) -> bool {
     match std::fs::read(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(Kept::Unreadable(e)),
-        Ok(b) if b == new || ours(&b) => Ok(()),
-        Ok(_) => Err(Kept::Foreign),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(b) => b == new || ours(&b),
     }
 }
 

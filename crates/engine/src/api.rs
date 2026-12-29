@@ -3608,7 +3608,7 @@ impl Engine {
         let mut timing = ProfileCall::begin(req, profile::CallKind::Plan);
         let _batch = timing.as_ref().map(|t| t.recorder.enter_batch(t.id));
         let _span = profile::span(Timing::Plan);
-        let mut p = self.prepare(req, setup, found, rep, cancel)?;
+        let mut p = self.prepare(req, setup, found, rep)?;
         let (mut plan, pbr, f) = self.plan_sets(&p, None, rep, cancel, cache)?;
         plan.unread = std::mem::take(&mut p.unreadable);
         let unreadable = plan.unread.iter().map(|(_, text)| text.clone());
@@ -3640,10 +3640,8 @@ impl Engine {
         setup: Option<Setup>,
         found: Option<Found>,
         rep: &Reporter,
-        cancel: &CancelToken,
     ) -> Result<Prepared, EngineError> {
         let _span = profile::span(Timing::PlanPrepare);
-        let _ = cancel; // nothing here checks it yet
         let Setup {
             registry,
             user_config,
@@ -5441,9 +5439,9 @@ impl Engine {
         };
         let baking = {
             let by_set = crate::bake::plan::jobs_by_set(&jobs);
-            let mut baking = crate::bake::plan::plan_bakes_in(&bake_cx, &mut jobs, &by_set);
+            let mut baking = crate::bake::plan::plan_bakes(&bake_cx, &mut jobs, &by_set);
             // Note CL40: the complex `_m` gloss bake, any target.
-            baking.extend(crate::bake::plan::plan_gloss_bakes_in(
+            baking.extend(crate::bake::plan::plan_gloss_bakes(
                 &bake_cx, &mut jobs, &by_set,
             ));
             baking
@@ -5453,8 +5451,8 @@ impl Engine {
                 j.shader = picks.get(&j.set_key).cloned();
             }
             let by_set = crate::bake::plan::jobs_by_set(all);
-            crate::bake::plan::plan_bakes_in(&bake_cx, all, &by_set);
-            crate::bake::plan::plan_gloss_bakes_in(&bake_cx, all, &by_set);
+            crate::bake::plan::plan_bakes(&bake_cx, all, &by_set);
+            crate::bake::plan::plan_gloss_bakes(&bake_cx, all, &by_set);
         }
         let peak_admitted_bytes = budget.peak.load(Ordering::Relaxed);
         // DECISIONS N2, Note PT8: a [files] key that names nothing planned is reported once (it stays in the file).
@@ -12690,7 +12688,7 @@ mod tests {
         let cache = AnalysisCache::default();
         let cancel = CancelToken::default();
         let rep = Reporter::new(Arc::new(VecSink::default()), "t");
-        let p = engine.prepare(&req, None, None, &rep, &cancel).unwrap();
+        let p = engine.prepare(&req, None, None, &rep).unwrap();
         let run = || {
             let sink = Arc::new(VecSink::default());
             let rep = Reporter::new(sink.clone(), "t");

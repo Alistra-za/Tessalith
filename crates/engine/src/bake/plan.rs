@@ -430,13 +430,6 @@ fn shared_normal<'a>(
     common.ok_or(NoSharedNormal::NoUsers)
 }
 
-/// Decide every set's bake (spec §6.2–6.3). Attaches `ResolvedJob::bake` to each roughness member whose switch is on
-/// (Note PU) and that has a normal to bake, and appends the `SET-*` codes to the jobs they concern. Returns the keys of
-/// the sets that bake (`set_resolved.bake`).
-pub fn plan_bakes(cx: &BakeCtx, jobs: &mut [ResolvedJob]) -> BTreeSet<String> {
-    plan_bakes_in(cx, jobs, &jobs_by_set(jobs))
-}
-
 /// Job indices per set key. Both bake passes read it, and neither changes a job's set key or the job order.
 pub(crate) fn jobs_by_set(jobs: &[ResolvedJob]) -> BTreeMap<String, Vec<usize>> {
     #[cfg(feature = "test-hooks")]
@@ -458,8 +451,10 @@ pub fn job_index_builds() -> u64 {
     JOB_INDEX_BUILDS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// [`plan_bakes`] over a [`jobs_by_set`] the caller already built (Audit EP-5, Note BJ).
-pub(crate) fn plan_bakes_in(
+/// Decide every set's bake (spec §6.2–6.3). Attaches `ResolvedJob::bake` to each roughness member whose switch is on
+/// (Note PU) and that has a normal to bake, and appends the `SET-*` codes to the jobs they concern. Returns the keys of
+/// the sets that bake (`set_resolved.bake`).
+pub(crate) fn plan_bakes(
     cx: &BakeCtx,
     jobs: &mut [ResolvedJob],
     by_set: &BTreeMap<String, Vec<usize>>,
@@ -601,12 +596,7 @@ pub(crate) fn plan_bakes_in(
 /// included. Sizes follow `bake_shift`, or a fit to the `_m`'s size when they do not pair (as `bake_set`). An
 /// undecided `_n` bakes nothing, silently; a derived CM `_m` (Track A) has no `_n` in its plan, so it never bakes.
 /// A borrowed Normal slot is not followed. Returns the keys of the sets that bake (`set_resolved.bake`).
-pub fn plan_gloss_bakes(cx: &BakeCtx, jobs: &mut [ResolvedJob]) -> BTreeSet<String> {
-    plan_gloss_bakes_in(cx, jobs, &jobs_by_set(jobs))
-}
-
-/// [`plan_gloss_bakes`] over a [`jobs_by_set`] the caller already built.
-pub(crate) fn plan_gloss_bakes_in(
+pub(crate) fn plan_gloss_bakes(
     cx: &BakeCtx,
     jobs: &mut [ResolvedJob],
     by_set: &BTreeMap<String, Vec<usize>>,

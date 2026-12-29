@@ -218,49 +218,6 @@ fn value_joint_all_endpoints_improves_a_generated_base() {
     witnesses_move(4);
 }
 
-#[cfg(feature = "test-hooks")]
-#[test]
-fn value_diagnostic_reports_the_accumulator_used_by_reindexing() {
-    let base = pack(&flat(10, 0)).unwrap();
-    let mut src = [[0.5, 0.25, 0.125]; 16];
-    let (grid, used) = refine_value_block_with_accumulator(&src, &base);
-    assert_eq!(used, Some(ValueAccumulator::Grid));
-    assert_eq!(grid, refine_value_block(&src, &base));
-    src[3][1] = f32::from_bits(1);
-    let (wide, used) = refine_value_block_with_accumulator(&src, &base);
-    assert_eq!(used, Some(ValueAccumulator::Wide));
-    assert_eq!(wide, refine_value_block(&src, &base));
-    let mut reserved = [0; 16];
-    reserved[0] = 0b10011;
-    assert_eq!(
-        refine_value_block_with_accumulator(&src, &reserved),
-        (reserved, None)
-    );
-}
-
-#[cfg(feature = "test-hooks")]
-#[test]
-fn value_diagnostic_follows_the_evaluating_metric() {
-    let base = pack(&flat(10, 0)).unwrap();
-    let src = [[0.5, 0.25, 0.125]; 16];
-    let sp = src.map(|rgb| WideValue.src_pre(&rgb));
-    // The RGB also fits the grid. Exercise the wide evaluator directly.
-    let mut observed = Observation {
-        accumulator: Some(ValueAccumulator::Grid),
-        ..Observation::default()
-    };
-    let _ = refine(
-        &WideValue,
-        &sp,
-        &base,
-        None,
-        ITEM_JOINT,
-        None,
-        &mut observed,
-    );
-    assert_eq!(observed.accumulator, Some(ValueAccumulator::Wide));
-}
-
 fn packed_decode(model: &Model) -> [Rgb; 16] {
     texcore_block(&pack(model).unwrap())
 }
@@ -489,7 +446,8 @@ fn hdr_diagnostic_reports_the_mask_used_by_admission() {
     let (model, src, _) = qualifying_drop(packed_decode);
     let base = pack(&model).unwrap();
     let peak = block_peak(&src);
-    let (out, mask) = refine_hdr_block_with_mask(&src, &base, peak);
+    let (out, mask, _) =
+        refine_hdr_block_with_diagnostics(&src, &base, peak, ITEM_NEIGH | ITEM_JOINT, false);
     assert_eq!(mask, Some((1 << 5) | (1 << 7)));
     assert_eq!(out, refine_hdr_block(&src, &base, peak));
 }
