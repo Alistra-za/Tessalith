@@ -613,7 +613,7 @@ fn env_written(m: &AppModel, key: &str) -> bool {
 }
 
 /// The card's amber lines (design §5), in order: wrong-typed keys, then per member its env-mask or alpha case and
-/// its refusal. `ts` includes this set’s targets after checking project-wide clashes (C5).
+/// its refusal. `ts` includes this set's targets after checking project-wide clashes (C5).
 pub fn card_warnings(m: &AppModel, v: &SetView, ts: &[CmTarget]) -> Vec<String> {
     let mut out: Vec<String> = m
         .cm_block(&v.id)
