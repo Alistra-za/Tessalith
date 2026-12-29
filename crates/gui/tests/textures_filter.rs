@@ -535,14 +535,19 @@ fn status_pills_are_not_restored_but_sort_and_tile_are() {
         "not-in-set".into(),
         "hide-helpers".into(),
     ]; // an old file
-    s.layout.sets_filters = ["attention", "ready", "no-json"].map(String::from).to_vec();
     s.layout.filter_format = Some("bc5".into());
     s.layout.filter_set = "not-in".into();
     s.layout.sets_shader = Some("pbr_landscape".into());
     s.layout.filter_subtype = Some("normal".into());
     s.layout.sort = "status".into();
     s.layout.tile = 150.0;
-    s.save(&p).unwrap();
+    let mut legacy = toml::Table::try_from(&s).unwrap();
+    legacy["layout"].as_table_mut().unwrap().insert(
+        "sets_filters".into(),
+        toml::Value::try_from(["attention", "ready", "no-json"]).unwrap(),
+    );
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, toml::to_string(&legacy).unwrap()).unwrap();
     let old = std::fs::read_to_string(&p).unwrap();
     for word in [
         "needs-decision",
@@ -611,7 +616,6 @@ fn status_pills_are_not_restored_but_sort_and_tile_are() {
     let (saved, err) = GuiSettings::load(&p);
     assert_eq!(err, None);
     assert_eq!(saved.layout.filters, ["hide-helpers"]);
-    assert!(saved.layout.sets_filters.is_empty());
     assert_eq!(saved.layout.sets_shader.as_deref(), Some("pbr_landscape"));
     assert_eq!(saved.layout.filter_subtype.as_deref(), Some("normal"));
     assert_eq!(saved.layout.filter_format.as_deref(), Some("bc5"));

@@ -24,23 +24,16 @@ fn full() -> LayoutSettings {
         widths: [("textures".to_string(), 410.0), ("sets".to_string(), 275.5)].into(),
         bottom_height: Some(333.0),
         meshes_view: true,
-        filters: vec![
-            "warnings".into(),
-            "not-in-set".into(),
-            "hide-helpers".into(),
-        ],
+        filters: vec!["hide-helpers".into()],
         filter_subtype: Some("normal".into()),
         filter_format: None,
         filter_set: "in".into(),
         sort: "size".into(),
         tile: 128.0,
-        sets_filters: vec!["attention".into(), "no-json".into()],
         sets_shader: Some("pbr_landscape".into()),
         preview_channel: 3,
         look: Some(LookSettings {
-            hdri: None,
             mode: Some("hdri".into()),
-            grey: None,
             bg: Some([0.25; 3]),
             sun: Some(2.0),
             point: Some(1.5),
@@ -61,6 +54,38 @@ fn load_text(text: &str) -> (GuiSettings, Option<String>) {
     let p = d.path().join("gui.toml");
     std::fs::write(&p, text).unwrap();
     GuiSettings::load(&p)
+}
+
+#[test]
+fn retired_layout_keys_load_quietly_and_disappear_on_save() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("gui.toml");
+    std::fs::write(
+        &path,
+        r#"[layout]
+filters = ["warnings", "hide-helpers", "needs-decision", "hide-helpers", "not-in-set", "failed"]
+sets_filters = ["ready"]
+[layout.look]
+hdri = true
+grey = 0.25
+sun = 2.0
+"#,
+    )
+    .unwrap();
+    let (s, err) = GuiSettings::load(&path);
+    assert_eq!(err, None);
+    s.save(&path).unwrap();
+    let saved: toml::Table = toml::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let layout = &saved["layout"];
+    let look = &layout["look"];
+    assert_eq!(look["sun"].as_float(), Some(2.0));
+    assert!(look.get("bg").is_none(), "grey became bg: {look:?}");
+    assert!(look.get("grey").is_none() && look.get("hdri").is_none());
+    assert!(layout.get("sets_filters").is_none());
+    assert_eq!(
+        layout["filters"].as_array().unwrap(),
+        &[toml::Value::from("hide-helpers")]
+    );
 }
 
 #[test]
@@ -102,7 +127,7 @@ live_encode = true
 [layout]
 bottom_height = 1.0e9
 meshes_view = true
-filters = ["warnings", "bogus", 7, "failed"]
+filters = ["warnings", "bogus", 7, "failed", "hide-helpers"]
 preview_channel = 99
 preview_layout = "split"
 [layout.widths]
@@ -129,10 +154,7 @@ radius = 0.0
     assert!(s.live_encode, "the rest of the file is read");
     let l = &s.layout;
     assert!(l.meshes_view, "a valid sibling survives");
-    assert_eq!(
-        l.filters,
-        vec!["warnings".to_string(), "failed".to_string()]
-    );
+    assert_eq!(l.filters, ["hide-helpers"]);
     assert_eq!(l.preview_channel, 0, "channel 99 is ignored");
     assert_eq!(
         l.widths,
@@ -142,12 +164,7 @@ radius = 0.0
     assert_eq!(l.bottom_height, None, "an absurd height is ignored");
     assert_eq!(l.window, None, "a window with a bad field is ignored");
     let look = l.look.clone().expect("the look table is read");
-    assert_eq!(look.grey, None, "folded into bg on load");
-    assert_eq!(
-        look.bg,
-        Some([1.0; 3]),
-        "the legacy grey, clamped to its range"
-    );
+    assert_eq!(look.bg, None);
     assert_eq!(look.sun, None, "text is ignored");
     assert_eq!(look.point, Some(1.0));
     assert_eq!(look.radius, Some(0.1), "clamped to its range");
@@ -404,9 +421,6 @@ fn a_new_app_starts_from_the_saved_layout() {
     // The same layout comes back out of the context, the partial set look included.
     app.sync_layout_at(&ctx, Instant::now());
     let mut want = full();
-    // The old pills are dropped on the way out (review E19).
-    want.filters = vec!["hide-helpers".into()];
-    want.sets_filters = vec![];
     want.set_look = Some(LookSettings {
         sun: Some(0.5),
         ..LookSettings::default()
@@ -577,10 +591,6 @@ fn a_start_that_changes_nothing_writes_nothing() {
     );
 }
 
-/// Review E19: an old gui.toml with status pills is not rewritten by a start (the first frame's capture
-/// is the silent starting point, so the loaded pills are replaced without a write); the next save that something else
-/// causes writes the file without them. A pin of that existing behaviour: it also passes with the loader keeping the
-/// pill names.
 #[test]
 fn an_old_file_with_pills_is_not_rewritten_by_a_start_but_loses_them_on_the_next_save() {
     use sdc_gui::app::SdcApp;
@@ -742,17 +752,18 @@ fn the_details_footers_open_state_is_saved_and_restored() {
     assert!(!details_open(&ctx, MESHES_DETAILS));
 }
 
-/// GUI suggestions item 2: `bg` replaced the grey slider. An old `grey` still loads (as that grey), and a broken
-/// `bg` falls back to it.
 #[test]
-fn an_old_grey_background_loads_as_that_grey_and_a_bad_bg_falls_back() {
+fn an_old_grey_is_ignored_even_with_a_bad_bg() {
     let (s, err) = load_text("[layout.look]\ngrey = 0.25\n");
     assert_eq!(err, None);
-    assert_eq!(Look::from_settings(s.layout.look.as_ref()).bg, [0.25; 3]);
+    assert_eq!(
+        Look::from_settings(s.layout.look.as_ref()).bg,
+        Look::default().bg
+    );
     let (s, _) = load_text("[layout.look]\ngrey = 0.5\nbg = [1.0, 0.5]\n");
     assert_eq!(
         Look::from_settings(s.layout.look.as_ref()).bg,
-        [0.5; 3],
+        Look::default().bg,
         "wrong arity: bg ignored"
     );
     let (s, _) = load_text("[layout.look]\nbg = \"red\"\n");
@@ -1138,10 +1149,8 @@ fn the_saved_hdri_is_decoded_once_when_a_panel_first_needs_it() {
     ));
 }
 
-/// Task 4 review: an untouched legacy look is saved back as it was loaded (`look_now`), so the load must already have
-/// turned `grey` into `bg`; an unrelated layout change then writes `bg` (same colour) and no `grey`.
 #[test]
-fn a_legacy_grey_is_saved_back_as_bg_after_an_unrelated_change() {
+fn an_unrelated_save_drops_grey_without_inventing_a_background() {
     use sdc_gui::app::SdcApp;
     let d = tempfile::tempdir().unwrap();
     let path = d.path().join("gui.toml");
@@ -1161,9 +1170,9 @@ fn a_legacy_grey_is_saved_back_as_bg_after_an_unrelated_change() {
         text.contains("hide-helpers"),
         "the unrelated change was written: {text}"
     );
-    assert!(text.contains("bg") && !text.contains("grey"), "{text}");
+    assert!(!text.contains("grey"), "{text}");
     let (back, _) = GuiSettings::load(&path);
-    assert_eq!(back.layout.look.unwrap().bg, Some([0.25; 3]));
+    assert_eq!(back.layout.look.unwrap().bg, None);
 }
 
 /// Note FB7: `[layout] presets_window` is gone; a gui.toml that still has it loads with no notice and keeps the rest.

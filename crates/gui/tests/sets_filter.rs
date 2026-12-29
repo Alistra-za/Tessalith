@@ -476,7 +476,6 @@ fn the_shader_persists_and_the_pills_and_search_do_not() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("sdc/gui.toml");
     let mut s = GuiSettings::default();
-    s.layout.sets_filters = vec!["ready".into(), "no-json".into()];
     s.layout.sets_shader = Some("pbr_landscape".into());
     s.save(&p).unwrap();
     let (back, err) = GuiSettings::load(&p);
@@ -515,12 +514,12 @@ fn the_shader_persists_and_the_pills_and_search_do_not() {
         &sdc_gui::model::view::ViewState::default(),
         (&Default::default(), &Default::default()),
     );
-    assert!(cur.sets_filters.is_empty(), "the pills are not saved");
     assert_eq!(cur.sets_shader.as_deref(), Some("pbr_landscape"));
     let mut saved = s.clone();
     saved.layout = cur;
     saved.save(&p).unwrap();
     let text = std::fs::read_to_string(&p).unwrap();
+    assert!(!text.contains("sets_filters"), "{text}");
     assert!(!text.contains("rock"), "the search is not saved:\n{text}");
     // A restart's model starts with no search.
     let (back, _) = GuiSettings::load(&p);
@@ -548,13 +547,11 @@ fn a_bad_saved_sets_filter_is_dropped_alone() {
     .unwrap();
     let (s, err) = GuiSettings::load(&p);
     assert_eq!(err, None);
-    assert_eq!(s.layout.sets_filters, ["ready"]);
     assert_eq!(s.layout.sets_shader, None);
     assert_eq!(s.layout.sort, "size", "the rest of the file still loads");
     std::fs::write(&p, "[layout]\nsets_filters = 7\nsets_shader = 7\n").unwrap();
     let (s, err) = GuiSettings::load(&p);
     assert_eq!(err, None);
-    assert!(s.layout.sets_filters.is_empty());
     assert_eq!(s.layout.sets_shader, None);
 }
 

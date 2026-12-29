@@ -283,7 +283,7 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 
 ### src/settings/
 
-- `src/settings/layout.rs` - the `[layout]` table of gui.toml, each field read on its own. `LayoutSettings`, `WindowSettings`, `LookSettings`, `WIDTH_IDS`, `FILTER_NAMES`, `SETS_FILTER_NAMES`, `HIDE_HELPERS`, `DETAILS_NAMES`, `sanitize`.
+- `src/settings/layout.rs` - the `[layout]` table of gui.toml, each field read on its own. `LayoutSettings`, `WindowSettings`, `LookSettings`, `WIDTH_IDS`, `HIDE_HELPERS`, `DETAILS_NAMES`, `sanitize`.
 
 ### src/render/
 

@@ -475,7 +475,7 @@ impl BgMode {
 pub struct Look {
     /// What is behind the model.
     pub mode: BgMode,
-    /// The flat background colour, sRGB 0..=1 per channel: `[0.0; 3]` = black (GUI suggestions item 2; was `grey`).
+    /// The flat background colour, sRGB 0..=1 per channel: `[0.0; 3]` = black.
     pub bg: [f32; 3],
     /// Multiplier on the directional light, 0..=4.
     pub sun: f32,
@@ -552,9 +552,8 @@ impl Look {
         let d = Look::default();
         let Some(s) = s else { return d };
         Look {
-            // The old `hdri` key is read and ignored: it meant the bundled studio image, which is gone.
             mode: s.mode.as_deref().map_or(d.mode, BgMode::from_name),
-            bg: s.bg.or(s.grey.map(|g| [g; 3])).unwrap_or(d.bg),
+            bg: s.bg.unwrap_or(d.bg),
             sun: s.sun.unwrap_or(d.sun),
             point: s.point.unwrap_or(d.point),
             radius: s.radius.unwrap_or(d.radius),
@@ -569,9 +568,7 @@ impl Look {
 impl crate::settings::LookSettings {
     pub fn of(l: &Look) -> Self {
         Self {
-            hdri: None,
             mode: Some(l.mode.name().to_owned()),
-            grey: None,
             bg: Some(l.bg),
             sun: Some(l.sun),
             point: Some(l.point),
