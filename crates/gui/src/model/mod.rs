@@ -1497,8 +1497,8 @@ pub struct AppModel {
     /// Note FB5: the restore step on the undo stack (its depth and the `history.pushes` it left, which identify it)
     /// and the recoveries it restored, for the toast's Undo.
     crash_restore: Option<(usize, u64, Vec<crate::crash_log::RecoveryFound>)>,
-    /// Note SY5: `sdc-project.toml` as read and what it kept right after the restore, when it was restored too.
-    crash_read: Option<(String, crate::sets_doc::Kept)>,
+    /// TX5: the sets restore's command id and preferences and records expected on this side of the step.
+    crash_step: Option<(u64, crate::sets_doc::Kept)>,
     /// Note NP2: a read-only document → the hash of the recovery its banner named. Only `refresh_banner` records it,
     /// from the discovery that draws the line, so a later crash's file moves the hold with the banner. Once the
     /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer). An
@@ -2217,7 +2217,7 @@ impl AppModel {
             settings_error: None,
             recovery_key: None,
             crash_restore: None,
-            crash_read: None,
+            crash_step: None,
             held_recovery: Default::default(),
             offered_recovery: Default::default(),
             drawer_epoch: 0,
@@ -7943,7 +7943,8 @@ impl AppModel {
                 p.mark_type_alpha_edit();
             }
         }
-        // The JSON hash is not part of a step: export writes it outside history (spec §7.2, final review I2).
+        // Export writes hash records outside history. Only a crash step can also
+        // restore the document's own copies, while they haven't changed (TX5).
         if let Some(d) = self.sets_doc.as_mut() {
             let side = usize::from(redo);
             if let Some(p) = &self.project {
@@ -7953,7 +7954,14 @@ impl AppModel {
                     &command.normal_prunes[side],
                 );
             }
-            d.restore_keeping_json_sha(&s.project);
+            if let Some((_, expected)) =
+                self.crash_step.as_mut().filter(|(id, _)| *id == command.id)
+            {
+                d.restore_crash_step(&s.project, expected);
+                self.refresh_target_mod();
+            } else {
+                d.restore_keeping_json_sha(&s.project);
+            }
         }
         self.move_sets(if redo {
             command.set_moves.clone()
@@ -7962,6 +7970,25 @@ impl AppModel {
         });
         // An undo or redo changes the project like an edit (AF11), without the edit's type-follow bookkeeping.
         self.replan_changed(files_edit, PlanCause::Other);
+    }
+
+    /// SJ4: neither direction may move the target or output folder under an export.
+    fn restore_held(&mut self, redo: bool) -> bool {
+        let steps = if redo {
+            &self.history.redo
+        } else {
+            &self.history.undo
+        };
+        let held = self.export.in_flight()
+            && self
+                .crash_step
+                .as_ref()
+                .is_some_and(|(id, _)| steps.last().is_some_and(|c| c.id == *id));
+        if held {
+            self.status_line =
+                "Wait for the export to end before undoing or redoing the crash restore".into();
+        }
+        held
     }
 
     pub fn can_undo(&self) -> bool {
@@ -8068,6 +8095,9 @@ impl AppModel {
     /// (spec §3.4). Where it changed, or can't be checked or deleted, the undo is refused with the reason and the step
     /// stays.
     pub fn undo(&mut self) {
+        if self.restore_held(false) {
+            return;
+        }
         let Some(c) = self.history.undo_step() else {
             return;
         };
@@ -8310,7 +8340,7 @@ impl AppModel {
         let mut restored = vec![];
         // Note JS7 (N8-h): the restore reinstates the list as the snapshot recorded it: no unlisting, no follow-on.
         self.automatic_step = Some(AutomaticStep::Recovery);
-        let mut read = None;
+        let mut restored_sets = None;
         // Not `edit_docs`: the text comes back whole, so no face of a cube is copied to the others.
         self.record_doc_edit(LABEL, None, false, |p, s| {
             if let Some((t, rec)) = project {
@@ -8323,14 +8353,14 @@ impl AppModel {
                 let old = s.text();
                 s.restore(&t);
                 if s.text() != old {
-                    read = Some((old, s.kept()));
+                    restored_sets = Some(s.kept());
                     s.add_dropped_keys(&recovered_keys);
                     restored.push(rec);
                 }
             }
         });
         self.automatic_step = None;
-        self.crash_read = read;
+        self.crash_step = restored_sets.map(|kept| (self.history.pushes, kept));
         if self.history.undo.len() > before {
             self.crash_restore = Some((self.history.undo.len(), self.history.pushes, restored));
             self.messages.notify_with(
@@ -8366,17 +8396,11 @@ impl AppModel {
             );
             return;
         }
-        self.crash_restore = None;
-        let now = self.sets_doc.as_ref().map(crate::sets_doc::SetsDoc::kept);
-        self.undo();
-        // Note SY5: the ordinary Undo keeps preferences; taking a restore back gives the file's own.
-        if let (Some((read, restored)), Some(now)) = (self.crash_read.take(), now) {
-            if let Some(s) = self.sets_doc.as_mut() {
-                s.take_back_restore(&read, &restored, &now);
-            }
-            self.refresh_target_mod();
-            self.replan();
+        if self.restore_held(false) {
+            return;
         }
+        self.crash_restore = None;
+        self.undo();
         for mut rec in files {
             // The toast still stands after a Save, which may have ended the right (Note SH3).
             rec.candidates.retain(|c| self.offered_recovery.contains(c));
@@ -8389,6 +8413,9 @@ impl AppModel {
 
     /// Redo one step. A step that created a file copies it again from its source.
     pub fn redo(&mut self) {
+        if self.restore_held(true) {
+            return;
+        }
         let Some(c) = self.history.redo_step() else {
             return;
         };

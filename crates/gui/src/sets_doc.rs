@@ -2087,14 +2087,29 @@ impl SetsDoc {
         self.f.reconcile(&self.text());
     }
 
-    /// Note SY5: the Undo of a crash restore. `read` is the text before it, word for word but for what changed
-    /// between `restored`, taken right after it, and `now`.
-    pub(crate) fn take_back_restore(&mut self, read: &str, restored: &Kept, now: &Kept) {
+    /// TX5: only values still following this step switch sides. A later pick can
+    /// equal the destination's value and must still win on the return trip.
+    pub(crate) fn restore_crash_step(&mut self, text: &str, expected: &mut Kept) {
         if self.read_only() {
             return;
         }
-        self.restore(read);
-        self.put_back(now, Some(restored));
+        let now = self.kept();
+        self.restore(text);
+        let next = self.kept();
+        self.put_back(&now, Some(expected));
+
+        fn follow<T: Eq>(expected: &mut T, live: &T, next: T) {
+            if expected == live {
+                *expected = next;
+            }
+        }
+        follow(&mut expected.folder, &now.folder, next.folder);
+        follow(&mut expected.review, &now.review, next.review);
+        follow(&mut expected.target, &now.target, next.target);
+        follow(&mut expected.last, &now.last, next.last);
+        for (i, table) in next.shas.into_iter().enumerate() {
+            follow(&mut expected.shas[i], &now.shas[i], table);
+        }
     }
 
     pub fn save(&mut self, force: bool) -> Result<(), SaveError> {

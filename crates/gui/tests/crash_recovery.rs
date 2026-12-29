@@ -682,6 +682,82 @@ fn saved_sets(m: &mut sdc_gui::model::AppModel, sets: &std::path::Path) -> Strin
     std::fs::read_to_string(sets).unwrap()
 }
 
+#[test]
+fn a_restore_step_waits_for_the_running_export_in_both_directions() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, _, sets) = project(d.path());
+    std::fs::write(&sets, PREFS).unwrap();
+    set_age(&sets, 86_400);
+    let (path, _) = crash_log::write_recovery_one(&sets, SETS_EDIT).unwrap();
+    let mut m = open(&root);
+    m.export.running = Some(Default::default());
+    m.undo_crash_restore();
+    m.undo();
+    assert_eq!(sets_text(&m), SETS_EDIT);
+    assert!(path.is_file());
+    m.export.running = None;
+    m.undo();
+    idle(&mut m);
+    assert_eq!(sets_text(&m), PREFS);
+    m.export.running = Some(Default::default());
+    m.redo();
+    assert_eq!(sets_text(&m), PREFS);
+    m.export.running = None;
+    m.redo();
+    idle(&mut m);
+    assert_eq!(sets_text(&m), SETS_EDIT);
+}
+
+#[test]
+fn undo_and_redo_of_a_restore_follow_all_three_preferences() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, _, sets) = project(d.path());
+    let saved = format!("{PREFS}target_mod = \"C:/saved\"\n");
+    let edits = "[project]\njson_name = \"crashed\"\nexport_folder = \"C:/elsewhere\"\ntarget_mod = \"C:/restored\"\n";
+    std::fs::write(&sets, &saved).unwrap();
+    set_age(&sets, 86_400);
+    let (path, _) = crash_log::write_recovery_one(&sets, edits).unwrap();
+    let mut m = open(&root);
+    assert_eq!(sets_text(&m), edits);
+    m.set_json_name("later");
+    m.undo();
+    idle(&mut m);
+    assert_eq!(sets_text(&m), edits);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(sets_text(&m), saved);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), edits);
+    m.redo();
+    idle(&mut m);
+    assert_eq!(sets_text(&m), edits);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), edits);
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(sets).unwrap(), edits);
+}
+
+#[test]
+fn a_later_pick_survives_both_directions_of_the_restore_step() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, _, sets) = project(d.path());
+    std::fs::write(&sets, PREFS).unwrap();
+    set_age(&sets, 86_400);
+    crash_log::write_recovery_one(&sets, SETS_EDIT).unwrap();
+    let mut m = open(&root);
+    // This pick equals the pre-crash value. Redo must still respect it.
+    m.set_export_without_review(true);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(sets_text(&m), PREFS);
+    let folder = d.path().join("picked");
+    m.set_export_folder(folder.clone());
+    idle(&mut m);
+    m.redo();
+    idle(&mut m);
+    assert!(m.export_without_review());
+    assert_eq!(m.export_folder_chosen(), Some(folder));
+    assert!(sets_text(&m).contains("crashed"));
+}
+
 /// The toast's **Undo** gives back the file as it was read, preferences included: an empty recovery, one that lacks
 /// them, and one that holds other ones.
 #[test]
