@@ -5,6 +5,7 @@
 pub mod plan;
 
 use crate::config::{MipKeyword, MipLevels, Profile};
+use crate::helper::FillJob;
 use crate::image::Rgba32F;
 use crate::policy::SourceStamp;
 use schemars::JsonSchema;
@@ -198,6 +199,9 @@ pub struct BakeJob {
     /// That `_n`'s resolved profile: the member decodes the `_n` with it exactly as the `_n`'s own job does
     /// (swizzle, green flip, Z rebuild; DECISIONS R4).
     pub normal_profile: Profile,
+    /// The normal's helper, applied before preprocessing and any fit (Note TT2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<FillJob>,
     /// log2(`_n` size / member size) ([`bake_shift`]) as planned.
     pub shift: i32,
     /// The `_n`'s size and modification time when `Engine::plan` read it (final review I7); `None` is not checked.
@@ -219,8 +223,13 @@ impl BakeJob {
     /// so does its power-of-two exemption, only where nothing else tells the two sizes apart (Note PU), and the multiple
     /// of 4 its format needs then, only where that changes the size that is fitted (Note RM1). The tuple keeps a
     /// null where the removed RNM settings were (Note GW3), so no existing bake's identity moved.
-    /// An `Err` names the `_n` whose header could not be read; the identity is then unknown, never a guess.
+    /// An `Err` names the source whose header could not be read.
     pub fn identity_sha256(&self) -> Result<String, String> {
+        self.identity_and_fill().map(|(id, _)| id)
+    }
+
+    /// The helper belongs in the member's record only if its canvas or directions can change (Note TT2).
+    pub(crate) fn identity_and_fill(&self) -> Result<(String, Option<&FillJob>), String> {
         let np = &self.normal_profile;
         let mut shaping = serde_json::Map::new();
         if np.mips.filter != crate::config::MipFilter::Box {
@@ -247,11 +256,23 @@ impl BakeJob {
         if np.alpha.exr_straight {
             shaping.insert("exr_straight".into(), serde_json::json!(true));
         }
-        if let Some(dims) = self.fitted_exempt_dims()? {
-            if self.exemption_is_hidden(dims) {
+        let exempt = self.fit.is_some() && crate::resize::pot_exempt(np);
+        let mut relevant = None;
+        if exempt || self.fill.is_some() {
+            let own = crate::load::image_size(&self.normal).map_err(|e| e.to_string())?;
+            let mut dims = own;
+            if let Some(f) = &self.fill {
+                let helper = crate::load::image_size(&f.source.path).map_err(|e| e.to_string())?;
+                dims = f.canvas(own, helper)?;
+                if dims != own || f.two_channel() || alpha_affects_directions(np) {
+                    shaping.insert("normal_fill".into(), serde_json::json!(f.identity()));
+                    relevant = Some(f);
+                }
+            }
+            if exempt && self.exemption_is_hidden(dims) {
                 shaping.insert("pot_exempt".into(), serde_json::json!(true));
             }
-            if crate::resize::is_block_aligned(dims, np) {
+            if exempt && crate::resize::is_block_aligned(dims, np) {
                 shaping.insert("block_aligned".into(), serde_json::json!(true));
             }
         }
@@ -270,20 +291,12 @@ impl BakeJob {
             resize,
             Option::<()>::None,
         );
-        Ok(match self.fit {
+        let id = match self.fit {
             None => crate::manifest::sha256_json(&base),
             Some(fit) => crate::manifest::sha256_json(&(base, fit)),
         }
-        .expect("a tuple of plain config values serialises"))
-    }
-
-    /// The source size of a fitted `_n` that is power-of-two exempt. Cost: one header read, only for such a `_n`.
-    fn fitted_exempt_dims(&self) -> Result<Option<(u32, u32)>, String> {
-        if self.fit.is_none() || !crate::resize::pot_exempt(&self.normal_profile) {
-            return Ok(None);
-        }
-        let dims = crate::load::image_size(&self.normal).map_err(|e| e.to_string())?;
-        Ok(Some(dims))
+        .expect("a tuple of plain config values serialises");
+        Ok((id, relevant))
     }
 
     /// Whether the `_n`'s `mips.levels = "none"` changes the size that is fitted while `fit` and `shift` stay as they
@@ -299,26 +312,35 @@ impl BakeJob {
     /// Decode the `_n` as its own job does and keep the footprint lengths of its unit directions (DECISIONS LA3).
     pub fn load_lengths(&self) -> Result<LengthPyramid, String> {
         let straight = self.normal_profile.alpha.exr_straight;
-        let (img, info) =
+        let (mut img, mut info) =
             crate::load::load_image_as(&self.normal, straight).map_err(|e| e.to_string())?;
+        if let Some(f) = &self.fill {
+            crate::helper::apply_fill(&mut img, &mut info, f, &self.normal_profile)?;
+        }
         Ok(lengths_from(
             img,
-            crate::ops::SourceTransfer::of(&info),
+            crate::ops::SourceTransfer::for_profile(&info, &self.normal_profile),
             &self.normal_profile,
             self.fit,
         ))
     }
 
     /// Peak bytes the bake holds, for `--mem-budget` admission (DECISIONS R4, Task 7 review I2): the `_n`'s
-    /// [`decode_peak`], plus the fit term (`w * h * 23` for a member-sized resample and pyramid when `fit` is set).
-    /// The decode part is 0 when the `_n`'s header cannot be read (the load then fails with its own error); the fit term
-    /// stays.
+    /// [`decode_peak`] or both fill inputs at their common size, plus a member-sized resample and pyramid for a fit.
     pub fn estimated_bytes(&self) -> u64 {
         // A fit also holds the member-sized resample and its pyramid (~23 per member texel).
         let fit = self
             .fit
             .map_or(0, |(w, h)| u64::from(w) * u64::from(h) * 23);
-        decode_peak(&self.normal) + fit
+        let load = match &self.fill {
+            None => decode_peak(&self.normal),
+            Some(f) => crate::api::grown_bytes(
+                [self.normal.as_path(), f.source.path.as_path()].into_iter(),
+            )
+            .into_iter()
+            .sum(),
+        };
+        load + fit
     }
 
     /// Peak bytes of baking a `w`×`h` `_n` whose decoded texels are `decoded` bytes wide. The peak is inside
@@ -332,6 +354,17 @@ impl BakeJob {
     pub fn peak_bytes(w: u32, h: u32, decoded: u64) -> u64 {
         u64::from(w) * u64::from(h) * (decoded + 16)
     }
+}
+
+/// Preprocess removes alpha before swizzling, rebuilds Z before dilation and dilates by the swizzled alpha.
+fn alpha_affects_directions(p: &Profile) -> bool {
+    if p.alpha.policy == crate::config::AlphaPolicy::Remove {
+        return false;
+    }
+    let lanes = p.channels.swizzle.as_deref().unwrap_or("rgba").as_bytes();
+    let kept = if p.channels.reconstruct_z { 2 } else { 3 };
+    lanes.iter().take(kept).any(|&c| c == b'a')
+        || (p.alpha_weighted_mips() && lanes.get(3) == Some(&b'a'))
 }
 
 /// [`BakeJob::load_lengths`] on an image already decoded: preprocess `img` with the `_n`'s `normal_profile`,
@@ -688,6 +721,7 @@ mod tests {
         let mut job = BakeJob {
             normal: n,
             normal_profile: profile(Subtype::PbrNormal),
+            fill: None,
             shift: 0,
             stamp: None,
             fit: None,
@@ -789,6 +823,7 @@ mod tests {
         let job = |n: std::path::PathBuf| BakeJob {
             normal: n,
             normal_profile: profile(Subtype::PbrNormal),
+            fill: None,
             shift: 0,
             stamp: None,
             fit: None,
@@ -811,6 +846,7 @@ mod tests {
         let b = BakeJob {
             normal: "a/iron_n.png".into(),
             normal_profile: profile(Subtype::PbrNormal),
+            fill: None,
             shift: 0,
             stamp: None,
             fit: None,
@@ -837,6 +873,7 @@ mod tests {
         let b = BakeJob {
             normal: "a/iron_n.png".into(),
             normal_profile: profile(Subtype::PbrNormal),
+            fill: None,
             shift: 0,
             stamp: None,
             fit: None,
@@ -859,6 +896,7 @@ mod tests {
         let b = BakeJob {
             normal: "a/iron_n.png".into(),
             normal_profile: profile(Subtype::PbrNormal),
+            fill: None,
             shift: 0,
             stamp: None,
             fit: None,
@@ -888,6 +926,7 @@ mod tests {
             BakeJob {
                 normal,
                 normal_profile,
+                fill: None,
                 shift: 0,
                 stamp: None,
                 fit,
@@ -920,6 +959,7 @@ mod tests {
             BakeJob {
                 normal,
                 normal_profile,
+                fill: None,
                 shift: 0,
                 stamp: None,
                 fit: Some((32, 16)),
@@ -946,6 +986,7 @@ mod tests {
         let mut bake = BakeJob {
             normal,
             normal_profile: profile(Subtype::PbrNormal),
+            fill: None,
             shift: 0,
             stamp: None,
             fit: None,
@@ -969,6 +1010,7 @@ mod tests {
         let b = BakeJob {
             normal: "a/iron_n.png".into(),
             normal_profile: profile(Subtype::PbrNormal),
+            fill: None,
             shift: 0,
             stamp: None,
             fit: None,

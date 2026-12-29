@@ -599,6 +599,93 @@ mod tests {
     use crate::project::AutoWrite;
     use serde_json::json;
 
+    fn stem_step(before: String, after: String) -> Command {
+        let state = |sdc_toml| Snapshot {
+            sdc_toml,
+            ..Default::default()
+        };
+        Command {
+            label: "edit".into(),
+            before: state(before),
+            after: state(after),
+            merge: None,
+            created_file: None,
+            type_alpha: false,
+            normal_prunes: Default::default(),
+            follow: Vec::new(),
+            auto_fixed: Vec::new(),
+            set_moves: Vec::new(),
+            set_left: Vec::new(),
+            id: 0,
+        }
+    }
+
+    #[test]
+    fn a_round_trip_name_keeps_automatic_values_in_step_with_the_baseline() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("sdc.toml"),
+            "[files.\"a\"]\nresize = \"half\"\n",
+        )
+        .unwrap();
+        let mut p = crate::project::ProjectDoc::open(d.path());
+        let first = [p.auto_write("a.png", "subtype", json!("diffuse"), None)];
+        p.touch_auto(&first, &first);
+        let before = p.text();
+        assert_eq!(p.baseline(), before);
+        p.set_read_as("a.png", Some("b.png"));
+        let renamed = p.text();
+        p.set_read_as("a.png", None);
+        let mut history = History::default();
+        history.push(stem_step(before, renamed.clone()));
+        history.push(stem_step(renamed, p.text()));
+        let writes = [p.auto_write("a.png", "alpha.policy", json!("cutout"), None)];
+        assert_eq!(writes[0].table, "a");
+        p.touch_auto(&writes, &writes);
+        history.apply_auto(&writes, &[]);
+        history.undo_step();
+        p.restore_snapshot(&history.undo_step().unwrap().before.sdc_toml);
+        assert!(
+            !p.user_dirty(),
+            "undo {:?}, baseline {:?}",
+            p.text(),
+            p.baseline()
+        );
+        assert_eq!(p.text(), p.baseline());
+    }
+
+    #[test]
+    fn a_stem_write_to_new_entries_does_not_parse_a_whole_document_per_step() {
+        use crate::project::STATE_PARSES;
+        let mut history = History::default();
+        let many: String = (0..100)
+            .map(|i| format!("[files.\"x{i}.png\"]\nresize = \"half\"\n"))
+            .collect();
+        let text = |i| format!("{many}[files.\"b{i}.png\"]\nresize = \"half\"\n");
+        for n in 0..History::LIMIT {
+            history.push(stem_step(text(n), text(n + 1)));
+        }
+        for _ in 0..History::LIMIT / 2 {
+            history.undo_step();
+        }
+        let write = AutoWrite {
+            key: "fresh.png".into(),
+            table: "fresh".into(),
+            field: "subtype",
+            value: json!("diffuse"),
+            only_if: None,
+        };
+        let start = STATE_PARSES.get();
+        history.apply_auto(&[write], &[]);
+        let parses = STATE_PARSES.get() - start;
+        assert_eq!(parses, 1, "only the new entry needs formatting");
+        for c in history.undo.iter().chain(&history.redo) {
+            for s in [&c.before, &c.after] {
+                assert!(s.sdc_toml.contains("subtype = \"diffuse\""));
+            }
+        }
+    }
+
     #[test]
     fn sha256_of_matches_a_known_digest() {
         use crate::model::review::{disk_state, DiskState};

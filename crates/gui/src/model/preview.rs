@@ -1156,6 +1156,7 @@ mod tests {
             bake: Some(engine::bake::BakeJob {
                 normal: "a_n.png".into(),
                 normal_profile: profile,
+                fill: None,
                 shift: 1,
                 stamp: stamped(2),
                 fit: None,

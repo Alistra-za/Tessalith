@@ -486,6 +486,7 @@ impl SdcApp {
 
     /// The app's own close, once the Open folder request has been served.
     fn close_window(&mut self, ctx: &egui::Context) {
+        self.model.shell_blocks_open = true;
         match self.archives.open_folder_pending() {
             true => self.close_after_look = true,
             false => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -650,6 +651,7 @@ impl eframe::App for SdcApp {
             || self.close_after_look
             || self.archives.close_question
             || ctx.input(|i| i.viewport().close_requested());
+        self.model.shell_blocks_open = closing;
         if !closing {
             self.model.window_kept();
         }
@@ -683,8 +685,12 @@ impl eframe::App for SdcApp {
                     self.archives.repaint = ctx.clone();
                     self.archives.drop_folders(&dropped);
                 }
-            } else if crate::ui::header::meshes_view_active(&ctx) && !blocked {
-                self.model.want_dropped(&dropped);
+            } else if crate::ui::header::meshes_view_active(&ctx) {
+                if blocked {
+                    self.model.open_skipped(&dropped[0], "a dialog is open");
+                } else {
+                    self.model.want_dropped(&dropped);
+                }
             }
         }
         let focused = ctx.input(|i| i.focused);
@@ -918,8 +924,13 @@ impl eframe::App for SdcApp {
         if self.archives.take_show_create() {
             crate::ui::header::set_archives_view(&ctx, true);
         }
-        // Before any view draws, and from the frame's start, so the key or click that answers the question never
-        // reaches Pack as well; it holds in every view while the question waits (Note IQ6).
+        self.model.shell_blocks_open |= self.archives.close_question
+            || self.archives.close_after
+            || self.archives.asked()
+            || self.meshes.dialog.is_some()
+            || self.state.drops.pending.is_some()
+            || self.state.slot_cmds.open.is_some();
+        // The key or click that answers the question must never reach Pack as well (Note IQ6).
         crate::ui::dialogs::set_pack_waits(&ctx, self.pack_waits(&ctx));
         if crate::ui::header::archives_view_active(&ctx) {
             // Notes IL4, IN12: the shared header (tabs and Settings… only), the mod scan's row, the bottom bar as in

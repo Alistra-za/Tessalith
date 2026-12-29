@@ -1562,7 +1562,11 @@ fn a_project_edit_voids_the_approved_json_line_at_once() {
             .any(|l| l.path.components().collect::<PathBuf>() == shown && l.approved)
     };
     assert!(json_approved(&m), "guard: the JSON line is approved");
-    m.set_field("landscape/rock01.png", "header", serde_json::json!("dx10"));
+    // A replan also clears Review's cache, masking a missing project revision in its key.
+    let project = m.project.as_mut().unwrap();
+    let rev = project.rev();
+    project.set_file_value("landscape/rock01.png", "header", &serde_json::json!("dx10"));
+    assert_ne!(project.rev(), rev);
     assert!(
         !json_approved(&m),
         "the line still shows an approval the edit voided"

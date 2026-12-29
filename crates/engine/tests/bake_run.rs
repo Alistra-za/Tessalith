@@ -68,6 +68,7 @@ fn plan(dir: &Path, rough: &Path, normal: &Path, bake: bool, flip_green: bool) -
         bake: bake.then(|| BakeJob {
             normal: normal.to_path_buf(),
             normal_profile,
+            fill: None,
             shift: 0,
             stamp: SourceStamp::of(normal),
             fit: None,
@@ -868,6 +869,296 @@ fn the_n_stays_up_to_date_when_its_bake_turns_on_or_off() {
         (0, 2),
         "bake on again: nothing changed"
     );
+}
+
+#[test]
+fn an_assigned_normal_fill_enlarges_the_bake_source() {
+    let d = tempfile::tempdir().unwrap();
+    let pbr = d.path().join("in/textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    std::fs::rename(bumpy_n(d.path(), 16, 0.0), pbr.join("iron_n.png")).unwrap();
+    std::fs::rename(rmaos(d.path(), 32), pbr.join("iron_rmaos.png")).unwrap();
+    image::GrayImage::from_fn(32, 32, |x, y| image::Luma([(3 * x + 4 * y) as u8]))
+        .save(pbr.join("iron_spec.png"))
+        .unwrap();
+    let mut req = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
+    req.recursive = true;
+    req.accept = AcceptSuggestions::High;
+    for o in [
+        "file:**/iron_n.png.subtype=normal",
+        "file:**/iron_spec.png.helper.fills=[\"n.a\"]",
+    ] {
+        req.overrides.push(engine::overrides::parse_set(o).unwrap());
+    }
+    let rep = Reporter::new(Arc::new(NullSink), "bake-fill");
+    let mut dry = req.clone();
+    dry.dry_run = true;
+    let sink = Arc::new(VecSink::default());
+    let dry = Engine::new()
+        .unwrap()
+        .plan(
+            dry,
+            &Reporter::new(sink.clone(), "dry"),
+            &CancelToken::default(),
+        )
+        .unwrap();
+    let events = sink.take();
+    assert_eq!(run(dry).0.ready, 2);
+    assert!(!d.path().join("out").exists());
+    let p = Engine::new()
+        .unwrap()
+        .plan(req, &rep, &CancelToken::default())
+        .unwrap();
+    let n = p
+        .jobs
+        .iter()
+        .find(|j| j.input.ends_with("iron_n.png"))
+        .unwrap();
+    assert!(n.fill.is_some(), "{n:#?}");
+    let member = p
+        .jobs
+        .iter()
+        .find(|j| j.input.ends_with("iron_rmaos.png"))
+        .unwrap();
+    let bake = member.bake.as_ref().unwrap();
+    assert_eq!(bake.shift, 0);
+    assert_eq!(bake.fill, n.fill);
+    assert!(events
+        .iter()
+        .any(|e| matches!(&e.kind, EventKind::FilePlanned { job }
+        if job.output == member.output && job.bake == member.bake)));
+    let (s, _) = run(p);
+    assert_eq!(s.failed, 0, "{s:#?}");
+    assert!(d.path().join("out/textures/pbr/iron_rmaos.dds").is_file());
+}
+
+const MEMBER: &str = "textures/pbr/iron_rmaos.dds";
+
+fn fill_pair(dir: &Path, size: u32, member_height: u32) -> PathBuf {
+    let pbr = dir.join("in/textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    std::fs::rename(bumpy_n(dir, size, 0.0), pbr.join("iron_n.png")).unwrap();
+    image::RgbaImage::from_pixel(32, member_height, Rgba([36, 21, 210, 255]))
+        .save(pbr.join("iron_rmaos.png"))
+        .unwrap();
+    pbr.join("iron_opacity.png")
+}
+
+fn paint_helper(path: &Path, size: u32, offset: u8) {
+    image::RgbImage::from_fn(size, size, |x, y| {
+        Rgb([
+            if (x + y) % 3 == 0 {
+                0
+            } else {
+                (3 * x + 4 * y) as u8
+            },
+            ((7 * x + 5 * y) as u8).wrapping_add(offset),
+            118,
+        ])
+    })
+    .save(path)
+    .unwrap();
+}
+
+fn fill_plan(dir: &Path, settings: &[&str]) -> Plan {
+    let mut req = BatchRequest::new(vec![dir.join("in")], dir.join("out"), Target::Cs);
+    req.recursive = true;
+    req.accept = AcceptSuggestions::High;
+    req.on_existing = OnExisting::IfChanged;
+    for o in [
+        "format=rgba8",
+        "file:**/iron_n.png.subtype=normal",
+        "file:**/iron_n.png.mips.normal_base=renormalize",
+        "file:**/iron_opacity.png.helper.fills=[\"n.a\"]",
+    ]
+    .iter()
+    .chain(settings)
+    {
+        req.overrides.push(engine::overrides::parse_set(o).unwrap());
+    }
+    let rep = Reporter::new(Arc::new(NullSink), "bake-fill");
+    Engine::new()
+        .unwrap()
+        .plan(req, &rep, &CancelToken::default())
+        .unwrap()
+}
+
+fn member(p: &Plan) -> &ResolvedJob {
+    p.jobs.iter().find(|j| j.output.ends_with(MEMBER)).unwrap()
+}
+
+fn check_fill(p: &Plan, fitted: bool) {
+    use engine::bake::LengthPyramid;
+    let n = p
+        .jobs
+        .iter()
+        .find(|j| j.input.ends_with("iron_n.png"))
+        .unwrap();
+    assert!(n.fill.is_some());
+    let bake = member(p).bake.as_ref().unwrap();
+    assert_eq!(bake.fit.is_some(), fitted);
+    let preview = engine::session::Session::new()
+        .unwrap()
+        .preview_source(n, 64, &CancelToken::default())
+        .unwrap();
+    let base = &preview.levels[0];
+    let want = match bake.fit {
+        Some(dims) => LengthPyramid::fitted(base, dims),
+        None => LengthPyramid::build(base),
+    };
+    assert!(
+        bake.load_lengths().unwrap() == want,
+        "bake differs from the normal's mip 0"
+    );
+}
+
+#[test]
+fn normal_fill_precedes_fit_and_counts_toward_admission() {
+    let d = tempfile::tempdir().unwrap();
+    let helper = fill_pair(d.path(), 16, 16);
+    paint_helper(&helper, 32, 0);
+    let p = fill_plan(d.path(), &[]);
+    check_fill(&p, true);
+    let b = member(&p).bake.as_ref().unwrap();
+    let mut plain = b.clone();
+    plain.fill = None;
+    assert_ne!(
+        plain.identity_sha256().unwrap(),
+        b.identity_sha256().unwrap()
+    );
+    assert!(b.estimated_bytes() >= 32 * 32 * 16 * 2 + 32 * 16 * 23);
+    assert_eq!(run(p).0.failed, 0);
+}
+
+#[test]
+fn normal_fill_reaches_dilation_and_swizzled_directions() {
+    let d = tempfile::tempdir().unwrap();
+    let helper = fill_pair(d.path(), 32, 32);
+    paint_helper(&helper, 32, 0);
+    for (alpha, swizzle) in [
+        ("cutout", "rgba"),
+        ("blend", "rgba"),
+        ("data", "agba"),
+        ("data", "raba"),
+        ("data", "rgaa"),
+    ] {
+        let p = fill_plan(
+            d.path(),
+            &[
+                &format!("file:**/iron_n.png.alpha.policy={alpha}"),
+                &format!("file:**/iron_n.png.channels.swizzle={swizzle}"),
+                "file:**/iron_n.png.channels.reconstruct_z=false",
+            ],
+        );
+        let bake = member(&p).bake.as_ref().unwrap();
+        let mut plain = bake.clone();
+        plain.fill = None;
+        assert_ne!(
+            plain.identity_sha256().unwrap(),
+            bake.identity_sha256().unwrap()
+        );
+        check_fill(&p, false);
+        assert_eq!(run(p).0.failed, 0);
+    }
+}
+
+#[test]
+fn normal_fill_tracks_the_channel_invert_and_pixels() {
+    let d = tempfile::tempdir().unwrap();
+    let helper = fill_pair(d.path(), 32, 32);
+    paint_helper(&helper, 32, 0);
+    let mut options = vec![
+        "file:**/iron_n.png.channels.swizzle=rgaa",
+        "file:**/iron_n.png.channels.reconstruct_z=false",
+        "file:**/iron_n.png.alpha.policy=data",
+    ];
+    let mut previous = None;
+    for (change, id) in [
+        ("", "a:r"),
+        ("file:**/iron_opacity.png.helper.read=g", "a:g"),
+        ("file:**/iron_opacity.png.helper.invert=true", "a:g:inv"),
+        ("", "a:g:inv"),
+    ] {
+        if !change.is_empty() {
+            options.push(change);
+        } else if previous.is_some() {
+            paint_helper(&helper, 32, 85);
+        }
+        let p = fill_plan(d.path(), &options);
+        let look = Engine::new()
+            .unwrap()
+            .currency_preview(&p, &CancelToken::default())
+            .unwrap();
+        assert_eq!(look[MEMBER], PreviewVerdict::WillWrite);
+        let path = member(&p).output.clone();
+        let s = run(p).0;
+        assert_eq!(s.failed, 0, "{s:?}");
+        let records = Manifest::at(&d.path().join("out")).load().unwrap();
+        let sources = &records[MEMBER].sources;
+        assert_eq!(sources.len(), 2, "{sources:?}");
+        assert_eq!(
+            sources[1].sha256,
+            sha256_file(&helper).unwrap(),
+            "{sources:?}"
+        );
+        assert_eq!(sources[1].fill.as_deref(), Some(id));
+        assert!(sources[1].bake.is_some());
+        let now = sha256_file(&path).unwrap();
+        assert_ne!(previous.as_ref(), Some(&now));
+        previous = Some(now);
+        assert_eq!(run(fill_plan(d.path(), &options)).0.up_to_date, 2);
+    }
+}
+
+#[test]
+fn normal_fill_changed_after_planning_stops_the_member() {
+    let d = tempfile::tempdir().unwrap();
+    let helper = fill_pair(d.path(), 16, 32);
+    paint_helper(&helper, 32, 0);
+    let p = fill_plan(d.path(), &[]);
+    paint_helper(&helper, 64, 0);
+    let path = member(&p).output.clone();
+    let (_, ev) = run(p);
+    assert!(ev.iter().any(|e| e
+        .path
+        .as_ref()
+        .is_some_and(|p| p.ends_with("iron_rmaos.png"))
+        && matches!(&e.kind, EventKind::FileFailed { stage: Stage::Load, error }
+            if error.ends_with("iron_opacity.png: source changed since planning; re-run"))));
+    assert!(!path.exists());
+}
+
+#[test]
+fn an_unused_normal_fill_keeps_the_plain_bake_current() {
+    for swizzle in ["rgba", "rgaa"] {
+        let d = tempfile::tempdir().unwrap();
+        let helper = fill_pair(d.path(), 32, 32);
+        let opt = format!("file:**/iron_n.png.channels.swizzle={swizzle}");
+        let settings = [
+            opt.as_str(),
+            "file:**/iron_n.png.channels.reconstruct_z=true",
+            "file:**/iron_n.png.alpha.policy=data",
+        ];
+        let plain = fill_plan(d.path(), &settings);
+        let b = member(&plain).bake.clone().unwrap();
+        let path = member(&plain).output.clone();
+        assert_eq!(run(plain).0.converted, 2);
+        let before = std::fs::read(&path).unwrap();
+        paint_helper(&helper, 32, 0);
+        let filled = fill_plan(d.path(), &settings);
+        check_fill(&filled, false);
+        let baked = member(&filled).bake.as_ref().unwrap();
+        assert_eq!(
+            baked.identity_sha256().unwrap(),
+            b.identity_sha256().unwrap()
+        );
+        let s = run(filled).0;
+        assert_eq!((s.up_to_date, s.converted), (1, 1), "{s:?}");
+        let mut force = fill_plan(d.path(), &settings);
+        force.request.on_existing = OnExisting::Overwrite;
+        assert_eq!(run(force).0.converted, 2);
+        assert!(before == std::fs::read(path).unwrap());
+    }
 }
 
 /// S-mips-7 (ruling F7): an NPOT pair, written at its power-of-two size (Note FM29), bakes from the resized,

@@ -4167,7 +4167,7 @@ fn changed_follows_the_resets_on_both_panels() {
     let resets = |h: &Harness<'static, AppModel>| {
         let top = h.get_by_label_contains("Normal map, ").rect().bottom();
         let end = h.get_by_label_contains("Size, ").rect().top();
-        h.query_all_by_label("↺")
+        h.query_all_by_label("Reset Normal base level")
             .filter(|n| n.rect().top() >= top && n.rect().bottom() <= end)
             .count()
     };

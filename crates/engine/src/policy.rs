@@ -716,7 +716,7 @@ struct FormatSources {
     /// Note NC5 (P1): the last layer that set `format` was the preset chain's (`ResolvedJob::format_from_preset`).
     format_from_preset: bool,
     /// While the tag is the `n/a` that a rule set together with an HDR format: the tag below it with where that came from.
-    hdr_rule: Option<(Value, Option<Provenance>)>,
+    hdr_rule: Option<HdrTag<Provenance>>,
 }
 
 const TAG_KEY: &str = "color.tag";
@@ -726,44 +726,61 @@ fn is_hdr_format(format: Option<&Value>) -> bool {
     format.is_some_and(|f| Format::deserialize(f).is_ok_and(|f| f.is_hdr()))
 }
 
-impl FormatSources {
-    /// Before the layer `patch` of `source` is merged into `doc`.
-    fn note_hdr_rule(
-        &mut self,
+/// A rule's HDR tag falls back to both the value and the source below the pair (Note NC9).
+#[derive(Debug)]
+struct HdrTag<T> {
+    tag: Value,
+    owner: Option<T>,
+}
+
+impl<T> HdrTag<T> {
+    fn note(
+        below: &mut Option<Self>,
         doc: &Value,
-        prov: &BTreeMap<String, Provenance>,
+        owner: impl FnOnce() -> Option<T>,
         patch: &Value,
-        source: &Provenance,
+        rule: bool,
     ) {
         let Some(tag) = patch.pointer(TAG_AT) else {
             return;
         };
-        // Any written tag ends the pair. Where another pair follows, the tag below both is the first one's.
-        let below = self.hdr_rule.take();
-        if matches!(source, Provenance::Rule(_))
-            && tag.as_str() == Some("n/a")
-            && is_hdr_format(patch.get("format"))
-        {
-            let here = || Some((doc.pointer(TAG_AT)?.clone(), prov.get(TAG_KEY).cloned()));
-            self.hdr_rule = below.or_else(here);
+        // Consecutive pairs share the fallback below the first.
+        if rule && tag.as_str() == Some("n/a") && is_hdr_format(patch.get("format")) {
+            if below.is_none() {
+                *below = doc.pointer(TAG_AT).map(|tag| Self {
+                    tag: tag.clone(),
+                    owner: owner(),
+                });
+            }
+        } else {
+            *below = None;
         }
     }
 
-    /// After the last layer: a rule's `n/a` goes with its HDR format where another kind of format won and no later layer
-    /// set the tag. The rule's format stays explicit, and no other field follows another (Note NC9).
-    fn drop_hdr_rule_tag(&mut self, doc: &mut Value, prov: &mut BTreeMap<String, Provenance>) {
-        let Some((tag, below)) = self.hdr_rule.take() else {
-            return;
-        };
-        if is_hdr_format(doc.get("format")) {
-            return;
+    fn restore(below: Option<Self>, doc: &mut Value, set_owner: impl FnOnce(Option<T>)) {
+        if let Some(saved) = below.filter(|_| !is_hdr_format(doc.get("format"))) {
+            merge_json(doc, &to_patch(TAG_KEY, &saved.tag));
+            set_owner(saved.owner);
         }
-        merge_json(doc, &to_patch(TAG_KEY, &tag));
-        match below {
-            Some(from) => prov.insert(TAG_KEY.into(), from),
-            None => prov.remove(TAG_KEY),
-        };
     }
+}
+
+/// Merge matching rules in order and return the index of the rule that supplies the final DDS tag, if any.
+pub fn merge_preset_rules<'a>(
+    doc: &mut Value,
+    rules: impl Iterator<Item = (usize, std::borrow::Cow<'a, Value>)>,
+) -> Option<usize> {
+    let mut below = None;
+    let mut owner = None;
+    for (i, patch) in rules {
+        HdrTag::note(&mut below, doc, || owner, &patch, true);
+        if patch.pointer(TAG_AT).is_some() {
+            owner = Some(i);
+        }
+        merge_json(doc, &patch);
+    }
+    HdrTag::restore(below, doc, |saved| owner = saved);
+    owner
 }
 
 fn apply(
@@ -776,7 +793,13 @@ fn apply(
 ) {
     let mut paths = vec![];
     leaf_paths(patch, "", &mut paths);
-    sources.note_hdr_rule(doc, prov, patch, &source);
+    HdrTag::note(
+        &mut sources.hdr_rule,
+        doc,
+        || prov.get(TAG_KEY).cloned(),
+        patch,
+        matches!(source, Provenance::Rule(_)),
+    );
     merge_json(doc, patch);
     sources.filter.layer += 1;
     for p in paths {
@@ -1363,7 +1386,12 @@ fn layered_profile_with(
     if st == Subtype::Cubemap {
         cube_style_layer(ctx, &mut doc, &mut prov, &mut sources);
     }
-    sources.drop_hdr_rule_tag(&mut doc, &mut prov);
+    HdrTag::restore(sources.hdr_rule.take(), &mut doc, |owner| {
+        match owner {
+            Some(from) => prov.insert(TAG_KEY.into(), from),
+            None => prov.remove(TAG_KEY),
+        };
+    });
     let mut profile = finish_profile(doc, ctx.target, st)?;
     profile.category = st.category();
     // Note PP: alpha is flow Y, so un-premultiplying an EXR would divide both vectors by it. `sdc-base` sets the field, so

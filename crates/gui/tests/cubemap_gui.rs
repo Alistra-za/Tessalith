@@ -273,6 +273,7 @@ fn yaw_edit_writes_the_dotted_key() {
     h.run();
     settle(&mut h);
     assert_eq!(file_value(&h, "cubemap.yaw"), Some(serde_json::json!(90.0)));
+    h.get_by_label("Reset Yaw");
     h.state_mut().undo();
     settle(&mut h);
     assert_eq!(file_value(&h, "cubemap.yaw"), None, "undo removes the key");
@@ -941,7 +942,7 @@ mod marker {
         m.open_marker_dialog();
         let mut h = dialog_harness(m);
         h.get_by_label("Save…").click();
-        h.run();
+        h.step();
         wait_picker(h.state());
         h.state_mut().poll();
         assert_eq!(
@@ -983,7 +984,7 @@ mod marker {
         m.open_marker_dialog();
         let mut h = dialog_harness(m);
         h.get_by_label("Save…").click();
-        h.run();
+        h.step();
         wait_picker(h.state());
         h.state_mut().poll();
         h.run();
@@ -1012,13 +1013,13 @@ mod marker {
         m.open_marker_dialog();
         let mut h = dialog_harness(m);
         h.get_by_label("Save…").click();
-        h.run();
+        h.step();
+        wait_picker(h.state());
         h.get_by_label("Cancel").click();
         h.run();
         assert_eq!(h.state().dialog, None);
         // Another dialog opened meanwhile stays open.
         h.state_mut().dialog = Some(Dialog::Error("other".into()));
-        wait_picker(h.state());
         h.state_mut().poll();
         assert!(!target.exists(), "nothing is written after a cancel");
         assert_eq!(h.state().dialog, Some(Dialog::Error("other".into())));
@@ -1053,7 +1054,7 @@ mod marker {
         m.open_marker_dialog();
         let mut h = dialog_harness(m);
         h.key_press(egui::Key::Enter);
-        h.run();
+        h.step();
         wait_picker(h.state());
         let asked = f.asked.lock().unwrap();
         assert_eq!(asked.len(), 1, "Enter is Save…");
@@ -1364,6 +1365,7 @@ fn an_inherited_face_turn_can_be_undone_in_the_section() {
         file_value(&h, "cubemap.face_rotate"),
         Some(serde_json::json!([0, 0, 0, 0, 0, 0]))
     );
+    h.get_by_role_and_label(Role::Button, "Reset Face rotation");
 }
 
 /// Note SI2: no value of the clamp means off, so an inherited one is not offered to be unticked.
@@ -1608,4 +1610,20 @@ fn a_pick_of_what_applies_writes_nothing() {
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(saved(&mut m, d.path(), "cubemap.mirror"), None);
     assert_eq!(saved(&mut m, d.path(), ROT), None);
+}
+
+#[test]
+fn escape_discards_a_typed_yaw() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = section(d.path(), CUBE);
+    let steps = h.state().history.undo.len();
+    h.get_by_label("Cubemap yaw").click();
+    h.run();
+    h.get_by_label("Cubemap yaw").type_text("90");
+    h.run();
+    h.key_press(eframe::egui::Key::Escape);
+    h.run();
+    settle(&mut h);
+    assert_eq!(file_value(&h, "cubemap.yaw"), None);
+    assert_eq!(h.state().history.undo.len(), steps);
 }

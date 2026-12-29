@@ -1769,7 +1769,7 @@ fn a_hand_picked_exrs_straight_alpha_can_be_reset() {
                 .y
         };
         let on_row = |h: &H, y: f32| {
-            h.query_all_by_role_and_label(Role::Button, "\u{21BA}")
+            h.query_all_by_role_and_label(Role::Button, "Reset Straight alpha")
                 .filter(|n| n.rect().y_range().contains(y))
                 .count()
         };
@@ -1778,7 +1778,7 @@ fn a_hand_picked_exrs_straight_alpha_can_be_reset() {
         if !arrow {
             continue;
         }
-        h.query_all_by_role_and_label(Role::Button, "\u{21BA}")
+        h.query_all_by_role_and_label(Role::Button, "Reset Straight alpha")
             .find(|n| n.rect().y_range().contains(y))
             .unwrap()
             .click();

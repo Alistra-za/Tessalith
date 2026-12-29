@@ -70,7 +70,12 @@ fn wait_closed(p: &Picker) {
 
 /// Open `purpose` on `p`, answer it with `path`, and wait for the dialog thread to finish. Save report asks with a
 /// Save dialog, as the drawer does, so its result carries the observation of the chosen path.
-fn ask(p: &Picker, purpose: PickerPurpose, scope: Option<PathBuf>, path: Option<PathBuf>) {
+pub(crate) fn ask(
+    p: &Picker,
+    purpose: PickerPurpose,
+    scope: Option<PathBuf>,
+    path: Option<PathBuf>,
+) {
     let (f, tx) = fake();
     p.set_backend(f);
     let spec = match purpose {
@@ -138,7 +143,7 @@ fn also_location_save_report_and_target_mod_start_in_the_project() {
         "the Also folder chooser must be visible above the Review footer"
     );
     h.get_by_role_and_label(Role::Button, chooser).click();
-    h.run();
+    h.step();
     wait_picker(h.state_mut());
     h.state_mut().close_review();
     h.state_mut()
@@ -146,7 +151,7 @@ fn also_location_save_report_and_target_mod_start_in_the_project() {
     h.run();
     h.get_by_role_and_label(Role::Button, "Save report…")
         .click();
-    h.run();
+    h.step();
     wait_picker(h.state_mut());
     h.state_mut().collapse_bottom();
     h.run();
@@ -158,7 +163,7 @@ fn also_location_save_report_and_target_mod_start_in_the_project() {
     h.get_by_label("Map to target…").click();
     h.run();
     h.get_by_role_and_label(Role::Button, "Choose…").click();
-    h.run();
+    h.step();
     wait_picker(h.state_mut());
 
     let specs = specs.lock().unwrap();
@@ -327,6 +332,7 @@ fn each_purpose_reaches_its_own_handler() {
         Some(b.clone()),
     );
     m.poll();
+    m.open_wanted();
     assert_eq!(m.root, Some(b));
 
     // The meshes model takes the scan pickers; the app model leaves them alone.
@@ -371,6 +377,7 @@ fn an_open_folder_pick_is_never_stale_but_an_export_folder_pick_is() {
     tx.send(Some(c.clone())).unwrap();
     wait_closed(&m.picker);
     m.poll();
+    m.open_wanted();
     // ... and the pick still opens: it is the user's latest choice (AG129).
     assert_eq!(m.root, Some(c));
     assert!(!m.status_line.contains("Picker result ignored"));
@@ -735,4 +742,34 @@ fn the_export_folder_is_per_project() {
     m.open_folder(root_a);
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(m.export_root(), out_a);
+}
+
+#[test]
+fn a_close_cancels_an_open_picker_answer_even_if_the_window_stays() {
+    let d = tempfile::tempdir().unwrap();
+    let other = mod_folder(&d.path().join("other"));
+    let mut m = opened(&d.path().join("project"));
+    let root = m.root.clone();
+    m.set_json_name("Edited");
+    let (dialog, answer) = fake();
+    m.picker.set_backend(dialog.clone());
+    assert!(m.picker.request(
+        &egui::Context::default(),
+        PickerPurpose::OpenFolder,
+        None,
+        PickerSpec::folder()
+    ));
+    wait_dialog(&dialog);
+    assert!(!m.request_close());
+    m.dialog = None;
+    answer.send(Some(other.clone())).unwrap();
+    wait_closed(&m.picker);
+    m.poll();
+    m.open_wanted();
+    assert_eq!(m.dialog, None);
+    assert_eq!(m.root, root);
+    assert!(m
+        .messages
+        .entries()
+        .any(|e| e.text.contains(&other.display().to_string())));
 }

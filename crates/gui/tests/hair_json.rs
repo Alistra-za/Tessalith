@@ -1244,6 +1244,26 @@ fn retype_to_complex(blocked: bool) {
     let hair = m.export.files.iter().filter(|f| f.kind == FileKind::Hair);
     let failed = hair.filter(|f| f.state == FileState::Failed).count();
     assert_eq!(failed, 0, "{:?}", m.export.files);
+
+    if !blocked {
+        let dds = json.with_extension("dds");
+        let kept = std::fs::read(&json).unwrap();
+        std::fs::write(&dds, b"another program's").unwrap();
+        let listed = lines(&m);
+        export(&mut m);
+        let hair: Vec<_> = m
+            .export
+            .files
+            .iter()
+            .filter(|f| f.kind == FileKind::Hair)
+            .collect();
+        assert_eq!(hair.len(), 1, "{:?}", m.export.files);
+        assert_eq!(hair[0].state, FileState::Failed);
+        assert_eq!(hair[0].path, json);
+        assert_eq!(std::fs::read(&json).unwrap(), kept);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].path, json);
+    }
 }
 
 #[test]
@@ -1473,10 +1493,10 @@ fn a_case_only_rename_clears_the_flag() {
 #[test]
 fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
     let d = tempfile::tempdir().unwrap();
-    let project = |folder: &str, name: &str, st: &str| {
+    let project = |folder: &str, name: &str, st: &str, red: u8| {
         let root = d.path().join(folder).join("textures");
         std::fs::create_dir_all(root.join("misc")).unwrap();
-        image::ImageBuffer::from_pixel(64, 64, image::Rgba([128u8, 128, 255, 128]))
+        image::ImageBuffer::from_pixel(64, 64, image::Rgba([red, 128, 255, 128]))
             .save(root.join(format!("misc/{name}.png")))
             .unwrap();
         let toml = format!(
@@ -1484,7 +1504,7 @@ fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
         );
         open(d.path(), &root, &toml)
     };
-    let mut m = project("one", "X_n", "hair_normal_flow");
+    let mut m = project("one", "X_n", "hair_normal_flow", 128);
     export(&mut m);
     let n = "textures/misc/x_n.dds";
     check(&m, n, true, Some(PACKED));
@@ -1492,7 +1512,7 @@ fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
     for gone in ["X_n.json", "X_n.dds"] {
         std::fs::remove_file(out(&m, "textures/misc").join(gone)).unwrap();
     }
-    let mut m = project("two", "x_n", "normal");
+    let mut m = project("two", "x_n", "normal", 128);
     export(&mut m);
     let read = engine::manifest::Manifest::at(&out(&m, "textures")).read();
     let e = read.unwrap();
@@ -1509,6 +1529,22 @@ fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
         "guard: the same bytes"
     );
     assert_eq!(json_at(&m, n), None, "{}", notes(&m));
+
+    // A different packed file now occupies the old name. Only the manifest tells the next project about it.
+    std::fs::remove_file(out(&m, n)).unwrap();
+    let mut m = project("three", "X_n", "hair_normal_flow", 172);
+    export(&mut m);
+    std::fs::remove_file(out(&m, n).with_extension("json")).unwrap();
+    let mut m = project("four", "other", "normal", 128);
+    let e = engine::manifest::Manifest::at(&out(&m, "textures"))
+        .read()
+        .unwrap();
+    assert_ne!(
+        e["misc/X_n.dds"].output_sha256,
+        e["misc/x_n.dds"].output_sha256
+    );
+    export(&mut m);
+    check(&m, n, true, Some(PACKED));
 }
 
 /// Two projects export one packed normal to one folder as `X_n.dds` and `x_n.dds`; a third, without it, finds both
@@ -1518,6 +1554,7 @@ fn an_older_spelling_of_an_ordinary_normal_gets_no_json() {
 fn two_spellings_of_one_packed_normal_have_one_outcome() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_spellings(d.path(), d.path());
+    assert_eq!(lines(&m).len(), 1);
     export(&mut m);
     assert_eq!(
         json_at(&m, "textures/misc/x_n.dds").as_deref(),
@@ -2053,4 +2090,221 @@ fn a_partial_export_starts_no_flag_for_a_removed_normal() {
         idle_long(&mut m);
         assert_eq!(json_at(&m, n), None, "cancel {cancel}: {}", notes(&m));
     }
+}
+
+/// Only the DDS files are hard links. The old JSON belongs to the set in its own folder regardless of writer order.
+#[cfg(windows)]
+#[test]
+fn a_linked_normal_uses_the_writer_in_the_recorded_folder() {
+    let folders = ["hair/\u{3c3}", "hair/\u{3c2}"];
+    for (mine, other) in [(0, 1), (1, 0)] {
+        let d = tempfile::tempdir().unwrap();
+        let Some(mut m) = sigma_sets(d.path()) else {
+            eprintln!("skipped: this volume folds the two sigmas into one folder");
+            return;
+        };
+        let root = d.path().join("textures");
+        for f in folders {
+            std::fs::remove_file(root.join(f).join("x_flow.png")).unwrap();
+        }
+        let folder = root.join(folders[mine]);
+        std::fs::rename(folder.join("x_n.png"), folder.join("X_n.png")).unwrap();
+        m.replan();
+        export(&mut m);
+        let n = out(&m, SIGMA_N[mine]);
+        let twin = out(&m, SIGMA_N[other]);
+        assert_eq!(std::fs::read(&n).unwrap(), std::fs::read(&twin).unwrap());
+        std::fs::remove_file(&twin).unwrap();
+        std::fs::hard_link(&n, &twin).unwrap();
+
+        // The record from before the case change still says packed.
+        let json = n.with_extension("json");
+        std::fs::write(&json, PACKED).unwrap();
+        let key = json.to_string_lossy().replace('\\', "/");
+        let sha = engine::publish::sha256_hex(PACKED.as_bytes());
+        m.sets_doc
+            .as_mut()
+            .unwrap()
+            .record_table(HashTable::Hair, &[(key.clone(), sha)].into(), &[key].into())
+            .unwrap();
+        m.invalidate_views();
+        scope_to(&mut m, &format!("{}/x", &folders[mine]["hair/".len()..]));
+        let listed = lines(&m);
+        m.export_from_review();
+        idle_long(&mut m);
+        check(&m, SIGMA_N[mine], false, Some(CLEARED));
+        check(&m, SIGMA_N[other], false, None);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].path, json.with_file_name("X_n.json"));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_case_change_keeps_the_same_entry_beside_a_hard_link() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let hair = root.join("hair");
+    textures(&hair, "ς", false);
+    if hair.join("σ_n.png").exists() {
+        eprintln!("skipped: this volume folds the two sigmas into one file");
+        return;
+    }
+    textures(&hair, "σ", false);
+    let mut toml = String::from("[inputs]\n\"hair/ς_n.png\" = { as = \"Hair/ς_n.png\" }\n");
+    toml += &uncompressed("hair/", "ς");
+    toml += &uncompressed("hair/", "σ");
+    let mut m = open(d.path(), &root, &toml);
+    export(&mut m);
+    let mine = "textures/Hair/ς_n.dds";
+    let other = "textures/hair/σ_n.dds";
+    let n = out(&m, mine);
+    assert_eq!(
+        m.item("hair/ς_n.png").unwrap().job.as_ref().unwrap().output,
+        n
+    );
+    let twin = out(&m, other);
+    std::fs::remove_file(&twin).unwrap();
+    std::fs::hard_link(&n, &twin).unwrap();
+    let old = out(&m, "textures/hair/ς_n.json");
+    std::fs::write(&old, PACKED).unwrap();
+    let key = old.to_string_lossy().replace('\\', "/");
+    let sha = engine::publish::sha256_hex(PACKED.as_bytes());
+    m.sets_doc
+        .as_mut()
+        .unwrap()
+        .record_table(HashTable::Hair, &[(key.clone(), sha)].into(), &[key].into())
+        .unwrap();
+    m.invalidate_views();
+    scope_to(&mut m, "/ς");
+    let listed = lines(&m);
+    m.export_from_review();
+    idle_long(&mut m);
+    check(&m, mine, false, Some(CLEARED));
+    check(&m, other, false, None);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].path, n.with_extension("json"));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_case_change_warns_once_about_an_unrecorded_packed_flag() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let wigs = root.join("wigs");
+    textures(&wigs, "x", true);
+    let mut m = open(d.path(), &root, &entries("wigs/", "x", true));
+    export(&mut m);
+    let mut m = moved(m, d.path());
+    let n = "textures/wigs/X_n.dds";
+    let text = r#"{"normal_flow":true,"mine":42}"#;
+    std::fs::write(out(&m, n).with_extension("json"), text).unwrap();
+    remove_x(&mut m, &wigs, &["x_flow.png"]);
+    upper_case(&mut m);
+    export(&mut m);
+    if !m.export.not_written.is_empty() {
+        overwrite_all(&mut m);
+    }
+    check(&m, n, false, Some(text));
+    assert_eq!(notes(&m).matches(STALE).count(), 1, "{}", notes(&m));
+    export(&mut m);
+    check(&m, n, false, Some(text));
+    assert!(!notes(&m).contains(STALE), "{}", notes(&m));
+    assert!(m.export.files.is_empty(), "{:?}", m.export.files);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_third_spelling_of_an_ordinary_normal_does_not_warn_again() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("wigs"), "X", false);
+    let mut m = open(d.path(), &root, &uncompressed("wigs/", "X"));
+    export(&mut m);
+    let n = "textures/wigs/X_n.dds";
+    check(&m, n, false, None);
+    let manifest = engine::manifest::Manifest::at(&out(&m, "textures"));
+    let entries = manifest.read().unwrap();
+    let mut ordinary = entries["wigs/X_n.dds"].raw.clone();
+    ordinary["output"] = "wigs/x_n.dds".into();
+    let packed = serde_json::json!({
+        "schema": engine::manifest::MANIFEST_SCHEMA, "spelling":"exact", "output":"wigs/X_N.dds",
+        "profile":{"subtype":"hair_normal_flow"}, "output_sha256":engine::publish::sha256_hex(b"old packed")
+    });
+    let before = format!("{packed}\n{ordinary}\n{}\n", entries["wigs/X.dds"].raw);
+    std::fs::write(manifest.path(), &before).unwrap();
+    let mine = r#"{"normal_flow":true,"mine":1}"#;
+    std::fs::write(out(&m, n).with_extension("json"), mine).unwrap();
+    for _ in 0..2 {
+        export(&mut m);
+        if !m.export.not_written.is_empty() {
+            overwrite_all(&mut m);
+        }
+        assert!(manifest.read().unwrap().contains_key("wigs/X_n.dds"));
+        check(&m, n, false, Some(mine));
+        assert!(!notes(&m).contains(STALE), "{}", notes(&m));
+    }
+}
+
+#[test]
+fn a_normal_discovered_by_export_warns_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    export(&mut m);
+    check(&m, X_N, true, Some(PACKED));
+    let mut m = moved(m, d.path());
+    let hair = d.path().join("textures/hair");
+    remove_x(&mut m, &hair, &["x_flow.png", "x_n.png"]);
+    m.set_export_without_review(true);
+    idle_long(&mut m);
+    assert!(m.item("hair/x_n.png").is_none());
+    px(&hair.join("x_n.png"), [128, 128, 255]);
+    m.export_clicked();
+    assert!(
+        m.review.is_none() && m.export.running.is_some(),
+        "{}",
+        m.status_line
+    );
+    idle_long(&mut m);
+    check(&m, X_N, false, Some(PACKED));
+    assert_eq!(notes(&m).matches(STALE).count(), 1, "{}", notes(&m));
+    export(&mut m);
+    assert!(!notes(&m).contains(STALE), "{}", notes(&m));
+}
+
+/// Two directory entries whose names fold together, with one DDS identity and two absent JSON destinations.
+#[test]
+fn linked_packed_normals_in_one_folder_list_both_json_files() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("misc"), "other", false);
+    let mut m = open(d.path(), &root, &uncompressed("misc/", "other"));
+    let out = out(&m, "textures");
+    let manifest = engine::manifest::Manifest::at(&out);
+    std::fs::create_dir_all(manifest.path().parent().unwrap()).unwrap();
+    let names = ["\u{3c3}_n.dds", "\u{3c2}_n.dds"];
+    let [a, b] = names.map(|n| out.join(n));
+    let bytes = b"packed normal";
+    std::fs::write(&a, bytes).unwrap();
+    if b.exists() {
+        eprintln!("skipped: this volume folds the two sigmas into one file");
+        return;
+    }
+    std::fs::hard_link(&a, &b).unwrap();
+    let records = names.map(|n| {
+        serde_json::json!({
+        "schema":engine::manifest::MANIFEST_SCHEMA, "spelling":"exact", "output":n,
+        "profile":{"subtype":"hair_normal_flow"}, "output_sha256":engine::publish::sha256_hex(bytes)
+    }).to_string()
+    });
+    std::fs::write(manifest.path(), format!("{}\n{}\n", records[0], records[1])).unwrap();
+    let mut listed: Vec<_> = lines(&m).into_iter().map(|l| l.path).collect();
+    export(&mut m);
+    let mut want = [a, b].map(|n| n.with_extension("json"));
+    for json in &want {
+        assert_eq!(std::fs::read_to_string(json).unwrap(), PACKED);
+    }
+    listed.sort();
+    want.sort();
+    assert_eq!(listed, want);
 }

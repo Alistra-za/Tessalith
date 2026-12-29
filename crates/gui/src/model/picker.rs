@@ -206,6 +206,7 @@ pub struct Picked {
     pub scope: Option<PathBuf>,
     /// The requester (`Picker::owner`); only it takes the result.
     owner: u64,
+    interrupted: bool,
     pub path: Option<PathBuf>,
     /// A [`PickerKind::Save`] result only: what was at `path` when the dialog returned (spec C11).
     pub observed: Option<engine::publish::Observation>,
@@ -214,6 +215,8 @@ pub struct Picked {
 struct State {
     backend: Arc<dyn PickerBackend>,
     open: Option<PickerPurpose>,
+    /// A close may be cancelled before the native folder picker returns.
+    interrupted: Option<u64>,
     /// `open`, but its start folder is still looked for.
     looking: bool,
     inbox: Vec<Picked>,
@@ -242,6 +245,7 @@ impl Picker {
             Arc::new(Mutex::new(State {
                 backend: Arc::new(Native),
                 open: None,
+                interrupted: None,
                 looking: false,
                 inbox: vec![],
             })),
@@ -295,6 +299,7 @@ impl Picker {
                 return false;
             }
             s.open = Some(purpose);
+            s.interrupted = None;
             s.looking = !spec.start_candidates.is_empty();
             s.backend.clone()
         };
@@ -319,8 +324,10 @@ impl Picker {
             {
                 let mut s = me.lock();
                 s.open = None;
+                let interrupted = s.interrupted.take() == Some(owner);
                 s.inbox.push(Picked {
                     owner,
+                    interrupted,
                     purpose,
                     scope,
                     path,
@@ -338,6 +345,18 @@ impl Picker {
             return false;
         }
         true
+    }
+
+    pub(super) fn interrupt_folder_open(&self) {
+        let mut s = self.lock();
+        if s.open == Some(PickerPurpose::OpenFolder) {
+            s.interrupted = Some(self.1);
+        }
+        for answer in &mut s.inbox {
+            if answer.owner == self.1 && answer.purpose == PickerPurpose::OpenFolder {
+                answer.interrupted = true;
+            }
+        }
     }
 
     /// The finished pickers this handle asked for, oldest first. Each model and each 3D viewport has its own owner, so a
@@ -483,9 +502,10 @@ impl AppModel {
             return;
         }
         match d.purpose {
-            PickerPurpose::OpenFolder => {
-                self.request_open(path);
+            PickerPurpose::OpenFolder if d.interrupted => {
+                self.open_skipped(&path, "the window was asked to close");
             }
+            PickerPurpose::OpenFolder => self.want_folder(path),
             PickerPurpose::ExportFolder if self.export.running.is_some() => {
                 // A dialog opened before the export started (AG129).
                 let note = "Picker result ignored: an export is running";

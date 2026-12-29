@@ -91,7 +91,7 @@ fn settle_report(m: &mut AppModel) {
 fn click_save_report(h: &mut Harness<'_, (AppModel, DrawerState)>) {
     h.run();
     h.get_by_label("Save report…").click();
-    h.run();
+    h.step();
 }
 
 #[track_caller]

@@ -262,6 +262,20 @@ pub struct FillJob {
 }
 
 impl FillJob {
+    pub(crate) fn canvas(&self, have: (u32, u32), sized: (u32, u32)) -> Result<(u32, u32), String> {
+        // Only an assigned fill plans with sizes that differ (Note FM30): the smaller of the two is enlarged to the
+        // other's size. A suggested one needs equal sizes, so a change since planning stays an error.
+        let to =
+            crate::pack::common_size(&[have, sized]).filter(|_| self.assigned || have == sized);
+        let Some(to) = to else {
+            return Err(format!(
+                "{}: size changed since planning; re-run",
+                self.source.path.display()
+            ));
+        };
+        Ok(to)
+    }
+
     /// Note PP: a hair flow's R and G go into the target's blue and alpha; every other role fills the alpha alone.
     pub fn two_channel(&self) -> bool {
         self.source.role == RawMap::HairFlow
@@ -292,15 +306,7 @@ pub fn apply_fill(
     let (mut src, _) =
         crate::load::load_image_as(&f.source.path, flow).map_err(|e| e.to_string())?;
     let (have, sized) = ((img.width, img.height), (src.width, src.height));
-    // Only an assigned fill plans with sizes that differ (Note FM30): the smaller of the two is enlarged to the
-    // other's size. A suggested one needs equal sizes, so a change since planning stays an error.
-    let to = crate::pack::common_size(&[have, sized]).filter(|_| f.assigned || have == sized);
-    let Some(to) = to else {
-        return Err(format!(
-            "{}: size changed since planning; re-run",
-            f.source.path.display()
-        ));
-    };
+    let to = f.canvas(have, sized)?;
     if flow {
         let has_blue = info.channels >= 3 && !p.channels.reconstruct_z;
         let replaced = pack_flow(img, src, has_blue, to, p);

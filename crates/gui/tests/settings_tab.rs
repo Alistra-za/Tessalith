@@ -402,7 +402,7 @@ fn the_export_folder_buttons_choose_and_open() {
 
     h.get_by_role_and_label(Role::Button, "Choose export folder")
         .click();
-    h.run();
+    h.step();
     let end = std::time::Instant::now() + Duration::from_secs(10);
     while h.state().picker.busy() {
         assert!(std::time::Instant::now() < end, "the dialog never closed");
@@ -769,4 +769,29 @@ fn the_mode_in_effect_picked_again_behind_another_plan_is_no_edit() {
         settle(&mut h);
         assert_ne!(h.state().target == Target::Cs, mode == "cs", "{from}");
     }
+}
+
+#[test]
+fn escape_discards_a_typed_cache_limit() {
+    use eframe::egui::{Event, Key, Modifiers};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    let toml = d.path().join("settings/gui.toml");
+    m.settings_path = Some(toml.clone());
+    m.open_settings_tab();
+    let mut h = harness(m, 1400.0);
+    let steps = h.state().history.undo.len();
+    let old = h.state().settings.analysis_cache_mb;
+    h.get_by_role_and_label(Role::SpinButton, "Analysis cache limit")
+        .focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(Event::Text("800".into()));
+    h.run();
+    h.key_press(Key::Escape);
+    h.run_steps(4);
+    assert_eq!(h.state().settings.analysis_cache_mb, old);
+    assert!(!toml.exists());
+    assert_eq!(h.state().history.undo.len(), steps);
 }

@@ -1580,44 +1580,53 @@ impl PresetsModel {
                         let layered = |without: &[usize], strip: &[usize]| {
                             doc.clone().map(|mut d| {
                                 let mut by_alpha = false;
-                                for (i, r) in rules.iter().enumerate() {
+                                let patches = rules.iter().enumerate().filter_map(|(i, r)| {
+                                    use std::borrow::Cow;
                                     match facts.applies(r) {
                                         Some(true) if strip.contains(&i) => {
                                             let mut o = r.overrides.clone();
                                             strip_weighting(&mut o);
-                                            merge_json(&mut d, &o)
+                                            Some((i, Cow::Owned(o)))
                                         }
                                         Some(true) if !without.contains(&i) => {
-                                            merge_json(&mut d, &r.overrides)
+                                            Some((i, Cow::Borrowed(&r.overrides)))
                                         }
-                                        None => by_alpha = true,
-                                        _ => {}
+                                        None => {
+                                            by_alpha = true;
+                                            None
+                                        }
+                                        _ => None,
                                     }
-                                }
-                                (d, by_alpha)
+                                });
+                                let tag = engine::policy::merge_preset_rules(&mut d, patches);
+                                (d, by_alpha, tag)
                             })
                         };
                         let with_own = layered(&[], &[]);
-                        let by_alpha = with_own.as_ref().is_ok_and(|(_, a)| *a);
+                        let by_alpha = with_own.as_ref().is_ok_and(|(_, a, _)| *a);
+                        let tag_rule = with_own
+                            .as_ref()
+                            .ok()
+                            .and_then(|(_, _, tag)| (*tag)?.checked_sub(draft_start));
                         // Only a branch rule that sets one of the two keys needs its own profile without them.
                         let weighting_inherited = own
                             .get("encoder")
                             .and_then(toml::Value::as_table)
                             .filter(|e| sets_weighting(|k| e.contains_key(k)))
                             .and_then(|_| {
-                                layered(&[], &own_rules).and_then(|(d, _)| finish(d)).ok()
+                                layered(&[], &own_rules).and_then(|(d, ..)| finish(d)).ok()
                             });
                         // A rule this profile does not already hold may change the outcome for some files.
                         let unless_rule = rules.iter().any(|r| {
                             facts.applies(r) != Some(true) && may_change_filter(r, st, Some(&canon))
                         });
-                        let profile = with_own.and_then(|(d, _)| finish(d));
+                        let profile = with_own.and_then(|(d, ..)| finish(d));
                         let applied = rules.iter().filter(|r| facts.applies(r) == Some(true));
                         let patches =
                             (tables.iter().map(|t| t.patch)).chain(applied.map(|r| &r.overrides));
                         let filter_fallback = (profile.as_ref().ok())
                             .and_then(|p| FilterFallback::of(p, patches, unless_rule));
-                        let inherited = layered(&own_rules, &[]).and_then(|(d, _)| finish(d));
+                        let inherited = layered(&own_rules, &[]).and_then(|(d, ..)| finish(d));
                         let ruled = |without: &[usize]| {
                             rules.iter().enumerate().any(|(i, r)| {
                                 !without.contains(&i)
@@ -1642,7 +1651,7 @@ impl PresetsModel {
                             at.and_then(|i| i.checked_sub(draft_start))
                         };
                         Branch {
-                            tag_rule: last("/color/tag"),
+                            tag_rule,
                             format_rule: last("/format"),
                             overrides: count_fields(&own),
                             own_effort: OwnEffort::resolve(

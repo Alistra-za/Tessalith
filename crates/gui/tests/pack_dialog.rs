@@ -1137,13 +1137,15 @@ fn choose_destination_and_input_use_picker() {
     };
     answer(&mut h, &a);
     h.get_by_label("Choose the destination folder").click();
-    h.run();
+    h.step();
     support::wait_picker(h.state_mut());
+    h.run();
     assert_eq!(h.state().pack.draft.dest, a);
     answer(&mut h, &b);
     h.get_by_label("Choose the folder to pack").click();
-    h.run();
+    h.step();
     support::wait_picker(h.state_mut());
+    h.run();
     assert_eq!(h.state().pack.draft.input, b);
     assert_eq!(h.state().pack.draft.dest, a, "the other field is kept");
 
@@ -1196,7 +1198,7 @@ fn choosing_another_folder_moves_the_default_name_and_destination() {
         let (backend, _) = support::recording_picker(Some(p.to_owned()));
         h.state().picker.set_backend(backend);
         h.get_by_label("Choose the folder to pack").click();
-        h.run();
+        h.step();
         support::wait_picker(h.state_mut());
         h.run();
     };

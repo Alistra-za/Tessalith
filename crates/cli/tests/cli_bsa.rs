@@ -1053,7 +1053,7 @@ fn a_rerun_needs_overwrite() {
     );
     assert_eq!(
         err.lines()
-            .filter_map(|line| line.strip_prefix("replacing or removing: "))
+            .filter_map(|line| line.strip_prefix("planned to replace or remove: "))
             .collect::<Vec<_>>(),
         [rows[1].trim_start(), rows[2].trim_start()]
     );
@@ -1105,13 +1105,13 @@ fn overwrite_prints_both_questions_before_the_results() {
     let lines: Vec<_> = output.lines().collect();
     let rows: Vec<_> = lines
         .iter()
-        .filter(|l| l.starts_with("replacing or removing: "))
+        .filter(|l| l.starts_with("planned to replace or remove: "))
         .copied()
         .collect();
     assert_eq!(rows.len(), 2, "{output}");
     assert!(
         rows[0].starts_with(&format!(
-            "replacing or removing: {} (will be replaced, ",
+            "planned to replace or remove: {} (will be replaced, ",
             main.display()
         )),
         "{output}"
@@ -1119,7 +1119,7 @@ fn overwrite_prints_both_questions_before_the_results() {
     assert!(rows[0].ends_with(", not written by Tessalith)"), "{output}");
     assert!(
         rows[1].starts_with(&format!(
-            "replacing or removing: {} (will be replaced, ",
+            "planned to replace or remove: {} (will be replaced, ",
             numbered.display()
         )),
         "{output}"
@@ -1402,4 +1402,135 @@ fn create_except_packs_the_named_file() {
         !listed.iter().any(|n| n.ends_with("menu.swf")),
         "{listed:?}"
     );
+}
+
+/// bug-61: an archive cut anywhere in its header or tables is exit 2, not 3.
+#[test]
+fn a_cut_archive_is_exit_2_at_every_length() {
+    let fx = Fx::new();
+    let a = fx.archive(&[rec(b"meshes", b"a.nif", b"x", false)]);
+    let full = std::fs::read(&a).unwrap();
+    // The one entry's single byte of data follows the tables.
+    for len in 0..full.len() - 1 {
+        let cut = fx.put("cut.bsa", &full[..len]);
+        for args in [
+            vec!["list".to_owned(), s(&cut)],
+            vec![
+                "extract".to_owned(),
+                s(&cut),
+                "--out".to_owned(),
+                s(&fx.out()),
+            ],
+        ] {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, _, err) = run(&args);
+            assert_eq!(code, 2, "length {len}: {err}");
+        }
+        assert!(!fx.out().exists(), "length {len}");
+    }
+}
+
+/// bug-50: a read-only archive is refused before anything is said or moved.
+#[test]
+fn overwrite_refuses_a_read_only_archive_up_front() {
+    let fx = Fx::new();
+    let input = split_input(&fx);
+    let dest = fx.out();
+    let args = ["create", &s(&input), "--out", &s(&dest), "--name", "x"];
+    let (code, so, err) = run(&args);
+    assert_eq!(code, 0, "{so}\n{err}");
+    let main = dest.join("x.bsa");
+    let before = std::fs::read(&main).unwrap();
+    let writable = std::fs::metadata(&main).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(&main, read_only).unwrap();
+
+    let (code, so, err) = run(&[&args[..], &["--overwrite"]].concat());
+    let after = std::fs::read(&main).unwrap();
+    std::fs::set_permissions(&main, writable).unwrap();
+    assert_eq!(code, 2, "{so}\n{err}");
+    assert!(
+        err.contains(&format!("{} is read-only", main.display())),
+        "{err}"
+    );
+    assert!(!err.contains("replace or remove:"), "{err}");
+    assert!(!err.contains("replacing"), "{err}");
+    assert_eq!(after, before);
+    let displaced = dest.join("_sdc").join("displaced");
+    assert_eq!(std::fs::read_dir(displaced).unwrap().count(), 0);
+}
+
+/// bug-50: a run that fails after `--overwrite` answered never says it replaced.
+#[test]
+fn overwrite_words_a_plan_when_the_cap_fails_the_run() {
+    let fx = Fx::new();
+    let input = split_input(&fx);
+    let dest = fx.out();
+    let args = [
+        "create",
+        &s(&input),
+        "--out",
+        &s(&dest),
+        "--name",
+        "x",
+        "--max-size",
+        "20000",
+        "--uncompressed",
+    ];
+    let (code, so, err) = run(&args);
+    assert_eq!(code, 0, "{so}\n{err}");
+    let old = [dest.join("x.bsa"), dest.join("x1.bsa")];
+    let before = old.each_ref().map(|p| std::fs::read(p).unwrap());
+    std::fs::write(input.join("meshes").join("big.nif"), vec![0; 30000]).unwrap();
+    let (code, so, err) = run(&[&args[..], &["--overwrite"]].concat());
+    assert_eq!(code, 2, "{so}\n{err}");
+    assert!(err.contains("planned to replace or remove: "), "{err}");
+    assert!(!err.contains("replacing"), "{err}");
+    assert_eq!(old.each_ref().map(|p| std::fs::read(p).unwrap()), before);
+    let displaced = dest.join("_sdc").join("displaced");
+    assert_eq!(std::fs::read_dir(displaced).unwrap().count(), 0);
+}
+
+/// bug-61: a locked archive is an I/O error, exit 3, whether the lock is met at the signature or among the tables.
+#[cfg(windows)]
+#[test]
+fn a_locked_archive_is_exit_3() {
+    use std::os::windows::io::AsRawHandle;
+    let fx = Fx::new();
+    let names: Vec<String> = (0..600).map(|i| format!("{i:04}.nif")).collect();
+    let recs: Vec<Rec> = names
+        .iter()
+        .map(|n| rec(b"meshes", n.as_bytes(), b"x", false))
+        .collect();
+    let a = fx.archive(&recs);
+    let lock = std::fs::File::open(&a).unwrap();
+    for from in [0, 8192] {
+        // SAFETY: the handle is open for both calls, which take no pointer.
+        let locked = unsafe {
+            windows_sys::Win32::Storage::FileSystem::LockFile(
+                lock.as_raw_handle(),
+                from,
+                0,
+                1 << 20,
+                0,
+            )
+        };
+        assert_ne!(locked, 0);
+        let (code, _, err) = run(&["list", &s(&a)]);
+        assert_eq!(code, 3, "locked from {from}: {err}");
+        let (code, _, err) = run(&["extract", &s(&a), "--out", &s(&fx.out())]);
+        assert_eq!(code, 3, "locked from {from}: {err}");
+        // SAFETY: as above.
+        let unlocked = unsafe {
+            windows_sys::Win32::Storage::FileSystem::UnlockFile(
+                lock.as_raw_handle(),
+                from,
+                0,
+                1 << 20,
+                0,
+            )
+        };
+        assert_ne!(unlocked, 0);
+    }
 }

@@ -581,6 +581,78 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    fn skin_with_refusals(root: &Path) -> AppModel {
+        let mut m = AppModel::placeholder(Default::default());
+        m.root = Some(root.to_path_buf());
+        m.sets_doc = Some(crate::sets_doc::SetsDoc::open(root));
+        // A normal plan cannot put a diffuse outside the export folder, and a bad skin value blocks the button.
+        let row = |id: &str, folder: &Path| PlanRow {
+            id: id.into(),
+            key: id.into(),
+            json: folder.join(format!("{id}.csskin.json")),
+            diffuse: folder.join(format!("{id}.dds")),
+            material: SkinMaterial::default(),
+            outputs: vec![],
+            notes: vec![],
+        };
+        let out = m.output_root();
+        let mut bad = row("bad", &out);
+        bad.material
+            .parameters
+            .insert("Reflectance".into(), serde_json::json!(0.5));
+        let rows = vec![row("good", &out), bad, row("away", root)];
+        super::super::cached(
+            &m,
+            |_| None,
+            |c, v| c.cs_skin = Some(v),
+            || {
+                Arc::new(Plan {
+                    rows,
+                    skips: vec![],
+                })
+            },
+        );
+        m
+    }
+
+    #[test]
+    fn skin_value_and_path_refusals_are_export_omissions() {
+        let d = tempfile::tempdir().unwrap();
+        let m = skin_with_refusals(d.path());
+        let run = prepare_for(&m, true).unwrap();
+        assert_eq!(run.files.len(), 1, "{run:?}");
+        assert_eq!(run.files[0].set.as_deref(), Some("good"));
+        assert_eq!(run.omissions.len(), 2, "{run:?}");
+        for (set, why) in [
+            ("bad", "Reflectance"),
+            ("away", "outside the export folder"),
+        ] {
+            assert!(
+                run.omissions.iter().any(|o| o.kind == FileKind::CsSkin
+                    && o.failure
+                    && o.set == set
+                    && o.why.contains(why)),
+                "{run:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn skin_preview_collects_no_outcome_data() {
+        let d = tempfile::tempdir().unwrap();
+        let m = skin_with_refusals(d.path());
+        let preview = prepare(&m).unwrap();
+        assert_eq!(
+            (preview.files.len(), preview.refused.len()),
+            (1, 1),
+            "{preview:?}"
+        );
+        assert!(
+            preview.files[0].set.is_none() && preview.omissions.is_empty(),
+            "{preview:?}"
+        );
+    }
+
     fn pending(
         root: &Path,
         diffuse: PathBuf,
