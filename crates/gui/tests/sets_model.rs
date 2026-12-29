@@ -7492,3 +7492,37 @@ fn a_raw_move_never_lends_the_receiving_slots_borrow() {
         lost_lines(&m)
     );
 }
+
+#[test]
+fn a_bulk_pick_cannot_merge_two_shares_into_one_height() {
+    use sdc_gui::model::bulk::BulkOp;
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("textures/landscape")).unwrap();
+    write_auto_png(d.path(), "landscape/rock01_g.png");
+    let mut m = leaf_and_odd_share(d.path());
+    let keys = [
+        "landscape/rock01_normal.png".to_string(),
+        "landscape/rock01_g.png".to_string(),
+    ];
+    m.set_field(&keys[1], "subtype", json!("glow"));
+    idle(&mut m);
+    m.edit_docs("share", None, true, |_, s| {
+        s.set_borrow("landscape/odd", 3, Some(ROCK))
+    });
+    idle(&mut m);
+    assert_eq!(
+        slot_of(m.item(&keys[1]).unwrap()).unwrap().slot_number(),
+        Some(3)
+    );
+    m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("height")));
+    idle(&mut m);
+    for k in &keys {
+        assert_eq!(slot_of(m.item(k).unwrap()), Some(SlotKind::Height));
+    }
+    let lines = lost_lines(&m);
+    for (id, n) in [("landscape/leaf", 2), ("landscape/odd", 3)] {
+        assert_eq!(borrow_of(&m, id, n).as_deref(), Some(ROCK));
+        assert_eq!(borrow_of(&m, id, 4), None);
+        assert!(lines.iter().any(|l| l.contains(id)), "{lines:?}");
+    }
+}

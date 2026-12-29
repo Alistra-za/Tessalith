@@ -4213,8 +4213,8 @@ impl AppModel {
         }
         self.landed_wait().ok()?;
         let index = self.view_index();
-        let lv = &index.views[*index.by_member.get(item)?];
-        let own = self.own_fills(&lv.key);
+        let lv = index.of_member(item)?;
+        let own = own_fills(self, &lv.members);
         let from = own
             .iter()
             .find(|(_, f)| matches!(f, SlotFill::Own { item: i } if i == item))
@@ -4223,30 +4223,44 @@ impl AppModel {
         if own_in_slot(&own, from)?.1 != item || lv.borrows_slot(from) {
             return None;
         }
-        let lender = lv.id.clone();
-        // Another file of the lender fills the old number (B2-8), or would be read for the new one.
-        let taken = (lv.members.iter().filter(|k| *k != item))
-            .filter_map(|k| self.item(k).and_then(slot_of)?.slot_number())
-            .any(|n| n == from || n == to);
-        if to == from || taken || lv.borrows_slot(to) {
+        let in_pick = |k: &String| {
+            self.batch_once
+                .as_ref()
+                .is_some_and(|b| b.type_picks.contains(k))
+        };
+        let slot = |k: &String| {
+            self.item(k)
+                .and_then(slot_of)
+                .and_then(SlotKind::slot_number)
+        };
+        if to == from
+            || lv.borrows_slot(to)
+            || lv
+                .members
+                .iter()
+                .any(|k| k != item && (in_pick(k) || slot(k).is_some_and(|n| n == from || n == to)))
+        {
             return None;
         }
-        let takes = |id: &str| {
-            index
-                .views
-                .iter()
-                .find(|v| same_id(&v.id, id))
-                .is_some_and(|v| {
-                    !v.locks.contains(&from)
-                        && !v.locks.contains(&to)
-                        && !self.own_slot_numbers(v).contains(&to)
-                })
-        };
-        let sets: Vec<String> = first_entries(&entries)
+        let lender = lv.id.clone();
+        let candidates: HashMap<_, _> = first_entries(&entries)
             .filter(|e| !same_id(&e.id, &lender) && !e.borrow.contains_key(&to))
             .filter(|e| e.borrow.get(&from).is_some_and(|x| same_id(x, &lender)))
-            .filter(|e| takes(&e.id))
-            .map(|e| e.id.clone())
+            .map(|e| (fold_id(&e.id), &e.id))
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let sets: Vec<String> = index
+            .views
+            .iter()
+            .filter_map(|v| {
+                let id = candidates.get(&fold_id(&v.id))?;
+                (!v.locks.contains(&from)
+                    && !v.locks.contains(&to)
+                    && !v.members.iter().any(|k| in_pick(k) || slot(k) == Some(to)))
+                .then(|| (*id).clone())
+            })
             .collect();
         (!sets.is_empty()).then_some(SlotFollow {
             lender,

@@ -1283,6 +1283,8 @@ struct BatchOnce {
     views: std::cell::RefCell<Option<Arc<pbr_follow::ViewIndex>>>,
     /// The recorded PBR members whose file is gone have left `auto_pbr`.
     gone_dropped: bool,
+    /// Members taking the same explicit type in this batch. The landed slots still hold their old types.
+    type_picks: HashSet<String>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -5186,6 +5188,7 @@ impl AppModel {
             landed: Default::default(),
             views: Default::default(),
             gone_dropped: false,
+            type_picks: HashSet::new(),
         });
         if let Some(p) = self.project.as_mut() {
             p.hold();
