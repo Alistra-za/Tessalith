@@ -66,6 +66,15 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel) {
                 act = Some(Act::Keep);
             }
         }
+        PackState::Checking(_) => {
+            let buttons = [("Cancel", Role::Plain, true)];
+            let (k, clicked) = dialog(ctx, "pack", false, WIDTH, TITLE, &buttons, |ui| {
+                ui.label(crate::model::archives::CHECKING);
+            });
+            if clicked == Some(0) || k.cancel {
+                act = Some(Act::Cancel);
+            }
+        }
         PackState::Running { progress, pace } => {
             let line = if model.pack.stopping() {
                 "Stopping: Pack ends at its next file, or once it has put the archives in place."

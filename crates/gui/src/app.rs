@@ -967,8 +967,17 @@ impl eframe::App for SdcApp {
         }
         // The dialog draws in each view branch above; one take here covers all of them (Note NW1).
         // A click the edited draft refuses releases nothing and leaves no request behind.
-        if std::mem::take(&mut self.model.pack.start_wanted) && !self.model.pack_refused() {
-            self.archives.release_folder(&self.model.pack.draft.dest);
+        if std::mem::take(&mut self.model.pack.start_wanted)
+            && !self.model.pack_checking()
+            && !self.model.pack_refused()
+        {
+            self.model.pack_check();
+            self.archives.release_for_pack(&self.model.pack.draft.dest);
+        }
+        // Pack starts once the page has let go, in the click's own frame unless a disk is slow (Note OP1).
+        if !self.model.pack_checking() {
+            self.archives.cancel_pack_release();
+        } else if self.archives.take_pack_released() {
             self.model.start_pack();
         }
         // A "Open in Textures" click of this frame.

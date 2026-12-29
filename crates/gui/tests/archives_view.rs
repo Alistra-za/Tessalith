@@ -11042,3 +11042,114 @@ fn an_open_during_a_create_waits_for_the_look_at_its_folder() {
         matches!(m.browse, Browse::Failed { .. })
     });
 }
+
+/// Polls a Create to its result, replacing what an earlier run left when it asks.
+fn finish_create(m: &mut ArchivesModel) {
+    poll_for(m, "the create or its question", |m| {
+        is_asked(m) || created(m)
+    });
+    if is_asked(m) {
+        m.answer_replace(true);
+        poll_for(m, "the create", created);
+    }
+}
+/// A Create tab over `<fx>\out`, which holds the archive of an earlier run, open in Browse.
+fn over_an_open_archive(fx: &Fx) -> (ArchivesModel, PathBuf) {
+    let dest = fx.dir.path().join("out");
+    std::fs::create_dir(&dest).unwrap();
+    let mut m = ArchivesModel::default();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(my_mod(fx));
+    m.create.dest = Some(dest.clone());
+    m.start_create();
+    poll_for(&mut m, "the first create", created);
+    let bsa = dest.join("MyMod.bsa");
+    m.open(bsa.clone());
+    poll_for(&mut m, "the archive", done);
+    m.dismiss_result();
+    (m, bsa)
+}
+
+#[test]
+fn a_create_waits_for_the_look_before_it_closes_the_open_archive_and_starts() {
+    for reopened in [false, true] {
+        let fx = Fx::new();
+        let (mut m, bsa) = over_an_open_archive(&fx);
+        let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+        hold_looks(&mut m, &gate);
+        let held = gate.lock().unwrap();
+        m.start_create();
+        m.poll();
+        assert!(!m.job_running(), "no answer yet");
+        assert!(
+            opened(&m).is_some(),
+            "nothing is released before the answer"
+        );
+        assert_eq!(m.create_problem().as_deref(), Some(CHECKING));
+        assert!(!m.blocks_close(), "a look holds no close");
+        m.start_create();
+        m.set_create_input(fx.dir.path().to_path_buf());
+        if reopened {
+            m.open(bsa.clone());
+            poll_for(&mut m, "the archive again", done);
+        }
+        drop(held);
+        finish_create(&mut m);
+        assert!(opened(&m).is_none(), "released before the run");
+        create_ok(&m);
+        assert_eq!(
+            m.create_problem(),
+            None,
+            "one run, and the form is free again"
+        );
+    }
+}
+
+#[test]
+fn a_create_cancelled_while_checking_releases_and_starts_nothing() {
+    let fx = Fx::new();
+    let (mut m, _) = over_an_open_archive(&fx);
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    hold_looks(&mut m, &gate);
+    let mut h = harness(m);
+    let held = gate.lock().unwrap();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::Button, CREATE_BUTTON).click();
+    h.run_steps(3);
+    h.get_by_label(CHECKING);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(CHECKING).is_none());
+    drop(held);
+    let start = Instant::now();
+    wait(&mut h, "the old answer", |_| {
+        start.elapsed() > Duration::from_millis(500)
+    });
+    assert!(matches!(h.state().job, Job::Idle), "nothing started");
+    assert!(opened(h.state()).is_some(), "nothing released");
+}
+
+#[test]
+fn a_create_joins_a_replaced_open_worker_off_the_window_thread() {
+    let fx = Fx::new();
+    let (mut m, bsa) = over_an_open_archive(&fx);
+    let (hold, held) = channel::<()>();
+    m.hold_messages.push_back(held);
+    // Held with its archive open, then replaced by a newer open.
+    m.open(bsa.clone());
+    m.open(bsa);
+    poll_for(&mut m, "the archive", done);
+    m.look_gate = Some(std::sync::Arc::new(|| {}));
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        drop(hold);
+    });
+    let start = Instant::now();
+    m.start_create();
+    m.poll();
+    assert!(start.elapsed() < Duration::from_secs(4), "the frame waited");
+    assert!(!m.job_running(), "the worker still holds its archive");
+    release.join().unwrap();
+    finish_create(&mut m);
+    create_ok(&m);
+}

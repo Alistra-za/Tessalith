@@ -150,6 +150,7 @@ enum Act {
     PickExtractDest,
     OpenWhenDone(bool),
     Cancel,
+    CancelCheck,
     Overwrite,
     OpenFolder(std::path::PathBuf),
     CloseResult,
@@ -245,7 +246,7 @@ fn quiet(ui: &mut egui::Ui, text: impl Into<egui::RichText>) -> egui::Response {
 /// Whether a form section is on. While a replace question is up the whole form is already faded by its own guard,
 /// and in the light theme a second fade from the running job would take the text under 3:1.
 fn form_on(ui: &egui::Ui, m: &ArchivesModel) -> bool {
-    !m.job_running() || (!ui.visuals().dark_mode && !ui.is_enabled())
+    !(m.job_running() || m.create_checking()) || (!ui.visuals().dark_mode && !ui.is_enabled())
 }
 
 /// The centre of the Archives view, under the shared header.
@@ -475,6 +476,7 @@ fn apply(ui: &egui::Ui, m: &mut ArchivesModel, act: Option<Act>) {
         }
         Some(Act::OpenWhenDone(on)) => m.open_when_done = on,
         Some(Act::Cancel) => m.cancel_job(),
+        Some(Act::CancelCheck) => m.cancel_check(),
         Some(Act::Overwrite) => m.overwrite_listed(),
         Some(Act::OpenFolder(dest)) => m.open_folder_request = Some(dest),
         Some(Act::CloseResult) => m.dismiss_result(),
@@ -1650,6 +1652,12 @@ fn create_button(ui: &mut egui::Ui, m: &ArchivesModel, d: &CreateDraft, act: &mu
                 // Note FC5: a pointer or AccessKit click only, never Enter or Space (which show the hint).
                 if accent_write_click(ui, &r) {
                     *act = Some(Act::Create);
+                }
+                if m.create_checking() {
+                    if ui.button("Cancel").clicked() {
+                        *act = Some(Act::CancelCheck);
+                    }
+                    ui.label(crate::model::archives::CHECKING);
                 }
             },
         );

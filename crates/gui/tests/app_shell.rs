@@ -6650,3 +6650,58 @@ fn typed_values_outlive_dont_save_and_a_later_keep_open() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn a_pack_waits_for_the_look_before_it_releases_and_starts() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::Browse;
+    use sdc_gui::model::PackState;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    let bsa = only_bsa(&dest);
+    open_in_browse(&mut h, bsa.clone());
+    pack_input(d.path(), 2);
+    let before = std::fs::read(&bsa).unwrap();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let looks = gate.clone();
+    h.state_mut().archives.look_gate = Some(std::sync::Arc::new(move || drop(looks.lock())));
+    for cancel in [true, false] {
+        let held = gate.lock().unwrap();
+        press_pack(&mut h, &dest, "Mod");
+        h.run_steps(3);
+        h.get_by_label("Checking the folder…");
+        assert!(!h.state().model.pack.running(), "no answer yet");
+        assert!(
+            matches!(h.state().archives.browse, Browse::Open(_)),
+            "nothing is released before the answer"
+        );
+        h.state_mut().model.pack_clicked();
+        h.run_steps(2);
+        assert!(!h.state().model.pack.running(), "a second click");
+        assert!(h.state_mut().model.request_close(), "a look holds no close");
+        if cancel {
+            h.get_by_role_and_label(Role::Button, "Cancel").click();
+            h.run_steps(3);
+            drop(held);
+            let start = std::time::Instant::now();
+            step_until(&mut h, "the old answer", |_| {
+                start.elapsed() > std::time::Duration::from_millis(500)
+            });
+            assert!(matches!(h.state().model.pack_state(), PackState::Editing));
+            assert!(matches!(h.state().archives.browse, Browse::Open(_)));
+            assert_eq!(std::fs::read(&bsa).unwrap(), before);
+        } else {
+            drop(held);
+            step_until(&mut h, "the answer", |a| {
+                !matches!(a.model.pack_state(), PackState::Checking(_))
+            });
+            pack_done(&mut h).unwrap();
+            assert!(matches!(h.state().archives.browse, Browse::Empty));
+            assert_ne!(std::fs::read(&bsa).unwrap(), before);
+        }
+    }
+}
