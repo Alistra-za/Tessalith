@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: If Windows cannot start a scan, texture filters keep working with the last settled scan.
 - Fixed: If Windows cannot start a texture lookup for one locked slot, other slots keep loading.
 - Fixed: A failed Advanced Skin pack in No set no longer hides its fuzz map or stops you clearing a share in another set.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.

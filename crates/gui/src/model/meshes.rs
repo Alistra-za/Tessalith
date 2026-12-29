@@ -2638,6 +2638,25 @@ pub fn alpha_line(flags: u16, threshold: u8) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_refused_scan_keeps_the_previous_store_state() {
+        let d = tempfile::tempdir().unwrap();
+        for unsettled in [false, true] {
+            let mut m = MeshesModel::new(Some(d.path().join("scan.db")), Default::default());
+            m.target = Some(ScanTarget::Folder(d.path().to_owned()));
+            m.store_unsettled = unsettled;
+            crate::worker::NO_THREAD.set(Some("scan"));
+            m.start();
+            crate::worker::NO_THREAD.set(None);
+            m.poll();
+            assert!(!m.scanning() && m.error.is_some());
+            assert!(m.store_untouched);
+            assert_eq!(m.store_unsettled, unsettled);
+            m.set_tex_filter(Some("textures/x.dds".into()));
+            assert_eq!(m.tex_filter.unwrap().1.is_some(), !unsettled);
+        }
+    }
+
     /// Handoff 2026-11-17 (Note JO): the scan lines say "1 NIF", "1 problem", "1 missing mod" and "1 record".
     #[test]
     fn scan_lines_use_the_singular_for_one() {

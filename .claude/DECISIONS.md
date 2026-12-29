@@ -5066,3 +5066,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 ## Note TS — Project planning and editing (main team, 2026-12-29)
 - **TS1** A failed pack in No set keeps its otherwise missing inputs in the plan so the editor can verify the folder after a failed re-plan. These inputs contribute no output, record or not-made entry.
 - **TS2** A thread that cannot start reports the failure of its own job. A locked slot lookup keeps the other lookups in flight.
+- **TS3** A scan refused before its worker starts leaves the database untouched. A previously unsettled database still waits for a successful scan.
