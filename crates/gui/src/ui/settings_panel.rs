@@ -3040,13 +3040,16 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                     "Already a DDS file: it is left as it is and not written to the export.",
                 );
                 // Note FI3: the S6 `reencode` selector from a button, not a hand edit.
-                let mut hover = String::from("Decode it and encode it again with this project's settings. Block-compressed files lose some quality.");
+                let mut hover = String::from(
+                    "Decode it and encode it again with this project's settings. Block-compressed files lose some quality."
+                );
                 if writes_into_source(ui.ctx(), model, key, &job_key) {
                     hover.push_str(" It cannot be written into the folder it comes from.");
                 }
                 let r = ui
                     .add_enabled(reencode_off.is_none(), egui::Button::new("Re-encode this file"))
-                    .on_hover_text(hover);                let r = match &reencode_off {
+                    .on_hover_text(hover);
+                let r = match &reencode_off {
                     Some(why) => super::disabled_reason(r, why),
                     None => r,
                 };
