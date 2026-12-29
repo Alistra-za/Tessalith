@@ -3094,11 +3094,8 @@ pub(crate) fn hand_role(ctx: &ResolveCtx, f: &InputFile) -> Option<crate::helper
         .flatten()
 }
 
-/// Fuzz-1a: `f` is a fuzz map image (`group::is_fuzz_map_image`) with no requested sub-type and no hand role, so its
-/// reading is the set's to decide.
-// shortcut: a sub-type a `[[rules]]` entry names is not seen (rules need the analysis, as `is_typed` says), so a fuzz
-// map a preset rule types `pbr_fuzz` counts as untyped: with a `_g` the set picks Glow, yet the map converts to
-// `<base>_f.dds` and nothing lists it unused. Revisit if a rule needs the pre-pass to see it.
+/// Fuzz-1a checks file overrides and hand roles on fuzz map images.
+/// A rule's type does not vote here. The shader check uses the final job instead (Note TF2).
 pub(crate) fn untyped_fuzz_map(ctx: &ResolveCtx, f: &InputFile) -> bool {
     crate::group::is_fuzz_map_image(f)
         && hand_role(ctx, f).is_none()
@@ -5587,6 +5584,32 @@ impl Engine {
                         target,
                     );
                     warnings.extend(crate::shader::check_maps(p, target, &maps));
+                    let reads_fuzz = || {
+                        let spec = p.shader.spec_for(target);
+                        spec.required
+                            .iter()
+                            .chain(spec.optional)
+                            .any(|role| role.matches(Some("f"), Some(Subtype::PbrFuzz)))
+                    };
+                    if !set.shares.is_empty()
+                        && target == Target::Cs
+                        && pack::plan::has_fuzz_map(set)
+                        && !read.suffixes.contains("f")
+                        && reads_fuzz()
+                    {
+                        warnings.extend(set.shares.iter().filter_map(|&i| {
+                            let f = &files[i];
+                            if hand[i].is_some()
+                                || !crate::group::is_fuzz_map_image(f)
+                                || pack::plan::fuzz_reading(&ctx, set, f)
+                                    != pack::plan::FuzzReading::Pbr
+                            {
+                                return None;
+                            }
+                            let lender = set_of.get(f.path.as_path())?;
+                            pack::plan::packed_fuzz_share(&index, set, lender, f, &req.output_root)
+                        }));
+                    }
                 }
             }
             rep.emit(
@@ -6833,9 +6856,8 @@ impl<'a> KeptDds<'a> {
 
 /// The members the shader map check sees (spec §5): each non-raw member with its ordinary job (or as a kept DDS
 /// input with the sub-type its suffix suggests, not the set's own earlier output), then each packed output of the
-/// set. Raw maps are left out by role, because
-/// `plan_packing` re-tags an unused one; duplicates and failed files are left out. A raw-named image set to
-/// `helper.role = "none"` (Note DY) is an ordinary member. A member's suffix and a kept DDS's sub-type are read
+/// set. Packing already reports unused raw maps. Exceptions are ordinary members (`helper.role = "none"`)
+/// and a CS fuzz map a rule converts to `pbr_fuzz` (TF2). A member's suffix and a kept DDS's sub-type are read
 /// against the set it was typed with (`member_set`, Fuzz-1a's `f` from `f_sets`).
 #[allow(
     clippy::too_many_arguments,
@@ -6864,15 +6886,23 @@ fn map_members(
     let mut out = vec![];
     for &i in &set.members {
         let f = &files[i];
-        if pack::plan::raw_role(f).is_some()
-            && crate::policy::helper_requested(ctx, f).role
+        let raw = pack::plan::raw_role(f).filter(|_| {
+            crate::policy::helper_requested(ctx, f).role
                 != Some(crate::helper::HelperRole::NotHelper)
-        {
+        });
+        if raw.is_some() && !(raw == Some(RawMap::Fuzz) && target == Target::Cs) {
             continue;
         }
         // A refused output can have this file as its first source, also in another set, and is not its own job.
         let own = |j: &&ResolvedJob| j.pack.is_none() && pack::plan::refused_name(j).is_none();
         if let Some(j) = jobs.by_input(&f.path).find(own) {
+            if raw.is_some()
+                && !(j.profile.subtype == Subtype::PbrFuzz
+                    && matches!(j.status, JobStatus::Ready)
+                    && matches!(j.provenance.get("subtype"), Some(Provenance::Rule(_))))
+            {
+                continue;
+            }
             // Note DR: a skin `_f` packing input has no file-name role, so its job status leaves it out.
             if matches!(j.status, JobStatus::PackingInput { .. }) {
                 continue;

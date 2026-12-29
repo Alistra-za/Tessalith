@@ -2065,6 +2065,13 @@ fn tangent_space_normal(st: Subtype) -> bool {
 /// matched by suffix, such as `_i`, is never answered by a borrow). B1-6: a role a tangent-space normal answers takes
 /// any tangent-space normal, since the borrower only names the lender's exported file.
 fn borrow_answers(m: &AppModel, v: &SetView, w: &Warning) -> bool {
+    if w.code == Code::PackUnusedInput && w.data["missing_slot"] == "fuzz" {
+        // Slot 7 also holds coat normals, so the slot number alone is not enough.
+        return matches!(
+            v.slots.get(&SlotKind::Fuzz),
+            Some(SlotFill::Borrowed { .. })
+        );
+    }
     let Some(n) = missing_map_slot(w) else {
         return false;
     };

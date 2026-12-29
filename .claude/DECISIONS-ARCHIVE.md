@@ -2176,6 +2176,14 @@ ARCHIVED (wording before the edit; superseded in part by Note PW, 2026-12-24)
 ARCHIVED (wording before the edit; superseded in part by Note PW, 2026-12-24)
   - Ruling (same): its way back (`vanilla_back` in `untouched_for_shader`). Auto after a chosen vanilla shader clears an untouched `diffuse`, `normal` or `glow` (not in a locked slot), so the next settled plan records what Auto reads (FC1 R5's Auto rule). Without it, Glow then Auto left the set read PBR with a written `diffuse` (the Glow → Auto row of the RED test failed).
 
+ARCHIVED (wording before the edit; superseded in part by Note TF, 2026-12-28)
+- **JQ51 A fuzz map shared between sets that read it differently (controller, during execution; follow-up F10).** shortcut: one file has one job, and every packed source ends its run with a `PackedSource` event, so the lender's reading decides what a shared fuzz map becomes (a known exception to HH1: a shared fuzz map is read by its own set only).
+  - Borrower under an explicit Advanced Skin, lender PBR: the borrower's `_rfaos` gets a default G; its PACK-DEFAULTED row (a Note) names the lender set and its shader (`data.why`, commit f525a6a2).
+  - The mirror (lender Advanced Skin, borrower PBR): the borrower writes no `<base>_f.dds` and shows no row. No existing code fits and the plan adds none. The GUI does not show the borrower's Fuzz slot filled (the share is listed under the set's shared helpers only): `fuzz_follow::a_mirror_borrowers_fuzz_slot_is_not_shown_filled` passed when the final review added it, so it is a pin, not a known limit.
+  - A set whose only fuzz map is shared in gets neither Fuzz-1a nor the PBR marking: the automatic pick and `pbr_read_fuzz` read member fuzz maps only (`has_fuzz_map` does count the share, for the Advanced Skin gate).
+  - A GUI Share drop of a raw fuzz map makes a Fuzz-slot borrow, not a `share` line, so the borrower's PACK-DEFAULTED note has no "why".
+  - Pin: `fuzz_follows_shader::a_shared_fuzz_map_its_own_set_converts_is_no_borrowers_mask_known_limit`. Upgrade with follow-up F10 (shared fuzz maps read differently by two sets): when a packed source can keep its own job (run events, the summary, the GUI's source counts) and one file can have a second job. The `shortcut:` in `pack::plan::plan_packing` names both cases.
+
 ## Note JS — A set's normal: the bake reads any tangent-space normal, a shared one keeps its alpha (owner, 2026-11-18)
 
 ARCHIVED (superseded by NF-13, 2026-11-19)
@@ -4504,3 +4512,8 @@ ARCHIVED (wording before the edit; superseded in part by Note SW, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note ON, 2026-12-27)
 - **OM3 The preview uploads 1.0 for `linearLightingSettings.directionalLightMult`, as the game does with Physical Sky.** CS uploads the setting times 1.0 when Physical Sky renders and drives the directional light with Sky Sync on, else times π (`LinearLighting.cpp`, read at v2.1.0 and dev 18ac13d0): a vanilla light colour stands for what a white surface sends back, Physical Sky's is already in working units. Both golden sets had Physical Sky and Sky Sync off, so they show π; capture 11178 had Physical Sky loaded and shows 1.0. The preview's sun has a colour of its own, chosen with 1.0, so this is not a fault. **No code change, and do not change it to π:** that only makes every picture's sun 3.14 times brighter. The other compared constants of Linear Lighting, Hair Specular, Extended Materials, Extended Translucency and the skin profile of a face are equal. Open for skin (`backlog.md`): the preview reads no `.csskin.json` (the body of A4 has one) and binds a flat detail normal instead of CS's `skin_detail_n.dds`.
+
+## Note TF — Fuzz maps a set cannot use (main team, 2026-12-28)
+
+ARCHIVED (wording before the edit; superseded in part by Note TF, 2026-12-28)
+- **TF1 Shared maps on CS (JQ51).** When the lender packs the shared fuzz map and the PBR borrower lacks its own `_f`, the borrower gets `PACK-UNUSED-INPUT` on the set because the packed source has no separate job. When the lender converts the map and the borrower's fuzz mask defaults, the existing `PACK-DEFAULTED` reason gives the same advice to add a separate map.
