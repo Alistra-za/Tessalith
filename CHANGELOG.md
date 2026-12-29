@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed: Ctrl+Z and Ctrl+Y on **Restore crash edits** include the export folder, **Export without review** and target mod. Later choices stay in place.
+- Fixed: After a successful repair, **Not written** clears a records entry that waited only for the removal of an old path spelling.
+- Fixed: During export, Reload asks you to try again when the export ends. A change to `sdc.toml` detected on returning to the window is checked again then.
+- Fixed: If another crash moved restored edits to a dated file, Save keeps and names that file. Reopening won’t restore those edits over the save.
+- Fixed: A crash recovery with the same final comment as `sdc.toml` no longer triggers an unsaved edits warning when the saved file lacks a final line break.
 - Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
 - Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.
 - Fixed: When export changes a packed hair normal to an ordinary normal, it warns once if an unrecorded JSON still says `normal_flow` is true, even after a case change.

@@ -28,13 +28,23 @@ pub fn draw_at(ctx: &egui::Context, model: &mut AppModel, now: Instant) {
     let id = egui::Id::unique("toast-rects");
     let last: Rects = ctx.data(|d| d.get_temp(id)).unwrap_or_default();
     let pointer = ctx.pointer_hover_pos();
-    let hovered: HashSet<u64> = last
+    let mut paused: HashSet<u64> = last
         .0
         .iter()
         .filter(|(_, r)| pointer.is_some_and(|p| r.contains(p)))
         .map(|(i, _)| *i)
         .collect();
-    model.messages.tick(now, &hovered);
+    let waiting = model.crash_notice_waits();
+    if waiting {
+        paused.extend(
+            model
+                .messages
+                .toasts()
+                .iter()
+                .filter_map(|t| (t.action == Some(ToastAction::UndoCrashRestore)).then_some(t.id)),
+        );
+    }
+    model.messages.tick(now, &paused);
     let toasts: Vec<Toast> = model.messages.toasts().to_vec();
     let mut rects = Rects::default();
     let mut clicked: Option<(u64, ToastAction)> = None;
@@ -88,7 +98,9 @@ pub fn draw_at(ctx: &egui::Context, model: &mut AppModel, now: Instant) {
     }
     ctx.data_mut(|d| d.insert_temp(id, rects));
     if let Some((toast, action)) = clicked {
-        model.messages.dismiss(toast);
+        if action != ToastAction::UndoCrashRestore || !waiting {
+            model.messages.dismiss(toast);
+        }
         match action {
             ToastAction::UndoCrashRestore => model.undo_crash_restore(),
             ToastAction::UndoDeleteSet(depth, pushes) => model.undo_delete_set(depth, pushes),
@@ -98,7 +110,7 @@ pub fn draw_at(ctx: &egui::Context, model: &mut AppModel, now: Instant) {
     // the pointer leaving is an input event.
     let next = toasts
         .iter()
-        .filter(|t| !hovered.contains(&t.id))
+        .filter(|t| !paused.contains(&t.id))
         .map(|t| t.left)
         .min();
     if let Some(d) = next {

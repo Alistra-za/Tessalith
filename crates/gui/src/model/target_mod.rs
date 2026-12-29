@@ -19,7 +19,7 @@ pub const TARGET_IS_EXPORT: &str =
     "The target mod can't be the export folder or a folder Also export writes, sit inside one or hold one";
 
 /// Note SJ: the guard of a running export holds the target of its start.
-const TARGET_HELD: &str = "The target mod can't change while an export runs";
+pub(super) const TARGET_HELD: &str = "The target mod can't change while an export runs";
 
 /// Everything read from the target mod. Paths are lower case, use `/` and start `textures/`; a slot path ends
 /// `.dds`, a `base` doesn't (the form of `TxstMap.slots`).
@@ -385,6 +385,9 @@ impl AppModel {
             return Err("sdc-project.toml is read-only, so the target mod can't be saved");
         };
         let was_dirty = d.defer_record_save();
+        if let Some((_, prefs)) = &mut self.history.crash_step {
+            prefs.target = None;
+        }
         d.set_target_mod(p.as_deref());
         if was_dirty {
             self.status_line =
@@ -394,22 +397,6 @@ impl AppModel {
         }
         self.refresh_target_mod();
         Ok(())
-    }
-
-    /// Note SJ: whether reading `sdc-project.toml` again would move the target under a running export; says so if it
-    /// would.
-    pub(super) fn reload_moves_target(&mut self) -> bool {
-        let Some(root) = self.root.as_ref().filter(|_| self.export.in_flight()) else {
-            return false;
-        };
-        let moves = self
-            .sets_doc
-            .as_ref()
-            .is_some_and(|d| crate::sets_doc::SetsDoc::open(root).target_mod() != d.target_mod());
-        if moves {
-            self.status_line = TARGET_HELD.into();
-        }
-        moves
     }
 
     /// A folder chosen in the Map to target… dialog: stored, or the refusal kept for the dialog to show.

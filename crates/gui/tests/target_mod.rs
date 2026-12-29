@@ -2261,6 +2261,132 @@ fn a_dead_draft_folder_does_not_stop_a_texture_export() {
     assert!(pgp_json_path(&m).is_file(), "{}", said(&m));
 }
 
+#[test]
+fn a_reload_from_a_save_dialog_during_export_says_to_save_again() {
+    use sdc_gui::model::DocKind;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = with_a_target(d.path());
+    m.export.running = Some(Default::default());
+    for which in [Some(DocKind::Project), Some(DocKind::SdcToml), None] {
+        if let Some(doc) = which {
+            m.resolve_external_change(doc, false);
+        } else {
+            m.resolve_rename_conflict(false);
+        }
+        assert_eq!(m.status_line, "Wait for the export to end, then save again");
+        assert_eq!(
+            m.messages.entries().next_back().unwrap().text,
+            m.status_line
+        );
+    }
+}
+
+#[test]
+fn clearing_a_read_only_flag_updates_problems_even_when_reload_waits() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = with_a_target(d.path());
+    m.save().unwrap();
+    let file = m.project.as_ref().unwrap().path().to_owned();
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&file, permissions).unwrap();
+    m.refresh_banner();
+    assert!(!m.unsaved() && m.read_only_flags.contains(&file));
+    m.export.running = Some(Default::default());
+    m.clear_read_only_flag(&file).unwrap();
+    assert!(!std::fs::metadata(&file).unwrap().permissions().readonly());
+    assert!(!m.read_only_flags.contains(&file));
+}
+
+#[test]
+fn a_reload_during_export_keeps_the_export_folder() {
+    reload_during_export(Some(sdc_gui::model::DocKind::Project));
+}
+
+#[test]
+fn a_reload_during_export_keeps_the_settings() {
+    reload_during_export(Some(sdc_gui::model::DocKind::SdcToml));
+}
+
+#[test]
+fn a_reload_during_export_on_focus_keeps_the_settings() {
+    reload_during_export(None);
+}
+
+fn reload_during_export(how: Option<sdc_gui::model::DocKind>) {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = with_a_target(d.path());
+    export_through(&mut m);
+    assert!(m.export.running.is_some(), "{}", said(&m));
+    let path = pgp_json_path(&m);
+    let folder = m.export_folder_chosen().unwrap();
+    let config = m.project.as_ref().unwrap().text();
+    let settings = m.project.as_ref().unwrap().path().to_path_buf();
+    let project = project_file(&m);
+    let from_disk = std::fs::read_to_string(&project).unwrap();
+    let changed = from_disk
+        .replace("export'", "elsewhere'")
+        .replace("export\"", "elsewhere\"");
+    assert_ne!(from_disk, changed, "{from_disk}");
+    std::fs::write(&project, &changed).unwrap();
+    std::fs::write(&settings, "target = \"vanilla\"\n# saved elsewhere\n").unwrap();
+    if let Some(which) = how {
+        m.resolve_external_change(which, false);
+    } else {
+        m.check_sources();
+    }
+    assert_eq!(m.export_folder_chosen(), Some(folder));
+    assert_eq!(m.project.as_ref().unwrap().text(), config);
+    idle(&mut m);
+    if how.is_none() {
+        assert!(m
+            .project
+            .as_ref()
+            .unwrap()
+            .text()
+            .contains("saved elsewhere"));
+    }
+    assert!(path.is_file(), "{}", said(&m));
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), changed);
+    assert!(!d.path().join("elsewhere").exists());
+}
+
+#[test]
+fn a_reload_cannot_restore_a_new_target_during_export() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, target) = with_a_target(d.path());
+    export_through(&mut m);
+    assert!(m.export.running.is_some(), "{}", said(&m));
+    let file = project_file(&m);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let edit = text.replace("mods/target", "mods/other");
+    assert_ne!(edit, text);
+    let (rec, _) = sdc_gui::crash_log::write_recovery_one(&file, &edit).unwrap();
+    // Even a hash record written by the finisher must be older for the retry to offer this edit.
+    std::fs::File::options()
+        .write(true)
+        .open(&rec)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    m.reload_documents();
+    assert_eq!(m.sets_doc.as_ref().unwrap().target_mod(), Some(target));
+    assert_eq!(m.status_line, "Reload after the export ends");
+    assert_eq!(
+        m.messages.entries().next_back().unwrap().text,
+        m.status_line
+    );
+    idle(&mut m);
+    assert!(pgp_json_path(&m).is_file(), "{}", said(&m));
+    assert_eq!(std::fs::read_to_string(rec).unwrap(), edit);
+    m.reload_documents();
+    idle(&mut m);
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().target_mod(),
+        Some(d.path().join("mods/other"))
+    );
+}
+
 /// Note SJ: the export's guard holds the target of its start, so nothing changes the target while it runs.
 #[test]
 fn the_target_mod_cannot_change_while_an_export_runs() {
@@ -2291,7 +2417,7 @@ fn the_target_mod_cannot_change_while_an_export_runs() {
     m.reload_documents();
     assert_eq!(
         (now(&m), m.status_line.as_str()),
-        (Some(target.clone()), NO)
+        (Some(target.clone()), "Reload after the export ends")
     );
     m.resolve_external_change(sdc_gui::model::DocKind::Project, false);
     assert_eq!(now(&m), Some(target), "after the changed-on-disk dialog");
