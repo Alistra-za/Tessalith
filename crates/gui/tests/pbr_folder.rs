@@ -1306,6 +1306,58 @@ fn a_stored_name_below_textures_pbr_knows_its_files_again() {
     );
 }
 
+#[test]
+fn also_stored_name_keeps_the_source_folder_unless_typed() {
+    const ID: &str = "mod_a/textures/wall/stone";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(ID, PARTS, "")]);
+    m.set_also_tick(AlsoTarget::Cm, true);
+    m.set_field(&format!("{ID}_n.png"), "format", json!("bc5"));
+    seed_output_name(&mut m, ID, "brick");
+    // A typed match equal to the automatic one puts the copies at the old locations.
+    m.set_json_value(ID, "match1", Some(json!(r"mod_a\textures\wall\stone.dds")));
+    settle(&mut m);
+    export(&mut m);
+    let [pbr, vanilla, cm] = m.also_folders();
+    let old = [
+        vanilla.join("textures/mod_a/textures/wall/brick_n.dds"),
+        cm.join("textures/mod_a/textures/wall/brick_m.dds"),
+    ];
+    assert!(
+        old.iter().all(|p| p.is_file()),
+        "{old:?} {:?} {:?}",
+        dds_in(&vanilla),
+        dds_in(&cm)
+    );
+    m.set_json_value(ID, "match1", None);
+    settle(&mut m);
+    export(&mut m);
+    assert_eq!(
+        dds_in(&pbr),
+        [
+            "textures/pbr/mod_a/textures/wall/brick_n.dds",
+            "textures/pbr/mod_a/textures/wall/brick_rmaos.dds"
+        ]
+    );
+    for (dir, tail) in [(&vanilla, "n"), (&cm, "m")] {
+        let new = dir.join(format!("mod_a/textures/wall/brick_{tail}.dds"));
+        assert!(new.is_file(), "{new:?} {:?}", dds_in(dir));
+    }
+    for path in old {
+        assert!(path.is_file());
+        assert!(
+            m.export
+                .notes
+                .iter()
+                .any(|n| n.contains("not written by this export")
+                    && n.contains(path.file_name().unwrap().to_str().unwrap())),
+            "{:?}",
+            m.export.notes
+        );
+        assert!(m.old_names.rows.iter().any(|r| r.path == path), "{path:?}");
+    }
+}
+
 /// SA2: with a stored name a set's files lie where they lie without one, whatever folders the sources are in.
 #[test]
 fn a_stored_name_changes_the_name_alone() {

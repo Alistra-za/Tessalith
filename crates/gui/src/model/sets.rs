@@ -2390,6 +2390,11 @@ fn view_read_as(mut v: SetView, read: &str) -> SetView {
 /// place of its files (Note RL4).
 pub(super) fn typed_prefix<'a>(m: &AppModel, v: &'a SetView) -> Option<&'a str> {
     let prefix = v.prefix.as_deref().filter(|_| v.own_prefix)?;
+    chosen_prefix(m, v).then_some(prefix)
+}
+
+// A stored name can take the prefix's folder without owning that prefix (SA2).
+fn chosen_prefix(m: &AppModel, v: &SetView) -> bool {
     let named_so = |key: &String| {
         let item = m.item(key).filter(|i| i.kind != ItemKind::Packed);
         item.is_some_and(|i| same_id(&auto_id(&read_name(m, i)), &v.id))
@@ -2399,7 +2404,7 @@ pub(super) fn typed_prefix<'a>(m: &AppModel, v: &'a SetView) -> Option<&'a str> 
         Some(MatchFrom::BasePath) => v.members.iter().any(named_so),
         _ => false,
     };
-    (!from_files || prefix_is_typed(&v.settings, v.path_match())).then_some(prefix)
+    !from_files || prefix_is_typed(&v.settings, v.path_match())
 }
 
 /// Whether PBR set `v` writes under `textures\pbr\` (Note RL1, RL2): it writes an entry and no mapping places its files.
@@ -2932,7 +2937,7 @@ pub(super) fn plan_outputs(
 /// so is a name `check_output_name` refuses (a hand edit).
 pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, PathBuf)> {
     let all = stored_names(m, views).into_iter();
-    all.map(|(_, key, path)| (key, path)).collect()
+    all.map(|n| (n.key, n.path)).collect()
 }
 
 /// Add the `output_name` requests to the CS candidates, in display order, so that two outputs at one path are seen
@@ -2943,10 +2948,10 @@ pub(super) fn add_stored_names(
     candidates: &mut Vec<(String, OutputKey, PathBuf)>,
 ) -> BTreeSet<OutputKey> {
     let named = stored_names(m, views);
-    let keys: BTreeSet<OutputKey> = named.iter().map(|(_, k, _)| k.clone()).collect();
+    let keys: BTreeSet<OutputKey> = named.iter().map(|n| n.key.clone()).collect();
     if !named.is_empty() {
         candidates.retain(|(_, k, _)| !keys.contains(k));
-        candidates.extend(named);
+        candidates.extend(named.into_iter().map(|n| (n.owner, n.key, n.path)));
         let order: HashMap<&str, usize> = (views.iter().enumerate().rev())
             .map(|(n, v)| (v.id.as_str(), n))
             .collect();
@@ -2955,8 +2960,15 @@ pub(super) fn add_stored_names(
     keys
 }
 
-/// `output_name_paths`, each with the id of the set whose name it is.
-fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, PathBuf)> {
+pub(super) struct StoredName {
+    owner: String,
+    pub key: OutputKey,
+    pub path: PathBuf,
+    /// RL4: the named file before an automatic PBR prefix moved it out of its source folder.
+    pub also: Option<PathBuf>,
+}
+
+pub(super) fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<StoredName> {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     let mut out = vec![];
     // Once per pass: the identity the engine accepts for every file.
@@ -2982,6 +2994,7 @@ fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, Path
         }
         // A PBR set's files lie where they lie without the name (SA2); its plain diffuse stays where the mesh has it (RL9).
         let pbr_folder = m.target == Target::Cs && takes_prefix(v);
+        let automatic = pbr_folder && !chosen_prefix(m, v);
         let diffuse = v.slots.get(&SlotKind::Diffuse).and_then(SlotFill::item);
         for key in &v.members {
             let Some(item) = m.item(key) else { continue };
@@ -3001,17 +3014,26 @@ fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, Path
             };
             let prefix = prefix.get_or_insert_with(|| m.plan_prefix());
             let mut at = super::export_rel_in(prefix, &rel);
+            let mut also = None;
             if let Some(prefix) = v.prefix.as_deref().filter(|_| pbr_folder) {
                 if let (Some(file), true) = (at.file_name(), diffuse != Some(key.as_str())) {
                     let to = output_rel(prefix, "").with_file_name(file);
                     // One place in two spellings keeps the file's: the record of an earlier export holds that one.
                     let low = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
                     if low(&to) != low(&at) {
+                        if automatic {
+                            also = Some(at);
+                        }
                         at = to;
                     }
                 }
             }
-            out.push((v.id.clone(), k, at));
+            out.push(StoredName {
+                owner: v.id.clone(),
+                key: k,
+                path: at,
+                also,
+            });
         }
     }
     out

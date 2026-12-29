@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: For PBR sets with a saved output name and an automatic match, Vanilla and Complex Material copies keep their source folder. Earlier copies stay on disk.
 - Fixed: Reload and Undo report a lost share only for a set that previously shared the file.
 - Fixed: Editing the first set in a long chain of shared textures takes less work, as does rebuilding the set cards.
 - Fixed: Ctrl+Z and Ctrl+Y on **Restore crash edits** include the export folder, **Export without review** and target mod. Later choices stay in place.
