@@ -1892,8 +1892,15 @@ impl AppModel {
 
     /// Whether the picker offers `st` for texture `key` under the target (`complex_grass` only in a grass context).
     pub fn type_offered_to(&self, key: &str, st: Subtype) -> bool {
-        self.grass_of(key)
-            .is_some_and(|grass| engine::policy::offered_for(self.target, st, grass))
+        self.type_offer()(key, st)
+    }
+
+    pub(super) fn type_offer(&self) -> impl Fn(&str, Subtype) -> bool + '_ {
+        let target = self.type_target();
+        move |key, st| {
+            self.grass_of(key)
+                .is_some_and(|grass| engine::policy::offered_for(target, st, grass))
+        }
     }
 
     /// Whether texture `key` is in a grass context; `None` without a job, which is offered no type.
@@ -1916,9 +1923,10 @@ impl AppModel {
         if self.fix_off().is_some() {
             return;
         }
-        let eligible = in_order_once(keys, &self.selected_undecided(), |k| {
-            self.type_offered_to(k, st)
-        });
+        let eligible = {
+            let offered = self.type_offer();
+            in_order_once(keys, &self.selected_undecided(), |k| offered(k, st))
+        };
         if eligible.is_empty() {
             return;
         }
@@ -2787,16 +2795,16 @@ impl AppModel {
         let grass = (undecided.0.iter())
             .try_fold(true, |all, k| Some(self.grass_of(k)? && all))
             .filter(|_| !undecided.0.is_empty());
+        let target = self.type_target();
         let offered_to_all: Vec<Subtype> = grass.map_or_else(Vec::new, |grass| {
             (Subtype::ALL.into_iter())
-                .filter(|&s| engine::policy::offered_for(self.target, s, grass))
+                .filter(|&s| engine::policy::offered_for(target, s, grass))
                 .collect()
         });
         let job = self.bulk_job(&keys);
         let floor_stop = rows.iter().find_map(|r| r.floor_stop.as_deref());
         let size_no_effect = floor_stop.or(size_no_effect);
         let groups = job.map_or_else(Vec::new, |j| {
-            let target = self.type_target();
             BULK_GROUPS
                 .into_iter()
                 .filter(|&g| rows.iter().any(|r| panel_group(r.field) == Some(g)))

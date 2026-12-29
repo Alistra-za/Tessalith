@@ -94,7 +94,7 @@ fn undecided_card(
             .show_ui_036(ui, |ui| {
                 // The list starts from the grass one, since `complex_grass` is the one type
                 // that depends on the texture; `offered` keeps what every selected texture is offered.
-                let groups: Vec<(&str, Vec<Subtype>)> = offered_groups(model.target, true)
+                let groups: Vec<(&str, Vec<Subtype>)> = offered_groups(model.type_target(), true)
                     .into_iter()
                     .map(|(h, ms)| {
                         (

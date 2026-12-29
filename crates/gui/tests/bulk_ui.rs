@@ -2293,3 +2293,41 @@ fn a_blank_inside_a_mixed_threshold_writes_nothing() {
     assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
     assert_eq!(h.state_mut().bulk_view().rows, before);
 }
+
+#[test]
+fn the_undecided_card_follows_a_failed_mode_switch() {
+    use engine::config::Target;
+    let picks = [Target::Vanilla, Target::Cs].map(|to| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = nine_waiting(d.path());
+        if to == Target::Cs {
+            m.set_target(Target::Vanilla);
+            assert!(m.wait_idle(WAIT));
+        }
+        assert_ne!(m.target, to);
+        m.select_all_visible();
+        m.hold_plan_results = true;
+        m.set_target(to);
+        crate::sets_model::fail_the_plan(&mut m);
+        let st = Subtype::PbrAlbedo;
+        let view = m.bulk_view();
+        let mut h = harness(m);
+        h.run();
+        h.get_by_label("Type for 9 textures").click();
+        h.run();
+        let listed = h
+            .query_by_label(&sdc_gui::ui::settings_panel::subtype_label(st))
+            .is_some();
+        let keys = &view.undecided.0;
+        let m = h.state_mut();
+        m.decide_many(keys, st);
+        let written = keys
+            .iter()
+            .filter(|k| {
+                m.project.as_ref().unwrap().file_value(k, "subtype") == Some(serde_json::json!(st))
+            })
+            .count();
+        (view.offered_to_all.contains(&st), listed, written)
+    });
+    assert_eq!(picks, [(false, false, 0), (true, true, 9)]);
+}

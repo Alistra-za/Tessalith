@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: After a failed Mode switch, the bulk Undecided card offers and applies texture types for the selected Mode.
 - Fixed: A delayed packing recipe change only reports a name clash when two sets claim the name.
 - Fixed: Large projects respond faster when you edit mapped sets, paste CS PBR settings across sets or filter exported files by warnings.
 - Fixed: Review is more responsive with many Undecided textures.
