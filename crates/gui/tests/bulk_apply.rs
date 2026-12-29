@@ -1832,10 +1832,8 @@ fn reset_all_keeps_what_it_keeps_in_its_own_table() {
         let (before, steps) = (doc(&m), m.history.undo.len());
         m.reset_all_settings(&strings(&[k]));
         idle_long(&mut m);
-        // The fixture gives `y_n` its type.
-        let want = before
-            .replace("encoder.effort = \"fast\"\n", "")
-            .replace("subtype = \"normal\"\n\n[files.y_n]", "\n[files.y_n]");
+        // The recorder gives `y_n` its type again (TY3).
+        let want = before.replace("encoder.effort = \"fast\"\n", "");
         if doc(&m) != want {
             wrong.push((want, doc(&m)));
         }
