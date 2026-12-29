@@ -7409,6 +7409,193 @@ borrow.slot06 = "landscape/rock01"
 }
 
 #[test]
+fn share_move_follows_the_lender_through_undo_and_redo() {
+    lost_during_move(ROCK, "stone/boulder");
+}
+
+#[test]
+fn share_move_follows_the_borrower_through_undo_and_redo() {
+    lost_during_move("landscape/leaf", "garden/fern");
+}
+
+fn lost_during_move(from: &str, to: &str) {
+    for step in 0..3 {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = leaf_and_odd_share(d.path());
+        let at = m.root.as_ref().unwrap().join("landscape/rock01_normal.png");
+        for n in 0..=step {
+            if n == step {
+                std::fs::remove_file(&at).unwrap();
+            }
+            match n {
+                0 => m.rename_set(from, to).unwrap(),
+                1 => m.undo(),
+                _ => m.redo(),
+            }
+            idle(&mut m);
+        }
+        let id = if step == 1 { from } else { to };
+        let borrower = if from == ROCK { "landscape/leaf" } else { id };
+        let lender = if from == ROCK { id } else { ROCK };
+        assert_eq!(borrow_of(&m, borrower, 2).as_deref(), Some(lender));
+        assert_eq!(
+            lost_lines(&m),
+            [LEAF_LOST.replace("landscape/leaf", borrower)],
+            "step {step}"
+        );
+    }
+}
+
+#[test]
+fn share_move_uses_folded_lender_ids() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    std::fs::remove_file(m.root.as_ref().unwrap().join("landscape/rock01_normal.png")).unwrap();
+    m.edit_docs("spelling", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, Some(r"Landscape\ROCK01"))
+    });
+    idle(&mut m);
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+}
+
+#[test]
+fn share_move_takes_uncertain_evidence_to_an_input_alias() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let at = m.root.as_ref().unwrap().join("landscape/rock01_normal.png");
+    std::fs::write(&at, b"broken").unwrap();
+    m.replan();
+    idle(&mut m);
+    assert!(m.item("landscape/rock01_normal.png").unwrap().unreadable);
+    assert!(lost_lines(&m).is_empty());
+    std::fs::remove_file(at).unwrap();
+    assert!(rename_inputs(
+        &mut m,
+        &[("landscape/leaf.png", "garden/fern.png")]
+    ));
+    idle(&mut m);
+    assert_eq!(
+        lost_lines(&m),
+        [LEAF_LOST.replace("landscape/leaf", "garden/fern")]
+    );
+}
+
+#[test]
+fn share_history_uses_the_last_landing_on_reload() {
+    for (pending, failed) in [(false, false), (true, false), (false, true)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = leaf_and_odd_share(d.path());
+        m.save().unwrap();
+        let root = m.root.clone().unwrap();
+        let mut doc = sdc_gui::sets_doc::SetsDoc::open(&root);
+        doc.set_borrow("landscape/odd", 2, Some(ROCK));
+        if pending {
+            m.hold_plan_results = true;
+            m.replan();
+            assert!(m.full_plan_pending());
+        }
+        std::fs::write(doc.path(), doc.text()).unwrap();
+        std::fs::remove_file(root.join("landscape/rock01_normal.png")).unwrap();
+        m.hold_plan_results = failed;
+        m.reload_documents();
+        if failed {
+            fail_the_plan(&mut m);
+            assert!(lost_lines(&m).is_empty());
+            m.hold_plan_results = false;
+            m.replan();
+        }
+        idle(&mut m);
+        assert_eq!(borrow_of(&m, "landscape/odd", 2).as_deref(), Some(ROCK));
+        assert_eq!(
+            lost_lines(&m),
+            [LEAF_LOST],
+            "pending {pending}, failed {failed}"
+        );
+    }
+}
+
+/// Undo must not invent a loan. The second half guards against carrying a real loan into
+/// another folder with the same set ids and file names.
+#[test]
+fn share_history_does_not_lend_a_file_to_an_undo_or_another_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    m.edit_docs("clear", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, None)
+    });
+    idle(&mut m);
+    let at = m.root.as_ref().unwrap().join("landscape/rock01_normal.png");
+    let bytes = std::fs::read(&at).unwrap();
+    std::fs::remove_file(&at).unwrap();
+    m.undo();
+    idle(&mut m);
+    assert_eq!(borrow_of(&m, "landscape/leaf", 2).as_deref(), Some(ROCK));
+    assert!(lost_lines(&m).is_empty(), "{:?}", lost_lines(&m));
+
+    std::fs::write(&at, bytes).unwrap();
+    m.replan();
+    idle(&mut m);
+    let other = tempfile::tempdir().unwrap();
+    let mut second = leaf_and_odd_share(other.path());
+    second.save().unwrap();
+    let root = second.root.clone().unwrap();
+    std::fs::remove_file(root.join("landscape/rock01_normal.png")).unwrap();
+    std::fs::remove_file(at).unwrap();
+    m.open_folder(root);
+    idle(&mut m);
+    assert!(lost_lines(&m).is_empty(), "{:?}", lost_lines(&m));
+}
+
+#[test]
+fn share_history_ignores_a_partial_from_before_reload() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.set_target(engine::config::Target::Vanilla);
+    idle(&mut m);
+    let normal = "landscape/rock01_normal.png";
+    m.edit_docs("share", None, true, |p, s| {
+        p.set_file_value(normal, "subtype", &json!("normal"));
+        s.set_borrow("landscape/leaf", 2, Some(ROCK));
+    });
+    idle(&mut m);
+    m.save().unwrap();
+    m.hold_plan_results = true;
+    m.set_field(normal, "mips.levels", json!("none"));
+    let (partials, _) = crate::fast_replan::collect(&mut m, 1, 0);
+    let root = m.root.clone().unwrap();
+    let mut doc = sdc_gui::sets_doc::SetsDoc::open(&root);
+    doc.set_borrow("landscape/odd", 2, Some(ROCK));
+    std::fs::write(doc.path(), doc.text()).unwrap();
+    std::fs::remove_file(root.join(normal)).unwrap();
+    m.reload_documents();
+    let before = m.applied_seq;
+    crate::fast_replan::deliver(&mut m, partials);
+    assert!(m.applied_seq > before && m.full_plan_pending());
+    crate::fast_replan::finish(&mut m, vec![]);
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+}
+
+/// Guards against replacing the last loan with an empty snapshot when the sets document cannot be read.
+#[test]
+fn share_history_survives_an_unreadable_sets_document() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    m.save().unwrap();
+    let path = m.sets_doc.as_ref().unwrap().path().to_owned();
+    let text = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"[[sets").unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    assert!(m.sets_doc.as_ref().unwrap().read_only());
+    assert!(lost_lines(&m).is_empty());
+    std::fs::write(&path, text).unwrap();
+    std::fs::remove_file(m.root.as_ref().unwrap().join("landscape/rock01_normal.png")).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+}
+
+#[test]
 fn an_unreadable_share_waits_for_evidence() {
     let d = tempfile::tempdir().unwrap();
     let mut m = leaf_and_odd_share(d.path());

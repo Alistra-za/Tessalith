@@ -1756,10 +1756,7 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     let root = m.sets_root();
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     // The first entry of each folded id, as `entry_of` finds it (a duplicate id never wins).
-    let mut first_of: HashMap<String, usize> = HashMap::with_capacity(entries.len());
-    for (i, e) in entries.iter().enumerate() {
-        first_of.entry(fold_id(&e.id)).or_insert(i);
-    }
+    let first_of = share_entries(&entries);
     // A set whose rename waits for its plan has its entry under the new id.
     let first_entry = |id: &str| first_of.get(&fold_id(m.doc_id(id))).map(|&i| &entries[i]);
     let order = m.sets_doc.as_ref().map(|d| d.order()).unwrap_or_default();
@@ -1824,8 +1821,9 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     link_slots(m, &mut views);
     finish_empty(&mut views);
     let owners = owners(&views);
+    let shared = shared_items(&owners);
     for v in &mut views {
-        v.owns = owns_of(v, &owners);
+        v.owns = owns_of(v, &shared);
     }
     views
 }
@@ -2392,6 +2390,11 @@ fn view_read_as(mut v: SetView, read: &str) -> SetView {
 /// place of its files (Note RL4).
 pub(super) fn typed_prefix<'a>(m: &AppModel, v: &'a SetView) -> Option<&'a str> {
     let prefix = v.prefix.as_deref().filter(|_| v.own_prefix)?;
+    chosen_prefix(m, v).then_some(prefix)
+}
+
+// A stored name can take the prefix's folder without owning that prefix (SA2).
+fn chosen_prefix(m: &AppModel, v: &SetView) -> bool {
     let named_so = |key: &String| {
         let item = m.item(key).filter(|i| i.kind != ItemKind::Packed);
         item.is_some_and(|i| same_id(&auto_id(&read_name(m, i)), &v.id))
@@ -2401,7 +2404,7 @@ pub(super) fn typed_prefix<'a>(m: &AppModel, v: &'a SetView) -> Option<&'a str> 
         Some(MatchFrom::BasePath) => v.members.iter().any(named_so),
         _ => false,
     };
-    (!from_files || prefix_is_typed(&v.settings, v.path_match())).then_some(prefix)
+    !from_files || prefix_is_typed(&v.settings, v.path_match())
 }
 
 /// Whether PBR set `v` writes under `textures\pbr\` (Note RL1, RL2): it writes an entry and no mapping places its files.
@@ -2522,12 +2525,31 @@ pub fn set_outputs(v: &SetView) -> &[(Option<SlotKind>, String, PathBuf)] {
     &v.outputs
 }
 
+/// Keep the item order of `owners` within each owner's marks.
+fn shared_items(owners: &Ownership) -> HashMap<&str, Vec<&str>> {
+    let mut shared = HashMap::new();
+    for ((item, users), owner) in owners {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ShareProbes);
+        if let Some(id) = owner.as_deref().filter(|_| users.len() > 1) {
+            shared
+                .entry(id)
+                .or_insert_with(Vec::new)
+                .push(item.as_str());
+        }
+    }
+    shared
+}
+
 /// The slots of `v` whose output it owns while another set also uses it.
-fn owns_of(v: &SetView, owners: &Ownership) -> Vec<SlotKind> {
-    owners
-        .iter()
-        .filter(|((_, users), owner)| owner.as_deref() == Some(v.id.as_str()) && users.len() > 1)
-        .filter_map(|((item, _), _)| {
+fn owns_of(v: &SetView, shared: &HashMap<&str, Vec<&str>>) -> Vec<SlotKind> {
+    #[cfg(feature = "test-hooks")]
+    super::hot(super::Hot::ShareProbes);
+    shared
+        .get(v.id.as_str())
+        .into_iter()
+        .flatten()
+        .filter_map(|&item| {
             v.slots
                 .iter()
                 .find(|(_, f)| f.item() == Some(item))
@@ -2541,23 +2563,38 @@ fn owns_of(v: &SetView, owners: &Ownership) -> Vec<SlotKind> {
 /// and the ownership marks of every view sharing an output with them. Equal to `build_views` on the same model
 /// (pinned by `fast_replan::views_after_a_partial_equal_a_fresh_build`).
 pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTreeSet<String>) {
-    // shortcut: the lookups below are linear in the sets per scope set; a partial over many sets (a bulk edit)
-    // builds every view instead. Index the sets by key if a big bulk edit's frame shows in a profile.
+    // shortcut: above 32 sets, including borrowers, all cards are rebuilt. Only a bulk edit or
+    // a widely shared change pays for that refresh, once per partial plan. Revisit the cutoff
+    // if a profile shows card builds delaying those edits.
+    if scope.len() > 32 || m.renaming().is_some() {
+        *views = build_views(m);
+        return;
+    }
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     let root = m.sets_root();
-    let set_of = |key: &str| m.sets.iter().find(|s| s.key == key);
+    let mut by_key = HashMap::with_capacity(m.sets.len());
+    for s in &m.sets {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ShareProbes);
+        by_key.entry(s.key.as_str()).or_insert(s);
+    }
+    let set_of = |key: &str| by_key.get(key).copied();
     // Note GY5: a scope set whose card comes or goes changes the list itself.
-    let card_moves = scope.iter().filter_map(|k| set_of(k)).any(|s| {
-        let shown = views.iter().any(|v| v.key == s.key);
-        shown == card_hidden(m, &entries, &root, s)
-    });
+    let mut shown = HashSet::new();
+    let mut next = vec![];
+    for v in views.iter().filter(|v| scope.contains(&v.key)) {
+        shown.insert(&v.key);
+        next.push(fold_id(&v.id));
+    }
+    let card_moves = scope
+        .iter()
+        .filter_map(|k| set_of(k))
+        .any(|s| shown.contains(&s.key) == card_hidden(m, &entries, &root, s));
     // shortcut: a mapped project rebuilds every view (a fill reads other sets' paths); index writers by path if a
     // project with many mapped sets shows it in a profile. A project with a linked slot (a non-empty string `slotN`)
     // rebuilds every view too: a link reads another set's output path, and the splice does not know which sets it
     // reads; upgrade when a splice can name the sets a link reads.
     if card_moves
-        || m.renaming().is_some()
-        || scope.len() > 32
         || entries
             .iter()
             .any(|e| e.txst.is_some() || has_slot_link(&e.settings))
@@ -2565,18 +2602,6 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         *views = build_views(m);
         return;
     }
-    let scope_ids: Vec<String> = views
-        .iter()
-        .filter(|v| scope.contains(&v.key))
-        .map(|v| v.id.clone())
-        .collect();
-    // From the plan, as `build_views` reads them before any borrow.
-    let own = |from: &str, n: u8| {
-        let v = views.iter().find(|v| same_id(&v.id, from))?;
-        Some(set_of(&v.key).and_then(|s| own_in_slot(&own_fills(m, &s.members), n)))
-    };
-    let lender_borrow =
-        |id: &str, n: u8| entry_of(&entries, id).and_then(|e| e.borrow.get(&n).cloned());
     // Note JN1: a chain's far end reads the scope set's files too, so every hop is rebuilt (pinned by
     // fast_replan::views_after_a_partial_equal_a_fresh_build).
     let mut lends_to: HashMap<String, Vec<String>> = HashMap::new();
@@ -2586,7 +2611,6 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
             to.push(fold_id(&e.id));
         }
     }
-    let mut next: Vec<String> = scope_ids.iter().map(|id| fold_id(id)).collect();
     let mut rebuild: HashSet<String> = HashSet::new();
     while let Some(id) = next.pop() {
         next.extend(lends_to.remove(&id).unwrap_or_default());
@@ -2603,6 +2627,30 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         *views = build_views(m);
         return;
     }
+    let first = share_entries(&entries);
+    let entry = |id: &str| first.get(&fold_id(id)).map(|&i| &entries[i]);
+    let lender_borrow = |id: &str, n: u8| {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ShareProbes);
+        entry(id)?.borrow.get(&n).cloned()
+    };
+    // Only a borrower needs the index. Its lenders can span the whole project even for a one-card splice.
+    let lenders = std::cell::OnceCell::new();
+    let own = |from: &str, n: u8| {
+        let index = lenders.get_or_init(|| {
+            let mut index = HashMap::with_capacity(views.len());
+            for v in views.iter() {
+                #[cfg(feature = "test-hooks")]
+                super::hot(super::Hot::ShareProbes);
+                index.entry(fold_id(&v.id)).or_insert(v);
+            }
+            index
+        });
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ShareProbes);
+        let v = index.get(&fold_id(from))?;
+        Some(set_of(&v.key).and_then(|s| own_in_slot(&own_fills(m, &s.members), n)))
+    };
     let mut rebuilt = vec![];
     let by_key = ItemsByKey::new(&m.items);
     let mut lent = Lent::new();
@@ -2612,7 +2660,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
             Some(s) => base_view(m, &root, s),
             None => SetView::new(old.key.clone(), old.id.clone(), vec![]),
         };
-        if let Some(e) = entry_of(&entries, &v.id) {
+        if let Some(e) = entry(&v.id) {
             entry_view(m, &by_key, &mut v, e, &own, &lender_borrow, &mut lent);
         }
         finish_view(m, &mut v, None);
@@ -2652,12 +2700,9 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         .flat_map(|&i| views[i].slots.values().filter_map(SlotFill::item))
         .collect();
     let owners: Ownership = owners_of(views, |it| items.contains(it));
-    let owns: Vec<Vec<SlotKind>> = marked
-        .iter()
-        .map(|&i| owns_of(&views[i], &owners))
-        .collect();
-    for (i, o) in marked.into_iter().zip(owns) {
-        views[i].owns = o;
+    let shared = shared_items(&owners);
+    for i in marked {
+        views[i].owns = owns_of(&views[i], &shared);
     }
 }
 
@@ -2897,7 +2942,7 @@ pub(super) fn plan_outputs(
 /// so is a name `check_output_name` refuses (a hand edit).
 pub fn output_name_paths(m: &AppModel, views: &[SetView]) -> Vec<(OutputKey, PathBuf)> {
     let all = stored_names(m, views).into_iter();
-    all.map(|(_, key, path)| (key, path)).collect()
+    all.map(|n| (n.key, n.path)).collect()
 }
 
 /// Add the `output_name` requests to the CS candidates, in display order, so that two outputs at one path are seen
@@ -2908,10 +2953,10 @@ pub(super) fn add_stored_names(
     candidates: &mut Vec<(String, OutputKey, PathBuf)>,
 ) -> BTreeSet<OutputKey> {
     let named = stored_names(m, views);
-    let keys: BTreeSet<OutputKey> = named.iter().map(|(_, k, _)| k.clone()).collect();
+    let keys: BTreeSet<OutputKey> = named.iter().map(|n| n.key.clone()).collect();
     if !named.is_empty() {
         candidates.retain(|(_, k, _)| !keys.contains(k));
-        candidates.extend(named);
+        candidates.extend(named.into_iter().map(|n| (n.owner, n.key, n.path)));
         let order: HashMap<&str, usize> = (views.iter().enumerate().rev())
             .map(|(n, v)| (v.id.as_str(), n))
             .collect();
@@ -2920,8 +2965,15 @@ pub(super) fn add_stored_names(
     keys
 }
 
-/// `output_name_paths`, each with the id of the set whose name it is.
-fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, PathBuf)> {
+pub(super) struct StoredName {
+    owner: String,
+    pub key: OutputKey,
+    pub path: PathBuf,
+    /// RL4: the named file before an automatic PBR prefix moved it out of its source folder.
+    pub also: Option<PathBuf>,
+}
+
+pub(super) fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<StoredName> {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
     let mut out = vec![];
     // Once per pass: the identity the engine accepts for every file.
@@ -2947,6 +2999,7 @@ fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, Path
         }
         // A PBR set's files lie where they lie without the name (SA2); its plain diffuse stays where the mesh has it (RL9).
         let pbr_folder = m.target == Target::Cs && takes_prefix(v);
+        let automatic = pbr_folder && !chosen_prefix(m, v);
         let diffuse = v.slots.get(&SlotKind::Diffuse).and_then(SlotFill::item);
         for key in &v.members {
             let Some(item) = m.item(key) else { continue };
@@ -2966,17 +3019,26 @@ fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey, Path
             };
             let prefix = prefix.get_or_insert_with(|| m.plan_prefix());
             let mut at = super::export_rel_in(prefix, &rel);
+            let mut also = None;
             if let Some(prefix) = v.prefix.as_deref().filter(|_| pbr_folder) {
                 if let (Some(file), true) = (at.file_name(), diffuse != Some(key.as_str())) {
                     let to = output_rel(prefix, "").with_file_name(file);
                     // One place in two spellings keeps the file's: the record of an earlier export holds that one.
                     let low = |p: &Path| p.to_string_lossy().replace('\\', "/").to_lowercase();
                     if low(&to) != low(&at) {
+                        if automatic {
+                            also = Some(at);
+                        }
                         at = to;
                     }
                 }
             }
-            out.push((v.id.clone(), k, at));
+            out.push(StoredName {
+                owner: v.id.clone(),
+                key: k,
+                path: at,
+                also,
+            });
         }
     }
     out
@@ -3647,6 +3709,8 @@ pub(super) struct ShareSnapshot {
 fn share_entries(entries: &[SetEntry]) -> HashMap<String, usize> {
     let mut first = HashMap::with_capacity(entries.len());
     for (i, e) in entries.iter().enumerate() {
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ShareProbes);
         first.entry(fold_id(&e.id)).or_insert(i);
     }
     first
@@ -4306,8 +4370,27 @@ impl AppModel {
         count
     }
 
+    /// Both ends follow the same simultaneous moves as the cards, even while the file is unreadable.
+    pub(super) fn map_share_ids(&mut self, to: impl Fn(&str) -> String) {
+        let landed = self.landed_shares.iter_mut().flat_map(|b| &mut b.shares);
+        for s in landed.chain(&mut self.uncertain_shares) {
+            s.set = to(&s.set);
+            s.line = to(&s.line);
+        }
+    }
+
+    /// Before a landing, new share lines can still see the previous plan's items (VA2).
+    pub(super) fn shares_landed(&mut self) {
+        if self.toml_unusable() || self.sets_doc.as_ref().is_some_and(SetsDoc::read_only) {
+            return;
+        }
+        let now = self.shares_now();
+        let before = std::mem::replace(&mut self.landed_shares, now);
+        self.note_vanished_shares(before);
+    }
+
     /// Note TE4: the explicit shares that read a file now, for `note_vanished_shares` once a plan has landed.
-    pub(super) fn shares_now(&self) -> Option<ShareSnapshot> {
+    fn shares_now(&self) -> Option<ShareSnapshot> {
         let entries = self.sets_doc.as_ref()?.entries();
         if entries.iter().all(|e| e.borrow.is_empty()) {
             return None;
@@ -4347,7 +4430,7 @@ impl AppModel {
     // shortcut: there is no loss message for a file removed between sessions. Only an external change while
     // closed can miss the comparison. The line stays and its card shows a red ? when visible. Problems lists
     // the missing share only for sets in the run. Persist share evidence if a user misses such a loss.
-    pub(super) fn note_vanished_shares(&mut self, before: Option<ShareSnapshot>) {
+    fn note_vanished_shares(&mut self, before: Option<ShareSnapshot>) {
         let (Some(before), Some(doc)) = (before, &self.sets_doc) else {
             self.uncertain_shares.clear();
             return;
@@ -4374,7 +4457,7 @@ impl AppModel {
                 .get(&s.set)
                 .and_then(|&i| entries[i].borrow.get(&s.slot));
             let Some(v) = cards.get(&s.set) else { continue };
-            if line != Some(&s.line)
+            if !line.is_some_and(|id| id == &s.line || same_id(id, &s.line))
                 || v.slots
                     .iter()
                     .any(|(k, f)| k.slot_number() == Some(s.slot) && f.is_filled())

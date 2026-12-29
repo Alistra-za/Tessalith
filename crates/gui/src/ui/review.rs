@@ -891,19 +891,8 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     let m = &*model;
     // R-b: the blocks are cached per change, so the gate below reads them again for free.
     let blocks = pbr_export::export_blocks(m);
-    let undecided = m.undecided_keys();
+    let undecided = m.undecided_summary();
     let off = m.fix_off();
-    let any_suggestion = undecided
-        .iter()
-        .any(|k| matches!(m.subtype_question(k), Some(Some(_))));
-    // Note FI11 (A11): Accept all takes type suggestions only; an alpha meaning needs the user's answer.
-    let any_alpha = undecided.iter().any(|k| {
-        m.item(k).is_some_and(|i| {
-            i.decisions
-                .iter()
-                .any(|d| matches!(d, Decision::AlphaMeaning))
-        })
-    });
     let gate = m.review_gate();
     // Notes FP8 (T30), PV: the gate also refuses for these and a read-only `sdc.toml`, so they are blockers.
     let choices = choice_rows(m);
@@ -1211,7 +1200,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         0 => ("Blockers", Some(format!("Blockers ({blockers})"))),
         1 => (
             "Undecided",
-            Some(format!("Undecided ({})", undecided.len())),
+            Some(format!("Undecided ({})", undecided.indices.len())),
         ),
         _ => ("Options", None),
     };
@@ -1335,10 +1324,11 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             }
         }
         1 => {
-            if undecided.is_empty() {
+            if undecided.indices.is_empty() {
                 ui.weak("None");
             }
-            for k in &undecided {
+            for &index in &undecided.indices {
+                let k = &m.items[index].key;
                 near_view(ui, ("undecided", k), |ui| {
                     if let Some(p) = undecided_row(ui, m, k, off.as_deref()) {
                         act = Some(Act::Row(p));
@@ -1347,11 +1337,11 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
             }
             let accept = ui
                 .add_enabled(
-                    any_suggestion && off.is_none(),
+                    undecided.any_suggestion && off.is_none(),
                     egui::Button::new("Accept all suggestions"),
                 )
                 .on_hover_text("Decide every texture that has a suggestion; the others stay listed")
-                .on_disabled_hover_text(off.as_deref().unwrap_or(if any_alpha {
+                .on_disabled_hover_text(off.as_deref().unwrap_or(if undecided.any_alpha {
                     "Only type suggestions are accepted here; an alpha meaning needs your answer"
                 } else {
                     "No undecided texture has a suggestion"

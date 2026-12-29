@@ -393,6 +393,10 @@ pub fn item_scans() -> u64 {
 #[cfg(feature = "test-hooks")]
 #[derive(Clone, Copy)]
 pub enum Hot {
+    /// Ownership and lender candidates examined when building set views.
+    ShareProbes,
+    /// Scans to collect Review's undecided textures.
+    UndecidedBuilds,
     /// Keyed item lookups.
     ItemLookups,
     /// `AppModel::recipe_set`, which searches the skip list.
@@ -1101,11 +1105,20 @@ pub(crate) type CachedReasons = (
     Option<Arc<bottom::Problem>>,
 );
 
+/// Item indices are valid only for this plan and run (VA4).
+#[derive(Default)]
+pub(crate) struct UndecidedSummary {
+    pub indices: Vec<usize>,
+    pub any_suggestion: bool,
+    pub any_alpha: bool,
+}
+
 /// The cached set views, export blocks and delete-section hits, valid for `key` only.
 #[derive(Default)]
 pub(crate) struct ViewCache {
     pub key: Option<ViewKey>,
     pub views: Option<Arc<Vec<sets::SetView>>>,
+    undecided: Option<Arc<UndecidedSummary>>,
     active: Option<Arc<ResolvedSelection>>,
     /// The texture [`AppModel::owner_index`] was last asked for that is not the selection, and its answer.
     owner: Option<(String, Option<usize>)>,
@@ -2070,6 +2083,8 @@ pub struct AppModel {
     last_inputs: Option<EngineInputs>,
     /// Membership edits applied to the sets on screen. A newer request can still be in flight.
     landed_membership: Vec<engine::sets::SetEdit>,
+    /// Only a successful landing can establish that a share read a file (VA2).
+    landed_shares: Option<sets::ShareSnapshot>,
     /// Last resolved shares whose source could not be read on the latest landing (TE4).
     uncertain_shares: Vec<sets::SharedNow>,
     /// Automatic re-plans in a row because the inputs changed; bounded so a bug can never loop.
@@ -2511,6 +2526,7 @@ impl AppModel {
             hold_cache: Default::default(),
             last_inputs: None,
             landed_membership: Vec::new(),
+            landed_shares: None,
             uncertain_shares: vec![],
             auto_replans: 0,
             type_pending: None,
@@ -2698,6 +2714,7 @@ impl AppModel {
         self.sets_root = None;
         self.also_written = None;
         self.unmatched_keys.clear();
+        self.landed_shares = None;
         self.uncertain_shares.clear();
         self.ignored_keys.clear();
         self.plan_skipped = Default::default();
@@ -3498,9 +3515,11 @@ impl AppModel {
                     self.applied_seq = seq;
                     self.landed_docs = (seq == self.plan_sig.0).then_some(self.plan_docs);
                     self.land_recipes_of(&view.items, &view.recipes);
-                    let shared = self.shares_now();
                     self.apply_partial(view, &scope, &new);
-                    self.note_vanished_shares(shared);
+                    // An older partial can land under a newer document's share lines (VA2).
+                    if self.landed_docs.is_some() {
+                        self.shares_landed();
+                    }
                 }
             }
             _ => {}
@@ -3598,6 +3617,8 @@ impl AppModel {
                 self.clear_profile_readers();
                 self.project = None;
                 self.sets_doc = None;
+                self.landed_shares = None;
+                self.uncertain_shares.clear();
                 self.forget_new_sets();
                 self.last_inputs = None;
                 // The crash edits the open restored (Note FB5): their files stay for the next open of the folder.
@@ -3904,9 +3925,8 @@ impl AppModel {
                         if let Some(inputs) = &self.last_inputs {
                             self.landed_membership.clone_from(&inputs.set_edits);
                         }
-                        let shared = self.shares_now();
                         self.apply_plan(view);
-                        self.note_vanished_shares(shared);
+                        self.shares_landed();
                     }
                     Err(f) => self.plan_failed(f),
                 }
@@ -5221,12 +5241,45 @@ impl AppModel {
         true
     }
 
+    pub(crate) fn undecided_summary(&self) -> Arc<UndecidedSummary> {
+        cached(
+            self,
+            |c| c.undecided.clone(),
+            |c, v| c.undecided = Some(v),
+            || {
+                #[cfg(feature = "test-hooks")]
+                {
+                    hot(Hot::UndecidedBuilds);
+                    count_item_scans(self.items.len());
+                }
+                let mut summary = UndecidedSummary::default();
+                for (index, item) in self.items.iter().enumerate() {
+                    if item.status != ItemStatus::NeedsDecision || !self.item_in_run(item) {
+                        continue;
+                    }
+                    summary.indices.push(index);
+                    // FI11: Accept all takes type suggestions only. Alpha needs the user's answer.
+                    for d in &item.decisions {
+                        match d {
+                            Decision::Subtype { suggested: Some(_) } => {
+                                summary.any_suggestion = true
+                            }
+                            Decision::AlphaMeaning => summary.any_alpha = true,
+                            _ => {}
+                        }
+                    }
+                }
+                Arc::new(summary)
+            },
+        )
+    }
+
     /// Keys of the undecided textures, in list order.
     pub fn undecided_keys(&self) -> Vec<String> {
-        self.items
+        self.undecided_summary()
+            .indices
             .iter()
-            .filter(|i| i.status == ItemStatus::NeedsDecision && self.item_in_run(i))
-            .map(|i| i.key.clone())
+            .map(|&i| self.items[i].key.clone())
             .collect()
     }
 
@@ -6988,6 +7041,10 @@ impl AppModel {
         *self.views.borrow_mut() = ViewCache {
             key: Some(key),
             views,
+            // Only a tile or check refresh leaves the item indices and decisions intact.
+            undecided: carried
+                .undecided
+                .filter(|_| self.item_content_rev != self.items_rev),
             blocks,
             asks,
             ..Default::default()
@@ -7201,12 +7258,7 @@ impl AppModel {
     }
 
     pub fn undecided(&self) -> usize {
-        #[cfg(feature = "test-hooks")]
-        count_item_scans(self.items.len());
-        self.items
-            .iter()
-            .filter(|i| i.status == ItemStatus::NeedsDecision && self.item_in_run(i))
-            .count()
+        self.undecided_summary().indices.len()
     }
 
     /// End the multi-selection; the revision keeps counting up.
@@ -11088,8 +11140,7 @@ mod tests {
         assert_eq!(inputs, sets::linear::engine_inputs(&m));
     }
 
-    /// Final fix (parked from Task 8): a splice of more than 32 sets builds every view instead, and either way the
-    /// result equals a fresh build.
+    /// A bulk edit must pay only for the full build, without indexing the sets for a discarded splice.
     #[test]
     fn a_splice_of_more_than_32_sets_builds_whole() {
         let d = tempfile::tempdir().unwrap();
@@ -11102,15 +11153,68 @@ mod tests {
             })
             .collect();
         m.invalidate_views();
+        let start = hot_calls(Hot::ShareProbes);
         let fresh = sets::views(&m);
+        let full = hot_calls(Hot::ShareProbes) - start;
         for (n, whole) in [(32, false), (33, true)] {
             let scope: BTreeSet<String> = m.sets.iter().take(n).map(|s| s.key.clone()).collect();
             let mut v = (*fresh).clone();
             let builds = m.view_builds.get();
+            let start = hot_calls(Hot::ShareProbes);
             sets::splice_views(&m, &mut v, &scope);
+            if whole {
+                assert_eq!(hot_calls(Hot::ShareProbes) - start, full);
+            }
             assert_eq!(m.view_builds.get() - builds, u64::from(whole), "{n} sets");
             assert_eq!(v, *fresh, "{n} sets");
         }
+    }
+
+    #[test]
+    fn share_chain_view_work_scales_with_the_sets() {
+        let work = |n: usize| {
+            let d = tempfile::tempdir().unwrap();
+            let id = |i| format!("s{i:02}");
+            let rgb = image::RgbImage::from_fn(64, 64, |x, y| {
+                image::Rgb([(x * 4) as u8, (y * 4) as u8, 90u8])
+            });
+            for i in 0..n {
+                rgb.save(d.path().join(id(i) + ".png")).unwrap();
+            }
+            image::RgbImage::from_pixel(64, 64, image::Rgb([128u8, 128, 255]))
+                .save(d.path().join(id(n - 1) + "_n.png"))
+                .unwrap();
+            let mut m = bare_model();
+            m.open_folder(d.path().to_owned());
+            assert!(m.wait_idle(Duration::from_secs(60)));
+            let doc = m.sets_doc.as_mut().unwrap();
+            for i in 1..n {
+                doc.set_borrow(&id(i - 1), 2, Some(&id(i)));
+            }
+            m.invalidate_views();
+            let count = || hot_calls(Hot::ShareProbes);
+            let start = count();
+            let mut views = (*sets::views(&m)).clone();
+            let full = count() - start;
+            assert_eq!(views.len(), n);
+            let head = views.iter().find(|v| v.id == id(0)).unwrap();
+            assert!(head.borrows_slot(2));
+            let set = m.sets.iter_mut().find(|s| s.key == head.key).unwrap();
+            set.rfaos_inherited = !set.rfaos_inherited;
+            let scope = BTreeSet::from([set.key.clone()]);
+            let builds = m.view_builds.get();
+            let start = count();
+            sets::splice_views(&m, &mut views, &scope);
+            let splice = count() - start;
+            assert_eq!(builds, m.view_builds.get());
+            m.invalidate_views();
+            assert_eq!(views, *sets::views(&m));
+            (full, splice)
+        };
+        let (a, b) = work(16);
+        let (c, d) = work(64);
+        eprintln!("16 -> 64 sets: full {a} -> {c}, splice {b} -> {d}");
+        assert!(a > 0 && b > 0 && c <= 5 * a && d <= 5 * b);
     }
 
     /// A partial over one set of a chain of shares rebuilds every borrower, so a long chain builds every view.

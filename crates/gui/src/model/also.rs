@@ -344,12 +344,19 @@ impl AppModel {
         for v in views {
             by_id.entry(&*v.id).or_insert(v);
         }
-        let names: BTreeMap<_, _> = sets::output_name_paths(self, views).into_iter().collect();
         let sent = self.last_inputs.as_ref().map(|l| &l.output_paths);
         let mut out = BTreeMap::new();
+        // As in add_stored_names, a named member takes precedence over a borrower's candidate.
+        let mut named = std::collections::BTreeSet::new();
+        for name in sets::stored_names(self, views) {
+            if name.also.is_some() && sent.is_none_or(|s| s.get(&name.key) == Some(&name.path)) {
+                out.insert(name.key.clone(), name.also);
+            }
+            named.insert(name.key);
+        }
         for (owner, key, path) in sets::output_candidates(self, views) {
             // A path of a mapping is not in the candidates and stays.
-            if sent.is_some_and(|s| s.get(&key) != Some(&path)) {
+            if named.contains(&key) || sent.is_some_and(|s| s.get(&key) != Some(&path)) {
                 continue;
             }
             let home = match &key {
@@ -362,7 +369,7 @@ impl AppModel {
                 Some(prefix) => (by_id.get(&*owner))
                     .and_then(|v| path.to_str()?.get(v.prefix.as_ref()?.len()..))
                     .map(|suffix| format!("{}{suffix}", prefix.replace('\\', "/")).into()),
-                None => names.get(&key).cloned(),
+                None => None,
             };
             out.insert(key, place);
         }

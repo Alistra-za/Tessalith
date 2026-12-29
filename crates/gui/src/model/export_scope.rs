@@ -81,11 +81,18 @@ impl AppModel {
             return;
         }
         let old = old.to_path_buf();
-        self.map_scope(|k| set_key(&new, &set_id(&old, k)));
+        self.map_export_scope(|k| set_key(&new, &set_id(&old, k)));
+    }
+
+    /// A set move changes ids even without an export scope. Moving the output root only changes keys.
+    pub(super) fn map_scope(&mut self, to: impl Fn(&String) -> String) {
+        let root = self.sets_root();
+        self.map_share_ids(|id| set_id(&root, &to(&set_key(&root, id))));
+        self.map_export_scope(to);
     }
 
     /// The scope's sets under the keys `to` gives them, and the name of a scope of one set with its new id.
-    pub(super) fn map_scope(&mut self, to: impl Fn(&String) -> String) {
+    fn map_export_scope(&mut self, to: impl Fn(&String) -> String) {
         let Some(scope) = &self.export_scope else {
             return;
         };

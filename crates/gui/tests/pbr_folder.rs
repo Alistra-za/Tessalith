@@ -1306,6 +1306,180 @@ fn a_stored_name_below_textures_pbr_knows_its_files_again() {
     );
 }
 
+const STONE: &str = "textures/wall/stone";
+const BRICK: &str = "textures/wall/brick";
+const BRICK_N: &str = "textures/wall/brick_n.png";
+
+fn conflicts(m: &AppModel) -> Vec<&engine::codes::Warning> {
+    m.export
+        .rows
+        .iter()
+        .flat_map(|r| &r.warnings)
+        .filter(|w| w.code == Code::DerivePathConflict)
+        .collect()
+}
+
+fn normal_clash(skip: bool, parts: &[&str]) {
+    let d = tempfile::tempdir().unwrap();
+    paint(&d.path().join(BRICK_N), [184, 103, 240]);
+    let mut m = cape_project(d.path(), &[(STONE, parts, "")]);
+    m.decide(BRICK_N, Answer::Subtype(Subtype::Normal));
+    m.decide(BRICK_N, Answer::Green(GreenConvention::Directx));
+    m.set_shader(BRICK, Some(Shader::Default));
+    m.set_field(BRICK_N, "format", json!("bc5"));
+    m.set_field(&format!("{STONE}_n.png"), "format", json!("bc5"));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    seed_output_name(&mut m, STONE, "brick");
+    m.set_skip_also(STONE, skip);
+    settle(&mut m);
+    export(&mut m);
+    let [pbr, vanilla, _] = m.also_folders();
+    let name = "textures/wall/brick_n.dds";
+    let plain = std::fs::read(pbr.join(name)).unwrap();
+    let pbr_normal = std::fs::read(pbr.join("textures/pbr/wall/brick_n.dds")).unwrap();
+    assert!(plain != pbr_normal);
+    let actual = std::fs::read(vanilla.join(name)).unwrap();
+    assert!(
+        actual == plain,
+        "Vanilla lost brick_n.png, conflicts {:?}",
+        conflicts(&m)
+    );
+    let found = conflicts(&m);
+    assert_eq!(found.len(), usize::from(!skip), "{found:?}");
+    for w in found {
+        assert!(w.data["output"].as_str().unwrap().ends_with(name));
+        assert!(w.data["other"].as_str().unwrap().ends_with(BRICK_N));
+    }
+    assert!(!m.export.to_jsonl().contains("IN-DUPLICATE"));
+}
+
+#[test]
+fn also_clash_keeps_the_plain_normal() {
+    normal_clash(false, &["_n", "_rmaos"]);
+}
+
+#[test]
+fn also_clash_skipping_the_pbr_set_spares_the_plain_normal() {
+    normal_clash(true, &["_n", "_rmaos"]);
+}
+
+#[test]
+fn also_clash_with_a_packed_set_keeps_the_plain_normal() {
+    normal_clash(false, PARTS);
+}
+
+/// A fresh destination distinguishes a winning file from an old one left on disk.
+fn clash_against_reference(m: &mut AppModel, name: &str, out: &Path) {
+    settle(m);
+    export(m);
+    let reference = std::fs::read(m.also_folders()[1].join(name)).unwrap();
+    assert!(conflicts(m).is_empty());
+    m.set_also_location(out);
+    seed_output_name(m, STONE, "brick");
+    export(m);
+    let actual = std::fs::read(m.also_folders()[1].join(name)).unwrap();
+    assert!(actual == reference, "the winner changed at {name}");
+    let found = conflicts(m);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].data["output"].as_str().unwrap().ends_with(name));
+    assert!(!m.export.to_jsonl().contains("IN-DUPLICATE"));
+}
+
+/// CM writes only derived jobs. Both an existing material and a pack from a raw
+/// height must reserve the Vanilla path when the CM overlay is planned.
+#[test]
+fn also_clash_cm_respects_plain_and_packed_materials() {
+    for packed in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let tail = if packed { "height" } else { "m" };
+        let file = format!("{BRICK}_{tail}.png");
+        paint(&d.path().join(&file), [71, 86, 152]);
+        let mut m = cape_project(d.path(), &[(STONE, PARTS, "")]);
+        if !packed {
+            m.decide(&file, Answer::Subtype(Subtype::ComplexMaterial));
+        }
+        m.set_shader(BRICK, Some(Shader::ComplexMaterial));
+        m.set_also_tick(AlsoTarget::Cm, true);
+        let name = "textures/wall/brick_m.dds";
+        let out = tempfile::tempdir().unwrap();
+        clash_against_reference(&mut m, name, out.path());
+        let [pbr, _, cm] = m.also_folders();
+        assert!(pbr.join("textures/pbr/wall/brick_rmaos.dds").is_file());
+        assert!(!cm.join(name).exists());
+    }
+}
+
+#[test]
+fn also_clash_between_two_derived_normals_keeps_the_first() {
+    let d = tempfile::tempdir().unwrap();
+    paint(&d.path().join(BRICK_N), [178, 83, 239]);
+    let mut m = cape_project(d.path(), &[(STONE, PARTS, ""), (BRICK, &["_rmaos"], "")]);
+    m.decide(BRICK_N, Answer::Subtype(Subtype::PbrNormal));
+    m.decide(BRICK_N, Answer::Green(GreenConvention::Directx));
+    m.set_json_value(BRICK, "rename", Some(json!(r"wall\brick")));
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    let name = "textures/wall/brick_n.dds";
+    let out = tempfile::tempdir().unwrap();
+    clash_against_reference(&mut m, name, out.path());
+    assert_eq!(dds_in(&m.also_folders()[1]), [name]);
+    assert!(conflicts(&m)[0].data["other"]
+        .as_str()
+        .unwrap()
+        .ends_with(BRICK_N));
+}
+
+#[test]
+fn also_stored_name_keeps_the_source_folder_unless_typed() {
+    const ID: &str = "mod_a/textures/wall/stone";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = cape_project(d.path(), &[(ID, PARTS, "")]);
+    m.set_also_tick(AlsoTarget::Cm, true);
+    m.set_field(&format!("{ID}_n.png"), "format", json!("bc5"));
+    seed_output_name(&mut m, ID, "brick");
+    // A typed match equal to the automatic one puts the copies at the old locations.
+    m.set_json_value(ID, "match1", Some(json!(r"mod_a\textures\wall\stone.dds")));
+    settle(&mut m);
+    export(&mut m);
+    let [pbr, vanilla, cm] = m.also_folders();
+    let old = [
+        vanilla.join("textures/mod_a/textures/wall/brick_n.dds"),
+        cm.join("textures/mod_a/textures/wall/brick_m.dds"),
+    ];
+    assert!(
+        old.iter().all(|p| p.is_file()),
+        "{old:?} {:?} {:?}",
+        dds_in(&vanilla),
+        dds_in(&cm)
+    );
+    m.set_json_value(ID, "match1", None);
+    settle(&mut m);
+    export(&mut m);
+    assert_eq!(
+        dds_in(&pbr),
+        [
+            "textures/pbr/mod_a/textures/wall/brick_n.dds",
+            "textures/pbr/mod_a/textures/wall/brick_rmaos.dds"
+        ]
+    );
+    for (dir, tail) in [(&vanilla, "n"), (&cm, "m")] {
+        let new = dir.join(format!("mod_a/textures/wall/brick_{tail}.dds"));
+        assert!(new.is_file(), "{new:?} {:?}", dds_in(dir));
+    }
+    for path in old {
+        assert!(path.is_file());
+        assert!(
+            m.export
+                .notes
+                .iter()
+                .any(|n| n.contains("not written by this export")
+                    && n.contains(path.file_name().unwrap().to_str().unwrap())),
+            "{:?}",
+            m.export.notes
+        );
+        assert!(m.old_names.rows.iter().any(|r| r.path == path), "{path:?}");
+    }
+}
+
 /// SA2: with a stored name a set's files lie where they lie without one, whatever folders the sources are in.
 #[test]
 fn a_stored_name_changes_the_name_alone() {

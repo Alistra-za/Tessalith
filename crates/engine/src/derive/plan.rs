@@ -70,6 +70,29 @@ fn source_path(c: &ChannelSource) -> Option<&Path> {
     }
 }
 
+pub(crate) fn members(d: &DeriveRequest) -> BTreeSet<&Path> {
+    let paths = d.sets.iter().flat_map(|s| &s.members).chain(&d.drop);
+    paths.map(PathBuf::as_path).collect()
+}
+
+fn kept_of(s: &DeriveSet) -> impl Iterator<Item = &Path> {
+    let height = s.height.as_ref().and_then(source_path);
+    height
+        .into_iter()
+        .chain(s.kept_maps.iter().map(PathBuf::as_path))
+}
+
+/// Only surviving jobs can claim a path before TA12. A shared landscape map survives
+/// if any of its sets keeps it, even when another set is skipped.
+pub(crate) fn replaced_members(d: &DeriveRequest) -> BTreeSet<&Path> {
+    let mut replaced = members(d);
+    let kept = d.sets.iter().filter(|s| d.keeps_landscape(s));
+    for path in kept.flat_map(kept_of) {
+        replaced.remove(path);
+    }
+    replaced
+}
+
 /// Every file a set's slots read.
 fn reads(set: &DeriveSet) -> impl Iterator<Item = &Path> {
     [&set.rough, &set.metal, &set.ao]
@@ -184,21 +207,10 @@ pub fn plan_derived(
             own.into_iter().find_map(|m| member_sets.get(m).cloned())
         })
         .collect();
-    let gone: BTreeSet<&Path> = d
-        .sets
-        .iter()
-        .flat_map(|s| &s.members)
-        .chain(&d.drop)
-        .map(PathBuf::as_path)
-        .collect();
+    let gone = members(d);
     // O6 (TA5, preflight P7): the Vanilla folder keeps a derived landscape set's `_p` job (the `_p` member's own,
     // or the `Parallax` recipe of a raw `_height`), folded by TA12; Note GI27 adds its `_noise` and `_detail`
     // jobs. The CM folder never has them.
-    fn kept_of(s: &DeriveSet) -> Vec<&Path> {
-        (s.height.as_ref().and_then(source_path).into_iter())
-            .chain(s.kept_maps.iter().map(PathBuf::as_path))
-            .collect()
-    }
     let id_key = |s: &DeriveSet| set_key(&req.output_root, &s.id);
     let mut keep: BTreeMap<&Path, BTreeSet<String>> = BTreeMap::new();
     for s in d.sets.iter().filter(|s| d.keeps_landscape(s)) {
