@@ -1483,10 +1483,8 @@ const PACK_LINES_CALLS: u64 = 2_300;
 /// PBR sets, every one of them in `[export] skip`, in the Review tests.
 const SKIPPED_PBR_SETS: usize = 300;
 
-// Measured 2026-12-23, 3 runs: 1388611 calls each time. 1388611 * 1.01 = 1402497, rounded up to five significant figures.
-// The 650 calls that collect the sets of 300 files fit in that room: `file_outcomes::a_preview_collects_no_outcome_data`
-// catches those.
-const EXPIRED_JSON_CALLS: u64 = 1_402_500;
+// 2026-12-29, five runs at 47,694 calls. Add 1% and round up to five significant figures.
+const EXPIRED_JSON_CALLS: u64 = 48_171;
 
 /// H02 (Note PJ3): Review draws its "Recipe settings…" link by whether a PBR set exists, not by building the set the
 /// link would open, which searches the skip list for a set that is not skipped.
