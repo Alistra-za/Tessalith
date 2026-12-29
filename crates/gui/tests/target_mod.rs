@@ -2335,6 +2335,18 @@ fn a_pbr_normal_mapped_outside_textures_pbr_keeps_bc7() {
     assert_eq!(format(&m), Format::Bc7, "a scan is running");
 }
 
+/// An MO2 instance with an empty Skyrim.esm, so that a finished plugin pass has a plugin.
+pub(crate) fn esm_instance() -> tempfile::TempDir {
+    let inst = scan_fixture::instance_fixture("+A\n");
+    scan_fixture::put(
+        inst.path(),
+        "Game/Data/Skyrim.esm",
+        &b::plugin(esp::FLAG_ESM, &[], &[]),
+    );
+    scan_fixture::put(inst.path(), "profiles/Default/plugins.txt", b"");
+    inst
+}
+
 /// Scans the MO2 instance at `root` into `root/scan.db`, cancelled once the plugin pass begins: the NIF lists are
 /// whole, the record winners empty.
 pub(crate) fn cancelled_plugin_scan(root: &Path) -> PathBuf {
@@ -2354,7 +2366,7 @@ pub(crate) fn cancelled_plugin_scan(root: &Path) -> PathBuf {
     root.join("scan.db")
 }
 
-fn run_scan(
+pub(crate) fn run_scan(
     root: &Path,
     cancel: &std::sync::atomic::AtomicBool,
     progress: &dyn Fn(modscan::scan::Progress),
@@ -2394,26 +2406,31 @@ fn says_no_texture_set(mut m: AppModel, case: &str) -> bool {
         h.run();
     }
     let card = h.query_by_label(NO_TXST_USES).is_some();
-    if card != listed {
-        eprintln!("DBG {:#?}", h.root());
-    }
     assert_eq!(card, listed, "card and Problems: {case}");
     listed
 }
 
 #[test]
 fn a_scan_cancelled_while_it_reads_the_plugins_claims_no_missing_record() {
-    let inst = scan_fixture::instance_fixture("+A\n");
-    scan_fixture::put(
-        inst.path(),
-        "Game/Data/Skyrim.esm",
-        &b::plugin(esp::FLAG_ESM, &[], &[]),
-    );
-    scan_fixture::put(inst.path(), "profiles/Default/plugins.txt", b"");
+    let inst = esm_instance();
     let db = cancelled_plugin_scan(inst.path());
 
     let d = tempfile::tempdir().unwrap();
     assert!(!says_no_texture_set(rock_on(d.path(), &db), "cancelled"));
+    // A second scan cancelled earlier, and a window opened after it.
+    let early = modscan::scan::run(
+        &modscan::scan::Source::Mo2(modscan::mo2::Instance::load(inst.path(), None).unwrap()),
+        &mut modscan::store::Store::open(&db).unwrap(),
+        &std::sync::atomic::AtomicBool::new(true),
+        &|_| {},
+        &|| vec![],
+    );
+    assert!(early.is_err(), "premise: cancelled before the plugins");
+    let d = tempfile::tempdir().unwrap();
+    assert!(!says_no_texture_set(
+        rock_on(d.path(), &db),
+        "cancelled twice"
+    ));
 
     // A finished plugin pass and a Folder scan, which has no load order, say what they said.
     let off = std::sync::atomic::AtomicBool::new(false);
@@ -2442,5 +2459,6 @@ fn the_mapping_dialog_of_a_cancelled_plugin_pass_does_not_say_the_mod_is_absent(
     let (mut m, id) = with_target(d.path(), vec![]);
     m.set_known(sdc_gui::model::known_paths::read(&db).unwrap());
     let h = open_dialog(m, &id, 1280.0);
+    h.get_by_label(sdc_gui::model::known_paths::PLUGINS_UNREAD);
     assert!(h.query_by_label(RECORDS_NOT_IN_SCAN).is_none());
 }

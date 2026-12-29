@@ -287,11 +287,13 @@ impl Store {
     }
 
     /// A game was scanned but its plugin pass did not finish (cancelled, failed, or PGPatcher ran): the record
-    /// winners are empty for that reason, not because no record exists. False after a Folder scan, which has no
-    /// load order.
+    /// winners are empty for that reason, not because no record exists. Also true when a later scan stopped before
+    /// it enabled its origins again. False with no scan at all, and after a finished Folder scan, which has no load
+    /// order.
     pub fn plugins_unread(&self) -> Result<bool, ScanError> {
         Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM origin WHERE kind = ?1 AND enabled = 1)
+            "SELECT (EXISTS(SELECT 1 FROM origin WHERE kind = ?1 AND enabled = 1)
+                 OR (EXISTS(SELECT 1 FROM origin) AND NOT EXISTS(SELECT 1 FROM origin WHERE enabled = 1)))
                AND NOT EXISTS(SELECT 1 FROM plugin WHERE lo_index IS NOT NULL)",
             [KIND_DATA],
             |r| r.get(0),

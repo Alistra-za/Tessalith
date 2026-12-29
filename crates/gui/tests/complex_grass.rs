@@ -21,6 +21,7 @@ fn pickers_never_offer_complex_grass() {
 }
 
 use crate::support;
+use sdc_gui::model::bottom::{TAG_AS_GRASS_HOVER, TAG_AS_GRASS_HOVER_UNREAD};
 use std::time::Duration;
 
 /// A `w` x `2w` grass PNG (as the engine tests' `grass`): top colour with cutout dots, bottom unit normals, alpha 12.
@@ -392,41 +393,43 @@ fn a_pbr_set_whose_albedo_a_truepbr_gras_shape_uses_picks_pbr_grass() {
     );
 }
 
+/// The hover of the `Tag as grass` row in Problems.
+fn grass_hover(m: &sdc_gui::model::AppModel) -> String {
+    let rows = sdc_gui::model::bottom::problems(m);
+    let row = rows
+        .iter()
+        .find(|p| p.text.starts_with("Looks like complex grass"))
+        .unwrap_or_else(|| panic!("premise: {rows:?}"));
+    row.detail.clone().unwrap_or_default()
+}
+
 /// The hover of the `Tag as grass` row names no absent grass record when the scan did not read the plugins.
 #[test]
 fn tag_as_grass_claims_no_missing_record_after_a_cancelled_plugin_pass() {
     let d = tempfile::tempdir().unwrap();
     grass_png(&d.path().join("textures/plants/g.png"), 32);
     let mut m = support::opened(d.path());
-    let inst = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(inst.path().join("Game/Data")).unwrap();
-    std::fs::create_dir_all(inst.path().join("mods")).unwrap();
-    std::fs::create_dir_all(inst.path().join("profiles/Default")).unwrap();
-    std::fs::write(
-        inst.path().join("ModOrganizer.ini"),
-        format!(
-            "[General]\ngamePath=@ByteArray({})\nselected_profile=@ByteArray(Default)\n",
-            inst.path()
-                .join("Game")
-                .display()
-                .to_string()
-                .replace('\\', "\\\\")
-        ),
-    )
-    .unwrap();
-    std::fs::write(inst.path().join("profiles/Default/modlist.txt"), "").unwrap();
-    std::fs::write(
-        inst.path().join("profiles/Default/settings.ini"),
-        "[General]\nLocalSettings=true\n",
-    )
-    .unwrap();
-    let db = crate::target_mod::cancelled_plugin_scan(inst.path());
+    let inst = crate::target_mod::esm_instance();
+    m.scan_db = Some(crate::target_mod::cancelled_plugin_scan(inst.path()));
+    m.poll();
+    assert_eq!(grass_hover(&m), TAG_AS_GRASS_HOVER_UNREAD);
+}
+
+/// Another window's cancelled scan: the hover follows the store, as the CS card does.
+#[test]
+fn tag_as_grass_follows_another_windows_cancelled_plugin_pass() {
+    let d = tempfile::tempdir().unwrap();
+    grass_png(&d.path().join("textures/plants/g.png"), 32);
+    let mut m = support::opened(d.path());
+    let inst = crate::target_mod::esm_instance();
+    let off = std::sync::atomic::AtomicBool::new(false);
+    crate::target_mod::run_scan(inst.path(), &off, &|_| {});
+    let db = inst.path().join("scan.db");
+    m.scan_db = Some(db.clone());
     m.set_known(sdc_gui::model::known_paths::read(&db).unwrap());
-    let rows = sdc_gui::model::bottom::problems(&m);
-    let row = rows
-        .iter()
-        .find(|p| p.text.starts_with("Looks like complex grass"))
-        .unwrap_or_else(|| panic!("premise: {rows:?}"));
-    let hover = row.detail.as_deref().unwrap_or_default();
-    assert!(!hover.contains("No grass record"), "{hover}");
+    m.poll();
+    assert_eq!(grass_hover(&m), TAG_AS_GRASS_HOVER, "premise");
+    crate::target_mod::cancelled_plugin_scan(inst.path());
+    m.poll();
+    assert_eq!(grass_hover(&m), TAG_AS_GRASS_HOVER_UNREAD);
 }

@@ -1907,7 +1907,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         {
             out.push(Problem {
                 fix: Some(Fix::TagAsGrass(i.key.clone())),
-                detail: Some(match m.known.plugins_unread {
+                detail: Some(match m.records_unknown() {
                     false => TAG_AS_GRASS_HOVER.into(),
                     true => TAG_AS_GRASS_HOVER_UNREAD.into(),
                 }),
@@ -2018,7 +2018,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             }
         }
         if v.cs_block(Kind::Txst).is_some()
-            && !m.txst_uses_unknown()
+            && !m.records_unknown()
             && set_key(v)
                 .and_then(|k| m.scan_facts(&k).ok())
                 .is_some_and(|f| f.txst_edids.is_empty())

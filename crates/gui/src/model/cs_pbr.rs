@@ -921,8 +921,9 @@ impl AppModel {
         (self.cs_pbr).supply(self.scan_db.as_deref(), self.scan_stamp, norm)
     }
 
-    /// An empty list of texture sets says nothing: the scan is unsettled, or did not read the plugins.
-    pub(crate) fn txst_uses_unknown(&self) -> bool {
+    /// An absent record says nothing: the scan is unsettled, or did not read the plugins. Follows the database
+    /// stamp, so it sees another window's scan.
+    pub(crate) fn records_unknown(&self) -> bool {
         // A scan that fails late empties the record winners (`Store::unload_plugins`).
         self.scan_store_unsettled
             || (self.cs_pbr).plugins_unread(self.scan_db.as_deref(), self.scan_stamp)
