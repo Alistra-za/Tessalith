@@ -840,12 +840,13 @@ fn interact(
         let Some(p) = r.hover_pos().filter(|_| (factor - 1.0).abs() > 1e-4) else {
             continue;
         };
-        let (offset, scale) = view.uv_rect(size, mip_size);
-        let s = [
-            (p.x - r.rect.min.x) / r.rect.width().max(1.0),
-            (p.y - r.rect.min.y) / r.rect.height().max(1.0),
-        ];
-        let cursor_uv = [offset[0] + s[0] * scale[0], offset[1] + s[1] * scale[1]];
+        let min = r.rect.min;
+        let s = view::pane_fraction(
+            [p.x, p.y],
+            [min.x, min.y],
+            [r.rect.width(), r.rect.height()],
+        );
+        let cursor_uv = view.uv_at(size, mip_size, s);
         view.zoom_at(factor, cursor_uv);
     }
 }
