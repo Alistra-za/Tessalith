@@ -1,4 +1,4 @@
-//! The searchable path list (`ui::path_picker`): when it filters, and the JSON
+//! The searchable path list (`ui::path_picker`): when it filters, what it says of a cut list, and the JSON
 //! editor's use of it.
 use crate::support;
 use eframe::egui;
@@ -9,6 +9,8 @@ use sdc_gui::model::AppModel;
 use sdc_gui::ui::{path_picker, State};
 use std::sync::Arc;
 use support::*;
+
+const CUT: &str = "The first 200 matches; type more to narrow them.";
 
 /// The list alone over `n` names `t/00000.dds`.
 fn picker(n: usize) -> Harness<'static, Arc<Vec<String>>> {
@@ -44,6 +46,23 @@ fn an_open_picker_filters_only_when_the_list_or_the_text_changes() {
     h.run();
     h.get_by_label("u/00007.dds");
     assert_eq!(path_picker::filter_passes(), before + 2, "a changed list");
+}
+
+/// Exactly the limit is the whole list: only one more says the list was cut.
+#[test]
+fn only_a_cut_list_says_it_is_one() {
+    for (n, cut) in [(199, false), (200, false), (201, true)] {
+        let h = picker(n);
+        assert_eq!(h.query_by_label(CUT).is_some(), cut, "{n}");
+        assert_eq!(
+            h.query_all_by_label_contains(".dds").count(),
+            n.min(200),
+            "{n}"
+        );
+        if !cut {
+            h.get_by_label(&format!("{n} of {n} paths"));
+        }
+    }
 }
 
 /// The known paths with one texture used in slot 2.

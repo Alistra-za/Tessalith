@@ -9,11 +9,17 @@ pub const LIMIT: usize = 200;
 /// The width of the filter box.
 pub const WIDTH: f32 = 360.0;
 
+/// Said under a list that has more than [`LIMIT`] matches.
+pub fn cut_hint() -> String {
+    format!("The first {LIMIT} matches; type more to narrow them.")
+}
+
 /// The rows found in one list for one text. Never copied: it is read through its `Arc`.
 struct Hits {
     /// Held, so no new list can take its address.
     list: Arc<Vec<String>>,
     q: String,
+    /// Up to one past [`LIMIT`], which says the list was cut.
     rows: Vec<usize>,
 }
 
@@ -57,19 +63,17 @@ pub fn list_at<'a>(
             let h = Arc::new(Hits {
                 list: paths.clone(),
                 q: q.clone(),
-                rows: filter_indices(paths, &q, LIMIT),
+                rows: filter_indices(paths, &q, LIMIT + 1),
             });
             ui.data_mut(|d| d.insert_temp(hid, h.clone()));
             h
         }
     };
-    let hits = &found.rows;
+    let hits = &found.rows[..found.rows.len().min(LIMIT)];
     if paths.is_empty() {
         ui.weak("No known paths yet: scan your mods to list them.");
-    } else if hits.len() == LIMIT {
-        ui.weak(format!(
-            "The first {LIMIT} matches; type more to narrow them."
-        ));
+    } else if found.rows.len() > LIMIT {
+        ui.weak(cut_hint());
     } else {
         ui.weak(format!("{} of {} paths", hits.len(), paths.len()));
     }
