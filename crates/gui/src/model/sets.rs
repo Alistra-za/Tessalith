@@ -4263,7 +4263,9 @@ impl AppModel {
             .iter()
             .filter_map(|v| {
                 let id = candidates.get(&fold_id(&v.id))?;
-                (!v.locks.contains(&from)
+                ((to <= LAST_GAME_SLOT || v.skin || v.shared)
+                    && !v.borrows_slot(to)
+                    && !v.locks.contains(&from)
                     && !v.locks.contains(&to)
                     && !v.members.iter().any(|k| in_pick(k) || slot(k) == Some(to)))
                 .then(|| (*id).clone())

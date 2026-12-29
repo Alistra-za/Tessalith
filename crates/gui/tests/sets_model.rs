@@ -7584,3 +7584,55 @@ fn moving_a_pack_into_its_direct_borrower_keeps_the_other_shares() {
         Some(SlotFill::Borrowed { from, .. }) if from == "landscape/leaf"
     ));
 }
+
+#[test]
+fn type_follow_skips_hidden_skin_slots() {
+    for (ty, slot) in [("skin_wet", 9), ("skin_detail", 10)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = leaf_and_odd_share(d.path());
+        let views = set_views(&m);
+        let leaf = view(&views, "landscape/leaf");
+        assert!(!leaf.skin && !leaf.shared);
+        check_skipped_follow(&mut m, ty, slot);
+    }
+}
+
+#[test]
+fn type_follow_keeps_a_record_fill() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let other = "landscape/odd.png";
+    m.set_field(other, "subtype", json!("height"));
+    idle(&mut m);
+    let written = format!("textures/{}", m.item(other).unwrap().job_key);
+    let map = sdc_gui::sets_doc::TxstMap {
+        plugin: "a.esp".into(),
+        formid: "1".into(),
+        edid: "L".into(),
+        slots: std::collections::BTreeMap::from([(4, written)]),
+        base: None,
+    };
+    m.edit_docs("record", None, true, |_, s| {
+        s.set_txst("landscape/leaf", Some(&map))
+    });
+    idle(&mut m);
+    let filled = |m: &sdc_gui::model::AppModel| {
+        view(&set_views(m), "landscape/leaf")
+            .filled
+            .contains_key(&4)
+    };
+    assert!(filled(&m));
+    check_skipped_follow(&mut m, "height", 4);
+    assert!(filled(&m));
+}
+
+fn check_skipped_follow(m: &mut sdc_gui::model::AppModel, ty: &str, slot: u8) {
+    let project = m.project.as_ref().unwrap().text();
+    let before = one_step(m, None, |m| {
+        m.set_field("landscape/rock01_normal.png", "subtype", json!(ty));
+    });
+    assert_eq!(borrow_of(m, "landscape/leaf", slot), None, "{ty}");
+    assert_eq!(borrow_of(m, "landscape/leaf", 2).as_deref(), Some(ROCK));
+    assert_eq!(lost_lines(m), [LEAF_LOST]);
+    replay_follow(m, &before, &project);
+}
