@@ -153,7 +153,7 @@ impl AppModel {
         if let Some((packed, recipe)) = self.packed_recipe_follow(key, new, &|| self.view_index()) {
             self.batch_edit(label, |m| {
                 m.edit_subtype_alone(label, key, new);
-                m.write_packing_recipe(&packed, recipe);
+                m.write_packing_recipe(&packed, recipe, Some(key));
             });
             return;
         }
@@ -261,7 +261,7 @@ impl AppModel {
     }
     /// The RMAOS-slot output of the set whose own Diffuse-slot member `key` is, unless a pre-packed image is among its
     /// sources: that keeps its own layout, and the engine reads no recipe then (CO109).
-    fn lead_packed(&self, key: &str, index: &dyn Fn() -> Arc<ViewIndex>) -> Option<(String, bool)> {
+    pub(super) fn lead_packed(&self, key: &str, index: &dyn Fn() -> Arc<ViewIndex>) -> Option<(String, bool)> {
         let index = index();
         let leads = |v: &&SetView| {
             #[cfg(feature = "test-hooks")]

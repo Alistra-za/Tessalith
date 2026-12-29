@@ -449,6 +449,8 @@ pub struct RecipeNames {
     pub entry_base: String,
     pub rmaos: String,
     pub rfaos: String,
+    /// The engine could build RMAOS with a fuzz input among the landed sources.
+    pub fuzz_can_start_rmaos: bool,
 }
 
 #[derive(Default)]
@@ -943,23 +945,23 @@ fn chosen_recipe(
             |f: &InputFile| crate::overrides::project_rel(root, f).map(|rel| project_base(&rel, f));
         let entry_base = name(&first)?;
         // Hand fills translate between recipes for outputs. The lookup above uses their written targets (PY2).
+        let fuzz = raw.iter().any(|r| r.role == RawMap::Fuzz);
         let output = |pick, kind: RecipeKind| {
-            let recipe = (raw.len() > 1).then(|| probe(pick, false)).flatten();
+            let recipe = (raw.len() > 1 || (pick == PackRecipe::Rmaos && fuzz)).then(|| probe(pick, false)).flatten();
             let other = recipe
                 .as_ref()
                 .filter(|r| r.kind == kind)
                 .map(first_source)
                 .filter(|&p| p != path)
                 .and_then(|p| name(&member(p)));
-            format!(
-                "{}_{}",
-                other.as_deref().unwrap_or(&entry_base),
-                kind.suffix()
-            )
+            let key = format!("{}_{}", other.as_deref().unwrap_or(&entry_base), kind.suffix());
+            (key, recipe.is_some_and(|r| r.kind == kind))
         };
+        let (rmaos, can_rmaos) = output(PackRecipe::Rmaos, RecipeKind::Rmaos);
         Some(RecipeNames {
-            rmaos: output(PackRecipe::Rmaos, RecipeKind::Rmaos),
-            rfaos: output(PackRecipe::Rfaos, RecipeKind::Rfaos),
+            rmaos,
+            fuzz_can_start_rmaos: fuzz && can_rmaos,
+            rfaos: output(PackRecipe::Rfaos, RecipeKind::Rfaos).0,
             entry_base,
         })
     };

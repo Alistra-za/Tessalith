@@ -188,8 +188,18 @@ fn written_recipe(value: Option<serde_json::Value>) -> PackRecipe {
         .unwrap_or(PackRecipe::Auto)
 }
 
+/// Source facts that cannot be recovered from the new output (PU11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRecipe {
+    pub(super) key: String,
+    diffuse: String,
+    set: String,
+    own: Vec<String>,
+    direct: bool,
+}
+
 /// A switch to another recipe that can be made.
-struct Switch {
+pub(super) struct Switch {
     /// The key of the output it packs, and the tables of that output and of the other one.
     key: String,
     to: RowTables<'static>,
@@ -219,6 +229,7 @@ impl AppModel {
         base: &str,
         current: RecipeKind,
         new: RecipeKind,
+        before: Option<&PendingRecipe>,
     ) -> Result<Switch, String> {
         let from = format!("{base}_{}", current.suffix());
         let [rfaos, rmaos] = self.recipe_pair(item, base);
@@ -242,7 +253,13 @@ impl AppModel {
         let other = self.packed_tables(&from);
         let job = self.packed_job(item);
         // The fill in force: a table under another extension can hold one that sorts after it and never applied.
-        let applied = job.map(|_| RowTables::Own(self.file_tables(item)));
+        let applied = job.map(|_| {
+            let mut tables = self.file_tables(item);
+            if let Some(before) = before {
+                tables.own.clone_from(&before.own);
+            }
+            RowTables::Own(tables)
+        });
         let sources = || applied.iter().chain([&other]);
         let (mut fills, mut notes) = (vec![], vec![]);
         let roles: Vec<RawMap> = (channel_roles(new).into_iter().flatten())
@@ -271,7 +288,10 @@ impl AppModel {
         }
         for r in roles {
             let (role, field) = (role_name(r), fill_field(r));
-            let masked = job.is_some_and(|j| has_direct_fill(j, r));
+            let masked = before.map_or_else(
+                || job.is_some_and(|j| has_direct_fill(j, r)),
+                |b| r == RawMap::Roughness && b.direct,
+            );
             let direct = |t: &RowTables| t.own_value(p, &field);
             let held = |t: &RowTables| {
                 let inverted = || inverse_fill(p, t, r).filter(|_| !masked).map(|f| f.1);
@@ -472,7 +492,7 @@ impl AppModel {
         {
             return None;
         }
-        self.recipe_switch(p, packed_key, base, current, new)
+        self.recipe_switch(p, packed_key, base, current, new, None)
             .err()
             .or_else(|| {
                 let mut pair = self.recipe_pair(packed_key, base).into_iter();
@@ -539,7 +559,9 @@ impl AppModel {
     /// (`recipes_for_sel`) on the set's raw maps and what `sdc.toml` requests of each.
     fn recipe_unbuildable(&self, packed_key: &str, new: RecipeKind) -> Option<&'static str> {
         let item = self.item(packed_key)?;
-        if item.job.as_ref()?.pack.as_ref()?.kind == new {
+        if item.job.as_ref()?.pack.as_ref()?.kind == new
+            || (new == RecipeKind::Rmaos && item.recipe_names.as_ref().is_some_and(|n| n.fuzz_can_start_rmaos))
+        {
             return None;
         }
         // The engine falls back to `auto` for an `rfaos` it cannot start, never for an `rmaos` (`chosen_recipe`).
@@ -655,7 +677,7 @@ impl AppModel {
                 return Some(RFAOS_INHERITED.to_string());
             }
         }
-        self.write_packing_recipe(packed_key, choice)
+        self.write_packing_recipe(packed_key, choice, None)
     }
 
     /// [`Self::set_packing_recipe`] for a caller that already knows no inherited `rfaos` stands in the way.
@@ -663,6 +685,7 @@ impl AppModel {
         &mut self,
         packed_key: &str,
         choice: PackRecipe,
+        follow: Option<&str>,
     ) -> Option<String> {
         let (Some(new), Some((base, current))) = (
             kind_of(choice),
@@ -674,44 +697,86 @@ impl AppModel {
             return None;
         }
         if let Some(why) = self.recipe_unbuildable(packed_key, new) {
+            if let Some(diffuse) = follow.filter(|_| new == RecipeKind::Rfaos) {
+                self.wait_for_recipe(diffuse, packed_key);
+            }
             return Some(why.to_string());
         }
         let p = self.project.as_ref()?;
-        let Switch {
-            key: note_key,
-            to,
-            other,
-            recipe_to,
-            recipe_other,
-            fills,
-            notes,
-        } = match self.recipe_switch(p, packed_key, base, current, new) {
+        let switch = match self.recipe_switch(p, packed_key, base, current, new, None) {
             Ok(s) => s,
             Err(why) => return Some(why),
         };
-        let moves = current != new;
         self.batch_edit("Packing recipe", |m| {
-            m.edit_docs("Packing recipe", None, true, move |p, _| {
-                for (role, field, v) in &fills {
-                    to.set_alone(p, field, v);
-                    for f in fill_fields(*role).filter(|f| f != field) {
-                        to.clear(p, &[&f]);
-                    }
-                }
-                if moves {
-                    for role in RawMap::ALL {
-                        other.clear(p, &[&fill_field(role)]);
-                    }
-                }
-                recipe_to.set_alone(p, "packing.recipe", &json!(choice));
-                recipe_other.reset(p, "packing.recipe", &[]);
+            m.edit_docs("Packing recipe", None, true, |p, _| {
+                switch.write(p, choice, current != new);
             });
             let dropped = m.batch_dropped.get_or_insert_default();
-            if !notes.is_empty() {
-                dropped.insert(note_key, notes.join("; "));
+            if !switch.notes.is_empty() {
+                dropped.insert(switch.key, switch.notes.join("; "));
             }
         });
         None
+    }
+
+    fn wait_for_recipe(&mut self, diffuse: &str, packed: &str) {
+        if self.recipe_written(packed) {
+            return;
+        }
+        let Some(i) = self.item(packed) else {return};
+        let Some(set) = &i.set_key else {return};
+        let pending = PendingRecipe {
+            key: i.settings_key().to_owned(),
+            diffuse: diffuse.to_owned(),
+            set: set.clone(),
+            own: self.file_tables(packed).own,
+            direct: i.job.as_ref().is_some_and(|j| has_direct_fill(j, RawMap::Roughness)),
+        };
+        let id = self.follow_id("recipe");
+        let merge = self.follow_key(id);
+        self.follow.push((super::history::Follow::Recipe(Box::new(pending)), merge));
+    }
+
+    pub(super) fn landed_recipe(&self, pending: &PendingRecipe) -> Option<Switch> {
+        let (item, _) = self.lead_packed(&pending.diffuse, &|| self.view_index())?;
+        let landed = self.item(&item)?;
+        let (base, current) = split_packed_key(&pending.key)?;
+        let p = self.project.as_ref()?;
+        if landed.set_key.as_ref()? != &pending.set
+            || landed.job.as_ref()?.pack.as_ref()?.kind != RecipeKind::Rfaos
+            || self.recipe_written(&item) || p.read_only() || self.target != Target::Cs
+            || self.recipe_pair(&item, base).iter().any(|t| t.skipped(p, "packing.recipe").is_some())
+        {
+            return None;
+        }
+        let switch = self.recipe_switch(p, &item, base, current, RecipeKind::Rfaos, Some(pending)).ok()?;
+        (switch.key == landed.settings_key()).then_some(switch)
+    }
+}
+
+impl Switch {
+    fn write(&self, p: &mut ProjectDoc, choice: PackRecipe, moves: bool) {
+        for (role, field, v) in &self.fills {
+            self.to.set_alone(p, field, v);
+            for f in fill_fields(*role).filter(|f| f != field) {
+                self.to.clear(p, &[&f]);
+            }
+        }
+        if moves {
+            for role in RawMap::ALL {
+                self.other.clear(p, &[&fill_field(role)]);
+            }
+        }
+        self.recipe_to.set_alone(p, "packing.recipe", &json!(choice));
+        self.recipe_other.reset(p, "packing.recipe", &[]);
+    }
+
+    pub(super) fn finish(&self, p: &mut ProjectDoc) {
+        self.write(p, PackRecipe::Rfaos, true);
+    }
+
+    pub(super) fn note(&self) -> Option<(String, String)> {
+        (!self.notes.is_empty()).then(|| (self.key.clone(), self.notes.join("; ")))
     }
 }
 

@@ -1374,12 +1374,10 @@ fn a_type_change_takes_the_fills_to_a_recipe_only_other_sources_start() {
     }
 }
 
-/// A set only a fuzz map nobody assigned could switch (Note PU11): its type changes alone, from every place that changes
-/// one. Catches a fill or a recipe moved on a guess whether the engine will count the map: it is typed by a rule, read
-/// under another name, left out by the set's shader, or typed by the same action. Where the engine builds no other
-/// output, the fill is still in force.
+/// A rule, alias, shader or the same edit can leave a fuzz map out of the recipe (PU11).
+/// Only a confirmed switch with a writable destination takes the fill along.
 #[test]
-fn a_fuzz_map_nobody_assigned_moves_no_recipe_and_no_fill() {
+fn a_fuzz_map_nobody_assigned_moves_fills_only_on_a_landed_switch() {
     use engine::shader::Shader;
     const FUZZ: &str = "pbr/zinc_fuzz.png";
     let skin = || BulkOp::Set(json!(Subtype::SkinAlbedo));
@@ -1484,7 +1482,11 @@ fn a_fuzz_map_nobody_assigned_moves_no_recipe_and_no_fill() {
         let written = m.project.as_ref().unwrap().file_value(ZINC, "subtype");
         let retyped = written == Some(json!(Subtype::SkinAlbedo));
         let refused = m.messages.entries().any(|e| e.text == NAME_TAKEN);
-        if packing(&m) != before || !retyped || refused {
+        let moved = !stays && lines != taken;
+        if moved && code(&m, RFAOS, 2) != Some(40) {
+            failed.push(format!("{what}: lost AO {}", text(&m)));
+        }
+        if (!moved && packing(&m) != before) || !retyped || refused {
             failed.push(format!("{what}: {retyped} {refused}\n{}", text(&m)));
         }
         if stays && code(&m, RMAOS, 2) != Some(40) {
@@ -2596,4 +2598,117 @@ fn the_type_reach_is_what_a_pick_of_each_type_writes() {
         at(Subtype::SkinAlbedo) != at(Subtype::Diffuse),
         "premise: {reach:?}"
     );
+}
+
+fn unassigned_fuzz(dir: &Path) -> AppModel {
+    let more = typed("diffuse", "[files.\"pbr/zinc_rmaos\"]\npacking.fill.ao = 40\n");
+    let mut m = zinc_of(dir, &["metallic.png", "fuzz.png"], &more);
+    m.accept = engine::policy::AcceptSuggestions::None;
+    m.clear_field("pbr/zinc_fuzz.png", "subtype");
+    m.replan();
+    idle(&mut m);
+    assert_eq!(code(&m, RMAOS, 2), Some(40));
+    m
+}
+
+#[test]
+fn the_landed_fuzz_recipe_takes_its_fill_in_the_type_step() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = unassigned_fuzz(d.path());
+    let before = text(&m);
+    let steps = m.history.pushes;
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    assert!(text(&m).contains(RMAOS));
+    idle(&mut m);
+    assert!(m.item(RFAOS).is_some(), "premise: {}", text(&m));
+    assert_eq!(code(&m, RFAOS, 2), Some(40), "{}", text(&m));
+    assert_eq!(m.explicit_recipe(RFAOS), PackRecipe::Rfaos);
+    assert_eq!(m.history.pushes, steps+1);
+    let after = text(&m);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), before);
+    assert_eq!(code(&m, RMAOS, 2), Some(40));
+    m.redo();
+    idle(&mut m);
+    assert_eq!(text(&m), after);
+    assert_eq!(code(&m, RFAOS, 2), Some(40));
+}
+
+#[test]
+fn the_landed_fuzz_recipe_waits_for_a_successful_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = unassigned_fuzz(d.path());
+    m.hold_plan_results = true;
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    let pending = text(&m);
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(sdc_gui::worker::PlanFailure {
+            exit_code: 2,
+            message: "failed plan".into(),
+        }),
+    });
+    m.dialog = None;
+    m.hold_plan_results = false;
+    m.replan();
+    idle(&mut m);
+    assert_eq!(text(&m), pending);
+    assert!(text(&m).contains(RMAOS));
+}
+
+#[test]
+fn the_landed_fuzz_recipe_allows_the_other_hand_target() {
+    let d = tempfile::tempdir().unwrap();
+    let more = typed("skin_albedo", r#"
+[files."pbr/zinc_fuzz.png"]
+helper.fills = ["rfaos.g", "rmaos.r"]
+[files."pbr/zinc_rfaos"]
+packing.recipe = "rfaos"
+packing.fill.ao = 40
+"#);
+    let mut m = zinc_of(d.path(), &["fuzz.png"], &more);
+    assert_eq!(code(&m, RFAOS, 2), Some(40), "{}", text(&m));
+    let before = text(&m);
+    assert_eq!(m.set_packing_recipe(RFAOS, PackRecipe::Rmaos), None);
+    idle(&mut m);
+    assert_eq!(code(&m, RMAOS, 2), Some(40), "{}", text(&m));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), before);
+    m.redo();
+    idle(&mut m);
+    assert_eq!(code(&m, RMAOS, 2), Some(40));
+}
+
+#[test]
+fn the_landed_fuzz_recipe_stays_with_the_earlier_edit() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = unassigned_fuzz(d.path());
+    let before = text(&m);
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    m.set_pack_fill(IRON, RawMap::Ao, Some(71));
+    idle(&mut m);
+    assert_eq!(code(&m, IRON, 2), Some(71));
+    m.undo();
+    idle(&mut m);
+    assert_ne!(code(&m, IRON, 2), Some(71));
+    assert_eq!(code(&m, RFAOS, 2), Some(40));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), before);
+}
+
+#[test]
+fn the_landed_fuzz_recipe_is_cancelled_by_undo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = unassigned_fuzz(d.path());
+    let before = text(&m);
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), before);
+    m.redo();
+    idle(&mut m);
+    assert_eq!(code(&m, RFAOS, 2), Some(40));
 }
