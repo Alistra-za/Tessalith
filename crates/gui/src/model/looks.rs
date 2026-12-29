@@ -6,7 +6,9 @@
 //! steps of a test harness; a look a test has set stays unjoined.
 //! Nothing that decides what is written reads these answers.
 use super::messages::Severity;
-use super::shell::{ShellRequest, STAT_TTL};
+#[cfg(feature = "test-hooks")]
+use super::shell::ShellRequest;
+use super::shell::{self, STAT_TTL};
 use super::{planned_sources, AppModel, SourceStamp};
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -41,6 +43,12 @@ fn wait_unless(test_look: bool, look: std::thread::JoinHandle<()>) {
     }
 }
 
+enum Click {
+    Checked(egui::Context),
+    Opened,
+    Refused,
+}
+
 /// The export folder as drawing reads it.
 pub struct FolderLooks {
     kept: HashMap<PathBuf, Kept>,
@@ -50,8 +58,8 @@ pub struct FolderLooks {
     generation: u32,
     /// The paths a click waits on: one look each at most.
     clicks_out: HashSet<PathBuf>,
-    click_tx: Sender<(PathBuf, Option<FileType>)>,
-    click_rx: Receiver<(PathBuf, Option<FileType>)>,
+    click_tx: Sender<(PathBuf, Click)>,
+    click_rx: Receiver<(PathBuf, Click)>,
     look: FolderLook,
     /// Tests: a test set the look, so no frame waits for it.
     #[cfg(feature = "test-hooks")]
@@ -162,7 +170,11 @@ impl FolderLooks {
         let started = std::thread::Builder::new()
             .name("folder look".into())
             .spawn(move || {
-                let answer = look(&path);
+                let answer = if look(&path).is_some_and(|kind| kind.is_dir()) {
+                    Click::Checked(ctx.clone())
+                } else {
+                    Click::Refused
+                };
                 let _ = tx.send((path, answer));
                 ctx.request_repaint();
             });
@@ -173,10 +185,26 @@ impl FolderLooks {
         Ok(())
     }
 
-    fn click_answer(&mut self) -> Option<(PathBuf, Option<FileType>)> {
-        let answer = self.click_rx.try_recv().ok()?;
-        self.clicks_out.remove(&answer.0);
-        Some(answer)
+    /// The window may have been minimized since the answer. Only the worker that starts Explorer
+    /// can check the path immediately before the start (TR4).
+    fn open_checked(&mut self, ctx: egui::Context, path: PathBuf) -> std::io::Result<()> {
+        let tx = self.click_tx.clone();
+        let started = std::thread::Builder::new()
+            .name("open folder".into())
+            .spawn(move || {
+                let answer = if shell::open_folder(&path) {
+                    Click::Opened
+                } else {
+                    Click::Refused
+                };
+                let _ = tx.send((path, answer));
+                ctx.request_repaint();
+            })?;
+        #[cfg(feature = "test-hooks")]
+        wait_unless(false, started);
+        #[cfg(not(feature = "test-hooks"))]
+        drop(started);
+        Ok(())
     }
 
     /// The new look wakes the window when its answer differs from `last`.
@@ -267,6 +295,8 @@ pub struct SourceLooks {
     /// The folders whose look has not answered: one each at most. `Some` holds a window to wake: it was returned to
     /// while the look was out, so another follows it.
     out: HashMap<PathBuf, Option<egui::Context>>,
+    /// A matching answer can still precede the full plan that clears its marks (TR2).
+    after_plan: Option<(PathBuf, egui::Context)>,
     tx: Sender<Sources>,
     rx: Receiver<Sources>,
     look: SourceLook,
@@ -282,6 +312,7 @@ impl Default for SourceLooks {
         let (tx, rx) = channel();
         SourceLooks {
             out: HashMap::new(),
+            after_plan: None,
             tx,
             rx,
             look: Arc::new(SourceStamp::of),
@@ -333,6 +364,7 @@ impl AppModel {
             looks.look_again(ctx, p);
         }
         self.rechecks_due = Some((self.root.clone(), export));
+        self.look_at_profiles();
         self.look_at_sources(ctx);
     }
 
@@ -341,8 +373,12 @@ impl AppModel {
             return;
         };
         if self.items.is_empty() {
+            if self.planning.is_some() {
+                self.source_looks.after_plan = Some((root, ctx.clone()));
+            }
             return;
         }
+        self.source_looks.after_plan = None;
         if let Some(again) = self.source_looks.out.get_mut(&root) {
             *again = Some(ctx.clone());
             return;
@@ -422,28 +458,54 @@ impl AppModel {
             if fits {
                 self.flag_changed(|p| a.stamps.get(p).copied());
             }
-            // The files can have changed after this look read them.
-            if let Some(ctx) = again.or_else(|| (!fits).then_some(a.ctx)) {
+            if let Some(ctx) = again {
                 self.look_at_sources(&ctx);
+            } else if self.planning.is_some() {
+                self.source_looks.after_plan = Some((a.root, a.ctx));
+            } else if !fits {
+                self.look_at_sources(&a.ctx);
             }
         }
     }
 
-    /// Explorer opens the export folder a click asked for once it is confirmed to be one: it would launch a file
-    /// (Note IY4).
+    pub(super) fn recheck_after_plan(&mut self) {
+        if self.planning.is_none() {
+            if let Some((root, ctx)) = self.source_looks.after_plan.take() {
+                if self.root.as_ref() == Some(&root) {
+                    self.look_at_sources(&ctx);
+                }
+            }
+        }
+    }
+
     pub(super) fn open_click_landed(&mut self) {
-        while let Some((p, found)) = self.folder_looks.get_mut().click_answer() {
-            if self.export_folder_chosen().as_ref() != Some(&p) {
-                continue;
+        while let Ok((p, answer)) = self.folder_looks.get_mut().click_rx.try_recv() {
+            let current = self.export_folder_chosen().as_ref() == Some(&p);
+            let looks = self.folder_looks.get_mut();
+            if current {
+                match answer {
+                    Click::Checked(ctx) => match looks.open_checked(ctx, p.clone()) {
+                        Ok(()) => continue,
+                        Err(e) => self.messages.notify(
+                            Severity::Warning,
+                            format!("Could not open {}. {e}", p.display()),
+                        ),
+                    },
+                    Click::Opened => {
+                        #[cfg(feature = "test-hooks")]
+                        self.shell.push(ShellRequest::Open(p.clone()));
+                    }
+                    Click::Refused => {
+                        let why = format!(
+                            "{} is not a folder any more, so it was not opened.",
+                            p.display()
+                        );
+                        self.messages.notify(Severity::Warning, why);
+                    }
+                }
+                looks.stale();
             }
-            self.folder_looks.get_mut().stale();
-            if found.is_some_and(|k| k.is_dir()) {
-                self.shell.push(ShellRequest::Open(p));
-            } else {
-                let p = p.display();
-                let why = format!("{p} is not a folder any more, so it was not opened.");
-                self.messages.notify(Severity::Warning, why);
-            }
+            looks.clicks_out.remove(&p);
         }
     }
 }

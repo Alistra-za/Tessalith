@@ -266,13 +266,16 @@ fn strings_of(value: &serde_json::Value, field: &str, add: &mut impl FnMut(&str,
 
 /// Every string of the JSON files below `folders`. A file that doesn't parse is cut at its quotes: it
 /// still names what it names. False: a folder or a file could not be read, so what it names isn't known.
-fn named_in_json(folders: &[PathBuf], names: &mut Names) -> bool {
+fn named_in_json(folders: &[PathBuf], names: &mut Names, stale: impl Fn() -> bool) -> bool {
     let mut all = true;
     let xpmf = format!("/{}", fold_key(xpmf_json::FOLDER));
     let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let mut left: Vec<PathBuf> = folders.to_vec();
     let mut seen = HashSet::new();
     while let Some(dir) = left.pop() {
+        if stale() {
+            return false;
+        }
         let key = path_key(&dir);
         let profile = key.ends_with(&xpmf);
         if !seen.insert(key) {
@@ -296,6 +299,9 @@ fn named_in_json(folders: &[PathBuf], names: &mut Names) -> bool {
             }
         };
         for e in entries {
+            if stale() {
+                return false;
+            }
             let Ok((Ok(kind), path)) = e.map(|e| (e.file_type(), e.path())) else {
                 all = false;
                 continue;
@@ -355,6 +361,7 @@ struct Record {
 }
 
 /// What a look reads beside the disk.
+#[cfg_attr(test, derive(Default))]
 struct Look {
     copies: Arc<Copies>,
     exports: Vec<Arc<Export>>,
@@ -373,6 +380,8 @@ struct Look {
     hashes: Hashes,
     /// OldNames::turn, and its value for this look.
     turn: (Arc<AtomicU64>, u64),
+    #[cfg(test)]
+    supersede_on_hash: bool,
 }
 
 impl Look {
@@ -397,13 +406,18 @@ impl Look {
             .lock()
             .unwrap()
             .insert(path.to_path_buf(), entry);
+        #[cfg(test)]
+        if self.supersede_on_hash {
+            self.turn.0.fetch_add(1, Ordering::Relaxed);
+        }
         Some((disk, sha))
     }
 
     /// The files the manifests of the output folders say Tessalith wrote, by `path_key`. A record can name any path
     /// (Note PX24), so only one below its folder counts.
-    // shortcut: every look parses the manifests, stats each file in use and walks the JSON files again; keep them by
-    // stamp if a large project's looks are ever slow.
+    // shortcut: each requested look rereads manifests and walks JSON when there are candidates.
+    // Only the Old names list waits, on a worker that yields to a newer request. Cache by stamp
+    // if opening Files on a large export leaves that list waiting after the other rows appear.
     /// The bool: every manifest was read.
     fn records(&self) -> (BTreeMap<String, Record>, bool) {
         let (mut records, mut all) = (BTreeMap::new(), true);
@@ -461,6 +475,9 @@ impl Look {
         let mut old = BTreeMap::new();
         // Without two records of one source and type, or a copy, there is nothing to hash or to read.
         for (key, r) in records {
+            if self.stale() {
+                break;
+            }
             let Some(subtype) = r.subtype.filter(|_| !live(key)) else {
                 continue;
             };
@@ -477,6 +494,7 @@ impl Look {
             // moved.
             let new: Vec<&Path> = (new.into_iter().flatten().copied())
                 .filter(|n| r.folder == 0 || n.file_name() == r.path.file_name())
+                .take_while(|_| !self.stale())
                 .filter(is_ours)
                 .collect();
             if !new.is_empty() {
@@ -536,7 +554,7 @@ impl Look {
             let mut folders = self.folders.clone();
             folders.push(self.export.clone());
             // A file that may be named is not offered; the next look reads again.
-            if !named_in_json(&folders, &mut named) {
+            if !named_in_json(&folders, &mut named, || self.stale()) {
                 old.clear();
                 hope = true;
             }
@@ -773,6 +791,8 @@ impl AppModel {
                 slots,
                 hashes: x.hashes.clone(),
                 turn: (x.turn.clone(), x.turn.fetch_add(1, Ordering::Relaxed) + 1),
+                #[cfg(test)]
+                supersede_on_hash: false,
             };
             let (tx, rx) = channel();
             std::thread::spawn(move || tx.send(look.answer(recorded)));
@@ -786,6 +806,62 @@ impl AppModel {
 mod tests {
     use super::super::export::{Row, RowState};
     use super::*;
+
+    #[test]
+    fn a_superseded_look_stops_in_the_json_walk() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["a", "b", "c"] {
+            std::fs::write(
+                d.path().join(format!("{name}.json")),
+                format!(r#""{name}.dds""#),
+            )
+            .unwrap();
+        }
+        let mut names = Names::default();
+        let checks = std::cell::Cell::new(0);
+        let stale = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 2
+        };
+        named_in_json(&[d.path().to_owned()], &mut names, stale);
+        assert_eq!(names.general.len(), 1, "{:?}", names.general);
+    }
+
+    #[test]
+    fn a_superseded_look_hashes_no_more_replacements() {
+        let d = tempfile::tempdir().unwrap();
+        let mut look = Look::default();
+        let mut records = BTreeMap::new();
+        for name in ["old", "new", "other"] {
+            let path = d.path().join(format!("{name}.dds"));
+            std::fs::write(&path, name).unwrap();
+            let key = path_key(&path);
+            if name != "old" {
+                Arc::make_mut(&mut look.established).insert(key.clone());
+                Arc::make_mut(&mut look.planned).insert(key.clone());
+            }
+            records.insert(
+                key,
+                Record {
+                    folder: 0,
+                    path,
+                    sha256: engine::publish::sha256_hex(name.as_bytes()),
+                    source: "one".into(),
+                    subtype: Some(Subtype::Diffuse),
+                },
+            );
+        }
+        let copies = Copies::new();
+        assert_eq!(look.old_files(&copies, &records).len(), 1);
+        assert_eq!(look.hashes.lock().unwrap().len(), 2);
+        look.hashes.lock().unwrap().clear();
+        look.supersede_on_hash = true;
+        look.old_files(&copies, &records);
+        assert_eq!(look.hashes.lock().unwrap().len(), 1);
+        look.hashes.lock().unwrap().clear();
+        look.old_files(&copies, &records);
+        assert!(look.hashes.lock().unwrap().is_empty());
+    }
 
     /// A file written though it failed validation says of no file that it is old.
     #[test]

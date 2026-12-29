@@ -522,10 +522,10 @@ pub fn to_text(doc: &Map<String, Value>) -> String {
 }
 
 /// A recorded profile on disk.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct LeftProfile {
-    /// Its size and date when it was read; `None`: unreadable.
-    stamp: Option<(u64, Option<std::time::SystemTime>)>,
+    /// Last successful read. None until we know whether the file names a normal (TR1).
+    pub(super) stamp: Option<(u64, Option<std::time::SystemTime>)>,
     /// The recorded hash, and whether the file holds other bytes, which no export replaces unasked.
     sha: String,
     pub(super) edited: bool,
@@ -533,12 +533,10 @@ pub(crate) struct LeftProfile {
     pub(super) normals: Vec<String>,
 }
 
-/// The normals the profile at `path` names; `None` when it can't be read.
-fn read_normals(path: &Path) -> Option<Vec<String>> {
-    let doc: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+fn read_normals(doc: &Value) -> Vec<String> {
     let keys = ["normalTexture", "detailNormalTexture"];
     let named = keys.iter().filter_map(|k| doc.get(k)?.as_str());
-    Some(named.map(normal_key).collect())
+    named.map(normal_key).collect()
 }
 
 /// What an export about to start writes once it has ended (computed when it starts, like the CS PBR files).
@@ -907,9 +905,9 @@ pub fn finish(
         .into_iter()
         .filter(|_| !p.scoped)
     {
-        let unread = match read_normals(&path) {
+        let unread = match read_json(&path) {
             Some(_) => "",
-            None => ". It can't be read, so a normal it names may now be written as BC5",
+            None => ". Tessalith can't read it. Check the file and try again.",
         };
         fin.notes.push(format!(
             "{}: no set writes this XPMF profile any more; the file was left in place{unread}",
@@ -923,66 +921,181 @@ pub fn finish(
     }
 }
 
+type Readers = BTreeMap<PathBuf, LeftProfile>;
+
+pub(super) struct ProfileLook {
+    rx: std::sync::mpsc::Receiver<(Readers, Readers)>,
+    again: bool,
+}
+
+#[test]
+fn a_disconnected_profile_worker_leaves_an_open_question_alone() {
+    use super::Dialog;
+    let mut m = AppModel::placeholder(Default::default());
+    m.dialog = Some(Dialog::CloseUnsaved);
+    let (tx, rx) = std::sync::mpsc::channel();
+    drop(tx);
+    m.profile_look = Some(ProfileLook { rx, again: false });
+    assert!(m.profiles_landed());
+    assert!(matches!(m.dialog, Some(Dialog::CloseUnsaved)));
+    assert!(m
+        .messages
+        .entries()
+        .any(|e| e.text.contains("couldn't check")));
+}
+
 impl AppModel {
-    /// Note SG: read again which normals the recorded profiles on disk name. A file is read once for each size and
-    /// date; one that can't be read keeps the normals known from before. Called when the documents load, when an
-    /// export is asked for and when one ends, never for a plan or a frame.
-    /// Returns whether anything changed since the last look.
-    pub(super) fn refresh_left_profiles(&mut self) -> bool {
+    /// A locked reader may keep its last answer only within the same loaded project (TR1).
+    pub(super) fn clear_profile_readers(&mut self) {
+        self.profile_look = None;
+        self.keep_profiles(Default::default());
+    }
+
+    pub(super) fn load_profile_readers(&mut self) {
+        self.clear_profile_readers();
+        self.look_at_profiles();
+    }
+
+    /// Newly written records supersede any look at the earlier records.
+    pub(super) fn refresh_left_profiles(&mut self) {
+        self.profile_look = None;
+        self.look_at_profiles();
+    }
+
+    /// TR3: only an explicit request starts a read. Delivering a queued click must not ask again.
+    pub(super) fn look_at_profiles(&mut self) {
+        if let Some(pending) = &mut self.profile_look {
+            pending.again = true;
+            return;
+        }
         let doc = self.sets_doc.as_ref();
-        let records = doc.map(|d| d.xpmf_shas());
-        let jsons = doc.map(|d| d.pgp_json_shas());
-        let profiles = reread(&mut self.left_profiles, records, read_normals);
-        let jsons = reread(
-            &mut self.left_jsons,
-            jsons,
-            super::pbr_export::read_coat_normals,
-        );
-        profiles | jsons
+        let records = doc.map(|d| d.xpmf_shas()).unwrap_or_default();
+        let jsons = doc.map(|d| d.pgp_json_shas()).unwrap_or_default();
+        if records.is_empty() && jsons.is_empty() {
+            self.keep_profiles(Default::default());
+            return;
+        }
+        let profiles = self.left_profiles.clone();
+        let coats = self.left_jsons.clone();
+        let read = move || {
+            (
+                reread(profiles, records, read_normals),
+                reread(coats, jsons, super::pbr_export::read_coat_normals),
+            )
+        };
+        // The command has no window and its final press must answer at once.
+        if self.export_mode.is_some() {
+            if self.keep_profiles(read()) {
+                self.replan_if_unsettled();
+            }
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::ProfileChecks);
+        let _worker = std::thread::Builder::new()
+            .name("profile look".into())
+            .spawn(move || {
+                let _ = tx.send(read());
+            });
+        self.profile_look = Some(ProfileLook { rx, again: false });
+        // As for the folder look, a normal test step must not race a reply between frames.
+        #[cfg(feature = "test-hooks")]
+        if !self.defer_profile_answers {
+            if let Ok(worker) = _worker {
+                let _ = worker.join();
+            }
+            self.profiles_landed();
+        }
+    }
+
+    fn keep_profiles(&mut self, (profiles, jsons): (Readers, Readers)) -> bool {
+        if self.left_profiles == profiles && self.left_jsons == jsons {
+            return false;
+        }
+        self.left_profiles = profiles;
+        self.left_jsons = jsons;
+        super::pbr_export::drop_blocks(self);
+        true
+    }
+
+    pub(super) fn profiles_landed(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(pending) = &self.profile_look else {
+            return false;
+        };
+        let again = pending.again;
+        let result = pending.rx.try_recv();
+        if matches!(result, Err(TryRecvError::Empty)) {
+            return false;
+        }
+        self.profile_look = None;
+        match result {
+            Ok(files) => {
+                let changed = self.keep_profiles(files);
+                if again {
+                    self.look_at_profiles();
+                }
+                if changed {
+                    self.replan_if_unsettled();
+                }
+            }
+            Err(_) => {
+                self.drop_waiting_export();
+                self.drop_queued_overwrite(super::dropped::FAILED);
+                let why = "Tessalith couldn't check the recorded profiles. Try exporting again.";
+                if self.dialog.is_none() {
+                    self.dialog = Some(super::Dialog::Error(why.into()));
+                } else {
+                    self.messages.log(super::messages::Severity::Error, why);
+                }
+            }
+        }
+        true
     }
 }
 
-/// Brings `left` up to the files `records` name, each read once for a size, a date and a record; `true` when it moved.
+fn read_json(path: &Path) -> Option<(Value, String)> {
+    let bytes = std::fs::read(path).ok()?;
+    Some((
+        serde_json::from_slice(&bytes).ok()?,
+        engine::publish::sha256_hex(&bytes),
+    ))
+}
+
+/// Only a successful read replaces the last answer. A missing file drops out.
 fn reread(
-    left: &mut std::collections::BTreeMap<PathBuf, LeftProfile>,
-    records: Option<std::collections::BTreeMap<String, String>>,
-    read: fn(&Path) -> Option<Vec<String>>,
-) -> bool {
-    let mut before = std::mem::take(left);
-    let was = before.clone();
-    for (path, sha) in records.iter().flatten() {
+    mut before: Readers,
+    records: BTreeMap<String, String>,
+    read: fn(&Value) -> Vec<String>,
+) -> Readers {
+    let mut left = Readers::new();
+    for (path, sha) in records {
         let path = PathBuf::from(path);
-        let old = before.remove(&path);
+        let old = before.remove(&path).unwrap_or_default();
         let stamp = match std::fs::metadata(&path) {
             Ok(f) => (f.len(), f.modified().ok()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => {
-                left.extend(old.map(|o| (path.clone(), o)));
+                left.insert(path, old);
                 continue;
             }
         };
-        let now = match old {
-            Some(o) if o.stamp == Some(stamp) && o.sha == *sha => o,
-            old => {
-                let bytes = std::fs::read(&path).ok();
-                let edited = bytes
-                    .as_ref()
-                    .is_some_and(|b| engine::publish::sha256_hex(b) != *sha);
-                let (stamp, normals) = match read(&path) {
-                    Some(n) => (Some(stamp), n),
-                    None => (None, old.map(|o| o.normals).unwrap_or_default()),
-                };
-                LeftProfile {
-                    stamp,
-                    sha: sha.clone(),
-                    edited,
-                    normals,
-                }
+        let now = if old.stamp == Some(stamp) && old.sha == sha {
+            old
+        } else if let Some((doc, hash)) = read_json(&path) {
+            LeftProfile {
+                stamp: Some(stamp),
+                edited: hash != sha,
+                sha,
+                normals: read(&doc),
             }
+        } else {
+            old
         };
         left.insert(path, now);
     }
-    *left != was
+    left
 }
 
 impl AppModel {

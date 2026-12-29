@@ -624,6 +624,33 @@ fn a_look_at_the_sources_from_before_a_plan_marks_nothing() {
     );
 }
 
+#[test]
+fn a_focus_look_that_answers_before_the_plan_lands_still_marks_the_change() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    m.hold_plan_results = true;
+    m.replan();
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !m.holds_plan() {
+        assert!(std::time::Instant::now() < end, "no plan result");
+        m.poll();
+        std::thread::yield_now();
+    }
+    let path = &m.item("g/a.png").unwrap().input;
+    let mut bytes = std::fs::read(path).unwrap();
+    bytes.push(0);
+    std::fs::write(path, bytes).unwrap();
+    m.check_sources_on_focus(&eframe::egui::Context::default());
+    m.source_looks.settle();
+    m.poll();
+    m.release_held();
+    idle(&mut m);
+    m.source_looks.settle();
+    m.poll();
+    assert_eq!(m.changed_on_disk_count(), 1);
+    assert_eq!(m.source_looks.looks, 2);
+}
+
 /// Note ST1: a return while the last one's look is out is not lost: another look follows it.
 #[test]
 fn a_second_return_to_the_window_sees_what_changed_after_the_first_read_it() {

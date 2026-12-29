@@ -517,6 +517,7 @@ pub(super) fn drop_blocks(m: &AppModel) {
 
 /// The end of a skin value's text, for the window alone.
 pub(super) const ON_SKIN_CARD: &str = " Fix it on the skin card.";
+pub(super) const READER_FIX: &str = "Make the file readable and try again.";
 
 fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
     // Note RS5: alone, since the document it leaves is empty and says nothing about the sets.
@@ -556,6 +557,28 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
     }
     out.extend(path_collisions(m));
     if m.target == Target::Cs {
+        // A reader outside this run counts too, but only a two-channel output in the run can lose blue (TR1).
+        let mut unread = m
+            .left_profiles
+            .iter()
+            .chain(&m.left_jsons)
+            .filter(|(_, file)| file.stamp.is_none())
+            .peekable();
+        if unread.peek().is_some()
+            && m.primary_items().any(|i| {
+                i.job.as_ref().is_some_and(|j| {
+                    j.profile.subtype == Subtype::PbrNormal
+                        && engine::config::stores_two_channels(j.profile.format)
+                })
+            })
+        {
+            for (path, _) in unread {
+                out.push(general(format!(
+                    "Tessalith can't read {} to check which normal maps need their blue channel. {READER_FIX}",
+                    path.display()
+                ), ""));
+            }
+        }
         // A set whose entry the statics rule drops writes nothing, so it cannot block the JSON (design §5.1).
         let entries: Vec<EntryInput> = written_json_entries(m)
             .into_iter()
@@ -793,16 +816,23 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
     let mut seen: BTreeMap<String, (String, OutputKey)> = BTreeMap::new();
     let mut out = vec![];
     // What moves a path differs by where it comes from: a record path wins over a stored `output_name` (Note HG).
-    let mut stored = BTreeSet::new();
-    if m.target == Target::Cs {
-        stored = add_stored_names(m, &views, &mut vec![]);
-        for (_, k, _) in record_entries(m, &views) {
-            stored.remove(&k);
+    let mapped: BTreeSet<_> = record_entries(m, &views)
+        .into_iter()
+        .map(|(_, k, _)| k)
+        .collect();
+    let stored = if m.target == Target::Cs {
+        add_stored_names(m, &views, &mut vec![])
+    } else {
+        BTreeSet::new()
+    };
+    let advice = |k: &OutputKey| {
+        if mapped.contains(k) {
+            "a different record mapping in [sets.txst] or remove that mapping".into()
+        } else if stored.contains(k) {
+            OTHER_PATH.replace("another rename", "another output_name")
+        } else {
+            OTHER_PATH.to_string()
         }
-    }
-    let advice = |k: &OutputKey| match stored.contains(k) {
-        true => OTHER_PATH.replace("another rename", "another output_name"),
-        false => OTHER_PATH.to_string(),
     };
     for (owner, k, p) in &candidates {
         match seen.get(&path_lower(p)) {
@@ -994,14 +1024,10 @@ pub(super) fn pgp_json_path(m: &AppModel, root: &Path) -> PathBuf {
         .join(format!("{}.json", json_name(m)))
 }
 
-/// The coat normals the PGPatcher JSON at `path` names; `None` when it can't be read.
-pub(super) fn read_coat_normals(path: &Path) -> Option<Vec<String>> {
+pub(super) fn read_coat_normals(doc: &Value) -> Vec<String> {
     let mut out = vec![];
-    coat_paths(
-        &serde_json::from_slice(&std::fs::read(path).ok()?).ok()?,
-        &mut out,
-    );
-    Some(out)
+    coat_paths(doc, &mut out);
+    out
 }
 
 fn coat_paths(v: &Value, out: &mut Vec<String>) {
