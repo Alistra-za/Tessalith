@@ -53,7 +53,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 /// D5: the preview's encode size cap. The old `[render3d] set_preview_max` key in `gui.toml` is ignored (Note GJ8).
 pub const DEFAULT_CAP: u32 = 2048;
 /// Each job can hold a full-size float source and mip chain before the preview cap applies (Note TG1).
-/// shortcut: two runs bound the overlap for ordinary sets. Use a byte budget if a pair of large maps exhausts memory.
+/// shortcut: the limit counts jobs, not bytes, so two 16K maps still load together. Maps up to 4K, the usual size, need
+/// little beside that. Use a byte budget when a user's preview runs out of memory or starts to page.
 const MAX_RUNNING: usize = 2;
 pub const WAITS_FOR_EXPORT: &str = "Preview encoding waits for the export to finish";
 pub const WAITS_FOR_PLAN: &str =
