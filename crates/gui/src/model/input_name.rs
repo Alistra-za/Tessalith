@@ -1187,10 +1187,13 @@ impl AppModel {
                 .collect()
         };
         self.edit_docs(label, None, true, |p, d| {
+            // Releasing an automatic type on rename must leave any user claim unchanged (VB4).
+            let claim = p.type_alpha_edit;
             for key in &normals {
                 p.clear_file_value(key, "subtype");
                 d.unlist_normal(key);
             }
+            p.type_alpha_edit = claim;
             move_marks(d, packed);
             p.move_file_entries(packed);
             p.edit_aliases(&edits);

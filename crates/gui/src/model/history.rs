@@ -246,6 +246,15 @@ impl History {
             .filter(|(_, key)| writes.iter().any(|w| w.key == **key))
             .map(|(at, key)| (at, key.clone()))
             .collect();
+        let types = std::cell::LazyCell::new(|| {
+            writes
+                .iter()
+                .filter(|w| w.field == "subtype")
+                .map(|w| (w.key.to_lowercase(), w))
+                .collect::<HashMap<_, _>>()
+        });
+        let applied = self.undo.len();
+        let mut reheld = false;
         for (at, command) in self.undo.iter_mut().chain(&mut self.redo).enumerate() {
             let states = [(&mut command.before, at), (&mut command.after, at + 1)];
             let removed = states.map(|(state, step)| {
@@ -258,6 +267,31 @@ impl History {
                 let mut apply = |text: &mut String| apply(text, &skipped, &absent);
                 adapt(state, new, &skipped, &absent, &mut apply)
             });
+            // VB1: only a write that reached this Undo state can change the type its format fix holds.
+            let before = &command.before;
+            let doc = std::cell::LazyCell::new(|| {
+                crate::project::ProjectDoc::from_state(&before.sdc_toml, &before.skipped)
+            });
+            for judged in &mut command.auto_fixed {
+                let Some(w) = types.get(&judged.0) else {
+                    continue;
+                };
+                let Ok(st) = serde_json::from_value(w.value.clone()) else {
+                    continue;
+                };
+                if judged.1 != st
+                    && doc
+                        .as_ref()
+                        .and_then(|p| p.effective_value(&w.key, "subtype"))
+                        .as_ref()
+                        == Some(&w.value)
+                {
+                    if at >= applied {
+                        reheld |= self.follow_held.remove(judged);
+                    }
+                    judged.1 = st;
+                }
+            }
             for side in 0..2 {
                 for (key, word) in &removed[side] {
                     if removed[1 - side].get(key) != Some(word) {
@@ -266,6 +300,10 @@ impl History {
                 }
             }
         }
+        if reheld {
+            self.follow_held
+                .extend(self.redo.iter().flat_map(|c| c.auto_fixed.iter().cloned()));
+        }
     }
 
     /// The command to undo (moved to the redo list).
@@ -273,7 +311,10 @@ impl History {
         let c = self.undo.pop()?;
         // audit 10: a merge only continues an uninterrupted run.
         if let Some(top) = self.undo.last_mut() {
-            top.merge = None;
+            // A recipe's unique follow id also identifies the wait to cancel on its own Undo (VB2).
+            if !top.follow.iter().any(|f| matches!(f, Follow::Recipe(_))) {
+                top.merge = None;
+            }
         }
         self.redo.push(c.clone());
         Some(c)
@@ -629,6 +670,60 @@ mod tests {
             released_normals: Vec::new(),
             id: 0,
         }
+    }
+
+    #[test]
+    fn replay_updates_a_hold_on_redo_only_where_the_type_changed() {
+        use engine::config::{ColorTag, Format, Subtype};
+        let mut history = History::default();
+        let pair = (Format::Bc4, ColorTag::Unorm);
+        // `c.png` has two tables and no type yet: the write goes to the one under its stem.
+        for (key, before, st) in [
+            (
+                "a.png",
+                "[files.'a.png']\nsubtype = 'normal'\n",
+                Subtype::Normal,
+            ),
+            (
+                "b.png",
+                "[files.'b.png']\nsubtype = 'diffuse'\n",
+                Subtype::Diffuse,
+            ),
+            (
+                "c.png",
+                "[files.c]\nresize = 'half'\n[files.'c.png']\nformat = 'bc4'\n",
+                Subtype::Normal,
+            ),
+        ] {
+            let mut step = stem_step(before.into(), String::new());
+            let judged = (key.to_owned(), st, pair);
+            step.auto_fixed.push(judged.clone());
+            history.follow_held.insert(judged);
+            history.redo.push(step);
+        }
+        let normal = Some(json!("normal"));
+        let writes = [
+            ("a.png", "a.png", normal.clone()),
+            ("b.png", "b.png", normal),
+            ("c.png", "c", None),
+        ]
+        .map(|(key, table, only_if)| AutoWrite {
+            key: key.into(),
+            table: table.into(),
+            field: "subtype",
+            value: json!("msn"),
+            only_if,
+        });
+        history.apply_auto(&writes, &[]);
+        assert_eq!(
+            history.follow_held,
+            [
+                ("a.png".into(), Subtype::Msn, pair),
+                ("b.png".into(), Subtype::Diffuse, pair),
+                ("c.png".into(), Subtype::Msn, pair),
+            ]
+            .into()
+        );
     }
 
     #[test]

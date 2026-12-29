@@ -650,7 +650,7 @@ impl AppModel {
         // Choose subtype destinations before alpha can create an extension-less sibling table.
         writes.sort_by_key(|w| w.field != "subtype");
         let spared = p.baseline_skipped(&cubes);
-        let protected = super::normal_follow::protected_normals(
+        let baseline_protected = super::normal_follow::protected_normals(
             p.baseline(),
             &spared,
             sets.baseline(),
@@ -664,13 +664,14 @@ impl AppModel {
         } else if joins_switch {
             p.touch_switch(&writes);
         } else {
-            let allowed = super::normal_follow::allowed_writes(&writes, &protected);
+            let allowed = super::normal_follow::allowed_writes(&writes, &baseline_protected);
             p.touch_auto(&writes, allowed.as_deref().unwrap_or(&writes));
         }
         super::normal_follow::list_normals(p, sets, &mut listing, &writes);
         let listing_changed = sets.rev() != revs.1 && old_listing != listing;
         let mut baseline_pruned = if listing_changed && !joins_user {
-            let allowed = super::normal_follow::allowed_listing(&old_listing, &listing, &protected);
+            let allowed =
+                super::normal_follow::allowed_listing(&old_listing, &listing, &baseline_protected);
             sets.touch_auto_normals(&old_listing, &allowed)
         } else {
             BTreeMap::new()
@@ -728,9 +729,9 @@ impl AppModel {
                             );
                             removed.retain(|key, word| baseline_pruned.get(key) == Some(word));
                         }
-                        // Note RH3: unlisted in this state, so the step that made the texture takes it out of the
-                        // baseline's listing on Undo and puts it back on Redo.
-                        for key in absent {
+                        // RH3, VB4: Duplicate must remove the word the baseline accepted. A later
+                        // recording confined to the live copy cannot replace that word.
+                        for key in absent.iter().filter(|k| !baseline_protected.contains(*k)) {
                             if let Some(word) = prior.get(key) {
                                 removed.insert(key.clone(), word.clone());
                             }

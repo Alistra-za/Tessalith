@@ -353,6 +353,50 @@ fn undo_of_an_auto_fix_stays_undone_and_keeps_redo() {
     assert!(m.history.follow_held.is_empty(), "Redo released the hold");
 }
 
+#[test]
+fn undo_holds_the_type_replayed_by_a_preset_alias_change() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let presets = d.path().join("presets");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&presets).unwrap();
+    let key = "wall_detailx.png";
+    image::RgbImage::from_pixel(32, 32, image::Rgb([128, 128, 255]))
+        .save(root.join(key))
+        .unwrap();
+    let preset = presets.join("custom.toml");
+    let alias = |suffix| {
+        format!("schema_version = 1\nid = 'custom'\nversion = '1.0.0'\nbase = 'cs-quality'\n[suffix_aliases]\ndetailx = '{suffix}'\n")
+    };
+    std::fs::write(&preset, alias("n")).unwrap();
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[[rules]]\nmatch = { suffix = 'msn' }\noverrides.format = 'bc4'\n",
+    )
+    .unwrap();
+    let mut m = AppModel::new(Default::default(), None, support::session());
+    m.user_presets = Some(presets);
+    m.open_folder(root);
+    idle(&mut m);
+    assert_eq!(m.untouched_normal(key), Some(Subtype::Normal));
+    std::fs::write(preset, alias("msn")).unwrap();
+    m.presets_saved();
+    idle(&mut m);
+    assert_eq!(m.undo_label(), Some("Encoding follows type"));
+    let fixed = m.project.as_ref().unwrap().text();
+    assert!(fixed.contains("msn"), "{fixed}");
+    m.undo();
+    idle(&mut m);
+    let profile = &m.item(key).unwrap().job.as_ref().unwrap().profile;
+    assert_eq!(profile.subtype, Subtype::Msn);
+    assert_eq!(profile.format, Format::Bc4);
+    assert!(m.can_redo());
+    m.redo();
+    idle(&mut m);
+    assert_eq!(m.project.as_ref().unwrap().text(), fixed);
+    assert!(m.history.follow_held.is_empty());
+}
+
 /// An entry spelled without its extension is the same texture: a hold keyed by the entry's spelling would miss it and
 /// fix the pair again.
 #[test]
