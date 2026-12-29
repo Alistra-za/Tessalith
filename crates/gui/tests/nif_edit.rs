@@ -1377,21 +1377,65 @@ fn a_skin_material_file_and_its_textures_are_in_the_mesh_texture_map() {
     let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
     m.procs = sdc_gui::model::meshes::no_procs;
     scan_and_select(&mut m, d.path());
-    let store = modscan::store::Store::open_read_only(&d.path().join("scan.db")).unwrap();
-    let mut slots = vec![String::new(); 8];
-    slots[0] = "textures/a/head.dds".into();
-    let map =
-        sdc_gui::model::meshes::texture_sources_for_test(&store, &[(5, slots.clone())]).unwrap();
+    m.open_edit();
+    let cmds = attach(&mut m);
+    let e = m.edit.as_ref().unwrap();
+    let (shape, shader) = lit_shape(e);
+    let l = &e.model.lighting[&shader];
+    let set = l.texture_set.unwrap();
+    let base = String::from_utf8_lossy(&e.model.texsets[&set].raw.slots[0]).into_owned();
+    let path = Op::SetTexturePath {
+        at: nif::edit::anchor_shape(&e.model, shape),
+        slot: 0,
+        path: r"textures\a\head.dds".into(),
+        base,
+    };
+    let ty = Op::SetField {
+        at: nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap(),
+        field: Field::ShaderType,
+        value: Value::U32(5),
+        base: Value::U32(l.lighting.shader_type),
+    };
+    m.edit_push(vec![path], None);
+    m.v3.request_frame(64, 64);
+    let plain = loads(&cmds);
+    let Some(V3Cmd::LoadParsed { textures, .. }) = plain.first() else {
+        panic!()
+    };
+    assert!(!textures.contains_key("textures/a/head.csskin.json"));
+
+    m.edit_push(vec![ty], None);
+    assert_eq!(m.error, None);
+    m.v3.request_frame(64, 64);
+    let pending = loads(&cmds);
+    let Some(V3Cmd::LoadParsed { id, textures, .. }) = pending.first() else {
+        panic!()
+    };
+    assert!(!textures.contains_key("textures/a/head.csskin.json"));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let (content, map) = loop {
+        assert!(Instant::now() < deadline);
+        m.v3.poll();
+        if let Some(answer) = cmds.try_iter().find_map(|cmd| match cmd {
+            V3Cmd::SkinFiles { content, files } => Some((content, files)),
+            _ => None,
+        }) {
+            break answer;
+        }
+        std::thread::yield_now();
+    };
+    assert_eq!(*id, content);
     for p in ["textures/a/head.csskin.json", "textures/b/body_rfaos.dds"] {
         assert!(map.contains_key(p), "{p}: {:?}", map.keys());
     }
-    // Not optional: the resolver lists why a file it has cannot be read.
     assert!(!matches!(
         map["textures/a/head.csskin.json"],
         sdc_gui::model::viewport3d::FileSource::Optional(_)
     ));
-    let map = sdc_gui::model::meshes::texture_sources_for_test(&store, &[(0, slots)]).unwrap();
-    assert!(!map.contains_key("textures/a/head.csskin.json"));
+    for _ in 0..3 {
+        m.v3.poll();
+    }
+    assert!(cmds.try_recv().is_err(), "one update for the load");
 }
 
 /// Note GP9 (Review Focus 3): a slot path the store has and the loaded map lacks is still looked up and reloaded.

@@ -4059,6 +4059,7 @@ impl MeshesModel {
                 self.refresh_in_game(); // Note GH1: starts the JSON read for the paths PGPatcher supplies
                 if let Some(c) = content {
                     self.v3.set_content(Some(c), false);
+                    self.v3.read_profiles(self.store_path.as_deref(), &[]);
                     self.v3.nif_view = true;
                 }
                 self.refresh_placement();
@@ -4135,6 +4136,7 @@ impl MeshesModel {
         match self.edit_content(e) {
             Ok(Some(c)) => {
                 self.v3.set_content(Some(c), false);
+                self.v3.read_profiles(self.store_path.as_deref(), &[]);
                 self.v3.nif_view = true;
                 if let Some(e) = &mut self.edit {
                     e.anim_shown = None;
@@ -5629,7 +5631,10 @@ impl MeshesModel {
         if let Some(e) = &mut self.edit {
             e.lookup_failed = false;
         }
-        let mut reload = fresh.keys().any(|k| !textures.contains_key(k));
+        let mut reload = fresh.keys().any(|k| !textures.contains_key(k))
+            || pairs.iter().any(|(s, old)| {
+                old.is_some_and(|m| crate::model::viewport3d::profile_changed(m, &s.material))
+            });
         if !reload {
             // The render thread keeps these edits and re-applies them on a reload it starts itself.
             for (s, old) in &pairs {
@@ -5650,6 +5655,7 @@ impl MeshesModel {
                 textures: Arc::new(map),
             };
             self.v3.set_content(Some(c), true);
+            self.v3.read_profiles(self.store_path.as_deref(), &[]);
         }
     }
 }
