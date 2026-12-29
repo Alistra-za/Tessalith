@@ -44,8 +44,11 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandArgumentPassing = 'Standard'
 $repo = Split-Path -Parent $PSScriptRoot
 $exe = Join-Path $repo '.claude\scratch\ui_drive.exe'
+. (Join-Path $PSScriptRoot 'profile-paths.ps1')
+if ($Out) { $Out = Resolve-Out $Out }
 
 function Assert-EmptyOut([string]$Dir) {
+    Assert-NotUserData $Dir
     $entry = Get-Item -LiteralPath $Dir -Force -ErrorAction Ignore
     if ($entry -and (-not $entry.PSIsContainer -or
             (Get-ChildItem -LiteralPath $Dir -Force | Select-Object -First 1))) {
@@ -96,7 +99,8 @@ function Invoke-Run([string]$Fx, [string]$StepsFile, [string]$OutDir, [string]$S
 }
 
 function Invoke-Collect([string]$Dir) {
-    $Dir = (Resolve-Path -LiteralPath $Dir).Path
+    $Dir = Resolve-Out $Dir
+    Assert-NotUserData $Dir
     $rows = [ordered]@{}
     $files = Get-ChildItem -LiteralPath $Dir -Recurse -Filter '*.checks.json' -File | Sort-Object FullName
     foreach ($f in $files) {

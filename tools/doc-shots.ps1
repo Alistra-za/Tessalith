@@ -20,11 +20,12 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'profile-paths.ps1')
 
 function Read-Summary([string]$dir) {
     $tsv = Join-Path $dir 'summary.tsv'
-    if (-not (Test-Path $tsv)) { throw "no summary.tsv in $dir" }
-    @(Import-Csv $tsv -Delimiter "`t")
+    if (-not (Test-Path -LiteralPath $tsv)) { throw "no summary.tsv in $dir" }
+    @(Import-Csv -LiteralPath $tsv -Delimiter "`t")
 }
 
 if ($Accept) {
@@ -46,7 +47,8 @@ if ($Accept) {
 if (-not $Out) { $Out = Join-Path $env:TEMP ("doc-shots-" + (Get-Date -Format 'yyyyMMdd-HHmmss')) }
 # Absolute before the guard: the run below changes to the repo root, so a relative -Out would be checked in one
 # folder and written in another.
-$Out = [System.IO.Path]::GetFullPath($Out, (Get-Location).ProviderPath)
+$Out = Resolve-Out $Out
+Assert-NotUserData $Out
 $outEntry = Get-Item -LiteralPath $Out -Force -ErrorAction Ignore
 if ($outEntry -and (-not $outEntry.PSIsContainer -or
         (Get-ChildItem -LiteralPath $Out -Force | Select-Object -First 1))) {
@@ -62,15 +64,15 @@ try {
     cargo test --offline -p sdc-gui --test doc_shots render_doc_shots -- --ignored --exact --test-threads=1 *> $log
 } finally { Pop-Location }
 "Out: $Out"
-if (Test-Path (Join-Path $Out 'summary.md')) { Get-Content (Join-Path $Out 'summary.md') -Encoding utf8 }
-$ok = Select-String -Path $log -Pattern 'test result: ok' -Quiet
-if (-not $ok -or -not (Test-Path (Join-Path $Out 'summary.tsv'))) { "render failed, see $log"; exit 2 }
+if (Test-Path -LiteralPath (Join-Path $Out 'summary.md')) { Get-Content -LiteralPath (Join-Path $Out 'summary.md') -Encoding utf8 }
+$ok = Select-String -LiteralPath $log -Pattern 'test result: ok' -Quiet
+if (-not $ok -or -not (Test-Path -LiteralPath (Join-Path $Out 'summary.tsv'))) { "render failed, see $log"; exit 2 }
 $rows = Read-Summary $Out
 if ($rows | Where-Object status -eq 'failed') { "render failed, see $log"; exit 2 }
 $changed = @($rows | Where-Object status -ne 'unchanged')
 foreach ($r in $changed) {
     $d = Join-Path $Out "$($r.page)\$($r.id).diff.png"
-    if (Test-Path $d) { "overlay: $d" }
+    if (Test-Path -LiteralPath $d) { "overlay: $d" }
 }
 if ($changed.Count) { exit 1 }
 exit 0
