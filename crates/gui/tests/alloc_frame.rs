@@ -2678,3 +2678,28 @@ fn hovering_a_dragged_set_does_not_grow_with_its_group() {
         "{small} calls with 10 sets, {large} with 400"
     );
 }
+
+#[test]
+fn a_landing_indexes_ten_thousand_sets_with_shares() {
+    use sdc_gui::model::sets::views;
+    use std::fmt::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::pbr_opened(tmp.path());
+    let shares = 10_000 - views(&m).len();
+    let mut text = String::new();
+    for n in 0..shares {
+        writeln!(
+            text,
+            "[[sets]]\nid = 'leaf{n:05}'\nborrow.slot2 = 'landscape/rock01'"
+        )
+        .unwrap();
+    }
+    m.sets_doc.as_mut().unwrap().restore(&text);
+    m.invalidate_views();
+    assert_eq!(views(&m).len(), 10_000);
+    let (read, calls, _) = counted(|| m.check_landed_shares());
+    assert_eq!(read, shares);
+    eprintln!("landing over {read} shares: {calls} allocation calls");
+    assert!(calls <= 150_000, "{calls} calls for {read} shares");
+}

@@ -3624,6 +3624,20 @@ pub(super) struct SlotFollow {
     pub sets: Vec<String>,
 }
 
+pub(super) struct ShareSnapshot {
+    entries: Arc<Vec<SetEntry>>,
+    first: HashMap<String, usize>,
+    shares: Vec<SharedNow>,
+}
+
+fn share_entries(entries: &[SetEntry]) -> HashMap<String, usize> {
+    let mut first = HashMap::with_capacity(entries.len());
+    for (i, e) in entries.iter().enumerate() {
+        first.entry(fold_id(&e.id)).or_insert(i);
+    }
+    first
+}
+
 /// Note TE4: a share line that read a file.
 pub(super) struct SharedNow {
     set: String,
@@ -4222,20 +4236,27 @@ impl AppModel {
         })
     }
 
+    /// Exercise both sides of a landing against an unchanged plan for the allocation counter.
+    #[cfg(feature = "test-hooks")]
+    pub fn check_landed_shares(&mut self) -> usize {
+        let before = self.shares_now();
+        let count = before.as_ref().map_or(0, |b| b.shares.len());
+        self.note_vanished_shares(before);
+        count
+    }
+
     /// Note TE4: the explicit shares that read a file now, for `note_vanished_shares` once a plan has landed.
-    pub(super) fn shares_now(&self) -> Vec<SharedNow> {
-        let Some(doc) = &self.sets_doc else {
-            return vec![];
-        };
-        let entries = doc.entries();
+    pub(super) fn shares_now(&self) -> Option<ShareSnapshot> {
+        let entries = self.sets_doc.as_ref()?.entries();
         if entries.iter().all(|e| e.borrow.is_empty()) {
-            return vec![];
+            return None;
         }
-        let mut out = vec![];
+        let first = share_entries(&entries);
+        let mut shares = vec![];
         for v in views(self).iter() {
-            let Some(e) = entry_of(&entries, &v.id) else {
-                continue;
-            };
+            let id = fold_id(&v.id);
+            let Some(&i) = first.get(&id) else { continue };
+            let e = &entries[i];
             for (k, f) in &v.slots {
                 let (SlotFill::Borrowed { item, .. }, Some(n)) = (f, k.slot_number()) else {
                     continue;
@@ -4243,8 +4264,8 @@ impl AppModel {
                 let (Some(line), Some(i)) = (e.borrow.get(&n), self.item(item)) else {
                     continue;
                 };
-                out.push(SharedNow {
-                    set: v.id.clone(),
+                shares.push(SharedNow {
+                    set: id.clone(),
                     slot: n,
                     line: line.clone(),
                     item: item.clone(),
@@ -4253,7 +4274,11 @@ impl AppModel {
                 });
             }
         }
-        out
+        Some(ShareSnapshot {
+            entries,
+            first,
+            shares,
+        })
     }
 
     /// Note TE4: names the sets whose share of `before` the landed plan left empty while their line stayed: the file is
@@ -4261,40 +4286,53 @@ impl AppModel {
     // shortcut: a file that went while the project was closed has no plan before it, so no message names it. Harmless:
     // nothing is lost on disk or in the documents, and the sharing card shows the red ? with a Problems row. Keep the
     // last plan's shares in the project if a user reports a share lost unnoticed between two sessions.
-    pub(super) fn note_vanished_shares(&mut self, before: Vec<SharedNow>) {
-        if before.is_empty() {
+    pub(super) fn note_vanished_shares(&mut self, before: Option<ShareSnapshot>) {
+        let (Some(before), Some(doc)) = (before, &self.sets_doc) else {
+            return;
+        };
+        if before.shares.is_empty() {
             return;
         }
-        let Some(doc) = &self.sets_doc else {
-            return;
-        };
         let entries = doc.entries();
+        let first = if Arc::ptr_eq(&before.entries, &entries) {
+            before.first
+        } else {
+            share_entries(&entries)
+        };
         let views = views(self);
-        let empty = |s: &SharedNow| {
-            let line = entry_of(&entries, &s.set).and_then(|e| e.borrow.get(&s.slot));
-            let view = views.iter().find(|v| same_id(&v.id, &s.set));
-            line == Some(&s.line)
-                && view.is_some_and(|v| {
-                    !v.slots
-                        .iter()
-                        .any(|(k, f)| k.slot_number() == Some(s.slot) && f.is_filled())
-                })
-        };
-        let vanished = |s: &SharedNow| match self.item(&s.item) {
-            Some(i) => slot_of(i).and_then(SlotKind::slot_number) != Some(s.slot),
-            None => matches!(s.input.try_exists(), Ok(false)),
-        };
+        let mut cards = HashMap::with_capacity(views.len());
+        for v in views.iter() {
+            cards.entry(fold_id(&v.id)).or_insert(v);
+        }
         let mut lost = LostShares::default();
-        for s in before.iter().filter(|s| empty(s) && vanished(s)) {
-            if !lost.sets.contains(&s.set) {
-                lost.sets.push(s.set.clone());
+        let mut named = HashSet::new();
+        for s in before.shares {
+            let line = first
+                .get(&s.set)
+                .and_then(|&i| entries[i].borrow.get(&s.slot));
+            let Some(v) = cards.get(&s.set) else { continue };
+            if line != Some(&s.line)
+                || v.slots
+                    .iter()
+                    .any(|(k, f)| k.slot_number() == Some(s.slot) && f.is_filled())
+            {
+                continue;
             }
-            lost.files.push(s.name.clone());
+            let vanished = match self.item(&s.item) {
+                Some(i) => slot_of(i).and_then(SlotKind::slot_number) != Some(s.slot),
+                None => matches!(s.input.try_exists(), Ok(false)),
+            };
+            if !vanished {
+                continue;
+            }
+            if named.insert(&v.id) {
+                lost.sets.push(v.id.clone());
+            }
+            lost.files.push(s.name);
             lost.slots += 1;
         }
         lost.files.sort();
         lost.files.dedup();
-        drop(views);
         if let Some(text) = lost_share_text(&lost, &list_ids(&lost.files)) {
             self.messages.notify(super::messages::Severity::Info, text);
         }
