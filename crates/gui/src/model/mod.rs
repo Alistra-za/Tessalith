@@ -8552,7 +8552,7 @@ impl AppModel {
         self.prune_recipe_marks();
         let [project, sets] = found;
         let before = self.history.undo.len();
-        // Only a document whose text really changed counts as restored: the toast's Undo deletes the file of each.
+        // Only a document whose text really changed counts as restored for the toast's Undo.
         let mut restored = vec![];
         // Note JS7 (N8-h): the restore reinstates the list as the snapshot recorded it: no unlisting, no follow-on.
         self.automatic_step = Some(AutomaticStep::Recovery);
@@ -8597,9 +8597,8 @@ impl AppModel {
         self.crash_restore == Some((self.history.undo.len(), self.history.pushes))
     }
 
-    /// The restore toast's Undo (Note FB5): takes back the restore step and discards the recoveries it restored (Note
-    /// LY: each file only while it holds the text written), since the user rejected them. Once another edit sits on top of the step it only says so and changes nothing. (A plain
-    /// Ctrl+Z keeps the files.)
+    /// The restore toast's Undo rejects the restored edits (FB5, VH8). Once another edit sits on
+    /// top of the step it only says so and changes nothing. A plain Ctrl+Z keeps the files.
     pub fn undo_crash_restore(&mut self) {
         if self.crash_restore.is_none() {
             return;
@@ -8617,11 +8616,8 @@ impl AppModel {
         self.crash_restore = None;
         let files = std::mem::take(&mut self.restored_files);
         self.undo();
-        for mut rec in files {
-            // The toast still stands after a Save, which may have ended the right (Note SH3).
-            rec.candidates
-                .retain(|c| crate::crash_log::same_offer(&self.offered_recovery, c));
-            for note in crate::crash_log::discard_recovery(&rec) {
+        for rec in files {
+            for note in rec.discard_on_undo(&mut self.offered_recovery) {
                 self.messages.log(messages::Severity::Warning, note);
             }
         }

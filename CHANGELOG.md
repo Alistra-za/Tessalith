@@ -2,14 +2,14 @@
 
 ## Unreleased
 
-- Fixed: If the recovery file or its index is locked when you save restored edits, the next save of that document retries cleanup.
+- Fixed: If the recovery file or its index is locked when you save restored edits, the next save of that document retries cleanup. If the drive couldn’t give the restored file a full ID, **Save** and the restore notice’s **Undo** keep the file. **Undo** names the unchanged file in **Messages** so you can find it without another restore.
 - Fixed: If a second crash moved your recovered edits and a file is locked, the next save of that document retries and reports the dated file on success.
 - Fixed: A queued **Overwrite** cancels if another plan starts while it checks recorded profiles.
 - Fixed: When a Vanilla landscape copy and one plain texture need the same path, the plain texture wins. You can update your export or approve **Overwrite** as usual. The skipped copy reports the conflict once even if the plain texture fails.
 - Fixed: An automatic PBR folder prefix on one set leaves duplicate warnings for other sets intact in Vanilla exports.
 - Fixed: Suggestions for a mistyped `--set` field respect the settings group and scope, even with filenames like `rock.color.png`. Only `file:` offers `helper.*` fields.
 - Fixed: Two quick Redos that reuse a set name still tell you when the borrowing set loses a shared file.
-- Fixed: A fill box keeps your number when planning finishes and checks the last keystroke when you press Enter. Leaving the box empty or with invalid text cancels any earlier arrow steps.
+- Fixed: A fill box keeps your draft when planning finishes, you select text or you switch windows. Enter checks the last keystroke. Leaving the box empty or with invalid text cancels any earlier arrow steps.
 - Fixed: After a failed Mode switch, the bulk **Relative to** list uses the same slot names as the **Size** heading.
 - Fixed: Copy settings checks the DDS tag and format against the selected Mode when it also changes texture type.
 - Fixed: After a failed Mode switch, the bulk Undecided card offers and applies texture types for the selected Mode.

@@ -1108,8 +1108,19 @@ pub(crate) fn check_text(at: &Path, sha256: &str) -> std::io::Result<bool> {
 /// A lock can outlast a rotation. Even the same text back at the plain name can be another window's file.
 pub type Offered = BTreeMap<(PathBuf, String), Option<EntryId>>;
 
-pub(crate) fn same_offer(offered: &Offered, pair: &(PathBuf, String)) -> bool {
-    matches!(offered.get(pair), Some(Some(id)) if entry_identity(&pair.0).is_ok_and(|now| now == *id))
+#[derive(PartialEq, Eq)]
+enum Offer {
+    Same,
+    NoFullId,
+    Other,
+}
+
+fn offer(offered: &Offered, pair: &(PathBuf, String)) -> Offer {
+    match offered.get(pair) {
+        Some(id) if id.is_none_or(|id| !id.is_full()) => Offer::NoFullId,
+        Some(Some(id)) if entry_identity(&pair.0).is_ok_and(|now| now == *id) => Offer::Same,
+        _ => Offer::Other,
+    }
 }
 
 #[derive(Default)]
@@ -1139,7 +1150,7 @@ fn saved_candidates(file: &Path, offered: &Offered, retry: Option<&String>) -> S
         moved.filter(|_| !unread.contains(&rec) && !unread.iter().any(|p| p == folder_of(file)));
     for c in all {
         let pair = (c.path, c.sha256);
-        if same_offer(offered, &pair) || written_here(file, &pair.0, &pair.1) {
+        if offer(offered, &pair) == Offer::Same || written_here(file, &pair.0, &pair.1) {
             saved.remove.push(pair);
         } else if moved == Some(&pair.1)
             && pair
@@ -1235,6 +1246,29 @@ pub enum Recovery {
 }
 
 impl RecoveryFound {
+    /// The toast can outlive a Save. A replacement keeps its record even if it holds the same text.
+    pub(crate) fn discard_on_undo(mut self, offered: &mut Offered) -> Vec<String> {
+        let mut notes = vec![];
+        self.candidates.retain(|pair| match offer(offered, pair) {
+            Offer::Same => true,
+            Offer::NoFullId if holds(&pair.0, &pair.1) => {
+                if release(&self.file, &pair.1, &mut notes) {
+                    offered.remove(pair);
+                }
+                notes.push(format!(
+                    "Tessalith kept {} because it could not verify the file's identity.",
+                    pair.0.display()
+                ));
+                false
+            }
+            _ => false,
+        });
+        if !self.candidates.is_empty() {
+            notes.extend(discard_recovery(&self));
+        }
+        notes
+    }
+
     /// A Save can make an edit already named in Messages too old to offer again.
     /// Retire only its record, never its file. Undo does not change the document's age.
     pub(crate) fn retire_named(
@@ -1249,7 +1283,7 @@ impl RecoveryFound {
             || !self
                 .candidates
                 .iter()
-                .any(|c| c.0 == self.chosen && same_offer(offered, c))
+                .any(|c| c.0 == self.chosen && offer(offered, c) == Offer::Same)
         {
             return notes;
         }

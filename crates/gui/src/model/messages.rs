@@ -98,7 +98,7 @@ impl super::AppModel {
 /// What a toast's button does (Note FB5): the toast draws it as `Undo`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastAction {
-    /// Takes back the crash-edit restore and deletes the `.recovery` files (`AppModel::undo_crash_restore`).
+    /// Rejects the restored edits under the recovery rules in VH8 (`AppModel::undo_crash_restore`).
     UndoCrashRestore,
     /// Note FC5: takes back a Delete set step while it is still the top one: (undo depth, `history.pushes`) after it. The
     /// second is the step's `Command::id`.
