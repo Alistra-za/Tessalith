@@ -991,12 +991,13 @@ fn an_srgb_colour_source_shows_like_its_lossless_encode() {
             .flat_map(|(s, e)| (0..3).map(move |c| (s[c] - e[c]).abs()))
             .fold(0f32, f32::max)
     };
-    let (left, right) = m.compare_sides(0);
-    let (left, right) = (left.unwrap(), right.unwrap());
+    assert_eq!(out.result.source.first_level, 0);
+    let left = &out.result.source.levels[0].px;
+    let right = out.decoded_mip(0).unwrap();
     assert!(
-        worst(left.px, right.px) <= 1.0 / 255.0,
+        worst(left, right) <= 1.0 / 255.0,
         "{}",
-        worst(left.px, right.px) * 255.0
+        worst(left, right) * 255.0
     );
     assert!(worst(&src.levels[0].px, out.decoded_mip(0).unwrap()) <= 1.0 / 255.0);
     let Some(rs) = render_state() else { return };
@@ -1034,9 +1035,12 @@ fn a_normal_source_is_in_stored_values() {
     m.expand("landscape/rock01_normal.png");
     m.encode_now();
     assert!(m.wait_idle(Duration::from_secs(120)));
-    assert!(matches!(m.preview.encoded, EncodedState::Done(_)));
-    let (left, right) = m.compare_sides(0);
-    for (s, e) in left.unwrap().px.iter().zip(right.unwrap().px) {
+    let EncodedState::Done(out) = &m.preview.encoded else {
+        panic!("not encoded")
+    };
+    assert_eq!(out.result.source.first_level, 0);
+    let source = &out.result.source.levels[0].px;
+    for (s, e) in source.iter().zip(out.decoded_mip(0).unwrap()) {
         for c in 0..2 {
             assert!(
                 (s[c] - e[c]).abs() <= 2.0 / 255.0,
