@@ -8163,3 +8163,33 @@ fn a_stale_delete_toast_cannot_undo_a_later_step_at_the_same_depth() {
         "Not undone: other changes came after the delete; use Undo in the header"
     );
 }
+
+#[test]
+fn two_redos_keep_the_lost_share_with_the_empty_borrower() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let (a, b, c) = ("landscape/a", "landscape/b", "landscape/c");
+    m.rename_set("landscape/leaf", a).unwrap();
+    idle(&mut m);
+    m.edit_docs("Share", None, true, |_, s| {
+        s.create_set(b);
+        s.set_borrow(b, 2, Some(ROCK));
+    });
+    idle(&mut m);
+    m.rename_set(a, c).unwrap();
+    idle(&mut m);
+    m.rename_set(b, a).unwrap();
+    idle(&mut m);
+    m.undo();
+    idle(&mut m);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(borrow_of(&m, b, 2).as_deref(), Some(ROCK));
+    assert!(lost_lines(&m).is_empty());
+    std::fs::remove_file(m.root.as_ref().unwrap().join("landscape/rock01_normal.png")).unwrap();
+    m.redo();
+    m.redo();
+    idle(&mut m);
+    assert_eq!(borrow_of(&m, a, 2).as_deref(), Some(ROCK));
+    assert_eq!(lost_lines(&m), [LEAF_LOST.replace("landscape/leaf", a)]);
+}

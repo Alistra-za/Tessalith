@@ -5194,3 +5194,5 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **VH2 Mode (VD5).** Panel choices, counts and edits use the document’s explicit Mode even after a failed plan. The last plan still supplies the jobs.
 
 - **VH3 Fill boxes (VD4).** A successful plan ends the extra check for a change back to the displayed value. Keep an uncommitted number until the gesture ends. Use the last parse on blur, including an edit in the same frame as Enter.
+
+- **VH4 Shared files (VA2).** While a set move waits for a plan, a move of an empty borrower waits with it. The recorded share follows the two moves together so a reused name moves only once.

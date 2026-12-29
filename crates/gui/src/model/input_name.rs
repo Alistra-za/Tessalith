@@ -410,7 +410,7 @@ impl AppModel {
     }
 
     /// The documents give each set of `moves` its new id. A set the landed plan has keeps its old id on screen until the
-    /// next plan lands (`land_set_moves`); one that only the documents name has the new id at once.
+    /// next plan lands (`land_set_moves`); a document-only move waits with it so a reused id is mapped only once.
     pub(super) fn move_sets(&mut self, moves: SetMoves) {
         if moves.is_empty() {
             return;
@@ -427,7 +427,9 @@ impl AppModel {
             let id = fold_id(&from);
             if let Some(first) = waiting.get(&id) {
                 next.push((first.clone(), to));
-            } else if planned.contains(&id) && !self.set_moves.contains_key(&id) {
+            } else if (!waiting.is_empty() || planned.contains(&id))
+                && !self.set_moves.contains_key(&id)
+            {
                 next.push((id, to));
             } else {
                 now.push((from, to));
