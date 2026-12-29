@@ -1865,6 +1865,10 @@ pub struct AppModel {
     left_profiles: std::collections::BTreeMap<PathBuf, xpmf_json::LeftProfile>,
     /// The same for the recorded PGPatcher JSONs.
     left_jsons: std::collections::BTreeMap<PathBuf, xpmf_json::LeftProfile>,
+    profile_look: Option<xpmf_json::ProfileLook>,
+    /// Tests that exercise queued delivery take the answer on poll, as the window does (ST1).
+    #[cfg(feature = "test-hooks")]
+    pub defer_profile_answers: bool,
     /// The `.csskin.json` files the running export writes afterwards.
     pending_cs_skin: Option<cs_skin_json::PendingCsSkin>,
     /// Note PP: the hair JSON files the running export writes or corrects afterwards.
@@ -2291,6 +2295,9 @@ impl AppModel {
             pending_xpmf: None,
             left_profiles: Default::default(),
             left_jsons: Default::default(),
+            profile_look: None,
+            #[cfg(feature = "test-hooks")]
+            defer_profile_answers: false,
             pending_cs_skin: None,
             pending_hair: None,
             nif_rows: vec![],
@@ -3041,10 +3048,11 @@ impl AppModel {
         }
     }
 
-    /// Note RL11: the export that waits needs an answer about a slot path of its own sets that the look on disk has not
-    /// given yet. An open dialog drops the export at once, whatever it needs.
+    /// Notes RL11, TR3: the export waits for recorded readers or a slot path of its own sets. An open dialog drops the export at once, whatever it needs.
     fn queued_looks(&self) -> bool {
-        self.dialog.is_none() && slot_paths::answers_due(self, self.queued_scope().as_ref())
+        self.dialog.is_none()
+            && (self.profile_look.is_some()
+                || slot_paths::answers_due(self, self.queued_scope().as_ref()))
     }
 
     /// The sets of the export that waits.
@@ -3085,7 +3093,11 @@ impl AppModel {
             return false;
         }
         *told = true;
-        let what = slot_paths::looked_for(self, self.queued_scope().as_ref());
+        let what = if self.profile_look.is_some() {
+            "recorded profiles".into()
+        } else {
+            slot_paths::looked_for(self, self.queued_scope().as_ref())
+        };
         let text = format!("Looking for {what} first; the export goes on after that");
         self.messages.notify(messages::Severity::Info, text);
         true
@@ -3408,6 +3420,7 @@ impl AppModel {
             }
             None => {
                 self.root = None;
+                self.profile_look = None;
                 self.project = None;
                 self.sets_doc = None;
                 self.forget_new_sets();
@@ -3477,6 +3490,7 @@ impl AppModel {
             || !self.currency.workers.is_empty()
             || self.currency.pending.is_some()
             || self.old_names_looking()
+            || self.profile_look.is_some()
     }
 
     /// The work `busy()` and `edit_busy()` share besides the plan: an export, an Overwrite the next poll starts (Note
@@ -3608,6 +3622,7 @@ impl AppModel {
         changed |= self.refresh_checks();
         changed |= self.poll_old_names();
         changed |= self.poll_slot_look();
+        changed |= self.profiles_landed();
         changed |= self.deliver_looked();
         self.recheck_after_plan();
         changed
@@ -4160,6 +4175,7 @@ impl AppModel {
             return Ok(());
         }
         // A `Sidecar` row still on the list reaches the export's new list when it starts (`start_export_pass_with`).
+        self.look_at_profiles();
         self.export_go_with(Some(ExportIntent {
             // The sidecar's write moved it.
             revision: self.project_revision(),
@@ -4218,7 +4234,7 @@ impl AppModel {
         if self.project_changed_in_run() {
             return self.drop_queued_overwrite(dropped::PROJECT);
         }
-        if self.export.in_flight() {
+        if self.export.in_flight() || self.profile_look.is_some() {
             return;
         }
         let void = if self.export.cancelled {
@@ -4492,7 +4508,7 @@ impl AppModel {
         }
     }
 
-    /// An export waits for a plan to land (Export clicked while planning, or a Continue after a re-plan).
+    /// An export waits for a plan or a check on disk.
     pub fn export_queued(&self) -> bool {
         self.export_after_plan || self.armed.is_some() || self.continue_after_plan.is_some()
     }
@@ -4508,6 +4524,7 @@ impl AppModel {
         }
         // Note HF9: a plain Export is the whole project, whatever Review was opened for.
         self.set_scope(None);
+        self.look_at_profiles();
         self.export_go_with(None);
     }
 
@@ -4636,9 +4653,18 @@ impl AppModel {
         // Ruling 3c-25: what the click is is decided here, never inferred from the scope when a plan lands. Only a
         // whole-project click may wait for a write; a scoped one opens its scoped Review instead.
         let whole = self.export_scope().is_none();
+        let pending = self.full_plan_pending() || self.queued_looks();
+        if self.export_without_review() && (!pending || (whole && self.settled_writes_now)) {
+            self.look_at_profiles();
+        }
         let looks = !self.full_plan_pending() && self.queued_looks();
         if looks || self.full_plan_pending() {
-            if whole && self.settled_writes_now {
+            // A settled click saw the live count, even if the preference changed after the last plan.
+            let fresh = !pending && looks;
+            if whole && (fresh || self.settled_writes_now) {
+                if fresh {
+                    self.settled_export_files = self.export_files();
+                }
                 self.arm();
                 self.delivery_due = looks;
             } else {
@@ -4810,13 +4836,8 @@ impl AppModel {
         if self.refuse_failed_export_plan() {
             return;
         }
-        // Note SG: a profile deleted since the last look plans again, and this export waits for that plan.
-        if self.refresh_left_profiles() {
-            self.replan_if_unsettled();
-        }
-        // A plan is in flight (just opened, or an edit): the items on screen are the previous plan's, so the checks
-        // wait for the plan that lands (spec §2.6: the button is never silently disabled).
-        if self.full_plan_pending() {
+        if self.profile_look.is_some() || self.full_plan_pending() {
+            self.delivery_due = self.profile_look.is_some();
             self.export_after_plan = true;
             self.queued_intent = intent;
             return;

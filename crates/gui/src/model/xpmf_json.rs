@@ -921,25 +921,104 @@ pub fn finish(
     }
 }
 
+type Readers = BTreeMap<PathBuf, LeftProfile>;
+
+pub(super) struct ProfileLook {
+    rx: std::sync::mpsc::Receiver<(Readers, Readers)>,
+    again: bool,
+}
+
 impl AppModel {
-    /// Note SG: read again which normals the recorded profiles on disk name. A file is read once for each size and
-    /// date; one that can't be read keeps the normals known from before. Called when the documents load, when an
-    /// export is asked for and when one ends, never for a plan or a frame.
-    /// Returns whether anything changed since the last look.
-    pub(super) fn refresh_left_profiles(&mut self) -> bool {
-        let doc = self.sets_doc.as_ref();
-        let records = doc.map(|d| d.xpmf_shas());
-        let jsons = doc.map(|d| d.pgp_json_shas());
-        let profiles = reread(&mut self.left_profiles, records, read_normals);
-        let jsons = reread(
-            &mut self.left_jsons,
-            jsons,
-            super::pbr_export::read_coat_normals,
-        );
-        if profiles || jsons {
-            super::pbr_export::drop_blocks(self);
+    /// A new document or newly written records supersede any look at the earlier records.
+    pub(super) fn refresh_left_profiles(&mut self) {
+        self.profile_look = None;
+        self.look_at_profiles();
+    }
+
+    /// TR3: only an explicit request starts a read. Delivering a queued click must not ask again.
+    pub(super) fn look_at_profiles(&mut self) {
+        if let Some(pending) = &mut self.profile_look {
+            pending.again = true;
+            return;
         }
-        profiles || jsons
+        let doc = self.sets_doc.as_ref();
+        let records = doc.map(|d| d.xpmf_shas()).unwrap_or_default();
+        let jsons = doc.map(|d| d.pgp_json_shas()).unwrap_or_default();
+        if records.is_empty() && jsons.is_empty() {
+            self.keep_profiles(Default::default());
+            return;
+        }
+        let profiles = self.left_profiles.clone();
+        let coats = self.left_jsons.clone();
+        let read = move || {
+            (
+                reread(profiles, records, read_normals),
+                reread(coats, jsons, super::pbr_export::read_coat_normals),
+            )
+        };
+        // The command has no window and its final press must answer at once.
+        if self.export_mode.is_some() {
+            if self.keep_profiles(read()) {
+                self.replan_if_unsettled();
+            }
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _worker = std::thread::Builder::new()
+            .name("profile look".into())
+            .spawn(move || {
+                let _ = tx.send(read());
+            });
+        self.profile_look = Some(ProfileLook { rx, again: false });
+        // As for the folder look, a normal test step must not race a reply between frames.
+        #[cfg(feature = "test-hooks")]
+        if !self.defer_profile_answers {
+            if let Ok(worker) = _worker {
+                let _ = worker.join();
+            }
+            self.profiles_landed();
+        }
+    }
+
+    fn keep_profiles(&mut self, (profiles, jsons): (Readers, Readers)) -> bool {
+        if self.left_profiles == profiles && self.left_jsons == jsons {
+            return false;
+        }
+        self.left_profiles = profiles;
+        self.left_jsons = jsons;
+        super::pbr_export::drop_blocks(self);
+        true
+    }
+
+    pub(super) fn profiles_landed(&mut self) -> bool {
+        use std::sync::mpsc::TryRecvError;
+        let Some(pending) = &self.profile_look else {
+            return false;
+        };
+        let again = pending.again;
+        let result = pending.rx.try_recv();
+        if matches!(result, Err(TryRecvError::Empty)) {
+            return false;
+        }
+        self.profile_look = None;
+        match result {
+            Ok(files) => {
+                let changed = self.keep_profiles(files);
+                if again {
+                    self.look_at_profiles();
+                }
+                if changed {
+                    self.replan_if_unsettled();
+                }
+            }
+            Err(_) => {
+                self.drop_waiting_export();
+                self.dialog = Some(super::Dialog::Error(
+                    "Tessalith couldn't check the recorded profiles. Try exporting again.".into(),
+                ));
+            }
+        }
+        true
     }
 }
 
@@ -951,15 +1030,14 @@ fn read_json(path: &Path) -> Option<(Value, String)> {
     ))
 }
 
-/// Brings `left` up to the files `records` name, each read once for a size, a date and a record; `true` when it moved.
+/// Only a successful read replaces the last answer. A missing file drops out.
 fn reread(
-    left: &mut std::collections::BTreeMap<PathBuf, LeftProfile>,
-    records: Option<std::collections::BTreeMap<String, String>>,
+    mut before: Readers,
+    records: BTreeMap<String, String>,
     read: fn(&Value) -> Vec<String>,
-) -> bool {
-    let mut before = std::mem::take(left);
-    let was = before.clone();
-    for (path, sha) in records.iter().flatten() {
+) -> Readers {
+    let mut left = Readers::new();
+    for (path, sha) in records {
         let path = PathBuf::from(path);
         let old = before.remove(&path).unwrap_or_default();
         let stamp = match std::fs::metadata(&path) {
@@ -970,13 +1048,13 @@ fn reread(
                 continue;
             }
         };
-        let now = if old.stamp == Some(stamp) && old.sha == *sha {
+        let now = if old.stamp == Some(stamp) && old.sha == sha {
             old
         } else if let Some((doc, hash)) = read_json(&path) {
             LeftProfile {
                 stamp: Some(stamp),
-                sha: sha.clone(),
-                edited: hash != *sha,
+                edited: hash != sha,
+                sha,
                 normals: read(&doc),
             }
         } else {
@@ -984,7 +1062,7 @@ fn reread(
         };
         left.insert(path, now);
     }
-    *left != was
+    left
 }
 
 impl AppModel {

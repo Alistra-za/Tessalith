@@ -703,6 +703,7 @@ impl AppModel {
     /// previews what its approvals do. While it waits here, a NIF row it approves reads as answered (`take_nif_review`),
     /// so Review's gate does not ask it again.
     pub(crate) fn open_review_with(&mut self, intent: Option<super::ExportIntent>) {
+        self.look_at_profiles();
         let unwritable = self.also_toml_unwritable();
         if self.review.is_none() {
             self.currency.reconciled = false;
@@ -2297,6 +2298,7 @@ impl AppModel {
         }
         self.status_note = None;
         // Ruling 3c-35: confirmed for the scope Review showed at the press (`press_refused`: the same as now).
+        self.look_at_profiles();
         self.continue_review(Continue::Review {
             scope_rev: press.scope_rev,
             rows: press.rows,
@@ -2323,7 +2325,8 @@ impl AppModel {
             self.intent_dropped(how.carries_intent());
             return;
         }
-        if self.votes_pending.is_some() {
+        if self.votes_pending.is_some() || self.profile_look.is_some() {
+            self.delivery_due = self.profile_look.is_some();
             self.queue_continue(how);
             return;
         }

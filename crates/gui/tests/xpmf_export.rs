@@ -959,6 +959,7 @@ fn a_locked_first_read_stops_only_a_two_channel_normal() {
     for pgp in [false, true] {
         let d = tempfile::tempdir().unwrap();
         let (mut m, dds, named) = with_moss(d.path());
+        m.defer_profile_answers = true;
         let path = d.path().join("reader.json");
         record_reader(&mut m, &path, pgp, &named);
         let lock = || {
@@ -1016,6 +1017,95 @@ fn a_locked_first_read_stops_only_a_two_channel_normal() {
         export(&mut m);
         assert_eq!(dds_format(&dds), bc7, "last known answer");
     }
+}
+
+fn edited_reader(dir: &Path) -> (AppModel, PathBuf, PathBuf, String) {
+    let (mut m, dds, named) = with_moss(dir);
+    m.defer_profile_answers = true;
+    let path = dir.join("reader.json");
+    record_reader(&mut m, &path, false, "");
+    m.save().unwrap();
+    m.reload_documents();
+    idle_long(&mut m);
+    (m, dds, path, named)
+}
+
+fn edit_reader(path: &Path, named: &str) {
+    std::fs::write(path, json!({"normalTexture": named}).to_string()).unwrap();
+}
+
+fn moss_format(m: &AppModel) -> engine::config::Format {
+    m.item("pbr/landscape/moss_normal.png")
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .profile
+        .format
+}
+
+#[test]
+fn a_return_reads_an_edited_profile_once() {
+    use engine::config::Format;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, path, named) = edited_reader(d.path());
+    assert_eq!(moss_format(&m), Format::Bc5);
+    edit_reader(&path, &named);
+    let before = m.generation();
+    m.check_sources_on_focus(&eframe::egui::Context::default());
+    m.source_looks.settle();
+    idle_long(&mut m);
+    assert_eq!(moss_format(&m), Format::Bc7);
+    assert_eq!(m.generation(), before + 1);
+}
+
+#[test]
+fn opening_review_reads_an_edited_profile() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, path, named) = edited_reader(d.path());
+    edit_reader(&path, &named);
+    m.open_review();
+    idle_long(&mut m);
+    assert_eq!(moss_format(&m), engine::config::Format::Bc7);
+}
+
+#[test]
+fn a_review_press_over_an_edited_profile_waits_for_another_press() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, dds, path, named) = edited_reader(d.path());
+    m.open_review();
+    idle_long(&mut m);
+    edit_reader(&path, &named);
+    m.export_from_review();
+    idle_long(&mut m);
+    assert!(!dds.exists(), "wrote the old plan");
+    assert_eq!(moss_format(&m), engine::config::Format::Bc7);
+    m.export_from_review();
+    idle_long(&mut m);
+    assert_eq!(
+        dds_format(&dds),
+        engine::dds::DdsPixelFormat::Bc7 { srgb: false }
+    );
+}
+
+#[test]
+fn a_header_write_reads_an_edited_profile() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, dds, path, named) = edited_reader(d.path());
+    m.set_export_without_review(true);
+    idle_long(&mut m);
+    edit_reader(&path, &named);
+    m.header_export_clicked();
+    idle_long(&mut m);
+    assert_eq!(moss_format(&m), engine::config::Format::Bc7);
+    if m.review.is_some() {
+        m.export_from_review();
+        idle_long(&mut m);
+    }
+    assert_eq!(
+        dds_format(&dds),
+        engine::dds::DdsPixelFormat::Bc7 { srgb: false }
+    );
 }
 
 fn export_only(m: &mut AppModel, id: &str) {

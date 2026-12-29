@@ -336,6 +336,7 @@ impl AppModel {
             looks.look_again(ctx, p);
         }
         self.rechecks_due = Some((self.root.clone(), export));
+        self.look_at_profiles();
         self.look_at_sources(ctx);
     }
 
