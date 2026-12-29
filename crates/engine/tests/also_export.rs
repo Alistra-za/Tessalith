@@ -2010,6 +2010,38 @@ fn a_copy_of_other_sources_is_not_kept_with_its_twin() {
     }
 }
 
+#[test]
+fn a_copy_with_a_different_helper_hash_or_fill_is_not_kept() {
+    let got = ["hash", "fill"].map(|change| {
+        let (_d, m, loc) = project(mug);
+        let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+        let mut req = request(&m, &loc);
+        req.overrides.extend([
+            parse_set("file:**/mug.png.subtype=diffuse").unwrap(),
+            parse_set("file:**/mug.png.alpha.policy=blend").unwrap(),
+            parse_set("file:**/mug.png.encoder.effort=max").unwrap(),
+        ]);
+        let s = also(req.clone(), &sp).0.unwrap();
+        assert_eq!(s.copied, 1, "{s:#?}");
+        let (pbr, van) = (&s.folders[0], &s.folders[1]);
+        let sources = record(pbr, MUG).sources;
+        assert_eq!(sources.len(), 1);
+        assert!(sources[0].path.ends_with("mug_opacity.png"));
+        rerecord(van, MUG, |r| {
+            assert_eq!(r.sources, sources);
+            if change == "hash" {
+                r.sources[0].sha256 = engine::publish::sha256_hex(b"other opacity");
+            } else {
+                r.sources[0].fill.as_mut().unwrap().push_str(":inv");
+            }
+        });
+        req.overrides
+            .push(parse_set("file:**/mug.png.encoder.effort=default").unwrap());
+        copied_and_kept(&req, &sp)
+    });
+    assert_eq!(got, [(0, [(0, 0, 1), (1, 0, 0)]); 2]);
+}
+
 /// An r1 and an r2 encode can coincide. The upgrade must move the copy's record without replacing its file.
 #[test]
 fn equal_bytes_refresh_the_3_5_0_copy_route() {
