@@ -73,6 +73,34 @@ fn hover_shows(h: &mut Harness<'static, AppModel>, label: &str, text: &str) {
 }
 
 #[test]
+fn reencode_leaves_the_shared_stem_alone() {
+    check_reencode_twin(true);
+}
+
+#[test]
+fn stop_reencoding_leaves_the_shared_stem_alone() {
+    check_reencode_twin(false);
+}
+
+fn check_reencode_twin(on: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), |root| {
+        png(&root.join("a.png"));
+        std::fs::write(
+            root.join("sdc.toml"),
+            format!("[files.a]\nreencode = {}\n", !on),
+        )
+        .unwrap();
+    });
+    support::idle(&mut m);
+    assert_eq!(m.reencode_on("a.dds"), !on);
+    m.set_reencode(&["a.dds".into()], on);
+    support::idle(&mut m);
+    assert_eq!(m.reencode_on("a.dds"), on, "{}", toml(&m));
+    assert_eq!(m.reencode_on("a.png"), !on, "{}", toml(&m));
+}
+
+#[test]
 fn reencode_button_writes_the_selector() {
     let d = tempfile::tempdir().unwrap();
     let mut m = open(d.path(), |_| {});

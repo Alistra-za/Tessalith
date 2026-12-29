@@ -56,6 +56,14 @@ pub enum Row {
     DonorVisits,
     /// `pack::plan::plan_packing`: output paths folded while indexing the writers and looking up an explicit packed path.
     PackOutputs,
+    /// Planning pass 2, job and file visits to locate fill targets.
+    FillLookups,
+    /// Packing pass 1, cancelled paths visited and looked up.
+    CancelledPaths,
+    /// Packing jobs visited to apply raw-input warnings.
+    RetagJobs,
+    /// Files visited to build the no-set key index.
+    NoSetFiles,
     /// `discover::find`: walks of the inputs.
     Discoveries,
     /// `derive::plan::plan_derived`: owners of a kept height examined for a packed job.

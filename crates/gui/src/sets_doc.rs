@@ -1834,6 +1834,10 @@ impl SetsDoc {
         self.f.rev
     }
 
+    pub(crate) fn text_sig(&self) -> u64 {
+        self.f.text_sig()
+    }
+
     /// The text last loaded or saved (`TomlFile::saved_text`): it changes on every save and reload (Note JS5, N-26).
     pub fn saved_text(&self) -> &str {
         &self.f.saved_text
@@ -3253,14 +3257,14 @@ impl SetsDoc {
         self.rename_intended(&map);
     }
 
-    /// Note JN2 (B2-1): every entry whose `borrow.slot<slot>` names set `lender` now names `to`, a locked slot too (as
+    /// Note JN2 (B2-1): each first entry whose `borrow.slot<slot>` names set `lender` now names `to`, a locked slot too (as
     /// `rename_refs` rewrites borrows); the entry of `to` itself drops that borrow instead, because it owns the file now
     /// (never a self-borrow). Other slots and other lenders stay.
     pub fn retarget_slot_borrows(&mut self, lender: &str, slot: u8, to: &str) {
         if self.read_only() {
             return;
         }
-        for e in self.parse_entries() {
+        for e in first_entries(&self.parse_entries()) {
             if !e.borrow.get(&slot).is_some_and(|src| same_id(src, lender)) {
                 continue;
             }

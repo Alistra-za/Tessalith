@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
+- Fixed: When a shared fuzz map is the only sign of PBR, the borrowing set explains why the automatic Default shader ignores it.
 - Fixed: When sharing a fuzz map leaves a PBR set without its `_f.dds` or a skin set with the default mask, the plan names the other set and explains how to supply the missing map.
 - Fixed: When a rule converts a fuzz map for a set that uses Glow, the plan names the DDS file that Glow ignores.
 - Fixed: Vanilla and CM diffuse recipes clamp linear EXR colours before converting to sRGB and enlarging the albedo. `if-changed` rebuilds Tessalith’s outputs derived from float albedos once.
@@ -10,6 +12,13 @@
 - Fixed: When two sets derive the same file, the failure belongs to the refused set in the export results and `--json`. If both paths are taken, the Files tab, Markdown report and `--verbose` show the set and recipe.
 - Fixed: When a nested `textures` folder changes where other files export, the project warns once and names the missing prefix.
 - Fixed: `sdc convert` refuses incompatible game path prefixes before writing any files, including when you mix files and folders.
+- Fixed: after a plan fails, clearing a slot another set shares through yours waits for a successful plan if the project settings or input list changed or couldn't be checked.
+- Fixed: adding a target to an automatically packed fuzz map keeps the green channel of `_rfaos`. Undo restores the automatic recipe and targets.
+- Fixed: picking a channel source or switching Re-encode on or off leaves a shared `[files]` entry intact when two files differ only by extension.
+- Fixed: renaming a set warns you when a preset suffix or a landscape detail map still reserves the name of an emptied set.
+- Fixed: a set sharing a texture now follows it when a type change moves it to another slot, or when its packed file's maps move to another set. Where it can't follow, or the file is renamed or deleted on disk, a message names the sets that lost it.
+- Fixed: saving an input rename brought back by crash recovery now asks about both project files when another window changed `sdc-project.toml`, so a set's settings don't stay under the old name.
+- Fixed: in a set without a diffuse whose maps lie in different folders, a switch of the packing recipe now keeps the recipe and the fill values.
 - Fixed: with MO2's overwrite folder outside the instance, the Meshes list no longer says its scan was of the folder that holds it.
 - Fixed: `sdc nif set --clips` no longer writes new text keys, with only `start` and `end`, over a clip whose text keys can't be read. It names the clip and the reason, and writes nothing.
 - Fixed: when two shapes of a mesh have the same warning, each Problems row now names its shape, and a click on it selects that shape.
@@ -32,6 +41,7 @@
 - The JSON editor's path picker lists the latest scan's paths, not sometimes the previous scan's.
 - The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
 - A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.
+- Planning a large project does less work: after one edit, after Cancel, and with many opacity maps, unused raw maps or renamed sets.
 
 ## 3.7.0
 

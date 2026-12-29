@@ -97,6 +97,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         ui.weak("Pick a preset, or New.");
     } else {
         // Both ways: the grids can be wider than a narrow centre (rule 2.5).
+        ui.spacing_mut().scroll = crate::look::thin_scroll();
         egui::ScrollArea::both()
             .id_salt("presets-scroll")
             .auto_shrink([false, false])
@@ -319,7 +320,16 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
             {
                 acts.push(Act::Id(id));
             }
-            ui.label("Base");
+            // A combo cannot wrap itself. Move the label with it, leaving room for padding and the arrow.
+            let combo_label = |ui: &mut egui::Ui, label: &str| {
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let width = super::text_width(ui, label, &font) + ui.spacing().combo_width;
+                if width_in_view(ui) < width + 40.0 {
+                    ui.end_row();
+                }
+                ui.label(label);
+            };
+            combo_label(ui, "Base");
             let base = pm.base();
             let r = egui::ComboBox::from_id_salt("presets-base")
                 .selected_text(&base)
@@ -332,13 +342,7 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
                 })
                 .response;
             super::name_input(r, "Base preset");
-            // A combo doesn't wrap by itself, and its label goes with it.
-            let font = egui::TextStyle::Body.resolve(ui.style());
-            let own_width = super::text_width(ui, "Target", &font) + ui.spacing().combo_width;
-            if width_in_view(ui) < own_width + 40.0 {
-                ui.end_row();
-            }
-            ui.label("Target");
+            combo_label(ui, "Target");
             let own = pm.own_target();
             let name = |t: Option<Target>| match t {
                 Some(Target::Cs) => "cs".to_string(),
