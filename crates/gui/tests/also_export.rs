@@ -2509,3 +2509,22 @@ fn a_one_frame_tap_after_a_typed_folder_name_says_to_press_again() {
     );
     h.get_by_label("The plan has changed. Check it, then press Export again.");
 }
+
+#[test]
+fn escape_discards_a_typed_recipe_value() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = also_tab(d.path(), true);
+    let steps = h.state().history.undo.len();
+    brightness(&h).scroll_to_me();
+    h.run();
+    brightness(&h).focus();
+    h.run();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run();
+    h.event(eframe::egui::Event::Text("0.7".into()));
+    h.run();
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert_eq!(h.state().also_config().legacy.brightness, 0.9);
+    assert_eq!(h.state().history.undo.len(), steps);
+}

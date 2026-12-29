@@ -708,7 +708,7 @@ const INVALID: &str = "not a valid value for this setting";
 const NOT_ALLOWED: &str = "not valid for this map";
 /// Notes NF4, NH7: why a copied Texture type defers settings that depend on the new type's format.
 const TYPE_COPIED: &str = "Texture type is copied too";
-/// Note NF4: why Copy settings writes no BC1/BC3 weighting while the source's or the destination's plan is behind its
+/// Notes NF4, TS5: why Copy settings writes no weighting while the source's or the destination's plan is behind its
 /// documents (`AppModel::plan_behind`).
 const PLAN_RUNNING: &str = "a plan is still running; copy the weighting again once it finishes";
 
@@ -2283,14 +2283,15 @@ impl AppModel {
         }
         // Note PP: so can a copied format take a packed normal's legacy header away.
         self.rejudge(&mut writes, to, |f| f == "header");
-        // Note NF4: the checks above and the copied value read landed plans, so a BC1/BC3 weighting is never decided
-        // from a plan behind its documents: while the source's plan is, no destination takes it, and while a
-        // destination's is, that one does not; the user copies the weighting again once the plan lands.
+        // Both weighting rows read the landed profile. Until the plan catches up, neither its value nor
+        // the destination's locks can be trusted (Notes NF4, TS5).
         let source_behind = self.plan_behind(&dirty, from);
-        for w in writes.iter_mut().filter(|w| w.0 == BC1_WEIGHTING) {
-            for (k, c) in w.2.iter_mut() {
-                if source_behind || self.plan_behind(&dirty, k) {
-                    *c = Change::Skip(PLAN_RUNNING.to_string());
+        for (_, _, plan) in writes.iter_mut().filter(|w| is_weighting(&w.0)) {
+            for (k, change) in plan {
+                if self.plan_failed {
+                    *change = Change::Skip(PLAN_AGAIN.into());
+                } else if source_behind || self.plan_behind(&dirty, k) {
+                    *change = Change::Skip(PLAN_RUNNING.into());
                 }
             }
         }

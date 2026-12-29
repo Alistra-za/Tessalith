@@ -242,9 +242,13 @@ pub fn draw_with_scan(
         state.slot_cmds = Default::default();
     }
     // Item 17: files dropped from Explorer wait for a slot card to take them (see the end of this function).
-    // Backlog T21: a modal open at this frame's start owns the window; a drop under it is ignored.
     let modal = drop_blocked(ui.ctx(), model, &state.drops, &state.slot_cmds);
     let paths: Vec<std::path::PathBuf> = if modal {
+        ui.input(|i| {
+            if let Some(f) = i.raw.dropped_files.first() {
+                model.open_skipped(f.path(), "a dialog is open");
+            }
+        });
         Vec::new()
     } else {
         ui.input(|i| {
@@ -280,7 +284,12 @@ pub fn draw_with_scan(
     model.follow_preview();
     // First, before any widget sees the keys (items 5 and 19).
     let mesh = mesh_up(model, &state.set3d);
-    actions::keys(ui.ctx(), model, state.drops.pending.is_some(), mesh);
+    actions::keys(
+        ui.ctx(),
+        model,
+        state.drops.pending.is_some() || state.slot_cmds.open.is_some(),
+        mesh,
+    );
     // Before the columns get their widths and the new picture is compared below.
     model.follow_preview();
     // The column sets it again if it draws; a hidden or collapsed column leaves Up and Down off.
@@ -371,9 +380,11 @@ pub fn draw_with_scan(
     // Folders (or files, which stand for their folder) dropped anywhere but on a slot card open like Open folder
     // (spec §5.1).
     if let Some(f) = state.drops.file.take() {
-        after_commit(ui.ctx(), model, move |m| {
-            m.dropped(&f.paths);
-        });
+        model.want_dropped(&f.paths);
+        let blocked = drop_blocked(ui.ctx(), model, &state.drops, &state.slot_cmds)
+            || egui::Popup::is_any_open(ui.ctx())
+            || columns::combo_menu_open(ui.ctx());
+        actions::try_open(ui.ctx(), model, blocked);
     }
     if let Some(id) = model.rename_set.take() {
         state.drops.pending = Some(sets_column::Pending::Rename {

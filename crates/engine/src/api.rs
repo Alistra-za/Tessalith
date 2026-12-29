@@ -758,6 +758,8 @@ pub struct Plan {
     /// Files reported before Resolve: `IN-DUPLICATE` and `IN-DDS-SKIPPED`, and `PACK-CONFLICT` (a pre-packed file
     /// replaced under `packing.prefer = raw`).
     pub skipped: Vec<SkippedFile>,
+    /// Sources only the editor lists (Note TS1). They have no job, output claim or export event.
+    pub no_set_inputs: Vec<SkippedFile>,
     /// The game path of every DDS input that is not re-encoded (`IN-DDS-SKIPPED`), by its file: under the `[inputs]` alias
     /// where the plan took it.
     pub kept_dds: BTreeMap<PathBuf, String>,
@@ -901,6 +903,7 @@ impl Plan {
             target,
             jobs,
             skipped: vec![],
+            no_set_inputs: vec![],
             kept_dds: BTreeMap::new(),
             failed: vec![],
             peak_admitted_bytes: 0,
@@ -5223,7 +5226,14 @@ impl Engine {
         // As `run` filters the skips and failures.
         let listed =
             |set: &Option<String>| only.is_none_or(|w| set.as_ref().is_none_or(|s| w.contains(s)));
-        packed.failed_recipes.retain(|r| written(&r.set_key));
+        packed
+            .failed_recipes
+            .retain(|r| only.is_none_or(|w| w.contains(&r.set_key)));
+        let hidden: Vec<_> = packed
+            .failed_recipes
+            .extract_if(.., |r| no_set_sets.contains(&r.set_key))
+            .collect();
+        let mut no_set_inputs = Vec::new();
         // Note FV1: a failed file's set, from the final sets (joins and `[sets]` edits applied).
         let set_of: BTreeMap<&Path, &str> = sets
             .iter()
@@ -5235,7 +5245,7 @@ impl Engine {
             .collect();
         // Note FQ1: every source of a refused recipe ends exactly once, against what ends in this run. Not before here: a
         // job can be refused this late. Not later: the skips name files for the `[files]` keys.
-        if !packed.failed_recipes.is_empty() || !faces.is_empty() {
+        if !packed.failed_recipes.is_empty() || !faces.is_empty() || !hidden.is_empty() {
             let ended: BTreeSet<&Path> = (jobs.iter())
                 .filter(|j| written(&j.set_key))
                 .flat_map(crate::unmade::files_of)
@@ -5263,7 +5273,18 @@ impl Engine {
                         .map(|(h, ..)| h.as_path()),
                 )
                 .collect();
+            // A shared source gets its ordinary export outcome first. No set can only add missing inputs.
+            let editor = (!hidden.is_empty()).then(|| ended.clone());
             let lost = pack::plan::end_lost_sources(&packed.failed_recipes, &faces, files, ended);
+            if let Some(mut all) = editor {
+                all.extend(lost.iter().map(|s| s.path.as_path()));
+                all.extend(
+                    jobs.iter()
+                        .filter(|j| no_set_sets.contains(&j.set_key))
+                        .flat_map(crate::unmade::files_of),
+                );
+                no_set_inputs = pack::plan::end_lost_sources(&hidden, &[], files, all);
+            }
             skipped.extend(lost);
         }
         // Note NS19: a kept colour `.dds` is read only for a set the reference reaches: a slot-1 relative resize of a
@@ -5482,7 +5503,12 @@ impl Engine {
                 }
                 rels.extend(j.fill.iter().filter_map(|f| rel_of_path(&f.source.path)));
             }
-            rels.extend(skipped.iter().filter_map(|s| rel_of_path(&s.path)));
+            rels.extend(
+                skipped
+                    .iter()
+                    .chain(&no_set_inputs)
+                    .filter_map(|s| rel_of_path(&s.path)),
+            );
             // Note DY: a helper consumed by a fill or a recipe, or one that fills nothing, is a planned file.
             rels.extend(helpers.iter().filter_map(|h| rel_of_path(&h.path)));
             // The derive step removed the jobs of PBR set members (Note CN); their keys still name planned files.
@@ -5808,6 +5834,7 @@ impl Engine {
             target,
             jobs,
             skipped,
+            no_set_inputs,
             kept_dds: kept_paths,
             failed,
             peak_admitted_bytes,

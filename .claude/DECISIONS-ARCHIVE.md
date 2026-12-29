@@ -4686,3 +4686,12 @@ ARCHIVED (wording before the edit, superseded in part by Note TR, 2026-12-29)
 - **TR1 A recorded reader whose first read failed holds a CS export only if the run would write a BC5 or RG8 PBR normal.** A missing file has no readers. A locked file keeps its last successful answer, including an empty answer, until it can be read again (SG5, SW3).
 - **TR3 Returning to the window, opening Review and asking to export each check recorded readers on a worker in the GUI.** A click waits for the check. If the resulting plan changes, Review needs a new press (NW8). Only a fresh request starts a check, so delivery of a waiting click starts no cycle.
 - **TR5 If a crash leaves the newest two recoveries without their partners, look for the newest eligible pair before retiring either record.** Both texts must be restorable and name each other. A later standalone edit, a partner already in its document or an unread recovery keeps the existing SH3 and SY rules.
+
+## Note TS — Project planning and editing (main team, 2026-12-29)
+
+ARCHIVED (wording before the edit, superseded in part by Note TS, 2026-12-29)
+- **TS5** While the source type awaits a plan, including after failure, Copy settings skips its BC7 weighting with the existing wait reason. A complete pair in the document can differ from the displayed row.
+- **TS6** Recent and picker answers use the same deferred open as a dropped folder. All windows finish typing before the unsaved-edits check.
+
+ARCHIVED (withdrawn on review, bug-94 reopened, 2026-12-29)
+- **TS9** A stem table that belongs to one file now can name a pack before or after a rename. Replay automatic writes to that stem only on the same side of the rename, including when comparing with saved input names.

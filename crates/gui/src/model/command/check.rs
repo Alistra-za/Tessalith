@@ -472,26 +472,18 @@ fn unrecordable(m: &AppModel, seen: &Inspected) -> Option<Issue> {
     if !locked && !seen.json.iter().any(|f| unkeyed(&f.path)) {
         return None;
     }
-    let (planned, _) = ready::plan(m, seen, &|| m.command_cancelled())?;
-    // shortcut: a file the run decides about (PX38, CS skin and hair JSON of a texture it writes) is not counted, so a
-    // dry run can end with 0 where the run ends with 1. Count it once the plan can tell which of them are written.
-    let mut recorded = planned.iter().filter(|f| {
-        use OutputState::{Current, WillWrite};
-        f.kind != FileKind::Dds && matches!(f.state, WillWrite { .. } | Current)
-    });
+    let file = ready::unrecordable(m, seen, |path| locked || unkeyed(path))?;
     if locked {
-        recorded.next()?;
         let lock = lock.display();
         return Some(general(
             format!("{lock} is a folder, so no record of a JSON file can be written"),
             format!("Move or rename {lock}"),
         ));
     }
-    let file = recorded.find(|f| unkeyed(&f.output))?;
     Some(general(
         format!(
             "{} can't be recorded: its path holds a character that is not valid Unicode, or U+FFFD",
-            file.output.display()
+            file.display()
         ),
         format!("Rename the folder or file with that character, or choose another folder: {WHERE}"),
     ))

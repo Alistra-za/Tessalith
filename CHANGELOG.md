@@ -10,6 +10,15 @@
 - Fixed: Editing a normal map’s helper on disk marks the roughness or gloss map that bakes from it as changed too.
 - Fixed: After a failed or cancelled read, Problems no longer offers to remove working `[files]` entries of packed maps and their sources, moved and shared ones included. It still names stale ones when packing is off.
 - Fixed: Roughness and gloss bakes use the filled normal map even when a helper enlarges it. This fixes incorrect mips and false “size changed since planning” errors.
+- Fixed: When a rule switches HDR to BC7 without setting a DDS tag, the preset editor shows the inherited tag and lets you correct it.
+- Fixed: Dragging a set over other cards is smoother in projects with many sets.
+- Fixed: If a dialog or close request interrupts a folder switch, Messages names the folder that didn’t open.
+- Fixed: Opening a folder from Recent or the folder picker now takes in the text you’re typing, including in a popped-out window, before asking about unsaved edits.
+- Fixed: Copy settings skips BC7 weighting when the source or destination still needs a successful plan.
+- Fixed: `sdc export --dry-run` flags a blocked record for new hair and CS skin JSON and for a borrowed copy whose source will be encoded again.
+- Fixed: If Windows cannot start a scan, texture filters keep working with the last settled scan.
+- Fixed: If Windows cannot start a texture lookup for one locked slot, other slots keep loading.
+- Fixed: After an Advanced Skin pack fails in No set, its fuzz map stays visible, its settings still match and you can clear a share in another set.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.

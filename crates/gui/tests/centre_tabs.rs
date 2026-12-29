@@ -1121,3 +1121,145 @@ fn a_folder_that_waited_still_opens_without_focus_or_after_its_window_closed() {
     assert!(matches!(h.state().dialog, Some(Dialog::OpenUnsaved(_))));
     assert_eq!(json_name(h.state()).as_deref(), Some(TYPED));
 }
+
+#[test]
+fn an_open_answer_commits_the_focused_field_in_either_window() {
+    use sdc_gui::model::{picker::PickerPurpose, Dialog};
+    for recent in [true, false] {
+        for popped in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let other = mod_folder(&d.path().join("other"));
+            let mut h = if popped {
+                typing_popped(&d.path().join("first")).0
+            } else {
+                let mut m = pbr_opened(&d.path().join("first"));
+                m.open_json_editor();
+                m.save().unwrap();
+                let mut h = harness(m);
+                h.get_by_role_and_label(Role::TextInput, NAME_BOX).click();
+                h.run_steps(3);
+                h.event(egui::Event::Text(TYPED.into()));
+                h.run_steps(3);
+                assert!(h.ctx.egui_wants_keyboard_input());
+                assert_eq!(json_name(h.state()), None);
+                h
+            };
+            let file = h.state().sets_doc.as_ref().unwrap().path().to_owned();
+            if recent {
+                let ctx = h.ctx.clone();
+                h.state_mut().open_recent(&ctx, other.clone());
+                h.state().recent.wait_for_answers(1);
+            } else {
+                crate::picker::ask(
+                    &h.state().picker,
+                    PickerPurpose::OpenFolder,
+                    None,
+                    Some(other.clone()),
+                );
+                h.state_mut().poll();
+            }
+            h.run_steps(6);
+            assert!(
+                matches!(&h.state().dialog, Some(Dialog::OpenUnsaved(p)) if *p == other),
+                "recent {recent}, popped {popped}: {:?}",
+                h.state().dialog
+            );
+            assert_eq!(json_name(h.state()).as_deref(), Some(TYPED));
+            h.state_mut().resolve_open_unsaved(other, true);
+            assert!(std::fs::read_to_string(file).unwrap().contains(TYPED));
+        }
+    }
+}
+
+fn pick_project(m: &mut AppModel, other: &std::path::Path) {
+    crate::picker::ask(
+        &m.picker,
+        sdc_gui::model::picker::PickerPurpose::OpenFolder,
+        None,
+        Some(other.into()),
+    );
+    m.poll();
+}
+
+fn assert_open_cancelled(h: &H, root: &Option<std::path::PathBuf>, other: &std::path::Path) {
+    assert_eq!(&h.state().root, root);
+    assert!(
+        h.state()
+            .messages
+            .entries()
+            .any(|e| e.text.contains(&other.display().to_string())),
+        "missing folder in Messages"
+    );
+}
+
+#[test]
+fn a_wanted_folder_rechecks_the_dialog_after_typing() {
+    use sdc_gui::model::Dialog;
+    let d = tempfile::tempdir().unwrap();
+    let other = mod_folder(&d.path().join("other"));
+    let (mut h, _w) = typing_popped(&d.path().join("first"));
+    let root = h.state().root.clone();
+    pick_project(h.state_mut(), &other);
+    h.step();
+    assert_eq!(json_name(h.state()).as_deref(), Some(TYPED));
+    h.state_mut().dialog = Some(Dialog::About);
+    h.run_steps(3);
+    assert_eq!(h.state().dialog, Some(Dialog::About));
+    h.state_mut().dialog = None;
+    h.run_steps(3);
+    assert_open_cancelled(&h, &root, &other);
+}
+
+#[test]
+fn a_wanted_folder_respects_a_popped_presets_question() {
+    let d = tempfile::tempdir().unwrap();
+    let other = mod_folder(&d.path().join("other"));
+    let mut m = opened(&d.path().join("first"));
+    let root = m.root.clone();
+    m.open_presets();
+    m.presets_popped = true;
+    let target = m.target;
+    m.presets_model().new_preset(target);
+    m.presets_model().set_id("unsaved");
+    let (mut h, all) = two_windows(m);
+    let w = window(&all, "Presets");
+    w.click(Role::Button, "New");
+    h.run_steps(6);
+    w.node(Role::Button, "Discard", |_| ());
+    pick_project(h.state_mut(), &other);
+    h.run_steps(3);
+    assert_open_cancelled(&h, &root, &other);
+    w.node(Role::Button, "Discard", |_| ());
+}
+
+#[test]
+fn a_wanted_folder_never_displaces_an_open_dialog() {
+    use sdc_gui::model::Dialog;
+    for source in ["Recent", "export", "drop"] {
+        let d = tempfile::tempdir().unwrap();
+        let other = mod_folder(&d.path().join("other"));
+        let mut h = harness(opened(&d.path().join("first")));
+        let root = h.state().root.clone();
+        if source == "export" {
+            stop_for(h.state_mut(), &other);
+        }
+        h.state_mut().dialog = Some(Dialog::About);
+        match source {
+            "Recent" => {
+                let ctx = h.ctx.clone();
+                h.state_mut().open_recent(&ctx, other.clone());
+                h.state().recent.wait_for_answers(1);
+            }
+            "export" => export_ends(&mut h),
+            _ => h
+                .input_mut()
+                .dropped_files
+                .push(std::sync::Arc::new(DroppedFolder(other.clone()))),
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().dialog, Some(Dialog::About), "{source}");
+        h.state_mut().dialog = None;
+        h.run_steps(3);
+        assert_open_cancelled(&h, &root, &other);
+    }
+}

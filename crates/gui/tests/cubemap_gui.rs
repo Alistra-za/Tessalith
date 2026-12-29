@@ -1609,3 +1609,19 @@ fn a_pick_of_what_applies_writes_nothing() {
     assert_eq!(saved(&mut m, d.path(), "cubemap.mirror"), None);
     assert_eq!(saved(&mut m, d.path(), ROT), None);
 }
+
+#[test]
+fn escape_discards_a_typed_yaw() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = section(d.path(), CUBE);
+    let steps = h.state().history.undo.len();
+    h.get_by_label("Cubemap yaw").click();
+    h.run();
+    h.get_by_label("Cubemap yaw").type_text("90");
+    h.run();
+    h.key_press(eframe::egui::Key::Escape);
+    h.run();
+    settle(&mut h);
+    assert_eq!(file_value(&h, "cubemap.yaw"), None);
+    assert_eq!(h.state().history.undo.len(), steps);
+}

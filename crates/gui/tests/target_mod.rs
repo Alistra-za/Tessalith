@@ -348,8 +348,8 @@ fn used_by_counts_meshes_and_records() {
     assert_eq!(m.used_by("textures/none.dds"), 0);
 }
 
-/// A record and the target's file are one path when only the case of a letter outside ASCII differs: Windows finds the file,
-/// so it is counted as used and listed as replaced.
+/// Windows finds the file despite a case difference outside ASCII. Count both the mesh and the
+/// record, list the replacement and write it to the same path.
 #[test]
 fn a_letter_outside_ascii_is_compared_in_any_case() {
     const FILE: &str = "textures/\u{c4}rmor/iron.dds";
@@ -357,15 +357,31 @@ fn a_letter_outside_ascii_is_compared_in_any_case() {
         let d = tempfile::tempdir().unwrap();
         let (mut m, id) = rock_at(d.path(), "", &[("", Subtype::Diffuse)]);
         scan(&mut m, vec![trec("A", "Plug.esp", "0x1", &[(1, named)])]);
+        let bytes = nif_fixture();
+        let mut doc = nif::write::NifDoc::open(&bytes).unwrap();
+        for block in 0..doc.len() {
+            if doc.kind(block) == b"BSShaderTextureSet" {
+                doc.set_block(
+                    block,
+                    nif::props::encode_texture_set(&[nif::text::win1252(FILE).unwrap()]),
+                );
+            }
+        }
+        let meshes = d.path().join("target/meshes");
+        std::fs::create_dir_all(&meshes).unwrap();
+        std::fs::write(meshes.join("armor.nif"), doc.bytes()).unwrap();
         choose_target(&mut m, d.path(), &["Plug.esp", FILE]);
         let file = m.target().unwrap().files[0].slots[&1].clone();
         for path in [&file, named, FILE] {
-            assert_eq!(m.used_by(path), 1, "{named} by {path}");
+            assert_eq!(m.used_by(path), 2, "{named} by {path}");
         }
         let record = m.target_records()[0].clone();
         m.map_target(&id, TargetPick::Record(record)).unwrap();
         idle(&mut m);
         assert_eq!(replaced(&m, &id), [file], "{named}");
+        export_through(&mut m);
+        idle(&mut m);
+        assert!(m.export_root().join(FILE).is_file(), "{named}");
     }
 }
 

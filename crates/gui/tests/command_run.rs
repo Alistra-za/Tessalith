@@ -2699,3 +2699,43 @@ fn a_dry_run_ends_as_the_run_does_in_every_small_project() {
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
+
+#[test]
+fn a_blocked_record_fails_even_when_the_bytes_depend_on_the_run() {
+    use FileKind::{Copy, CsSkin, Hair};
+    let mut codes = vec![];
+    for c in CASES
+        .iter()
+        .filter(|c| matches!(c.kind, CsSkin | Hair | Copy))
+    {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = (c.open)(d.path());
+        if c.kind == Copy {
+            support::decide_all(&mut m);
+        }
+        idle_long(&mut m);
+        m.save().unwrap();
+        let root = m.root.clone().unwrap();
+        let req = ExportRequest {
+            accept_questions: true,
+            ..request(&root)
+        };
+        let lock = root.join("_sdc/generated.lock");
+        if c.kind == Copy {
+            let first = run(&req);
+            assert_eq!(first.exit_code, 0, "{first:#?}");
+            (c.change)(&mut m);
+            idle_long(&mut m);
+            std::fs::remove_file(&lock).unwrap();
+        }
+        let preview = dry(&req);
+        assert_eq!(preview.exit_code, 0, "{preview:#?}");
+        assert!(preview
+            .planned
+            .iter()
+            .any(|f| f.kind == c.kind && matches!(f.state, OutputState::DecidedByRun(_))));
+        std::fs::create_dir_all(&lock).unwrap();
+        codes.push((c.kind, dry(&req).exit_code, run(&req).exit_code));
+    }
+    assert_eq!(codes, [(CsSkin, 1, 1), (Hair, 1, 1), (Copy, 1, 1)]);
+}

@@ -2095,7 +2095,7 @@ fn mods_that_hang_hold_up_no_other_folder_of_the_instance() {
         assert_eq!(asked_rows(&m).len(), 1, "premise");
         let inst = d.path().join("mo2");
         let settings = mo2(&inst, "+Slow\n");
-        std::fs::create_dir(inst.join("mods/Slow")).unwrap();
+        // A missing enabled mod forces the disk check that used to delay both folders.
         let file = inst.join(place).join(WRONG.replace('\\', "/"));
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, b"theirs").unwrap();

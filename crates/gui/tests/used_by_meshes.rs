@@ -1261,3 +1261,23 @@ fn a_plan_while_the_scan_store_is_unsettled_keeps_the_mesh_evidence() {
         "no read of the unsettled store"
     );
 }
+
+#[test]
+fn a_refused_slot_lookup_leaves_other_slots_reading() {
+    const SET: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let db = d.path().join("scan.db");
+    db_with(&db, "textures/none.dds", &[]);
+    m.scan_db = Some(db);
+    let other = ("textures/other.dds".to_string(), 3);
+    m.original.pending.insert(other.clone());
+    sdc_gui::worker::NO_THREAD.set(Some("original-textures"));
+    m.ask_original_textures(SET, 2);
+    sdc_gui::worker::NO_THREAD.set(None);
+    m.poll();
+    assert!(m.original.pending.contains(&other) && m.used_by_pending());
+    assert!(!m.original.done.contains_key(&other));
+    assert!(m.original_textures(SET, 2).unwrap().unwrap()[0].contains("no thread"));
+    assert!(m.dialog.is_none());
+}
