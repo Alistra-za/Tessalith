@@ -2684,6 +2684,50 @@ fn unassigned_fuzz(dir: &Path) -> AppModel {
 }
 
 #[test]
+fn undo_of_a_repeated_skin_pick_keeps_the_first_recipe_waiting() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = unassigned_fuzz(d.path());
+    let start = text(&m);
+    for st in [Subtype::SkinAlbedo, Subtype::Diffuse, Subtype::SkinAlbedo] {
+        m.set_field(ZINC, "subtype", json!(st));
+    }
+    m.undo();
+    m.undo();
+    idle(&mut m);
+    assert_eq!(code(&m, RFAOS, 2), Some(40));
+    assert_eq!(m.explicit_recipe(RFAOS), PackRecipe::Rfaos);
+    assert_eq!(m.history.redo.len(), 2);
+    let filled = text(&m);
+    m.redo();
+    idle(&mut m);
+    assert_eq!(code(&m, RMAOS, 2), Some(40));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), filled);
+    m.undo();
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), start);
+}
+
+#[test]
+fn a_repeated_skin_pick_finishes_in_the_last_step() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = unassigned_fuzz(d.path());
+    let pushes = m.history.pushes;
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    m.set_field(ZINC, "subtype", json!(Subtype::Diffuse));
+    let plain = text(&m);
+    m.set_field(ZINC, "subtype", json!(Subtype::SkinAlbedo));
+    idle(&mut m);
+    assert_eq!(code(&m, RFAOS, 2), Some(40));
+    assert_eq!(m.history.pushes, pushes + 3);
+    m.undo();
+    idle(&mut m);
+    assert_eq!(text(&m), plain);
+}
+
+#[test]
 fn the_landed_fuzz_recipe_takes_its_fill_in_the_type_step() {
     let d = tempfile::tempdir().unwrap();
     let mut m = unassigned_fuzz(d.path());
@@ -2791,7 +2835,7 @@ fn the_landed_fuzz_recipe_survives_undo_of_a_later_edit_before_the_plan() {
     assert!(m.can_redo());
     idle(&mut m);
     assert_eq!(code(&m, RFAOS, 2), Some(40));
-    assert!(!m.can_redo());
+    assert!(m.can_redo());
     assert_eq!(m.undo_label(), Some("Packing recipe"));
     m.undo();
     m.undo();

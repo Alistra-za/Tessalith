@@ -7799,6 +7799,16 @@ impl AppModel {
                 keys.push(k);
             }
         }
+        // VB2: let the newest type step claim its recipe before an older, equal wait can write it.
+        if let Some(top) = self.history.undo.last() {
+            if top
+                .follow
+                .iter()
+                .any(|f| matches!(f, history::Follow::Recipe(_)))
+            {
+                keys.sort_by_key(|key| top.merge.as_deref() != Some(*key));
+            }
+        }
         let mut wrote = false;
         for key in keys {
             let group = queued.iter().filter(|(_, k)| k == key).map(|(f, _)| f);
@@ -7901,9 +7911,18 @@ impl AppModel {
                 last.after = after;
                 true
             }
-            _ if recipe => self
-                .record_step("Packing recipe", None, before, dirty, previous_type_alpha)
-                .is_some(),
+            _ if recipe => {
+                // A late fill is a step between the current state and the next Redo. Undo of that
+                // Redo must come back here, leaving the later edit's own result intact (VB2).
+                let mut redo = std::mem::take(&mut self.history.redo);
+                if let Some(next) = redo.last_mut() {
+                    next.before = after;
+                }
+                let recorded =
+                    self.record_step("Packing recipe", None, before, dirty, previous_type_alpha);
+                self.history.redo = redo;
+                recorded.is_some()
+            }
             _ => {
                 let label = label.unwrap_or_else(|| field_step_label("Reset", "format"));
                 self.record_step(&label, Some(key.into()), before, dirty, previous_type_alpha)
@@ -8031,8 +8050,8 @@ impl AppModel {
         // redone step's own again, `redo`). Note NC5: a switch's unsettled pins stay while its step does (`requeue_pins`).
         let pins = self.take_pins();
         // A later step's Undo leaves the type edit pending. Undo of the type edit cancels it even across Redo.
-        self.follow.retain(|(f, _)| {
-            matches!(f, history::Follow::Recipe(_)) && (redo || !command.follow.contains(f))
+        self.follow.retain(|(f, key)| {
+            matches!(f, history::Follow::Recipe(_)) && (redo || command.merge.as_ref() != Some(key))
         });
         self.requeue_pins(pins);
         self.reencode_follow = None;
@@ -8457,6 +8476,8 @@ impl AppModel {
         if found.iter().all(Option::is_none) {
             return;
         }
+        // Discovery compares the files as read. Both sides of the restore must hold only live marks.
+        self.prune_recipe_marks();
         let [project, sets] = found;
         let before = self.history.undo.len();
         // Only a document whose text really changed counts as restored: the toast's Undo deletes the file of each.
@@ -8475,11 +8496,14 @@ impl AppModel {
                 // `t` is `recovered_text`: a restore never puts back a retired key or an older hash record.
                 let old = s.text();
                 s.restore(&t);
+                s.prune_auto_recipes(p, false);
                 if s.text() != old {
                     restored_sets = Some(s.crash_preferences());
                     s.add_dropped_keys(&recovered_keys);
                     restored.push(rec);
                 }
+            } else {
+                s.prune_auto_recipes(p, false);
             }
         });
         self.automatic_step = None;

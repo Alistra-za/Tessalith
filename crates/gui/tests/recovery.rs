@@ -60,6 +60,43 @@ fn text(m: &AppModel) -> String {
     m.project.as_ref().unwrap().text()
 }
 
+#[test]
+fn a_crash_restore_cannot_revive_a_dead_recipe_mark() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc-project.toml");
+    let dead = "[project.auto_recipe]\n'pbr/zinc_rfaos' = 'rfaos'\n";
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.'pbr/zinc_rfaos']\npacking.recipe = 'rmaos'\n",
+    )
+    .unwrap();
+    std::fs::write(&file, dead).unwrap();
+    age(&file, 86_400);
+    crash(
+        &file,
+        &format!("{dead}[[sets]]\nid = 'landscape/restored'\n"),
+    );
+    let mut m = open(root);
+    assert_eq!(m.undo_label(), Some("Restore crash edits"));
+    let sets = |m: &AppModel| m.sets_doc.as_ref().unwrap().text();
+    let after = sets(&m);
+    assert!(
+        after.contains("landscape/restored") && !after.contains("zinc_rfaos"),
+        "{after}"
+    );
+    m.undo();
+    idle(&mut m);
+    let before = sets(&m);
+    m.redo();
+    idle(&mut m);
+    assert_eq!(sets(&m), after);
+    assert!(
+        !before.contains("zinc_rfaos") && !before.contains("landscape/restored"),
+        "{before}"
+    );
+}
+
 fn restore_toast(m: &AppModel) -> bool {
     m.messages.toasts().iter().any(|t| t.text == TOAST)
 }

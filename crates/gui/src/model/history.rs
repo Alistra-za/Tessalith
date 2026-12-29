@@ -311,7 +311,10 @@ impl History {
         let c = self.undo.pop()?;
         // audit 10: a merge only continues an uninterrupted run.
         if let Some(top) = self.undo.last_mut() {
-            top.merge = None;
+            // A recipe's unique follow id also identifies the wait to cancel on its own Undo (VB2).
+            if !top.follow.iter().any(|f| matches!(f, Follow::Recipe(_))) {
+                top.merge = None;
+            }
         }
         self.redo.push(c.clone());
         Some(c)
