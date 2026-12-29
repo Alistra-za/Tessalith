@@ -106,6 +106,10 @@ pub fn draw(
     mut scan: Option<&mut crate::model::meshes::MeshesModel>,
 ) {
     model.poll_recent();
+    // Recent can answer after this frame's actions checked for a folder to open.
+    if model.folder_wanted() {
+        ui.ctx().request_repaint();
+    }
     set_title(ui.ctx(), window_title(model));
     super::panel_ids::top(ui, "header").show(ui, |ui| {
         // AG126: the row wraps in a narrow window instead of drawing controls on top of each other. A group that is one

@@ -484,7 +484,7 @@ impl AppModel {
         }
         match d.purpose {
             PickerPurpose::OpenFolder => {
-                self.request_open(path);
+                self.wanted_folder = Some(path);
             }
             PickerPurpose::ExportFolder if self.export.running.is_some() => {
                 // A dialog opened before the export started (AG129).

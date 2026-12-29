@@ -250,7 +250,7 @@ impl AppModel {
             match (fault, then) {
                 (Some(f), _) => self.dialog = Some(Dialog::FolderFault(p, f)),
                 (None, Then::Open) => {
-                    self.request_open(p);
+                    self.wanted_folder = Some(p);
                 }
                 (None, Then::Answered { save }) => self.resolve_open_unsaved(p, save),
             }

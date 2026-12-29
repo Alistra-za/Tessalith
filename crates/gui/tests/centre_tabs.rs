@@ -1121,3 +1121,52 @@ fn a_folder_that_waited_still_opens_without_focus_or_after_its_window_closed() {
     assert!(matches!(h.state().dialog, Some(Dialog::OpenUnsaved(_))));
     assert_eq!(json_name(h.state()).as_deref(), Some(TYPED));
 }
+
+#[test]
+fn an_open_answer_commits_the_focused_field_in_either_window() {
+    use sdc_gui::model::{picker::PickerPurpose, Dialog};
+    for recent in [true, false] {
+        for popped in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let other = mod_folder(&d.path().join("other"));
+            let mut h = if popped {
+                typing_popped(&d.path().join("first")).0
+            } else {
+                let mut m = pbr_opened(&d.path().join("first"));
+                m.open_json_editor();
+                m.save().unwrap();
+                let mut h = harness(m);
+                h.get_by_role_and_label(Role::TextInput, NAME_BOX).click();
+                h.run_steps(3);
+                h.event(egui::Event::Text(TYPED.into()));
+                h.run_steps(3);
+                assert!(h.ctx.egui_wants_keyboard_input());
+                assert_eq!(json_name(h.state()), None);
+                h
+            };
+            let file = h.state().sets_doc.as_ref().unwrap().path().to_owned();
+            if recent {
+                let ctx = h.ctx.clone();
+                h.state_mut().open_recent(&ctx, other.clone());
+                h.state().recent.wait_for_answers(1);
+            } else {
+                crate::picker::ask(
+                    &h.state().picker,
+                    PickerPurpose::OpenFolder,
+                    None,
+                    Some(other.clone()),
+                );
+                h.state_mut().poll();
+            }
+            h.run_steps(6);
+            assert!(
+                matches!(&h.state().dialog, Some(Dialog::OpenUnsaved(p)) if *p == other),
+                "recent {recent}, popped {popped}: {:?}",
+                h.state().dialog
+            );
+            assert_eq!(json_name(h.state()).as_deref(), Some(TYPED));
+            h.state_mut().resolve_open_unsaved(other, true);
+            assert!(std::fs::read_to_string(file).unwrap().contains(TYPED));
+        }
+    }
+}

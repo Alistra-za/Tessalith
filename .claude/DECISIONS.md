@@ -5069,3 +5069,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **TS3** A scan refused before its worker starts leaves the database untouched. A previously unsettled database still waits for a successful scan.
 - **TS4** The record check counts a due JSON file or copy even if only the run can tell its bytes, when the destination is new, ours or approved. An undecided source or a file that might be kept gives no promise of a record.
 - **TS5** While the source type awaits a plan, including after failure, Copy settings skips its BC7 weighting with the existing wait reason. A complete pair in the document can differ from the displayed row.
+- **TS6** Recent and picker answers use the same deferred open as a dropped folder. All windows finish typing before the unsaved-edits check.

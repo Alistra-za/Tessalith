@@ -70,7 +70,12 @@ fn wait_closed(p: &Picker) {
 
 /// Open `purpose` on `p`, answer it with `path`, and wait for the dialog thread to finish. Save report asks with a
 /// Save dialog, as the drawer does, so its result carries the observation of the chosen path.
-fn ask(p: &Picker, purpose: PickerPurpose, scope: Option<PathBuf>, path: Option<PathBuf>) {
+pub(crate) fn ask(
+    p: &Picker,
+    purpose: PickerPurpose,
+    scope: Option<PathBuf>,
+    path: Option<PathBuf>,
+) {
     let (f, tx) = fake();
     p.set_backend(f);
     let spec = match purpose {
@@ -327,6 +332,7 @@ fn each_purpose_reaches_its_own_handler() {
         Some(b.clone()),
     );
     m.poll();
+    m.open_wanted();
     assert_eq!(m.root, Some(b));
 
     // The meshes model takes the scan pickers; the app model leaves them alone.
@@ -371,6 +377,7 @@ fn an_open_folder_pick_is_never_stale_but_an_export_folder_pick_is() {
     tx.send(Some(c.clone())).unwrap();
     wait_closed(&m.picker);
     m.poll();
+    m.open_wanted();
     // ... and the pick still opens: it is the user's latest choice (AG129).
     assert_eq!(m.root, Some(c));
     assert!(!m.status_line.contains("Picker result ignored"));
