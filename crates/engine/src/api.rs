@@ -4970,8 +4970,9 @@ impl Engine {
                     let _input =
                         profile_first_source(req.profile.as_ref(), &c.job.sources, |s| &s.path);
                     let _span = profile::span(Timing::PlanDerive);
-                    let (asm, mean_rough) = crate::derive::assemble::assemble_derived_rough(&c.job)
-                        .map_err(PlanFailure::of_pack)?;
+                    let (asm, mean_rough, float_albedo) =
+                        crate::derive::assemble::assemble_for_plan(&c.job)
+                            .map_err(PlanFailure::of_pack)?;
                     cache.count_loads(c.job.sources.len() as u64);
                     stage.set(Stage::Analyse);
                     let analysis = analyse_with(
@@ -4985,9 +4986,16 @@ impl Engine {
                     #[cfg(feature = "test-hooks")]
                     panic_while_planning_for_test(&c.input.output, Stage::Resolve);
                     let set = set_by_key(&sets, &c.set_key).expect("a candidate's set is planned");
-                    Ok(crate::derive::plan::finish_derived(
+                    let mut job = crate::derive::plan::finish_derived(
                         &ctx, c, set, &analysis, &asm.info, mean_rough,
-                    ))
+                    );
+                    if float_albedo {
+                        // TI6: the albedo is the first source. Its role is part of the path-free
+                        // recipe identity, so only these outputs lose their 3.7.0 match.
+                        let recipe = job.derive.as_mut().expect("a derived job");
+                        recipe.sources[0].role.push_str(":linear-to-srgb");
+                    }
+                    Ok(job)
                 },
             );
             let failed_before = failed.len();

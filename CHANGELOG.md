@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Vanilla and CM diffuse recipes read linear EXR albedos in sRGB. `if-changed` rebuilds Tessalith’s outputs derived from float albedos once.
 - Fixed: `sdc uv` leaves uncovered texels clear around long, slanted triangles that wrap across many tiles.
 - Fixed: `CHAN-NOT-GRAY` checks the channels selected by the swizzle, including alpha. Each file is analysed again on its first plan after the update.
 - Fixed: When two sets derive the same file, the failure belongs to the refused set in the export results and `--json`.

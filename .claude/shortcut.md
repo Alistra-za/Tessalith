@@ -44,7 +44,6 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | f0283fe1 | crates/engine/src/api.rs | A Rename target is checked against the pre-edit sets, so a shader can go to the wrong set. | Only a hand-edited project reaches this. | The GUI writes such an edit sequence. |
 | 1afe70a2 | crates/engine/src/api.rs | A 3.0.1 record is read as the new max, even from a dev build that wrote radius 10. | not stated | not stated |
 | 0620077d | crates/engine/src/config.rs | Components are read only where the family puts them, so a mixed pack placed elsewhere is misread. | not stated | The first such type is built. |
-| d25eb64a | crates/engine/src/derive/assemble.rs | A float EXR colour map is taken as stored values, not converted. | not stated | Such sets turn up in planning. |
 | d89077fc | crates/engine/src/derive/plan.rs | A grass set with no _n writes no stack, silently. | not stated | Such sets turn up. |
 | a32a60cd | crates/engine/src/discover.rs | A folder reached through a junction or .. is not recognised as the same folder. | not stated | That shows up. |
 | 1a898d3e | crates/engine/src/encode/a1.rs | Moving an input across a textures folder can change its terrain classification and encoding route. | not stated | Such a route change is reported. |
