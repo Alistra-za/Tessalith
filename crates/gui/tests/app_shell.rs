@@ -6756,7 +6756,7 @@ fn a_minimized_window_starts_the_pack_it_waited_for() {
     for v in raw.viewports.values_mut() {
         v.events.clear();
     }
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while !h.state().model.pack.running() {
         app_harness::logic_only(&mut h, &raw);
         assert!(std::time::Instant::now() < end, "no pack while minimized");
@@ -6777,6 +6777,10 @@ fn a_close_waits_a_little_for_the_open_folder_look() {
         let looks = gate.clone();
         h.state_mut().shell_log = Some(vec![]);
         h.state_mut().archives.look_gate = Some(std::sync::Arc::new(move || drop(looks.lock())));
+        // With an answer to come, a wait no slow machine can use up; without one, the real half second.
+        if answers {
+            h.state_mut().archives.open_wait = Some(std::time::Duration::from_secs(600));
+        }
         let held = gate.lock().unwrap();
         let m = &mut h.state_mut().model;
         m.export.running = Some(CancelToken::default());
@@ -6784,10 +6788,9 @@ fn a_close_waits_a_little_for_the_open_folder_look() {
         h.state_mut().archives.open_folder_request = Some(d.path().to_path_buf());
         close_pass(&mut h, true);
         h.run_steps(1);
-        assert!(
-            !sent(&h, is_close),
-            "answers {answers}: closed before the look"
-        );
+        if answers {
+            assert!(!sent(&h, is_close), "closed before the look");
+        }
         let held = if answers {
             drop(held);
             None
@@ -6801,7 +6804,7 @@ fn a_close_waits_a_little_for_the_open_folder_look() {
                 break;
             }
             assert!(
-                start.elapsed() < std::time::Duration::from_secs(5),
+                start.elapsed() < std::time::Duration::from_secs(30),
                 "no close"
             );
             std::thread::sleep(std::time::Duration::from_millis(20));

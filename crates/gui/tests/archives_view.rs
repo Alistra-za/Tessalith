@@ -11138,10 +11138,8 @@ fn a_create_cancelled_while_checking_releases_and_starts_nothing() {
 fn a_create_joins_a_replaced_open_worker_off_the_window_thread() {
     let fx = Fx::new();
     let (mut m, bsa) = over_an_open_archive(&fx);
-    let (hold, held) = channel::<()>();
-    m.hold_messages.push_back(held);
     // Held with its archive open, then replaced by a newer open.
-    replace_a_held_open(&mut m, bsa);
+    let hold = replace_a_held_open(&mut m, bsa);
     m.look_gate = Some(std::sync::Arc::new(|| {}));
     m.start_create();
     poll_a_while(&mut m);
@@ -11213,15 +11211,13 @@ fn the_last_drop_wins() {
         drop(held_first);
         poll_a_while(&mut m);
         drop(held_second);
-        poll_a_while(&mut m);
-        match &m.browse {
-            Browse::Empty => assert_eq!(m.create.input.as_deref(), Some(second.as_path())),
-            Browse::Failed { path, .. } => assert_eq!(path, &second),
-            _ => panic!("the second drop opened nothing"),
-        }
+        poll_for(&mut m, "the second drop", |m| match &m.browse {
+            Browse::Empty => m.create.input.as_deref() == Some(second.as_path()),
+            Browse::Failed { path, .. } => path == &second,
+            _ => false,
+        });
     }
 }
-
 #[test]
 fn an_open_or_a_dismissed_result_keeps_a_choice_being_checked() {
     let fx = Fx::new();
@@ -11233,8 +11229,9 @@ fn an_open_or_a_dismissed_result_keeps_a_choice_being_checked() {
     m.set_create_input(alias.clone());
     m.open(fx.dir.path().join("none.bsa"));
     drop(held);
-    poll_a_while(&mut m);
-    assert_eq!(m.create.input.as_deref(), Some(alias.as_path()));
+    poll_for(&mut m, "the choice", |m| {
+        m.create.input.as_deref() == Some(alias.as_path())
+    });
 }
 
 #[test]
@@ -11262,15 +11259,13 @@ fn closing_leaves_a_survey_that_never_answers() {
 fn a_join_with_no_thread_keeps_the_handles() {
     let fx = Fx::new();
     let (mut m, bsa) = over_an_open_archive(&fx);
-    let (hold, held) = channel::<()>();
-    m.hold_messages.push_back(held);
-    replace_a_held_open(&mut m, bsa);
+    let hold = replace_a_held_open(&mut m, bsa);
     m.look_gate = Some(std::sync::Arc::new(|| {}));
     // The look at the folders starts; the join finds no thread.
     m.fail_look_in = Some(1);
     m.start_create();
-    poll_a_while(&mut m);
-    assert!(!m.job_running() && !m.create_checking(), "nothing started");
+    poll_for(&mut m, "the failed join", |m| !m.create_checking());
+    assert!(!m.job_running(), "nothing started");
     m.start_create();
     poll_a_while(&mut m);
     assert!(!m.job_running(), "the worker still holds its archive");
@@ -11300,12 +11295,96 @@ fn an_open_during_a_create_with_no_thread_fails() {
     assert!(matches!(m.browse, Browse::Failed { .. }));
 }
 
-/// Opens `bsa` with its worker held on the next `hold_messages` receiver, then opens it again over that one.
-fn replace_a_held_open(m: &mut ArchivesModel, bsa: PathBuf) {
+/// Opens `bsa` with its worker held before its last message, then opens it again over that one. The worker is held
+/// until the returned sender goes.
+fn replace_a_held_open(m: &mut ArchivesModel, bsa: PathBuf) -> std::sync::mpsc::SyncSender<()> {
+    let (hold, held) = std::sync::mpsc::sync_channel::<()>(0);
+    m.hold_messages.push_back(held);
     m.open(bsa.clone());
-    // The worker has to reach its hold: told to stop before that, it ends by itself.
-    std::thread::sleep(Duration::from_millis(500));
+    // No buffer: each send goes through only once the worker waits for it. After "opened" and the one block of sizes,
+    // nothing but its hold stands before "done", so a newer open can no longer make it end by itself.
+    let end = Instant::now() + Duration::from_secs(30);
+    for _ in 0..2 {
+        while hold.try_send(()).is_err() {
+            assert!(Instant::now() < end, "the worker never reached its hold");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    // The sizes have to arrive first: with the page no longer listening, the worker would end when it sends them.
+    poll_for(m, "the sizes", |m| {
+        opened(m).is_some_and(|o| {
+            o.sizes
+                .iter()
+                .all(|c| *c != sdc_gui::model::archives::SizeCell::Pending)
+        })
+    });
     assert!(!m.open_worker_finished(), "premise: the worker is held");
     m.open(bsa);
     poll_for(m, "the archive", done);
+    hold
+}
+
+/// A drop or the link is the user's choice when it is made: a dialog opened afterwards, and cancelled or answered with
+/// something else than a Mod folder, doesn't lose it; a Mod folder chosen there is the later choice.
+#[test]
+fn a_dialog_opened_after_a_drop_or_the_link_does_not_lose_it() {
+    let fx = Fx::new();
+    let (b, c) = (fx.dir.path().join("B"), fx.dir.path().join("C"));
+    for p in [&b, &c] {
+        std::fs::create_dir(p).unwrap();
+    }
+    let ctx = egui::Context::default();
+    for (link, mod_folder_dialog) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("link {link}, Mod folder dialog {mod_folder_dialog}");
+        let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let mut m = chosen(&fx);
+        let (_, close) = gated_dialogs(&m, vec![None]);
+        let held = if link {
+            hold_export_look(&mut m, &gate);
+            let held = gate.lock().unwrap();
+            m.set_project_export(Some(&b));
+            // The link is offered only for a folder a look has confirmed.
+            drop(held);
+            poll_for(&mut m, "the link", |m| m.project_export_link().is_some());
+            let held = gate.lock().unwrap();
+            m.use_project_export();
+            held
+        } else {
+            hold_looks(&mut m, &gate);
+            let held = gate.lock().unwrap();
+            m.drop_folders(std::slice::from_ref(&b));
+            held
+        };
+        if mod_folder_dialog {
+            assert!(m.pick_create_input(&ctx));
+        } else {
+            assert!(m.pick_create_dest(&ctx));
+        }
+        assert_eq!(m.create_problem().as_deref(), Some(CHECKING), "{case}");
+        drop(held);
+        poll_for(&mut m, "the choice, under the dialog", |m| {
+            m.create.input.as_deref() == Some(b.as_path())
+        });
+        close.send(()).unwrap();
+        poll_for(&mut m, "the dialog", |m| !m.picker.busy());
+        m.poll();
+        assert_eq!(m.create.input.as_deref(), Some(b.as_path()), "{case}");
+    }
+
+    // A Mod folder answered in a dialog opened after the drop is the later choice.
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let mut m = chosen(&fx);
+    dialogs(&m, vec![Some(c.clone())]);
+    hold_looks(&mut m, &gate);
+    let held = gate.lock().unwrap();
+    m.drop_folders(std::slice::from_ref(&b));
+    m.look_gate = None;
+    assert!(m.pick_create_input(&ctx));
+    poll_for(&mut m, "the answer", |m| {
+        m.create.input.as_deref() == Some(c.as_path())
+    });
+    drop(held);
+    poll_a_while(&mut m);
+    assert_eq!(m.create.input.as_deref(), Some(c.as_path()));
+    assert_eq!(m.create_problem(), None, "nothing is being checked");
 }

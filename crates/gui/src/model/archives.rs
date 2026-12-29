@@ -2061,6 +2061,9 @@ pub struct ArchivesModel {
     /// Tests: every look of the page calls this first, on its thread, and no frame waits for it.
     #[cfg(feature = "test-hooks")]
     pub look_gate: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Tests: how long a close waits for the Open folder look, instead of half a second.
+    #[cfg(feature = "test-hooks")]
+    pub open_wait: Option<Duration>,
     /// Tests: the look after this many others finds no thread.
     #[cfg(feature = "test-hooks")]
     pub fail_look_in: Option<usize>,
@@ -2439,21 +2442,7 @@ impl ArchivesModel {
         let looked = self.take_looks();
         let mut changed = self.poll_job() || looked;
         // Answers first, so a newly picked folder is never drawn with the old folder's counts.
-        for d in self.picker.take() {
-            changed = true;
-            match (d.purpose, d.path) {
-                (PickerPurpose::ArchiveOpen, Some(p)) => self.open(p),
-                (PickerPurpose::ArchiveExtractFolder, Some(p)) => self.extract_dest = Some(p),
-                (PickerPurpose::ArchiveCreateInput(g), Some(p)) if self.create_pick_ok(g) => {
-                    self.set_create_input(p)
-                }
-                (PickerPurpose::ArchiveCreateDest(g), Some(p)) if self.create_pick_ok(g) => {
-                    self.create.dest = Some(p)
-                }
-                (PickerPurpose::ArchiveCreateExclude(id), p) => self.exclude_picked(id, p),
-                _ => {}
-            }
-        }
+        changed |= self.take_picks();
         changed |= self.survey_tick();
         let Some(rx) = self.rx.take() else {
             return changed;
@@ -2479,6 +2468,27 @@ impl ArchivesModel {
             }
         }
         self.rx = Some(rx);
+        changed
+    }
+
+    /// Applies the file dialogs' answers that have arrived.
+    fn take_picks(&mut self) -> bool {
+        let mut changed = false;
+        for d in self.picker.take() {
+            changed = true;
+            match (d.purpose, d.path) {
+                (PickerPurpose::ArchiveOpen, Some(p)) => self.open(p),
+                (PickerPurpose::ArchiveExtractFolder, Some(p)) => self.extract_dest = Some(p),
+                (PickerPurpose::ArchiveCreateInput(g), Some(p)) if self.create_pick_ok(g) => {
+                    self.set_create_input(p)
+                }
+                (PickerPurpose::ArchiveCreateDest(g), Some(p)) if self.create_pick_ok(g) => {
+                    self.create.dest = Some(p)
+                }
+                (PickerPurpose::ArchiveCreateExclude(id), p) => self.exclude_picked(id, p),
+                _ => {}
+            }
+        }
         changed
     }
 
@@ -2612,9 +2622,9 @@ impl ArchivesModel {
 
     /// The link under the Mod folder row: chooses the project's export folder as Choose… would.
     /// A folder that has gone since the last look changes nothing and hides the link; an open dialog ignores the
-    /// activation, and a closed dialog's undrained Mod folder answer is discarded, being the earlier choice.
+    /// activation, and a closed dialog's undrained Mod folder answer is applied first, being the earlier choice.
     pub fn use_project_export(&mut self) {
-        if self.picker.busy() {
+        if !self.claim_input_choice() {
             return;
         }
         if let Some(p) = self.project_export.clone() {
@@ -2651,7 +2661,8 @@ impl ArchivesModel {
         let paths = paths.to_vec();
         self.drop_seq += 1;
         // Whether it holds a folder is not known yet: on Create the drop counts as a choice from now on.
-        let ticket = (self.tab == PageTab::Create).then(|| self.new_choice());
+        let claimed = self.tab == PageTab::Create && self.claim_input_choice();
+        let ticket = claimed.then(|| self.new_choice());
         let (drop, generation, draft) = (self.drop_seq, self.generation, self.draft_id);
         let started = self.look(move || {
             let archive = dropped_archive(&paths).cloned();
@@ -2668,7 +2679,7 @@ impl ArchivesModel {
                     }
                 } else if let Some(folder) = folder {
                     let fits = current && draft == m.draft_id && m.tab == PageTab::Create;
-                    if fits && m.claim_input_choice() {
+                    if fits {
                         m.set_create_input(folder);
                     }
                 }
@@ -2693,10 +2704,10 @@ impl ArchivesModel {
 
     /// Whether a close should still wait to serve **Open folder** (Note IQ4): at most half a second for its look.
     pub fn open_folder_pending(&self) -> bool {
-        self.open_folder_request.is_some()
-            || self
-                .open_look
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(500))
+        let wait = Duration::from_millis(500);
+        #[cfg(feature = "test-hooks")]
+        let wait = self.open_wait.unwrap_or(wait);
+        self.open_folder_request.is_some() || self.open_look.is_some_and(|t| t.elapsed() < wait)
     }
 
     /// Whether the Pack that asked still waits.
@@ -2725,11 +2736,14 @@ impl ArchivesModel {
         }
     }
 
-    /// Whether a drop or the link may set the Mod folder now; an answer of a closed Choose… that this model has not
-    /// polled yet is discarded, so it cannot replace this later choice.
-    fn claim_input_choice(&self) -> bool {
-        self.picker
-            .claim_free(|p| matches!(p, PickerPurpose::ArchiveCreateInput(_)))
+    /// A drop or the link is made now, so it may claim the Mod folder: not while a dialog is open, whose later answer
+    /// would undo it. An answer of a closed one that has not been polled is the earlier choice and is applied first.
+    fn claim_input_choice(&mut self) -> bool {
+        let free = !self.picker.busy();
+        if free {
+            self.take_picks();
+        }
+        free
     }
 
     /// The export folder may have been made or removed since it was last looked up.
@@ -2773,11 +2787,7 @@ impl ArchivesModel {
         let Some((folder, ticket, draft)) = self.use_export.take() else {
             return;
         };
-        if self.end_choice(ticket)
-            && self.project_export_there
-            && draft == self.draft_id
-            && self.claim_input_choice()
-        {
+        if self.end_choice(ticket) && self.project_export_there && draft == self.draft_id {
             self.set_create_input(folder);
         }
     }
