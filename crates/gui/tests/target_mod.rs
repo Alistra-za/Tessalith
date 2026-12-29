@@ -2449,6 +2449,162 @@ fn a_scan_cancelled_while_it_reads_the_plugins_claims_no_missing_record() {
     assert!(says_no_texture_set(rock_on(d.path(), &db), "folder"));
 }
 
+/// The Problems rows that say the latest mod scan has no complete results.
+fn unread_rows(m: &AppModel) -> Vec<sdc_gui::model::bottom::Problem> {
+    problems(m)
+        .iter()
+        .filter(|p| {
+            p.text
+                .starts_with("The latest mod scan has no complete results")
+        })
+        .cloned()
+        .collect()
+}
+
+/// A window on two sets, one of them PBR with an albedo a grass record may name, reading the scan at `db`.
+fn window_on(dir: &Path, db: &Path) -> AppModel {
+    let r = dir.join("textures/plants");
+    std::fs::create_dir_all(&r).unwrap();
+    for (n, c) in [
+        ("g.png", [64, 128, 38]),
+        ("g_n.png", [128, 128, 255]),
+        ("g_rmaos.png", [128, 0, 255]),
+        ("h.png", [90, 90, 90]),
+    ] {
+        png(&r, n, c);
+    }
+    let mut m = support::opened(dir);
+    m.scan_db = Some(db.to_path_buf());
+    m.poll();
+    idle(&mut m);
+    m
+}
+
+/// NB-11: one project Warning while the latest mod scan has no complete results.
+#[test]
+fn problems_warns_while_the_latest_scan_did_not_read_the_plugins() {
+    use sdc_gui::model::bottom::{flagged, At, Level};
+    let inst = esm_instance();
+    let off = std::sync::atomic::AtomicBool::new(false);
+    let db = inst.path().join("scan.db");
+
+    let d = tempfile::tempdir().unwrap();
+    let mut first = window_on(d.path(), &db);
+    assert!(sdc_gui::model::sets::views(&first).len() > 1, "premise");
+    assert!(unread_rows(&first).is_empty(), "no scan at all");
+    run_scan(inst.path(), &off, &|_| {});
+    first.poll();
+    assert!(unread_rows(&first).is_empty(), "full scan");
+
+    let d2 = tempfile::tempdir().unwrap();
+    let mut second = window_on(d2.path(), &db);
+    let ready_before = flagged(&second).ready_rows;
+
+    first.scan_started();
+    cancelled_plugin_scan(inst.path());
+    first.poll();
+    assert!(unread_rows(&first).is_empty(), "while a scan runs");
+    first.scan_finished(true, false);
+    first.poll();
+    second.poll();
+    for (m, case) in [(&first, "this window"), (&second, "second window")] {
+        let rows = unread_rows(m);
+        assert_eq!(rows.len(), 1, "{case}: once, {rows:?}");
+        assert_eq!(
+            (rows[0].level, &rows[0].at),
+            (Level::Warning, &At::Project),
+            "{case}"
+        );
+        // One mark would silence every later such scan.
+        assert!(rows[0].mark.is_none(), "{case}: not markable");
+        assert!(
+            sdc_gui::model::bottom::bulk_markable(&rows).is_empty(),
+            "{case}"
+        );
+    }
+    assert_eq!(flagged(&second).ready_rows, ready_before + 1);
+    assert!(
+        sdc_gui::model::pbr_export::export_blocks(&second).is_empty(),
+        "export stays possible"
+    );
+    let d3 = tempfile::tempdir().unwrap();
+    assert_eq!(
+        unread_rows(&window_on(d3.path(), &db)).len(),
+        1,
+        "after a restart"
+    );
+
+    // A good scan, then one stopped before it enables its origins, then a restart (bug-179).
+    run_scan(inst.path(), &off, &|_| {});
+    let early = modscan::scan::run(
+        &modscan::scan::Source::Mo2(modscan::mo2::Instance::load(inst.path(), None).unwrap()),
+        &mut modscan::store::Store::open(&db).unwrap(),
+        &std::sync::atomic::AtomicBool::new(true),
+        &|_| {},
+        &|| vec![],
+    );
+    assert!(early.is_err(), "premise: cancelled before the plugins");
+    let d4 = tempfile::tempdir().unwrap();
+    assert_eq!(
+        unread_rows(&window_on(d4.path(), &db)).len(),
+        1,
+        "stopped early after a good scan"
+    );
+
+    // This window's next scan is stopped: its picks come from the same evidence, so the row stays.
+    for case in ["stopped", "stopped again, already unsettled"] {
+        second.scan_started();
+        assert!(unread_rows(&second).is_empty(), "{case}: while it runs");
+        second.scan_finished(false, false);
+        assert_eq!(unread_rows(&second).len(), 1, "{case}");
+    }
+
+    run_scan(inst.path(), &off, &|_| {});
+    first.poll();
+    assert!(unread_rows(&first).is_empty(), "gone after a full scan");
+    modscan::scan::run(
+        &modscan::scan::Source::Folder(inst.path().join("mods/A")),
+        &mut modscan::store::Store::open(&db).unwrap(),
+        &off,
+        &|_| {},
+        &|| vec![],
+    )
+    .unwrap();
+    first.poll();
+    assert!(unread_rows(&first).is_empty(), "a Folder scan");
+}
+
+/// A scan stopped early makes no checkpoint, so the stamp of another window stays: a read of the evidence asks again.
+#[test]
+fn a_read_of_the_evidence_asks_again_whether_the_scan_is_complete() {
+    let inst = esm_instance();
+    let off = std::sync::atomic::AtomicBool::new(false);
+    run_scan(inst.path(), &off, &|_| {});
+    let db = inst.path().join("scan.db");
+    // Another reader, so that closing the scan's connection checkpoints nothing.
+    let _reader = modscan::store::Store::open_read_only(&db).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window_on(d.path(), &db);
+    assert!(unread_rows(&m).is_empty(), "premise: full scan");
+    let early = modscan::scan::run(
+        &modscan::scan::Source::Mo2(modscan::mo2::Instance::load(inst.path(), None).unwrap()),
+        &mut modscan::store::Store::open(&db).unwrap(),
+        &std::sync::atomic::AtomicBool::new(true),
+        &|_| {},
+        &|| vec![],
+    );
+    assert!(early.is_err(), "premise: cancelled before the plugins");
+    m.poll();
+    assert!(
+        unread_rows(&m).is_empty(),
+        "premise: the stamp did not move"
+    );
+    m.refresh_mesh_votes(false);
+    idle(&mut m);
+    m.poll();
+    assert_eq!(unread_rows(&m).len(), 1);
+}
+
 #[test]
 fn the_mapping_dialog_of_a_cancelled_plugin_pass_does_not_say_the_mod_is_absent() {
     let inst = scan_fixture::instance_fixture("+A\n");

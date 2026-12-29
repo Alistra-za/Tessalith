@@ -1574,21 +1574,12 @@ fn mirrored_stem(read: &str) -> String {
 
 /// Every set, in display order (audit 7, DECISIONS Note Y7): built once per change of its inputs.
 pub fn views(m: &AppModel) -> Arc<Vec<SetView>> {
-    if let Some(views) = m.warm_views() {
-        return views;
-    }
-    let views = super::cached(
+    super::cached(
         m,
         |c| c.views.clone(),
         |c, v| c.views = Some(v),
         || Arc::new(build_views(m)),
-    );
-    m.view_cache().borrow_mut().root_inputs = Some((
-        m.project.as_ref().map(|p| (p.rev(), p.read_only())),
-        m.sets_doc.as_ref().map(|d| d.read_only()),
-        m.settings.export_folder.clone(),
-    ));
-    views
+    )
 }
 
 /// Document-only cards have no plan warnings. Seed their resolved view to exercise coded Problems rows.

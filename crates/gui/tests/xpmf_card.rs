@@ -456,6 +456,54 @@ fn override_keeps_the_previews_tiling_under_the_profiles_noise_scale() {
         assert_eq!(&before[..2], &[0.2, 0.8]);
     }
 }
+
+#[test]
+fn both_pattern_pickers_refresh_on_a_new_scan() {
+    use sdc_gui::model::cs_pbr::ScanRecords;
+    use std::sync::Arc;
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    set_block(&mut m, json!({}));
+    *m.cs_pbr.records.borrow_mut() = Some(Ok(Arc::new(ScanRecords {
+        txst: vec![],
+        mato: vec![modscan::plugin_store::WinRec {
+            formid: 1,
+            edid: "Snow0".into(),
+            plugin: "Test.esp".into(),
+            mato_flags: Some(1),
+        }],
+    })));
+    let mut h = tall(m);
+    h.run_steps(4);
+    for label in ["Editor IDs", "Exclude editor IDs"] {
+        input_in_row(&h, label).focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("snow".into()));
+        h.run_steps(2);
+    }
+    let hits = |h: &H, i| {
+        ["editorIds", "excludeEditorIds"]
+            .into_iter()
+            .filter(|key| h.query_by_label(&format!("Add Snow{i} to {key}")).is_some())
+            .count()
+    };
+    assert_eq!(hits(&h, 0), 2);
+    let mut stale = 0;
+    for i in 1..=3 {
+        // Without a weak reference the address stays the same, just as if the allocator reused it.
+        {
+            let mut records = h.state().cs_pbr.records.borrow_mut();
+            let scan = records.as_mut().unwrap().as_mut().unwrap();
+            assert_eq!(Arc::strong_count(scan), 1);
+            Arc::make_mut(scan).mato[0].edid = format!("Snow{i}");
+        }
+        h.run_steps(2);
+        stale += 2 - hits(&h, i);
+    }
+    assert_eq!(stale, 0, "outdated suggestions across three scans");
+}
+
 /// Enter in a pattern box adds the pattern.
 #[test]
 fn enter_in_pattern_box_adds() {

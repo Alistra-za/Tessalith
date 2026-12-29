@@ -816,6 +816,14 @@ pub struct DdsFile {
 }
 
 impl DdsFile {
+    /// File offset of the payload that `levels` ranges index.
+    pub fn payload_offset(&self) -> usize {
+        match self.header_kind {
+            HeaderKind::Legacy => MAGIC_AND_HEADER,
+            HeaderKind::Dx10 => DX10_END,
+        }
+    }
+
     /// Every surface as (width, height, range into data). 2D: levels. Cube: the six faces' levels, face-major,
     /// each range offset by face × chain bytes (levels describes face 0).
     pub fn surfaces(&self) -> Vec<(u32, u32, Range<usize>)> {

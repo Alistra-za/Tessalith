@@ -477,20 +477,7 @@ pub fn renamed_twin(path: &std::path::Path) -> Option<std::path::PathBuf> {
 /// symbolic link or any other reparse point is not.
 fn regular_entry(p: &std::path::Path) -> std::io::Result<bool> {
     let m = std::fs::symlink_metadata(p)?;
-    Ok(m.file_type().is_file() && !reparse_point(&m))
-}
-
-#[cfg(windows)]
-fn reparse_point(m: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    // winnt.h `FILE_ATTRIBUTE_REPARSE_POINT`.
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
-}
-
-#[cfg(not(windows))]
-fn reparse_point(_: &std::fs::Metadata) -> bool {
-    false
+    Ok(m.file_type().is_file() && !engine::publish::is_reparse_point(&m))
 }
 
 /// `fix_case`'s test: `old` and `new` are both regular files (`regular_entry`) and one file by identity.

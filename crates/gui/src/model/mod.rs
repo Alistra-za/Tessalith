@@ -393,7 +393,7 @@ pub fn item_scans() -> u64 {
 #[cfg(feature = "test-hooks")]
 #[derive(Clone, Copy)]
 pub enum Hot {
-    /// `AppModel::item`.
+    /// Keyed item lookups.
     ItemLookups,
     /// `AppModel::recipe_set`, which searches the skip list.
     RecipeSearches,
@@ -690,26 +690,6 @@ impl AppModel {
             &self.views
         }
     }
-
-    pub(super) fn warm_views(&self) -> Option<Arc<Vec<sets::SetView>>> {
-        let cache = self.view_cache().borrow();
-        let k = cache.key.as_ref()?;
-        let (project, sets_read_only, fallback) = cache.root_inputs.as_ref()?;
-        let current = *project == self.project.as_ref().map(|p| (p.rev(), p.read_only()))
-            && *sets_read_only == self.sets_doc.as_ref().map(|d| d.read_only())
-            && fallback.as_deref() == self.settings.export_folder.as_deref()
-            && k.items == self.items_rev
-            && k.inputs == self.inputs_rev
-            && k.doc == self.sets_doc.as_ref().map_or(0, |d| d.rev())
-            && k.root.as_deref() == self.root.as_deref()
-            && k.target == self.target
-            && k.scan_db.as_deref() == self.scan_db.as_deref()
-            && k.scan == self.scan_stamp
-            && k.known_rev == self.known_rev
-            && k.target_mod_rev == self.target_mod_rev
-            && k.scope == self.view_scope_rev();
-        current.then(|| cache.views.clone()).flatten()
-    }
 }
 
 pub use auto_record::FUZZ_SWITCH_HOVER;
@@ -965,8 +945,19 @@ fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
 }
 
 /// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp, scan_store_unsettled,
-/// slot_look.rev)`.
-type ProblemsKey = (u64, u64, u64, bool, u64, cs_pbr::Stamp, bool, u64);
+/// scan_running, records_unknown, slot_look.rev)`.
+type ProblemsKey = (
+    u64,
+    u64,
+    u64,
+    bool,
+    u64,
+    cs_pbr::Stamp,
+    bool,
+    bool,
+    bool,
+    u64,
+);
 
 /// `ViewCache::set_reasons`: (the `problems` build, the set id, the hidden kinds, the reasons, the row that says the set
 /// matches nothing).
@@ -978,8 +969,6 @@ pub(crate) type CachedReasons = (
     Option<Arc<bottom::Problem>>,
 );
 
-type RootInputs = (Option<(u64, bool)>, Option<bool>, Option<PathBuf>);
-
 /// The cached set views, export blocks and delete-section hits, valid for `key` only.
 #[derive(Default)]
 pub(crate) struct ViewCache {
@@ -988,7 +977,6 @@ pub(crate) struct ViewCache {
     active: Option<Arc<ResolvedSelection>>,
     /// The texture [`AppModel::owner_index`] was last asked for that is not the selection, and its answer.
     owner: Option<(String, Option<usize>)>,
-    root_inputs: Option<RootInputs>,
     /// Note HF1: the set keys whose files are all in no set.
     pub no_set_sets: Option<Arc<std::collections::HashSet<String>>>,
     /// Note HF9: the set keys of the excluded groups.
@@ -1522,7 +1510,7 @@ pub struct AppModel {
     /// Game paths selected by PBR prefixes and TXST mappings. Only a successful full plan installs its paths.
     slot_paths: BTreeMap<engine::sets::OutputKey, PathBuf>,
     pending_slot_paths: BTreeMap<engine::sets::OutputKey, PathBuf>,
-    /// Advances on item changes and on checks-only updates to Problems rows.
+    /// Advances on item changes, check results and DDS tile images.
     items_rev: u64,
     /// The last `items_rev` from an item or set invalidation.
     item_content_rev: u64,
@@ -1535,6 +1523,8 @@ pub struct AppModel {
     dds_thumbs_asked: std::collections::HashMap<PathBuf, SourceStamp>,
     /// DDS tile images the decoder refused, with the stamp it refused (not read again until the file changes).
     dds_thumbs_failed: std::collections::HashMap<PathBuf, SourceStamp>,
+    /// Shared by all DDS tile workers since the last open or reload.
+    dds_thumbs_cancel: CancelToken,
     /// Paths sent to `spawn_dds_thumbs` so far (tests: a re-plan reuses the cache).
     #[cfg(feature = "test-hooks")]
     pub dds_thumb_requests: usize,
@@ -2158,6 +2148,7 @@ impl AppModel {
             dds_thumbs: Default::default(),
             dds_thumbs_asked: Default::default(),
             dds_thumbs_failed: Default::default(),
+            dds_thumbs_cancel: CancelToken::default(),
             #[cfg(feature = "test-hooks")]
             dds_thumb_requests: 0,
             check_state: Default::default(),
@@ -2504,9 +2495,7 @@ impl AppModel {
         self.stats.borrow_mut().clear();
         self.folder_looks.get_mut().stale();
         // Note FI1: the previous folder's DDS tile images.
-        self.dds_thumbs.clear();
-        self.dds_thumbs_asked.clear();
-        self.dds_thumbs_failed.clear();
+        self.clear_dds_thumbs();
         self.drawer_epoch += 1;
         self.folder_epoch += 1;
         self.dropped_fills.clear();
@@ -2900,6 +2889,7 @@ impl AppModel {
             !completed
         };
         if completed {
+            self.cs_pbr.read_again();
             self.scans_finished += 1;
             self.refresh_mesh_votes(false);
             self.refresh_known_paths();
@@ -2999,6 +2989,8 @@ impl AppModel {
         let Some((_, after_plan)) = self.votes_pending.take() else {
             return;
         };
+        // Note OR1: the answer must be about the store this evidence came from, which may not move the stamp.
+        self.cs_pbr.forget_unread();
         let inputs = self.votes_inputs.take();
         self.votes_read = result.is_ok().then_some(inputs).flatten();
         let changed = match result {
@@ -3594,6 +3586,7 @@ impl AppModel {
         }
         self.scan_stamp = cs_pbr::stamp(self.scan_db.as_deref(), self.scans_finished);
         self.cs_pbr.new_frame();
+        self.reread_once_the_scan_is_whole();
         for d in self.picker.take() {
             changed = true;
             self.picked(d);
@@ -3606,9 +3599,12 @@ impl AppModel {
                 self.currency.workers.remove(request);
             }
             match msg {
-                WorkerMsg::DdsThumb { path, stamp, thumb } => {
-                    thumbs_landed |= self.dds_thumb_landed(path, stamp, thumb)
-                }
+                WorkerMsg::DdsThumb {
+                    cancel,
+                    path,
+                    stamp,
+                    thumb,
+                } => thumbs_landed |= self.dds_thumb_landed(&cancel, path, stamp, thumb),
                 #[cfg(feature = "test-hooks")]
                 msg @ (WorkerMsg::Partial { .. }
                 | WorkerMsg::Planned { .. }
@@ -3620,9 +3616,9 @@ impl AppModel {
                 msg => self.handle(msg),
             }
         }
-        // Note FI1: one invalidation for every DDS tile image of this poll (the tile cache keys on the revision).
+        // Note FI1: the tile cache keys on the revision. Set views read no tile images.
         if thumbs_landed {
-            self.invalidate_views();
+            self.rows_changed();
         }
         self.start_queued_overwrite();
         // Note HF10: a queued scoped export that was dropped or cancelled above takes its scope with it.
@@ -5396,25 +5392,11 @@ impl AppModel {
             .is_some_and(|p| (!self.unsaved() || !p.needs_save()) && p.changed_on_disk());
         if hand_edited {
             let was_unusable = self.toml_unusable();
-            if let Some(p) = self.project.as_mut() {
-                p.reload();
-            }
-            if let Some(path) = self.project.as_ref().map(|p| p.path().to_path_buf()) {
-                self.end_recovery_rights(&path);
-            }
-            self.reset_type_follow();
-            self.drop_follow_ups();
-            self.drop_covered_forms();
-            self.drop_undo_note();
-            self.forget_set_moves();
+            self.reread_toml();
             match &self.project {
                 Some(p) if was_unusable => self.history.clear_onto(&p.text(), &p.skip_paths()),
                 _ => self.history.clear(),
             }
-            // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
-            self.reset_fuzz_switch();
-            // FS-C44: the JSON a running export holds was made from the text before (Note SH5).
-            self.export.approvals.clear();
             self.refresh_banner();
         }
         hand_edited
@@ -5453,9 +5435,7 @@ impl AppModel {
     /// Plan again after sources changed on disk; the session cache reloads only the changed files.
     pub fn reload_changed(&mut self) {
         // Note FI1: the DDS tile images are read again with the reload.
-        self.dds_thumbs.clear();
-        self.dds_thumbs_asked.clear();
-        self.dds_thumbs_failed.clear();
+        self.clear_dds_thumbs();
         self.replan();
     }
 
@@ -6487,6 +6467,13 @@ impl AppModel {
         producers
     }
 
+    fn clear_dds_thumbs(&mut self) {
+        std::mem::take(&mut self.dds_thumbs_cancel).cancel();
+        self.dds_thumbs.clear();
+        self.dds_thumbs_asked.clear();
+        self.dds_thumbs_failed.clear();
+    }
+
     /// Note FI1: a DDS tile with no image takes the cached one when its stamp matches; the rest are decoded on one
     /// worker (none asked twice while out). In export mode nobody sees them.
     fn request_dds_thumbs(&mut self) {
@@ -6516,18 +6503,23 @@ impl AppModel {
             self.dds_thumb_requests += ask.len();
         }
         self.dds_thumbs_asked.extend(ask.iter().cloned());
-        spawn_dds_thumbs(self.tx.clone(), ask);
+        spawn_dds_thumbs(self.tx.clone(), ask, self.dds_thumbs_cancel.clone());
     }
 
-    /// Note FI1: a DDS tile image landed. True when an item took it (the caller invalidates the views once). An
+    /// Note FI1: a DDS tile image landed. True when an item took it. An
     /// error keeps only the refused stamp (not read again until the file changes): the tile stays grey and the
     /// preview gives the reason.
     fn dds_thumb_landed(
         &mut self,
+        cancel: &CancelToken,
         path: PathBuf,
         stamp: SourceStamp,
         thumb: Result<Arc<Thumbnail>, String>,
     ) -> bool {
+        // A reply queued before Reload can match the new request's path and stamp.
+        if cancel.is_cancelled() {
+            return false;
+        }
         if self.dds_thumbs_asked.get(&path) == Some(&stamp) {
             self.dds_thumbs_asked.remove(&path);
         }
@@ -6535,19 +6527,20 @@ impl AppModel {
             self.dds_thumbs_failed.insert(path, stamp);
             return false;
         };
-        let mut took = false;
-        for item in self
-            .items
-            .iter_mut()
+        let Some(root) = &self.root else {
+            return false;
+        };
+        let Some(item) = self
+            .indexed_item(&items::key_of(root, &path))
+            .map(|(n, _)| n)
+            .and_then(|n| self.items.get_mut(n))
             .filter(|i| i.kind == ItemKind::Dds && i.input == path && i.stamp == Some(stamp))
-        {
-            item.thumb = Some(thumb.clone());
-            took = true;
-        }
-        if took {
-            self.dds_thumbs.insert(path, (stamp, thumb));
-        }
-        took
+        else {
+            return false;
+        };
+        item.thumb = Some(thumb.clone());
+        self.dds_thumbs.insert(path, (stamp, thumb));
+        true
     }
 
     /// Note FI1: DDS tile images are still being decoded (the window keeps polling).
@@ -6740,8 +6733,8 @@ impl AppModel {
         };
     }
 
-    /// `invalidate_views` for a change that leaves the items and sets as they are (the artist checks' results):
-    /// Problems builds again, the set views and the export blocks and asks (which read no check) are kept.
+    /// `invalidate_views` for a change that leaves the items and sets as they are (check results or tile images):
+    /// Problems builds again, the set views and the export blocks and asks are kept.
     pub(crate) fn rows_changed(&mut self) {
         let old_key = self.view_key();
         let carried = std::mem::take(&mut *self.views.borrow_mut());
@@ -6929,12 +6922,16 @@ impl AppModel {
     }
 
     pub fn item(&self, key: &str) -> Option<&TextureItem> {
+        self.indexed_item(key).map(|(_, item)| item)
+    }
+
+    /// The position in the Files list also gives cards its display order.
+    pub(crate) fn indexed_item(&self, key: &str) -> Option<(usize, &TextureItem)> {
         #[cfg(feature = "test-hooks")]
         hot(Hot::ItemLookups);
-        self.item_index
-            .get(key)
-            .and_then(|&i| self.items.get(i))
-            .filter(|i| i.key == key)
+        let &i = self.item_index.get(key)?;
+        let item = self.items.get(i)?;
+        (item.key == key).then_some((i, item))
     }
 
     /// How many textures changed on disk since the plan read them (the Textures column's Reload row).
@@ -9361,37 +9358,20 @@ impl AppModel {
     fn read_both_again(&mut self, restore: bool) {
         self.drop_queued_overwrite(dropped::RELOADED);
         self.dialog = None;
-        self.drop_covered_forms();
         // K4, K5: Review and an export queued behind a plan belong to the documents being dropped.
         self.close_review();
-        // Note LY: so does an overwrite waiting for a plan (Review's went with `close_review`).
         self.export_after_plan = false;
         self.queued_intent = None;
-        // FS-C44: and a running export's approvals, so its finishers grant by record only (CA17).
-        self.export.approvals.clear();
         self.disarm_write();
         self.continue_after_plan = None;
-        self.reset_type_follow();
-        if let Some(p) = self.project.as_mut() {
-            p.reload();
-        }
+        self.reread_toml();
         if let Some(s) = self.sets_doc.as_mut() {
             s.reload();
+            let path = s.path().to_path_buf();
+            self.end_recovery_rights(&path);
         }
-        let paths = [
-            self.project.as_ref().map(|p| p.path().to_path_buf()),
-            self.sets_doc.as_ref().map(|s| s.path().to_path_buf()),
-        ];
-        for doc in paths.iter().flatten() {
-            self.end_recovery_rights(doc);
-        }
-        self.drop_follow_ups();
-        self.drop_undo_note();
         self.drop_saved_later_note();
-        self.forget_set_moves();
         self.history.clear();
-        // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
-        self.reset_fuzz_switch();
         if restore {
             self.apply_recovery();
         }
@@ -9399,6 +9379,23 @@ impl AppModel {
         self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.refresh_left_profiles();
+    }
+
+    fn reread_toml(&mut self) {
+        if let Some(p) = self.project.as_mut() {
+            p.reload();
+            let path = p.path().to_path_buf();
+            self.end_recovery_rights(&path);
+        }
+        self.drop_covered_forms();
+        // FS-C44: the JSON a running export holds was made from the text before (Note SH5).
+        self.export.approvals.clear();
+        self.reset_type_follow();
+        self.drop_follow_ups();
+        self.drop_undo_note();
+        self.forget_set_moves();
+        // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
+        self.reset_fuzz_switch();
     }
 
     /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of
@@ -9727,20 +9724,10 @@ impl AppModel {
                         Err(e) => self.save_failed(which, &e),
                     }
                 } else {
-                    p.reload();
-                    let path = p.path().to_path_buf();
-                    self.end_recovery_rights(&path);
-                    self.drop_covered_forms();
-                    self.export.approvals.clear();
+                    self.reread_toml();
                     // K5: the click was for the edits being dropped.
                     self.drop_waiting_export();
-                    self.reset_type_follow();
-                    self.drop_follow_ups();
-                    self.drop_undo_note();
-                    self.forget_set_moves();
                     self.history.clear();
-                    // Fuzz-8: a reload is a fresh read, as an open; the text read is switched again.
-                    self.reset_fuzz_switch();
                     self.refresh_banner();
                     self.replan();
                 }
@@ -9977,6 +9964,88 @@ mod tests {
     pub(super) fn bare_model() -> AppModel {
         let session = Arc::new(Session::new().expect("an encoder session"));
         AppModel::new(GuiSettings::default(), None, session)
+    }
+
+    #[test]
+    fn reloading_stops_the_dds_workers_and_leaves_a_fresh_token() {
+        let mut m = bare_model();
+        let old = m.dds_thumbs_cancel.clone();
+        m.reload_changed();
+        assert!(old.is_cancelled());
+        assert!(!m.dds_thumbs_cancel.is_cancelled());
+    }
+
+    #[test]
+    fn late_dds_error_after_reload() {
+        check_late_dds_reply(false, false);
+    }
+
+    #[test]
+    fn late_dds_image_after_reload() {
+        check_late_dds_reply(false, true);
+    }
+
+    #[test]
+    fn late_dds_error_after_folder_switch() {
+        check_late_dds_reply(true, false);
+    }
+
+    #[test]
+    fn late_dds_image_after_folder_switch() {
+        check_late_dds_reply(true, true);
+    }
+
+    fn check_late_dds_reply(switch: bool, valid: bool) {
+        use engine::config::Format;
+        use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
+
+        let dir = tempfile::tempdir().unwrap();
+        // Both roots see the same path and stamp.
+        let folder = dir.path().join("nested");
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("tile.dds");
+        let desc = DdsDesc {
+            width: 4,
+            height: 4,
+            format: Format::Bc1,
+            srgb: false,
+            header: ResolvedHeader::Legacy,
+        };
+        let bytes = if valid {
+            dds_bytes(&desc, &[vec![0; 8]]).unwrap()
+        } else {
+            b"invalid".to_vec()
+        };
+        std::fs::write(&path, bytes).unwrap();
+        let stamp = SourceStamp::of(&path).unwrap();
+        let mut m = bare_model();
+        m.open_folder(dir.path().to_owned());
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        let (tx, rx) = channel();
+        spawn_dds_thumbs(tx, vec![(path.clone(), stamp)], m.dds_thumbs_cancel.clone());
+        let reply = rx.recv().unwrap();
+        assert!(matches!(&reply, WorkerMsg::DdsThumb { thumb, .. } if thumb.is_ok() == valid));
+
+        if switch {
+            m.open_folder(folder);
+        } else {
+            m.reload_changed();
+        }
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        // Hold back the current worker's replies so only the old one reaches poll.
+        let (tx, rx) = channel();
+        let _held = std::mem::replace(&mut m.rx, rx);
+        m.dds_thumbs.clear();
+        m.dds_thumbs_failed.clear();
+        m.items.iter_mut().find(|i| i.input == path).unwrap().thumb = None;
+        m.dds_thumbs_asked.clear();
+        m.request_dds_thumbs();
+        assert_eq!(m.dds_thumbs_asked.get(&path), Some(&stamp));
+        tx.send(reply).unwrap();
+        m.poll();
+        assert!(m.dds_thumbs_failed.is_empty());
+        assert!(m.dds_thumbs.is_empty());
+        assert_eq!(m.dds_thumbs_asked.get(&path), Some(&stamp));
     }
 
     #[test]

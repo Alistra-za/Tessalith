@@ -11,9 +11,7 @@ use engine::manifest::output_key;
 use engine::overrides::project_rel;
 use engine::pack::plan::{files_stem, name_path, refused_name};
 use engine::pack::RecipeKind;
-use engine::policy::{
-    availability, near_binary, Availability, JobStatus, Need, ResolvedJob, SourceStamp,
-};
+use engine::policy::{near_binary, JobStatus, Need, ResolvedJob, SourceStamp};
 use engine::session::{Session, Thumbnail};
 use engine::suggest::suggest_alpha;
 use std::collections::BTreeMap;
@@ -54,19 +52,8 @@ pub enum Decision {
     Change(Code),
 }
 
-/// Note JF3: whether adding `code` to the file's `allow` ends its block. The engine ignores `allow` for
-/// FMT-CS-SKIN-LOADER (the file would load as nothing in CS), and for CFG-UNAVAILABLE it only accepts a fallback
-/// sub-type, so a sub-type without one stays blocked (`engine::policy::resolve`).
-pub fn ack_clears(job: &ResolvedJob, code: Code) -> bool {
-    match code {
-        Code::FmtCsSkinLoader => false,
-        Code::CfgUnavailable => matches!(
-            availability(job.profile.target, job.profile.subtype),
-            Availability::Unavailable { fallback: Some(_) }
-        ),
-        _ => true,
-    }
-}
+/// Note JF3: offer Acknowledge only for a block the engine can lift.
+pub use engine::policy::allow_lifts as ack_clears;
 
 #[derive(Debug, Clone)]
 pub struct TextureItem {

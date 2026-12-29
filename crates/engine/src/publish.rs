@@ -76,7 +76,7 @@ pub(crate) fn link_count(file: &File) -> io::Result<u64> {
 pub fn observe(path: &Path) -> Observation {
     reading(path);
     let hashed = File::open(path).and_then(|file| {
-        count_hash();
+        count_hash(path);
         hash_reader(file)
     });
     match hashed {
@@ -431,7 +431,7 @@ fn open_stamp(path: &Path) -> io::Result<File> {
 fn prove(path: &Path) -> (Observation, Option<File>) {
     match open_stamp(path) {
         Ok(file) => {
-            count_hash();
+            count_hash(path);
             match hash_reader(&file) {
                 Ok(sha256) => (Observation::Present { sha256 }, Some(file)),
                 Err(e) => (Observation::Unreadable(e.to_string()), None),
@@ -589,7 +589,7 @@ fn recheck(
         Ok(true) => return Err((NotWrittenReason::Link, None)),
         Err(e) => return Err(unreadable(e)),
     }
-    count_hash();
+    count_hash(path);
     let now = hash_reader(&held);
     run_hook(Kind::DuringRecheck, path);
     match now {
@@ -688,15 +688,11 @@ fn count_stat() {
 #[inline(always)]
 fn count_stat() {}
 
-/// Counts this file's hashes of a file on this thread, for the adoption test.
-#[cfg(test)]
-fn count_hash() {
+fn count_hash(path: &Path) {
+    #[cfg(test)]
     tests::HASHES.with(|n| n.set(n.get() + 1));
+    run_hook(Kind::DestinationHash, path);
 }
-
-#[cfg(not(test))]
-#[inline(always)]
-fn count_hash() {}
 
 /// How many files this thread has hashed here (unit tests: FS-C14 checks the run's calling thread hashes none).
 #[cfg(test)]
@@ -1302,7 +1298,7 @@ pub fn remove_if(path: &Path, sha256: &str) -> io::Result<Removed> {
         let disk = if is_link(&file, &aside)? {
             None
         } else {
-            count_hash();
+            count_hash(&aside);
             Some(hash_reader(&file)?)
         };
         Ok((file, disk))
@@ -1675,6 +1671,7 @@ enum Kind {
     WalkFolder,
     DonorRead,
     Hash,
+    DestinationHash,
     Read,
     BeforeRecipe,
 }
@@ -1785,6 +1782,12 @@ pub(crate) fn before_copy_read(path: &Path) {
 #[cfg(feature = "test-hooks")]
 pub fn on_donor_read(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
     add_hook(Kind::DonorRead, path, f)
+}
+
+/// Run `f` at each destination hash by publication, including an observation before a copy.
+#[cfg(feature = "test-hooks")]
+pub fn on_destination_hash(path: &Path, f: impl Fn() + Send + Sync + 'static) -> Hook {
+    add_hook(Kind::DestinationHash, path, f)
 }
 
 /// Run `f` each time `manifest::sha256_file` hashes the file at `path`.

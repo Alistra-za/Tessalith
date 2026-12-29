@@ -596,7 +596,7 @@ impl AppModel {
 use super::sets::SetView;
 use modscan::plugin_store::WinRec;
 use modscan::store::{MatchRow, Store, TexKey, TexResolution, KIND_BSA, KIND_DATA};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -665,6 +665,8 @@ pub struct CsPbrScan {
     supply: RefCell<HashMap<String, Supply>>,
     whole_game: RefCell<Option<bool>>,
     plugins_unread: RefCell<Option<bool>>,
+    /// The last answer a settled window got from `plugins_unread` (Note OR1).
+    was_unread: Cell<bool>,
     /// The database stamp the cached reads came from.
     stamp: RefCell<Stamp>,
     /// This frame's open database (dropped by `new_frame`, so the file is never held across frames).
@@ -872,14 +874,28 @@ impl CsPbrScan {
         *self.store.borrow_mut() = None;
     }
 
+    pub(super) fn forget_unread(&self) {
+        *self.plugins_unread.borrow_mut() = None;
+    }
+
+    /// This window's own finished scan reads everything again itself.
+    pub(super) fn read_again(&self) {
+        self.was_unread.set(false);
+    }
+
     /// [`Store::plugins_unread`] of the scan; false when it can't be read.
     fn plugins_unread(&self, db: Option<&Path>, now: Stamp) -> bool {
         self.sync(now);
         let known = *self.plugins_unread.borrow();
         known.unwrap_or_else(|| {
+            let opened_here = self.store.borrow().is_none();
             let u = self
                 .with_store(db, |s| s.plugins_unread().map_err(|e| e.to_string()))
                 .unwrap_or(false);
+            // `poll` asks too, and no frame may follow it for a while: an open database can't be replaced.
+            if opened_here {
+                self.new_frame();
+            }
             *self.plugins_unread.borrow_mut() = Some(u);
             u
         })
@@ -919,6 +935,18 @@ impl AppModel {
             return Supply::Unknown;
         }
         (self.cs_pbr).supply(self.scan_db.as_deref(), self.scan_stamp, norm)
+    }
+
+    /// Note OR1: another window's scan has filled what this window read empty: read it again, once.
+    pub(super) fn reread_once_the_scan_is_whole(&mut self) {
+        if self.scan_store_unsettled {
+            return;
+        }
+        let unread = (self.cs_pbr).plugins_unread(self.scan_db.as_deref(), self.scan_stamp);
+        if self.cs_pbr.was_unread.replace(unread) && !unread {
+            self.refresh_mesh_votes(false);
+            self.refresh_known_paths();
+        }
     }
 
     /// An absent record says nothing: the scan is unsettled, or did not read the plugins. Follows the database
