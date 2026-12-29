@@ -3883,6 +3883,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RI, 2026-12-25)
 
 ## Note NW — 3.6 bug fixes (main team, 2026-12-14)
 
+ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
+  - **`sdc convert` says why a hand-set target got no job.** `helper::report::skipped_lines` makes one stderr line, `helper <file>: <id> not filled: <reason>`, for each `skipped_targets` entry; a helper that fills nothing has none (its `PACK-UNUSED-INPUT` says why), and no event code is added. The plain route prints them after the plan and before the run; an Also export carries the PBR plan's lines in `AlsoSummary::helper_lines` (not in `notes`, which the GUI shows) and prints them after the run and the set notes, so an error that stops the run first prints none. Only the PBR plan's helpers are read: the Vanilla and Complex Material phases print none. A fill target listed twice is planned once (`plan_fills`).
+
 ARCHIVED (wording before the edit; superseded in part by Note RO, 2026-12-26)
 - **NW3 Engine inputs: +inf alpha, digit swizzles, two `[inputs]` keys on one file.** In a float or EXR source, a +inf alpha texel has code 255 and is also non-finite, so `analyse_with` counts it in both counters; it now subtracts it from the 255 count and the all-255 test needs a finite 255 texel. An alpha plane with no finite sample and at least one +inf is Varying, not Constant255 (the speckle test no longer sees it); finite near-opaque alpha and NaN alpha keep their classes. Only such sources change alpha class, with no `encode_version` arm bump (owner Q6), and `ANALYSIS_VERSION` moved so a cached `Constant255` is read again (it is 8 after NW16). An all-digit `--set channels.swizzle=1010` (and the `file:` form) stays a string instead of parsing as a number. When two `[inputs]` keys match one file, the first valid alias in key order renames it and a later one is refused with IN-ALIAS-INVALID ("another [inputs] key already renames this file"); `[files]` matching keeps the real file. The GUI reads the same alias (`ProjectDoc::read_as`: the matching keys in key order, and `discover::read_as_refused` for the checks that need no other file), so a set's retarget starts from the alias in use. Rename writes the key in use. Clear removes it and every other key that names the file, but not a key that another file of the project matches too (`[inputs.wall]` with `wall.png` and `wall.tga`) and the engine does not read for this one: that key stays, and a rename then writes a key of the file's own (`set_input_alias`, `ProjectDoc::set_read_as_beside`). Known limit: an alias without an extension on such a shared key is in use for both files, so renaming or clearing one changes the other (a key of the file's own would come second and be refused; `shortcut:` in `set_read_as_beside`). Known limit: a first alias the engine refuses because another file has that name still shows as the one in use (`shortcut:` in `read_as`).
 
@@ -4198,6 +4201,9 @@ ARCHIVED (wording before the edit; superseded in part by backlog fix L249, 2026-
 
 ## Note PX - What an export records and reports, and the target mod (main team, 2026-12-23)
 
+ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
+  - `sdc convert` leaves the list empty. There an Also folder named `textures` in the project can still change the paths of the others, and with Also ticks an export folder inside a `textures` folder can still move between phases and runs (SK4).
+
 ARCHIVED (wording before the edit; superseded in part by Note PX, 2026-12-25)
 - **PX8 `ExportModel::detail` keeps the whole answer of the export worker.** `ExportDetail` holds the engine's summary, or the error with its exit code and the files not made. A plain run adds the lines `convert` prints for its plan (`Session::export_listed`). `exit_code()` is the failure's, else the Also summary's, else the plain summary's. It counts no JSON file, and no cancel after the last folder.
 
@@ -4507,6 +4513,15 @@ ARCHIVED (wording before the edit; superseded in part by Note SZ, 2026-12-27)
 
 ## Note SK - What a folder's records and the project's own exports decide (main team, 2026-12-27)
 
+ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
+- **SK4 A folder that is only on the way to the project's own exports is not source layout** (PX25). Anything else in it, a file included, makes it layout again. Open limit: the manifest lies under the output root, so a project whose paths this or PX25 changes starts a new one there; Old names reads the old one too (SZ1). `sdc convert` with Also ticks still reads the layout anew for each folder, so there the paths can still differ between phases and runs (not fixed: `convert` goes in 4.0, and the window and `sdc export` carry the PBR folder's layout).
+
+ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
+- **SK1 The inventory reads to its end, once, every destination the run reads:** each existing one it writes over, whatever the overwrite scope, an unrecorded one it keeps and a current one due a check in place. So such a file that opens and can't be read is not listed as to be written, Kept or Current. Other destinations are only opened, a Vanilla copy that waits for its PBR file among them, which can therefore be listed as the run's to decide although the run will fail on it. Both pass `publish::on_read`. A copy that waits for its PBR file and can't be opened is the run's to decide only while that file's record is current and the copy's own would then still be up to date.
+
+ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
+- **SK2 Nothing is published into a folder whose `manifest.lock` can't be written** (a folder there, or a file that can't be opened for writing). The inventory, a run before it loads the manifest and the Also copies ask (`Manifest::check_appendable`), which creates nothing. A reader (`load`, `read`: Review, slot paths, the hair JSON, `convert --dry-run`) is not stopped.
+
 ARCHIVED (wording before the edit; superseded in part by Note SZ, 2026-12-27)
 - **SK5 Which paths change.** Only for a project opened at or below a `textures` folder: (a) an export folder or Also location inside another `textures` folder below the opened one, which holds nothing else: a later export wrote `build\x.dds`, and now writes `build\textures\armor\x.dds` as the first did; (b) in the window, an Also folder named `textures` inside the project: the paths are those of `sdc export`, `...\textures\armor\x.dds` for `...\x.dds`. (c) in the window, a `textures` folder that lay in the project before and is now its saved export or Also folder is no longer read as layout: with `armor\textures` the saved export folder and Also on elsewhere, `armor PBR\x_n.dds` becomes `armor PBR\textures\armor\x_n.dds`. The window's sources are what they were (PX25). Old names is to list the old files (D12).
 
@@ -4644,3 +4659,7 @@ ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)
 
 ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)
 - **TE3 A type pick takes the share to the new slot number (amends JN6).** An explicit pick moves a share in the same Undo step only when the borrower can use the destination (slots 9 and 10 require a skin or shared set), has no file, share line or record fill there and locks neither slot. The lender must lend its own file, leave no other file in the old slot and have just that file in the new slot without borrowing there. Count all files taking the type in a bulk pick together. Nothing follows a reset or a pick while a plan is pending or failed.
+
+ARCHIVED (wording before the edit, superseded in part by Note TO, 2026-12-28)
+- **TO2 Record preflight.** A queued encode or check in place needs the lock before dispatch. Vanilla copies check independently before the first publication attempt, including an equal-byte refresh. A phase with only skips or current files needs no append. Optional compaction checks the lock separately before it can create anything. A refusal leaves already reported skips out of the pending work.
+- **TO6 Also walk.** A folded output key only selects candidates. A different spelling needs a same-file check before the walk can omit it, including extra JSON files.

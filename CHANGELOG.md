@@ -6,6 +6,13 @@
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.
 - Changed: The PGPatcher JSON editor stays quick in a project with hundreds of sets.
+- Fixed: When two helpers share a filename, the export summary shows their full paths and each skipped target.
+- Fixed: Also export lists separate files and links whose names differ only in case from an output it wrote.
+- Fixed: `sdc convert` keeps the same `textures` layout across Also folders and repeat runs without moving existing outputs.
+- Fixed: If Tessalith’s records for the PBR files are lost, the export list no longer marks a locked Vanilla copy as failed when it can still be current.
+- Fixed: The export list flags an unreadable Vanilla copy when a changed PBR source requires Tessalith to read it.
+- Fixed: A read-only `_sdc/manifest.lock` lets an export finish when its textures and Vanilla copies are up to date.
+- Fixed: Export stops before replacing a texture if `_sdc/manifest.lock` is a broken link.
 - Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
 - Fixed: When a shared fuzz map is the only sign of PBR, the borrowing set explains why the automatic Default shader ignores it.
 - Fixed: When sharing a fuzz map leaves a PBR set without its `_f.dds` or a skin set with the default mask, the plan names the other set and explains how to supply the missing map.
