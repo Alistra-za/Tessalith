@@ -62,6 +62,8 @@ pub enum Row {
     CancelledPaths,
     /// Packing jobs visited to apply raw-input warnings.
     RetagJobs,
+    /// Files visited to build the no-set key index.
+    NoSetFiles,
     /// `discover::find`: walks of the inputs.
     Discoveries,
     /// `derive::plan::plan_derived`: owners of a kept height examined for a packed job.

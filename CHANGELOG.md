@@ -40,6 +40,7 @@
 - A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.
 - Fixed: Planning large projects does less work after Cancel and when filling alpha from many opacity maps.
 - Fixed: Planning a Vanilla export with many unused raw maps avoids searching every job for each warning.
+- Fixed: Editing one file reuses the project’s no-set list and final shader choices.
 
 ## 3.7.0
 

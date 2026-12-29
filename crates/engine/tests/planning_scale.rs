@@ -1031,3 +1031,71 @@ fn vanilla_unused_warnings_visit_jobs_once() {
     }
     assert_eq!(counts, [5000, 10000]);
 }
+
+#[test]
+fn a_scoped_plan_reuses_the_project_choices() {
+    use engine::api::CancelToken;
+    use engine::events::{Reporter, VecSink};
+    use engine::session::{Partial, Session};
+    use engine::sets::SetEdit;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("in");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(4, 4, image::Rgb([20, 80, 120]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    for i in 0..64 {
+        std::fs::write(root.join(format!("s{i}.png")), png.get_ref()).unwrap();
+    }
+    let mut req = BatchRequest::new(vec![root.clone()], d.path().join("out"), Target::Cs);
+    req.set_edits.push(SetEdit::NoSet {
+        file: "s1.png".into(),
+    });
+    req.set_shaders.insert("s0".into(), Shader::Glow);
+    req.project_config_inline = Some(engine::presets::ConfigFile::parse("", "scoped").unwrap());
+    let session = Session::new().unwrap();
+    let rep = Reporter::new(std::sync::Arc::new(VecSink::default()), "t");
+    let cancel = CancelToken::default();
+    let full = session.plan_and_keep(req.clone(), &rep, &cancel).unwrap();
+    assert!(full.no_set.contains(&root.join("s1.png")));
+    let key = engine::sets::set_key(&req.output_root, "s0");
+    assert_eq!(full.shaders[&key].shader, Shader::Glow);
+    let edit = [(
+        "s0.png".to_string(),
+        Some(toml::from_str("alpha.policy = \"cutout\"").unwrap()),
+    )];
+    let replan = |r: &BatchRequest| session.replan_sets(r, &edit, &rep, &cancel);
+    for change in 0..7 {
+        let mut r = req.clone();
+        match change {
+            0 => r.inputs.push(root.join("added.png")),
+            1 => r.inputs[0] = d.path().to_owned(),
+            2 => r.set_edits.clear(),
+            3 => r.set_edits.push(SetEdit::Rename {
+                from: "s0".into(),
+                to: "other".into(),
+            }),
+            4 => r.set_shaders.clear(),
+            5 => r.output_root = d.path().join("elsewhere"),
+            _ => r.overrides.push(parse_set("set:s0.shader=eye").unwrap()),
+        }
+        assert!(
+            matches!(
+                replan(&r),
+                Err(Partial::NeedsFull(engine::skeleton::GLOBAL_CHANGE))
+            ),
+            "input {change}"
+        );
+    }
+    visits::reset();
+    let partial = replan(&req).unwrap();
+    assert_eq!(partial.plan.no_set, full.no_set);
+    assert_eq!(partial.plan.shaders[&key].shader, Shader::Glow);
+    // The join check still needs the pre-edit sets' shader choices.
+    let visits = (visits::get(Row::NoSetFiles), visits::get(Row::ShaderBuilds));
+    std::fs::rename(root.join("s1.png"), root.join("other.png")).unwrap();
+    let fresh = session.plan_and_keep(req, &rep, &cancel).unwrap();
+    assert!(fresh.no_set.is_empty());
+    assert_eq!(visits, (0, 1));
+}
