@@ -4183,7 +4183,8 @@ impl AppModel {
         let xpmf = self.pending_xpmf.take();
         self.finish_xpmf(xpmf);
         // The end check can serve the Overwrite only if it can start in this poll.
-        self.export.queued_readers = self.export.queued.is_some() && !self.full_plan_pending();
+        self.export.queued_readers =
+            (self.export.queued.is_some() && !self.full_plan_pending()).then_some(self.generation);
         self.refresh_left_profiles();
         let skin = self.pending_cs_skin.take();
         self.finish_guarded(skin);
@@ -4379,7 +4380,7 @@ impl AppModel {
         }
         self.export.leave_out(same_name);
         if in_flight {
-            self.export.queued_readers = false;
+            self.export.queued_readers = None;
             self.export.queued = Some(intent);
             return Ok(());
         }
@@ -4450,7 +4451,7 @@ impl AppModel {
             return self.drop_queued_overwrite(dropped::PROJECT);
         }
         if self.export.in_flight() {
-            self.export.queued_readers = false;
+            self.export.queued_readers = None;
             return;
         }
         let void = if self.export.cancelled {
@@ -4461,7 +4462,15 @@ impl AppModel {
             Some(dropped::ALSO_FAILED)
         } else if self.dialog.is_some() {
             Some(dropped::QUESTION)
-        } else if self.export_queued() {
+        } else if self.export_queued()
+            || self
+                .export
+                .queued_readers
+                .is_some_and(|g| g != self.generation)
+            || self
+                .votes_pending
+                .is_some_and(|(_, after_plan)| !after_plan)
+        {
             // The user's own export waits for a plan; it stays.
             Some(dropped::PLAN)
         } else {
@@ -4471,7 +4480,7 @@ impl AppModel {
             return self.drop_queued_overwrite(why);
         }
         if self.full_plan_pending() {
-            if !self.export.queued_readers {
+            if self.export.queued_readers.is_none() {
                 self.drop_queued_overwrite(dropped::PLAN);
             }
             return;
@@ -4479,11 +4488,11 @@ impl AppModel {
         let scope = self.export.queued.as_ref().and_then(|i| i.scope.as_ref());
         let scope = scope.map(|s| self.hosted(s));
         if slot_paths::answers_due(self, scope.as_ref()) {
-            self.export.queued_readers = false;
+            self.export.queued_readers = None;
             return;
         }
-        if !self.export.queued_readers {
-            self.export.queued_readers = true;
+        if self.export.queued_readers.is_none() {
+            self.export.queued_readers = Some(self.generation);
             self.look_at_profiles();
         }
         if self.profile_look.is_some() || self.full_plan_pending() {
@@ -12413,6 +12422,31 @@ mod tests {
         m.export.not_written[1].selected = true;
         m.overwrite_not_written().unwrap();
         assert_eq!(waiting(&m), [(files[1].0.into(), "22".into())]);
+    }
+
+    #[test]
+    fn an_overwrite_waiting_for_readers_drops_on_an_unrelated_plan() {
+        let d = reader_folder();
+        let mut m = bare_model();
+        m.open_folder(d.path().to_owned());
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        m.defer_profile_answers = true;
+        m.export.queued = Some(ExportIntent {
+            approvals: [("a".into(), (d.path().join("a.dds"), "ab".into()))].into(),
+            scope: None,
+            revision: m.project_revision(),
+            nif_approvals: Approvals::new(),
+        });
+        m.start_queued_overwrite();
+        assert!(m.profile_look.is_some() && m.export.queued.is_some());
+        m.replan();
+        assert!(m.full_plan_pending());
+        m.start_queued_overwrite();
+        assert!(m.export.queued.is_none());
+        assert!(m
+            .messages
+            .entries()
+            .any(|e| e.text == "Not overwritten (1 file): a new plan is needed first"));
     }
 
     /// Note RD: an Overwrite that would wait for a scan-finished database read is dropped whole: the read lands on

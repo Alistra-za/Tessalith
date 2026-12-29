@@ -635,8 +635,8 @@ pub struct ExportModel {
     /// (`AppModel::start_queued_overwrite`) or is dropped with a message (`AppModel::drop_queued_overwrite`); its
     /// `revision` is `run_revision` when it starts.
     pub(super) queued: Option<super::ExportIntent>,
-    /// TR3: the waiting Overwrite has asked about readers since its last producer and slot answers.
-    pub(super) queued_readers: bool,
+    /// TR3: only the plan generation the reader check started on or requested can carry this Overwrite.
+    pub(super) queued_readers: Option<u64>,
     /// Note RD: the project revision this export runs for: after its own save at the start, moved along with its own
     /// record writes while nothing else changed the project.
     pub(super) run_revision: Option<u64>,

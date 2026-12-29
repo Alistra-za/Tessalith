@@ -1037,7 +1037,11 @@ impl AppModel {
                     self.look_at_profiles();
                 }
                 if changed {
+                    let queued = self.export.queued_readers == Some(self.generation);
                     self.replan_if_unsettled();
+                    if queued {
+                        self.export.queued_readers = Some(self.generation);
+                    }
                 }
             }
             Err(_) => {

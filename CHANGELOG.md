@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: A queued **Overwrite** cancels if another plan starts while it checks recorded profiles.
 - Fixed: When a Vanilla landscape copy and one plain texture need the same new file, the plain texture wins and the skipped copy names the conflict.
 - Fixed: An automatic PBR folder prefix on one set leaves duplicate warnings for other sets intact in Vanilla exports.
 - Fixed: Suggestions for a mistyped `--set` field respect the settings group and the fields a `subtype:` override can set.
