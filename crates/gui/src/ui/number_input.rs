@@ -201,6 +201,15 @@ pub(super) mod gesture {
 
     /// Click the box, type `text`, press Enter: what was committed.
     pub fn typed(draw: fn(&mut egui::Ui, &mut St), role: Role, text: &str) -> Vec<f64> {
+        leave(draw, role, text, egui::Key::Enter)
+    }
+
+    pub fn leave(
+        draw: fn(&mut egui::Ui, &mut St),
+        role: Role,
+        text: &str,
+        key: egui::Key,
+    ) -> Vec<f64> {
         let mut h = harness(draw);
         h.get_by_role(role).click();
         h.run();
@@ -211,7 +220,7 @@ pub(super) mod gesture {
         }
         h.get_by_role(role).type_text(text);
         h.run();
-        h.key_press(egui::Key::Enter);
+        h.key_press(key);
         h.run();
         h.run();
         h.state().commits.clone()
@@ -265,6 +274,14 @@ mod tests {
             crate::ui::name_input(r, "fill")
         });
         s.take(done);
+    }
+
+    #[test]
+    fn escape_discards_a_typed_number_in_both_wrappers() {
+        for draw in [settled, held_box] {
+            let commits = super::gesture::leave(draw, Role::SpinButton, "25", egui::Key::Escape);
+            assert!(commits.is_empty(), "{commits:?}");
+        }
     }
 
     #[test]
