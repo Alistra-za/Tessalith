@@ -910,6 +910,8 @@ impl eframe::App for SdcApp {
             // `begin_scan` disables every origin until the scan ends.
             if self.meshes.scanning() {
                 self.model.scan_started();
+                // A pause may already have ended by the next set preview poll.
+                self.state.set3d.v3.set_profiles_paused(true);
             }
         }
         self.route_3d(&ctx);

@@ -68,6 +68,8 @@ pub enum V3State {
 #[derive(Clone)]
 pub enum FileSource {
     Loose(PathBuf),
+    /// The worker's exact bytes or read error. The renderer must not reopen a different version (Note TZ).
+    Profile(Arc<Result<Vec<u8>, String>>),
     Bsa {
         archive: PathBuf,
         norm: String,
@@ -86,6 +88,7 @@ impl PartialEq for FileSource {
     fn eq(&self, o: &FileSource) -> bool {
         match (self, o) {
             (FileSource::Loose(a), FileSource::Loose(b)) => a == b,
+            (FileSource::Profile(a), FileSource::Profile(b)) => Arc::ptr_eq(a, b),
             (
                 FileSource::Bsa {
                     archive: a,
@@ -106,6 +109,10 @@ impl PartialEq for FileSource {
 impl std::fmt::Debug for FileSource {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            FileSource::Profile(r) => f
+                .debug_tuple("Profile")
+                .field(&r.as_ref().as_ref().map(Vec::len))
+                .finish(),
             FileSource::Loose(p) => f.debug_tuple("Loose").field(p).finish(),
             FileSource::Bsa { archive, norm } => f
                 .debug_struct("Bsa")
@@ -227,8 +234,33 @@ impl Content {
         }
     }
 
-    fn load_cmd(&self, id: u64) -> V3Cmd {
-        match self.clone() {
+    fn add_profiles(&mut self, files: &SkinFiles) {
+        if files.is_empty() {
+            return;
+        }
+        let textures = match self {
+            Content::Mesh(spec) => &mut Arc::make_mut(spec).textures,
+            Content::Parsed { textures, .. } | Content::Builtin { textures, .. } => {
+                Arc::make_mut(textures)
+            }
+        };
+        for (path, source) in files {
+            if !textures.contains_key(path) {
+                textures.insert(path.clone(), source.clone());
+            }
+        }
+    }
+
+    fn replace_profiles(&mut self, base: Content, files: &SkinFiles) {
+        // The old profile and the textures it named may have disappeared (Note TZ).
+        *self = base;
+        self.add_profiles(files);
+    }
+
+    fn load_cmd(&self, id: u64, files: &SkinFiles) -> V3Cmd {
+        let mut content = self.clone();
+        content.add_profiles(files);
+        match content {
             Content::Mesh(spec) => V3Cmd::Load { id, spec },
             Content::Parsed { nif, textures, .. } => V3Cmd::LoadParsed { id, nif, textures },
             Content::Builtin {
@@ -682,6 +714,12 @@ pub enum V3Cmd {
     /// The skin card's picks for every shape (Note GN); sticky: applied to the loaded content now and after every
     /// load. The model sends an empty map when the content becomes another model.
     SetSkinPreviews(Arc<SkinPreviews>),
+    /// A late profile augments one load, keeping its material edits, places and swapped textures.
+    SkinFiles {
+        content: u64,
+        base: Content,
+        files: Arc<SkinFiles>,
+    },
     /// The debug view (sticky, answered with `Reconfigured`).
     SetDebug(DebugView),
     Render {
@@ -796,6 +834,7 @@ pub struct Viewport3d {
     /// The bundled CS's visual features this preview leaves off (`V3Reply::OffInPreview`), for the panel line.
     pub off_in_preview: Vec<String>,
     pub notice: Option<String>,
+    pub(crate) profile_notice: Option<String>,
     /// The last frame.
     pub frame: Option<Arc<Frame>>,
     /// Render-thread timing of the last frame; the ignored perf gates read it.
@@ -846,6 +885,13 @@ pub struct Viewport3d {
     pub projected_missing: Vec<String>,
     /// The Advanced Skin card's picks (Note GN), as last set; replayed to a new render thread.
     skins: Arc<SkinPreviews>,
+    profiles: Arc<SkinFiles>,
+    profiles_paused: bool,
+    profile_rx: Option<Receiver<Result<SkinFiles, String>>>,
+    profile_key: Option<(PathBuf, Vec<String>)>,
+    last_profiles: Option<Arc<SkinFiles>>,
+    // Only workers take this lock. A refresh starts a separate cache even if the old drive is stuck.
+    profile_reader: Arc<std::sync::Mutex<ProfileReader>>,
     content: Option<Content>,
     need_load: bool,
     /// The pending load is a reload of the same model (`set_content(.., true)`): a compile failure keeps the frame.
@@ -907,6 +953,7 @@ impl Viewport3d {
             features_on: true,
             off_in_preview: vec![],
             notice: None,
+            profile_notice: None,
             frame: None,
             #[cfg(feature = "test-hooks")]
             timing: None,
@@ -935,6 +982,12 @@ impl Viewport3d {
             projected: None,
             projected_missing: vec![],
             skins: Arc::default(),
+            profiles: Arc::default(),
+            profiles_paused: false,
+            profile_rx: None,
+            profile_key: None,
+            last_profiles: None,
+            profile_reader: Arc::default(),
             edits_sent: 0,
             edits_done: 0,
             reconf_sent: 0,
@@ -1032,7 +1085,8 @@ impl Viewport3d {
 
     /// A load, a render, a material edit or a background compile is in flight.
     pub fn busy(&self) -> bool {
-        self.pending_load.is_some()
+        self.profile_rx.is_some()
+            || self.pending_load.is_some()
             || self.render_done < self.render_sent
             || self.edits_done < self.edits_sent
             || self.reconf_done < self.reconf_sent
@@ -1125,6 +1179,7 @@ impl Viewport3d {
         if matches!(self.state, V3State::Error(_)) {
             self.state = V3State::Ready;
         }
+        self.cancel_profiles();
         self.content = c;
         let le = self.content.as_ref().is_some_and(Content::le_mesh);
         self.need_load = self.content.is_some() && !le;
@@ -1152,6 +1207,169 @@ impl Viewport3d {
         self.bounds = None;
         self.frame = None;
         self.orbit.reset();
+    }
+
+    fn stop_profile_read(&mut self) {
+        self.profile_notice = None;
+        // A worker blocked on a dead drive may hold its reader lock indefinitely.
+        if self.profile_rx.take().is_some() {
+            self.profile_reader = Arc::default();
+        }
+    }
+
+    /// Returns true on resuming. A scan disables origins even for a scene built during the scan.
+    pub(crate) fn set_profiles_paused(&mut self, paused: bool) -> bool {
+        let was = std::mem::replace(&mut self.profiles_paused, paused);
+        if paused && !was {
+            self.stop_profile_read();
+            self.last_profiles = None;
+        }
+        was && !paused
+    }
+
+    pub(super) fn cancel_profiles(&mut self) {
+        self.stop_profile_read();
+        if !self.profiles.is_empty() {
+            self.profiles = Arc::default();
+        }
+    }
+
+    pub(super) fn refresh_profiles(&mut self) {
+        self.stop_profile_read();
+        self.profile_reader = Arc::default();
+        self.profile_key = None;
+        self.last_profiles = None;
+    }
+
+    /// A new scene or a settled scan asks. Parsed scenes carry their own shapes.
+    pub(super) fn read_profiles(
+        &mut self,
+        db: Option<&Path>,
+        shapes: &[modscan::store::ShapeView],
+    ) {
+        let (Some(db), Some(c)) = (db, &self.content) else {
+            return;
+        };
+        if self.profiles_paused || c.le_mesh() {
+            return;
+        }
+        let mut paths = Vec::new();
+        let mut add = |ty, normal: &str, diffuse: &str| {
+            if matches!(ty, 4 | 5) {
+                paths.extend(render3d::skin_file::candidates(normal, diffuse));
+            }
+        };
+        let mut material = |m: &MaterialState| {
+            let slot = |i: usize| m.slots.get(i).map_or("", |p| p.norm.as_str());
+            add(m.shader_type, slot(1), slot(0));
+        };
+        match c {
+            Content::Mesh(spec) => {
+                for s in shapes.iter().filter(|s| s.shader_kind == 1) {
+                    let txst = spec.txst.get(&ShapeId(s.block));
+                    let slot = |i: usize| {
+                        match txst {
+                            Some(slots) => slots.get(i).map(String::as_str),
+                            None => s.textures.get(i).and_then(Option::as_deref),
+                        }
+                        .unwrap_or("")
+                    };
+                    add(s.shader_type.unwrap_or(0), slot(1), slot(0));
+                }
+            }
+            Content::Parsed { nif, .. } => {
+                for s in &nif.shapes {
+                    material(&s.material);
+                }
+            }
+            Content::Builtin { material: m, .. } => material(m),
+        }
+        if paths.is_empty() {
+            return;
+        }
+        paths.sort_unstable();
+        paths.dedup();
+        // Winners, including misses, belong to a scan. A scene rebuild with the same candidates
+        // can use the complete answer immediately, without a second store or file read (Note TZ).
+        if self
+            .profile_key
+            .as_ref()
+            .is_some_and(|(p, names)| p == db && names == &paths)
+        {
+            if let Some(files) = &self.last_profiles {
+                self.profiles = files.clone();
+                return;
+            }
+            if self.profile_rx.is_some() {
+                return;
+            }
+        }
+        self.last_profiles = None;
+        self.profile_key = Some((db.to_owned(), paths.clone()));
+        let (tx, rx) = channel();
+        self.profile_rx = Some(rx);
+        let reader = self.profile_reader.clone();
+        let db = db.to_owned();
+        super::set_preview::spawn(
+            tx,
+            move || {
+                reader
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .resolve(&db, paths)
+            },
+            Err,
+        );
+    }
+
+    fn poll_profiles(&mut self) -> bool {
+        let Some(rx) = &self.profile_rx else {
+            return false;
+        };
+        let result = match rx.try_recv() {
+            Ok(r) => r,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(_) => Err("worker stopped".into()),
+        };
+        self.profile_rx = None;
+        let files = match result {
+            Err(e) => {
+                self.profile_notice = Some(format!("Skin profile: {e}"));
+                return true;
+            }
+            Ok(f) => f,
+        };
+        self.profile_notice = None;
+        let replacing = !self.profiles.is_empty();
+        self.profiles = Arc::new(files);
+        if !self
+            .profiles
+            .values()
+            .any(|f| matches!(f, FileSource::Profile(r) if r.is_err()))
+        {
+            self.last_profiles = Some(self.profiles.clone());
+        }
+        if self.profiles.is_empty() && !replacing {
+            return true;
+        }
+        if let (Some(thread), Some(content), Some(base)) = (
+            &self.thread,
+            self.loaded.or(self.pending_load),
+            &self.content,
+        ) {
+            if thread
+                .send(V3Cmd::SkinFiles {
+                    content,
+                    base: base.clone(),
+                    files: self.profiles.clone(),
+                })
+                .is_ok()
+            {
+                self.reconf_sent += 1;
+                self.last_sent = None;
+            }
+        }
+        true
     }
 
     /// The Advanced Skin card's picks for shape `id` (Note GN), if any.
@@ -1571,7 +1789,7 @@ impl Viewport3d {
                 .content
                 .as_ref()
                 .expect("content checked above")
-                .load_cmd(id);
+                .load_cmd(id, &self.profiles);
             if self.load_variant != self.load_variant_sent
                 && thread
                     .send(V3Cmd::SetLoadVariant(self.load_variant))
@@ -1669,7 +1887,7 @@ impl Viewport3d {
 
     /// Drain replies. True when anything changed.
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
+        let mut changed = self.poll_profiles();
         for d in self.picker.take() {
             changed = true;
             if let (crate::model::picker::PickerPurpose::HdriFile, Some(p)) = (d.purpose, d.path) {
@@ -1692,7 +1910,7 @@ impl Viewport3d {
                 _ => {}
             }
         }
-        if changed && self.state == V3State::Rendering && !self.busy() {
+        if self.state == V3State::Rendering && !self.busy() {
             self.state = V3State::Ready;
         }
         // Work ended (replies are applied here): the next work starts its own spinner delay, drawn or not.
@@ -1869,16 +2087,161 @@ impl Default for Viewport3d {
     }
 }
 
-fn read_source(
-    src: &FileSource,
-    bsas: &RefCell<HashMap<PathBuf, Result<BsaIndex, String>>>,
-) -> Result<Vec<u8>, String> {
+/// A material-only edit can stay on the loaded scene only if it still asks for the same profile.
+pub(super) fn profile_changed(a: &MaterialState, b: &MaterialState) -> bool {
+    (matches!(a.shader_type, 4 | 5) || matches!(b.shader_type, 4 | 5))
+        && (a.shader_type != b.shader_type
+            || !a
+                .slots
+                .iter()
+                .take(2)
+                .map(|p| &p.norm)
+                .eq(b.slots.iter().take(2).map(|p| &p.norm)))
+}
+
+const PROFILE_LIMIT: u64 = 1024 * 1024;
+
+fn check_size(n: u64) -> Result<(), String> {
+    if n > PROFILE_LIMIT {
+        Err("the material file exceeds 1 MiB".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn loose_profile(path: &Path) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let len = f.metadata().map_err(|e| e.to_string())?.len();
+    check_size(len)?;
+    // Keep the bound even if another program grows the file after the length check.
+    let mut bytes = vec![0; len as usize];
+    f.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    if f.metadata().map_err(|e| e.to_string())?.len() != len {
+        return Err("profile changed while reading".into());
+    }
+    Ok(bytes)
+}
+
+type Stamp = (u64, std::time::SystemTime);
+type ProfileBytes = Arc<Result<Vec<u8>, String>>;
+
+struct ProfileArchive {
+    stamp: Stamp,
+    archive: vfs::archive::Archive,
+    names: HashMap<String, usize>,
+}
+
+impl ProfileArchive {
+    fn open(path: &Path, stamp: Stamp) -> Result<Self, String> {
+        let archive = vfs::archive::Archive::open(path).map_err(|e| e.to_string())?;
+        let names = (0..archive.items().len())
+            .map(|i| (nif::path::canon_mesh(&archive.stored_name(i)), i))
+            .collect();
+        Ok(Self {
+            stamp,
+            archive,
+            names,
+        })
+    }
+
+    fn read(&self, norm: &str) -> Result<Vec<u8>, String> {
+        let i = *self.names.get(norm).ok_or("not in the archive")?;
+        let sizes = self.archive.sizes(i).map_err(|e| e.to_string())?;
+        check_size(sizes.decoded)?;
+        check_size(sizes.stored)?;
+        self.archive.read(i).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Default)]
+struct ProfileReader {
+    archives: HashMap<PathBuf, ProfileArchive>,
+    files: HashMap<String, (PathBuf, Stamp, ProfileBytes)>,
+    #[cfg(test)]
+    indexed: usize,
+}
+
+impl ProfileReader {
+    fn read(&mut self, norm: &str, path: &Path, packed: bool) -> Result<ProfileBytes, String> {
+        let meta = path.metadata().map_err(|e| e.to_string())?;
+        let stamp = (meta.len(), meta.modified().map_err(|e| e.to_string())?);
+        if let Some((source, old, bytes)) = self.files.get(norm) {
+            if source == path && *old == stamp {
+                return Ok(bytes.clone());
+            }
+        }
+        let bytes = if packed {
+            if self.archives.get(path).is_none_or(|a| a.stamp != stamp) {
+                self.archives
+                    .insert(path.to_owned(), ProfileArchive::open(path, stamp)?);
+                #[cfg(test)]
+                {
+                    self.indexed += 1;
+                }
+            }
+            self.archives[path].read(norm)?
+        } else {
+            loose_profile(path)?
+        };
+        let bytes = Arc::new(Ok(bytes));
+        self.files
+            .insert(norm.to_owned(), (path.to_owned(), stamp, bytes.clone()));
+        Ok(bytes)
+    }
+
+    fn resolve(&mut self, db: &Path, paths: Vec<String>) -> Result<SkinFiles, String> {
+        let store = modscan::store::Store::open_read_only(db).map_err(|e| e.to_string())?;
+        let find = |p: &str| store.texture_location(p).map_err(|e| e.to_string());
+        let mut map = HashMap::new();
+        for norm in paths {
+            let Some((kind, root)) = find(&norm)? else {
+                continue;
+            };
+            let packed = kind == modscan::store::KIND_BSA;
+            let path = if packed {
+                PathBuf::from(root)
+            } else {
+                Path::new(&root).join(&norm)
+            };
+            let bytes = self
+                .read(&norm, &path, packed)
+                .unwrap_or_else(|e| Arc::new(Err(format!("{norm} ({}): {e}", path.display()))));
+            // The renderer owns precedence, defaults and parse diagnostics (Note ON).
+            if let Ok(b) = bytes.as_ref() {
+                if let Ok(file) = render3d::skin_file::parse(b) {
+                    for t in file.textures.into_iter().flatten() {
+                        if let Some((k, r)) = find(&t)? {
+                            map.insert(t.clone(), FileSource::from_store(k, &r, &t));
+                        }
+                    }
+                }
+            }
+            map.insert(norm, FileSource::Profile(bytes));
+        }
+        Ok(map)
+    }
+}
+
+type SkinFiles = HashMap<String, FileSource>;
+
+fn read_source(src: &FileSource, bsas: &FileReader) -> Result<Vec<u8>, String> {
     match src {
+        FileSource::Profile(r) => r.as_ref().clone(),
+        FileSource::Loose(p) if p.to_str().is_some_and(|p| p.ends_with(".csskin.json")) => {
+            loose_profile(p).map_err(|e| format!("{}: {e}", p.display()))
+        }
+        FileSource::Bsa { archive, norm } if norm.ends_with(".csskin.json") => bsas
+            .profiles
+            .borrow_mut()
+            .read(norm, archive, true)?
+            .as_ref()
+            .clone(),
         FileSource::Loose(p) => std::fs::read(p).map_err(|e| format!("{}: {e}", p.display())),
         FileSource::Memory { bytes, .. } => Ok(bytes.to_vec()),
         FileSource::Optional(s) => read_source(s, bsas),
         FileSource::Bsa { archive, norm } => {
-            let mut map = bsas.borrow_mut();
+            let mut map = bsas.archives.borrow_mut();
             let idx = map.entry(archive.clone()).or_insert_with(|| {
                 vfs::bsa::Bsa::open(archive)
                     .map_err(|e| e.to_string())
@@ -1913,16 +2276,19 @@ pub fn read_file(src: &FileSource) -> Result<Vec<u8>, String> {
 
 /// Reads files and keeps each archive it opened indexed, for a worker that reads many NIFs.
 #[derive(Default)]
-pub struct FileReader(RefCell<HashMap<PathBuf, Result<BsaIndex, String>>>);
+pub struct FileReader {
+    archives: RefCell<HashMap<PathBuf, Result<BsaIndex, String>>>,
+    profiles: RefCell<ProfileReader>,
+}
 
 impl FileReader {
     pub fn read(&self, src: &FileSource) -> Result<Vec<u8>, String> {
-        read_source(src, &self.0)
+        read_source(src, self)
     }
 
     /// Archives opened so far (tests).
     pub fn archives(&self) -> usize {
-        self.0.borrow().len()
+        self.archives.borrow().len() + self.profiles.borrow().archives.len()
     }
 }
 
@@ -1949,11 +2315,7 @@ pub(crate) const DETAIL_MAX: u64 = 512 << 20;
 
 /// [`read_source`] that keeps the last file on this thread and reads it again only when its size or date changes:
 /// Community Shaders' skin detail map is not read for every mesh (Note OT).
-fn read_kept(
-    src: &FileSource,
-    bsas: &RefCell<HashMap<PathBuf, Result<BsaIndex, String>>>,
-    max: u64,
-) -> Result<Vec<u8>, String> {
+fn read_kept(src: &FileSource, bsas: &FileReader, max: u64) -> Result<Vec<u8>, String> {
     type Stamp = (PathBuf, u64, Option<std::time::SystemTime>);
     thread_local! {
         static KEPT: RefCell<Option<(Stamp, Vec<u8>)>> = const { RefCell::new(None) };
@@ -1986,7 +2348,7 @@ fn read_kept(
 /// The texture resolver over `map` (canonical path → bytes); read errors are collected in `errors`.
 fn resolver<'a>(
     map: &'a HashMap<String, FileSource>,
-    bsas: &'a RefCell<HashMap<PathBuf, Result<BsaIndex, String>>>,
+    bsas: &'a FileReader,
     errors: &'a RefCell<Vec<String>>,
 ) -> impl Fn(&str) -> Option<Vec<u8>> + 'a {
     move |norm: &str| {
@@ -2009,7 +2371,7 @@ fn resolver<'a>(
 /// Loads `c`, then applies the material edits made since its load again (a reload after a shaders, features or
 /// device change keeps them).
 fn load(r: &mut Renderer, c: &Content, edits: &BTreeMap<ShapeId, MaterialState>) -> LoadReport {
-    let bsas = RefCell::new(HashMap::new());
+    let bsas = FileReader::default();
     let errors = RefCell::new(vec![]);
     let textures = resolver(c.textures(), &bsas, &errors);
     let mut rep = match c {
@@ -2121,7 +2483,7 @@ fn apply_skin(r: &mut Renderer, c: &Content, id: ShapeId, e: Option<&SkinEntry>)
     if let Some(e) = e {
         map.extend(e.sources.iter().cloned());
     }
-    let bsas = RefCell::new(HashMap::new());
+    let bsas = FileReader::default();
     let errors = RefCell::new(vec![]);
     let preview = e.map(|e| e.preview.clone()).unwrap_or_default();
     let _ = r.set_skin_preview(id, preview, &resolver(&map, &bsas, &errors));
@@ -2139,7 +2501,7 @@ fn log_for_replay<T>(r: &Result<T, String>) -> bool {
 
 /// One material edit on the loaded content.
 fn edit(r: &mut Renderer, c: &Content, id: ShapeId, m: MaterialState) -> Result<EditKind, String> {
-    let bsas = RefCell::new(HashMap::new());
+    let bsas = FileReader::default();
     let errors = RefCell::new(vec![]);
     let textures = resolver(c.textures(), &bsas, &errors);
     r.set_material(id, m, &textures)
@@ -2313,6 +2675,18 @@ fn render_loop(
                     ack.0 += 1;
                     None
                 }
+                V3Cmd::SkinFiles {
+                    content,
+                    base,
+                    files,
+                } => {
+                    ack.0 += 1;
+                    if let Some((_, c)) = last.as_mut().filter(|(id, _)| *id == content) {
+                        c.replace_profiles(base, &files);
+                        reload = true;
+                    }
+                    None
+                }
                 V3Cmd::Load { id, spec } => Some((id, Content::Mesh(spec))),
                 V3Cmd::LoadParsed { id, nif, textures } => Some((
                     id,
@@ -2427,7 +2801,7 @@ fn render_loop(
         // Before a load in this batch, so the load builds every shape with the layer once.
         if let (false, Some((_, c))) = (layer_due.is_empty(), &last) {
             for l in layer_due.drain(..) {
-                let bsas = RefCell::new(HashMap::new());
+                let bsas = FileReader::default();
                 let errors = RefCell::new(vec![]);
                 r.set_projected_layer(l, &resolver(c.textures(), &bsas, &errors));
                 for e in errors.into_inner() {
@@ -2644,7 +3018,7 @@ mod tests {
         let p = d.path().join("detail.dds");
         std::fs::write(&p, b"one").unwrap();
         let src = FileSource::Optional(Box::new(FileSource::Loose(p.clone())));
-        let read = || read_kept(&src, &RefCell::default(), 8).unwrap();
+        let read = || read_kept(&src, &FileReader::default(), 8).unwrap();
         assert_eq!(read(), b"one");
         // Same size and date: the kept bytes, so the file was not read.
         let date = std::fs::metadata(&p).unwrap().modified().unwrap();
@@ -2656,7 +3030,284 @@ mod tests {
         assert_eq!(read(), b"three");
         // Over the limit it is not read, and counts as absent.
         std::fs::write(&p, b"ninebytes").unwrap();
-        assert!(read_kept(&src, &RefCell::default(), 8).is_err());
+        assert!(read_kept(&src, &FileReader::default(), 8).is_err());
+    }
+
+    fn scene(key: u64, ty: u32, name: &str) -> Option<Content> {
+        let mut material = MaterialState::builtin_default();
+        material.shader_type = ty;
+        material.set_slot_raw(0, name);
+        Some(Content::Builtin {
+            key,
+            shape: Builtin::Sphere,
+            material,
+            textures: Arc::default(),
+        })
+    }
+
+    fn skin_scene(key: u64) -> Option<Content> {
+        scene(key, 5, "textures/head.dds")
+    }
+
+    #[test]
+    fn csskin_a_stuck_reader_blocks_only_its_scene() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("scan.db");
+        let _store = modscan::store::Store::open(&db).unwrap();
+        let mut v = Viewport3d::new();
+        v.set_content(skin_scene(1), false);
+        let first = v.profile_reader.clone();
+        let _held = first.lock().unwrap();
+        v.read_profiles(Some(&db), &[]);
+        assert!(v.busy());
+        v.set_content(skin_scene(2), false);
+        let second = v.profile_reader.clone();
+        assert!(second.try_lock().is_ok(), "waiting on the old reader");
+        v.read_profiles(Some(&db), &[]);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while v.busy() {
+            assert!(Instant::now() < deadline);
+            v.poll();
+            std::thread::yield_now();
+        }
+        assert!(v.last_profiles.is_some());
+        v.set_content(skin_scene(3), false);
+        assert!(Arc::ptr_eq(&second, &v.profile_reader));
+    }
+
+    #[test]
+    fn csskin_a_second_answer_replaces_the_renderers_profile() {
+        let mut v = Viewport3d::new();
+        v.set_content(skin_scene(1), false);
+        let mut scene = v.content().unwrap().clone();
+        let cmds = v.attach_test_thread();
+        v.loaded = Some(42);
+        let name = "textures/head.csskin.json";
+        for byte in [Some(3), Some(7), None] {
+            let mut answer = HashMap::new();
+            if let Some(b) = byte {
+                answer.insert(name.to_owned(), FileSource::Profile(Arc::new(Ok(vec![b]))));
+            }
+            v.refresh_profiles();
+            profile_answer(&mut v, Ok(answer));
+            let V3Cmd::SkinFiles {
+                content,
+                base,
+                files,
+            } = cmds.try_recv().unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(content, 42);
+            scene.replace_profiles(base, &files);
+            let bytes = scene.textures().get(name).map(|s| read_file(s).unwrap());
+            assert_eq!(bytes, byte.map(|b| vec![b]));
+        }
+    }
+
+    fn profile_answer(v: &mut Viewport3d, answer: Result<SkinFiles, String>) {
+        let (tx, rx) = channel();
+        v.profile_rx = Some(rx);
+        tx.send(answer).unwrap();
+        v.poll();
+    }
+
+    #[test]
+    fn csskin_notice_ends_with_the_scene_refresh_or_success_only() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                crate::fonts::install_system_fonts(ctx).unwrap();
+            })
+            .build_ui_state(crate::ui::viewport3d::warnings, Viewport3d::new());
+        let mut stale = vec![];
+        for end in ["scene", "refresh", "success"] {
+            let v = h.state_mut();
+            v.set_content(skin_scene(1), false);
+            v.handle(V3Reply::Notice("Other warning".into()));
+            profile_answer(v, Err("busy".into()));
+            h.run_steps(1);
+            h.get_by_label("Skin profile: busy");
+            let v = h.state_mut();
+            match end {
+                "scene" => v.set_content(None, false),
+                "refresh" => v.refresh_profiles(),
+                _ => profile_answer(v, Ok(HashMap::new())),
+            }
+            h.run_steps(1);
+            if h.query_by_label("Skin profile: busy").is_some() {
+                stale.push(end);
+            }
+            h.get_by_label("Other warning");
+        }
+        assert!(stale.is_empty(), "{stale:?}");
+    }
+
+    #[test]
+    fn csskin_a_miss_ends_rendering_in_the_answer_poll() {
+        let mut v = Viewport3d::new();
+        v.set_content(skin_scene(1), false);
+        let cmds = v.attach_test_thread();
+        let (tx, rx) = channel();
+        v.profile_rx = Some(rx);
+        v.request_frame(64, 64);
+        let V3Cmd::LoadBuiltin { id, .. } = cmds.try_recv().unwrap() else {
+            panic!()
+        };
+        v.tx.send(WorkerMsg::Viewport3d(V3Reply::Loaded {
+            id,
+            report: Default::default(),
+            bounds: None,
+        }))
+        .unwrap();
+        v.poll();
+        assert_eq!(v.state, V3State::Rendering);
+        tx.send(Ok(HashMap::new())).unwrap();
+        let changed = v.poll();
+        assert_eq!(v.state, V3State::Ready);
+        assert!(changed && !v.busy());
+        assert!(cmds.try_recv().is_err());
+    }
+
+    #[test]
+    fn csskin_drops_every_replaced_receiver() {
+        let mut v = Viewport3d::new();
+        let name = "textures/head.dds";
+        let norm = "textures/head.csskin.json";
+        let files = HashMap::from([(norm.to_owned(), FileSource::Profile(Arc::new(Ok(vec![3]))))]);
+        for replacement in [
+            scene(2, 5, name),
+            scene(3, 4, name),
+            scene(4, 5, "textures/body.dds"),
+            None,
+        ] {
+            v.set_content(scene(1, 5, name), false);
+            let (tx, rx) = channel();
+            v.profile_rx = Some(rx);
+            tx.send(Ok(files.clone())).unwrap();
+            v.set_content(replacement, true);
+            assert!(!v.poll_profiles());
+            assert!(v.profiles.is_empty());
+        }
+    }
+
+    #[test]
+    fn csskin_rechecks_a_changed_source_and_retries_a_failed_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let rel = "textures/head.csskin.json";
+        let a = dir.path().join("a.csskin.json");
+        let b = dir.path().join("b.csskin.json");
+        let mut r = ProfileReader::default();
+        assert!(r.read(rel, &a, false).is_err());
+        std::fs::write(&a, b"first").unwrap();
+        let first = r.read(rel, &a, false).unwrap();
+        assert!(Arc::ptr_eq(&first, &r.read(rel, &a, false).unwrap()));
+        std::fs::write(&a, b"changed").unwrap();
+        assert_eq!(
+            r.read(rel, &a, false).unwrap().as_deref().unwrap(),
+            b"changed"
+        );
+        std::fs::write(&b, b"profile").unwrap();
+        let time = a.metadata().unwrap().modified().unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&b)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        assert_eq!(
+            r.read(rel, &b, false).unwrap().as_deref().unwrap(),
+            b"profile"
+        );
+    }
+
+    #[test]
+    fn csskin_two_profiles_share_one_index_until_the_archive_changes() {
+        use std::io::Write;
+        use vfs::bsa_write::{write_archive, Body, Entry, Layout, Tally};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("skins.bsa");
+        let a = "textures/head.csskin.json";
+        let b = "textures/head_n.csskin.json";
+        let write = |data: &[u8]| {
+            let mut t = Tally::new(Layout {
+                compressed_default: false,
+                embed_names: false,
+                file_flags: 0,
+            });
+            for p in [a, b] {
+                t.add(Entry {
+                    name: p.replace('/', "\\"),
+                    body: Body::Stored {
+                        len: data.len() as u32,
+                    },
+                })
+                .unwrap();
+            }
+            write_archive(&mut std::fs::File::create(&path).unwrap(), &t, |_, f| {
+                f.write_all(data)
+            })
+            .unwrap();
+        };
+        let mut r = ProfileReader::default();
+        write(b"old");
+        for p in [a, b, a] {
+            assert_eq!(r.read(p, &path, true).unwrap().as_deref().unwrap(), b"old");
+        }
+        assert_eq!(r.indexed, 1);
+        write(b"replacement");
+        assert_eq!(
+            r.read(b, &path, true).unwrap().as_deref().unwrap(),
+            b"replacement"
+        );
+        assert_eq!(r.indexed, 2);
+    }
+
+    #[test]
+    fn csskin_loose_limit_applies_before_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("head.csskin.json");
+        let src = FileSource::Loose(path.clone());
+        let f = std::fs::File::create(&path).unwrap();
+        f.set_len(1024 * 1024).unwrap();
+        assert_eq!(read_file(&src).unwrap().len(), 1024 * 1024);
+        f.set_len(1024 * 1024 + 1).unwrap();
+        let result = read_file(&src).map(|v| v.len());
+        assert!(
+            matches!(&result, Err(e) if e.contains("1 MiB")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn csskin_archive_limit_precedes_decompression() {
+        use std::io::Write;
+        use vfs::bsa_write::{write_archive, Body, Entry, Layout, Tally};
+        let dir = tempfile::tempdir().unwrap();
+        let archive = dir.path().join("skins.bsa");
+        let mut tally = Tally::new(Layout::TEXTURES);
+        tally
+            .add(Entry {
+                name: r"textures\head.csskin.json".into(),
+                body: Body::Lz4 {
+                    frame_len: 3,
+                    orig_len: 1024 * 1024 + 1,
+                },
+            })
+            .unwrap();
+        // A reader that tries to decode this body reports a corrupt LZ4 frame.
+        write_archive(
+            &mut std::fs::File::create(&archive).unwrap(),
+            &tally,
+            |_, out| out.write_all(b"bad"),
+        )
+        .unwrap();
+        let e = read_file(&FileSource::Bsa {
+            archive,
+            norm: "textures/head.csskin.json".into(),
+        })
+        .unwrap_err();
+        assert!(e.contains("1 MiB"), "{e}");
     }
 
     /// Final review: a background error is told once while it holds, a new one is told, and after a frame without
@@ -2699,7 +3350,7 @@ mod tests {
             ),
             ("slot".to_string(), gone()),
         ]);
-        let (bsas, errors) = (RefCell::new(HashMap::new()), RefCell::new(vec![]));
+        let (bsas, errors) = (FileReader::default(), RefCell::new(vec![]));
         let r = resolver(&map, &bsas, &errors);
         assert_eq!(r("a_rfaos"), None);
         assert_eq!(r("b_rfaos").as_deref(), Some(&b"dds"[..]));

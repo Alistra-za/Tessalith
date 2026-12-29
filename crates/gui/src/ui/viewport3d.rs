@@ -192,13 +192,16 @@ pub const VIEW_MENU: &str = "View ▾";
 /// What needs attention, kept above the frame (never in Details): the notice, a failed preview,
 /// an LE mesh, render and compile errors, failed shaders and missing textures.
 pub fn warnings(ui: &mut egui::Ui, v: &mut Viewport3d) {
-    if let Some(n) = v.notice.clone() {
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(ui.visuals().warn_fg_color, n);
-            if ui.small_button("Dismiss").clicked() {
-                v.notice = None;
+    for notice in [&mut v.notice, &mut v.profile_notice] {
+        if let Some(n) = notice.as_deref() {
+            let dismiss = ui.horizontal_wrapped(|ui| {
+                ui.colored_label(ui.visuals().warn_fg_color, n);
+                ui.small_button("Dismiss").clicked()
+            });
+            if dismiss.inner {
+                *notice = None;
             }
-        });
+        }
     }
     match v.state.clone() {
         V3State::Error(e) => {

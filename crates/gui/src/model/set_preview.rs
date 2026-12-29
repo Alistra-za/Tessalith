@@ -10,7 +10,7 @@ use crate::model::preview::{extra_inputs_key, DEBOUNCE};
 use crate::model::sets::views;
 use crate::model::sets::{slot_shown, SetView, SlotFill, SlotKind, SlotShown};
 use crate::model::viewport3d::FileSource;
-use crate::model::viewport3d::{read_file, Content, FileReader, Viewport3d};
+use crate::model::viewport3d::{read_file, Content, Viewport3d};
 use crate::model::AppModel;
 use crate::model::ResolvedSelection;
 use crate::model::SetTarget;
@@ -1825,6 +1825,9 @@ pub struct SetPreview {
     want_scene: bool,
     /// The panel was drawn on the last polled frame: a pending scene push only counts as work while it is on screen.
     visible: bool,
+    #[cfg(feature = "test-hooks")]
+    pub hold_mesh_reads: bool,
+    profile_scan: u64,
     querying: Option<u64>,
     loading: Option<(u64, i64)>,
     last_check: Option<Instant>,
@@ -1920,6 +1923,9 @@ impl SetPreview {
             rebuilt: None,
             want_scene: false,
             visible: false,
+            #[cfg(feature = "test-hooks")]
+            hold_mesh_reads: false,
+            profile_scan: 0,
             querying: None,
             loading: None,
             last_check: None,
@@ -1998,6 +2004,26 @@ impl SetPreview {
         }
     }
 
+    #[cfg(feature = "test-hooks")]
+    pub fn pending_mesh_reads(&self) -> (Option<u64>, Option<(u64, i64)>) {
+        (self.querying, self.loading)
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn answer_query(&self, token: u64, candidates: Vec<Candidate>) {
+        self.tx
+            .send(SpMsg::Queried {
+                token,
+                result: Ok(candidates),
+            })
+            .unwrap();
+    }
+
+    #[cfg(feature = "test-hooks")]
+    pub fn answer_mesh(&self, token: u64, result: Result<LoadedNif, String>) {
+        self.tx.send(SpMsg::NifLoaded { token, result }).unwrap();
+    }
+
     /// Test seam: a query and a NIF-load completion carrying `token`, as a worker would send them.
     #[cfg(feature = "test-hooks")]
     pub fn inject_stale(&self, token: u64, error: &str) {
@@ -2040,7 +2066,14 @@ impl SetPreview {
             self.fp = None;
             self.gone = None;
         }
-        self.v3.poll();
+        let resumed = self.v3.set_profiles_paused(m.scan_store_unsettled);
+        if self.profile_scan != m.scans_finished {
+            self.profile_scan = m.scans_finished;
+            self.v3.refresh_profiles();
+            self.last_check = None;
+        } else if resumed {
+            self.v3.read_profiles(self.store_path.as_deref(), &[]);
+        }
         let stopped = m.preview.stopped();
         match (std::mem::replace(&mut self.stopped, stopped), stopped) {
             (false, true) => self.enc.stop(now),
@@ -2065,6 +2098,7 @@ impl SetPreview {
         let input = std::mem::take(&mut self.input);
         self.visible = shown;
         if !shown || !self.enabled {
+            self.v3.poll();
             return;
         }
         let active = m.resolved_selection();
@@ -2080,6 +2114,8 @@ impl SetPreview {
                 self.check(m, &active, k, now);
             }
         }
+        // The selection and its inputs must invalidate the old profile before a ready answer can land.
+        self.v3.poll();
         let mato_due = std::mem::take(&mut self.mato_due);
         // Every frame with the layer on, so a dragged value shows on the next frame (cached reads; Note GG).
         if due || mato_due || self.mato_layer {
@@ -2189,6 +2225,7 @@ impl SetPreview {
             self.requery();
         }
         if d.set || d.reload || relock || blocked {
+            self.v3.cancel_profiles();
             self.want_scene = true;
         } else if d.material {
             self.apply_materials();
@@ -2224,6 +2261,10 @@ impl SetPreview {
         let token = self.next;
         self.querying = Some(token);
         self.candidates = Candidates::Querying;
+        #[cfg(feature = "test-hooks")]
+        if self.hold_mesh_reads {
+            return;
+        }
         let prepared = pgpsim::prepare(&entry, &self.default);
         spawn(
             self.tx.clone(),
@@ -2356,6 +2397,7 @@ impl SetPreview {
 
     pub fn choose(&mut self, c: MeshChoice) {
         if let Some(fp) = &self.fp {
+            self.v3.cancel_profiles();
             self.choice.insert(fp.set_key.clone(), c);
             self.drop_nif_notices();
             self.want_scene = true;
@@ -2459,14 +2501,6 @@ impl SetPreview {
                     map.insert(c, FileSource::Optional(Box::new(src)));
                 }
             }
-        }
-        let reader = FileReader::default();
-        for m in materials {
-            let slot = |i: usize| m.slots.get(i).map_or("", |p| p.norm.as_str());
-            let _ =
-                super::meshes::add_skin_files(m.shader_type, slot(1), slot(0), map, &reader, |p| {
-                    Ok::<_, std::convert::Infallible>(self.vfs_lookup(p))
-                });
         }
     }
 
@@ -2602,6 +2636,7 @@ impl SetPreview {
                 self.rows = rows;
             }
         }
+        self.v3.read_profiles(self.store_path.as_deref(), &[]);
         self.xpmf_resume |= std::mem::take(&mut self.xpmf_cycle);
         self.reset_tex_mirror();
     }
@@ -2651,6 +2686,10 @@ impl SetPreview {
         self.next += 1;
         let token = self.next;
         self.loading = Some((token, c.load_copy_id));
+        #[cfg(feature = "test-hooks")]
+        if self.hold_mesh_reads {
+            return;
+        }
         let c = c.clone();
         spawn(
             self.tx.clone(),
@@ -2796,11 +2835,16 @@ impl SetPreview {
                 return;
             }
         };
-        if !slot_norms(&rows.iter().map(|r| &r.material).collect::<Vec<_>>())
+        if rows.iter().any(|r| {
+            self.sent
+                .get(&r.id)
+                .is_some_and(|old| super::viewport3d::profile_changed(old, &r.material))
+        }) || !slot_norms(&rows.iter().map(|r| &r.material).collect::<Vec<_>>())
             .is_subset(&self.pushed_norms)
             || matches!(self.on_screen, Some(Shown::Builtin(_)))
                 && self.builtin_fallback(&rows[0].material) != self.rebuilt.as_deref()
         {
+            self.v3.cancel_profiles();
             self.want_scene = true;
             return;
         }
@@ -3402,29 +3446,122 @@ mod tests {
         [a, b]
     }
 
+    #[test]
+    fn csskin_set_skips_a_cancelled_scan() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("scan.db");
+        let _store = Store::open(&db).unwrap();
+        let mut m = AppModel::new(Default::default(), None, Arc::new(Session::new().unwrap()));
+        let mut s = on_mesh(false, vec![shape(5, 0, 0)]);
+        s.store_path = Some(db);
+        m.scan_started();
+        s.poll(&m);
+        m.scan_finished(false, false);
+        s.poll(&m);
+        s.push_scene();
+        assert!(!s.v3.busy(), "no profile read from a cancelled scan");
+    }
+
     /// Note ON: the set preview's map gets the skin's `.csskin.json` and the textures it names.
     #[test]
     fn the_game_files_of_a_skin_shape_include_its_material_file() {
+        use modscan::store::{OriginSpec, KIND_MOD};
         let d = tempfile::tempdir().unwrap();
-        let file = d.path().join("rock.csskin.json");
+        let db = d.path().join("scan.db");
+        let json = "textures/pbr/x/rock_n.csskin.json";
+        let wet = "textures/w.dds";
+        let file = d.path().join(json);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(
             &file,
             br#"{"format":"CommunityShaders.SkinMaterial","version":1,"textures":{"wet":"textures/w.dds"}}"#,
         )
         .unwrap();
-        let s = SetPreview::from_settings(None);
-        let json = "textures/pbr/x/rock_n.csskin.json";
-        s.vfs_cache.borrow_mut().extend([
-            (json.to_string(), Some(FileSource::Loose(file))),
-            (
-                "textures/w.dds".to_string(),
-                Some(FileSource::Loose(d.path().join("w.dds"))),
-            ),
-        ]);
-        let mut map = HashMap::new();
-        s.add_vfs(&mut map, &[&shape(5, 0, 0)]);
-        assert!(map.contains_key(json), "{:?}", map.keys());
-        assert!(map.contains_key("textures/w.dds"), "{:?}", map.keys());
+        let mut store = Store::open(&db).unwrap();
+        let origin = store
+            .upsert_origin(&OriginSpec {
+                kind: KIND_MOD,
+                name: "Rocks".into(),
+                root: d.path().to_string_lossy().into_owned(),
+                parent: None,
+                priority: 0,
+                derived_by: None,
+                derived_state: None,
+            })
+            .unwrap();
+        let ids = store.path_ids(&[json, wet]).unwrap();
+        store
+            .set_textures(&ids.into_iter().map(|id| (id, (origin, 1))).collect())
+            .unwrap();
+
+        let mut s = on_mesh(false, vec![shape(5, 0, 0)]);
+        s.store_path = Some(db);
+        s.store_tried.set(false);
+        s.vfs_cache.borrow_mut().clear();
+        s.push_scene();
+        assert!(
+            !s.vfs_cache.borrow().contains_key(json),
+            "profile queried on the window thread"
+        );
+        let Some(Content::Parsed { textures, .. }) = s.v3.content() else {
+            panic!()
+        };
+        assert!(!textures.contains_key(json) && !textures.contains_key(wet));
+        let cmds = s.v3.attach_test_thread();
+        let rendered = |s: &mut SetPreview| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while s.v3.busy() {
+                assert!(Instant::now() < deadline);
+                s.v3.poll();
+                std::thread::yield_now();
+            }
+            s.v3.request_frame(64, 64);
+            cmds.try_iter()
+                .find_map(|cmd| match cmd {
+                    V3Cmd::LoadParsed { textures, .. } => Some(textures),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let mut m = AppModel::new(Default::default(), None, Arc::new(Session::new().unwrap()));
+        let map = rendered(&mut s);
+        assert_eq!(
+            read_file(&map[json]).unwrap(),
+            std::fs::read(&file).unwrap()
+        );
+        assert!(map.contains_key(wet), "{:?}", map.keys());
+        assert!(map.contains_key(N), "the set's own normal stays");
+        s.push_scene();
+        assert!(!s.v3.busy(), "a rebuild started a second read");
+        assert_eq!(rendered(&mut s)[json], map[json]);
+
+        std::fs::write(
+            &file,
+            br#"{"format":"CommunityShaders.SkinMaterial","version":1,"parameters":{"Fuzz":0.4}}"#,
+        )
+        .unwrap();
+        s.push_scene();
+        m.scan_started();
+        s.poll(&m);
+        m.scan_finished(false, true);
+        s.poll(&m);
+        let kept = rendered(&mut s);
+        assert_ne!(kept[json], map[json], "the pause kept the old profile");
+        assert_eq!(
+            read_file(&kept[json]).unwrap(),
+            std::fs::read(&file).unwrap()
+        );
+        assert!(!kept.contains_key(wet));
+        std::fs::write(&file, b"{}").unwrap();
+        m.scan_finished(true, false);
+        s.poll(&m);
+        s.push_scene();
+        let next = rendered(&mut s);
+        assert_eq!(
+            read_file(&next[json]).unwrap(),
+            std::fs::read(file).unwrap()
+        );
+        assert!(!next.contains_key(wet));
     }
 
     /// Note OT: the set preview's map gets the installed Community Shaders' skin detail map.

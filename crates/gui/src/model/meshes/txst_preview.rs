@@ -93,6 +93,8 @@ impl MeshesModel {
         // The same model: the camera and the skin card's picks stay.
         self.v3
             .set_content(Some(Content::Mesh(Arc::new(spec))), true);
+        self.v3
+            .read_profiles(self.store_path.as_deref(), &self.shapes);
         Ok(())
     }
 }
