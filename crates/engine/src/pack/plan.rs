@@ -1377,6 +1377,12 @@ pub fn plan_packing(
     output_root: &Path,
     no_set_sets: &BTreeSet<String>,
 ) -> PackPlan {
+    visit!(CancelledPaths, cancelled.len());
+    let cancelled: std::collections::HashSet<_> = cancelled.iter().map(PathBuf::as_path).collect();
+    let is_cancelled = |path: &Path| {
+        visit!(CancelledPaths, 1);
+        cancelled.contains(path)
+    };
     let (pa, pinfo) = placeholder();
     let mut out = PackPlan {
         recipe_names: BTreeMap::new(),
@@ -1450,9 +1456,8 @@ pub fn plan_packing(
                 raw_role(f).or_else(|| {
                     // A failed or cancelled file has no job, so a skin `_f` is recognised by the same test as policy.
                     // shortcut: a rule-named sub-type needs the analysis a failed file lacks, so it is not seen here.
-                    ((failed.contains(&f.path) || cancelled.contains(&f.path))
-                        && is_skin_f(ctx, set, f))
-                    .then_some(RawMap::Fuzz)
+                    ((failed.contains(&f.path) || is_cancelled(&f.path)) && is_skin_f(ctx, set, f))
+                        .then_some(RawMap::Fuzz)
                 })
             };
             let role = match image.then(|| waiting.get(&f.path).copied()).flatten() {
@@ -1497,7 +1502,7 @@ pub fn plan_packing(
                             None if failed.contains(&fm.path) => {
                                 format!("{n}, the set's _f, failed to load")
                             }
-                            None if cancelled.contains(&fm.path) => {
+                            None if is_cancelled(&fm.path) => {
                                 format!("{n}, the set's _f, was cancelled")
                             }
                             None => format!("{n}, the set's _f, is skipped"),
@@ -1521,7 +1526,7 @@ pub fn plan_packing(
                 // can also have conversion jobs (F10).
                 let own_job = !waiting.contains_key(&f.path)
                     && !failed.contains(&f.path)
-                    && !cancelled.contains(&f.path);
+                    && !is_cancelled(&f.path);
                 if own_job && set.shares.contains(&i) {
                     if let Some(lender) = sets.iter().find(|s| s.members.contains(&i)) {
                         let shader = ctx
@@ -1540,10 +1545,7 @@ pub fn plan_packing(
                     }
                 }
             }
-            if waiting.contains_key(&f.path)
-                || failed.contains(&f.path)
-                || cancelled.contains(&f.path)
-            {
+            if waiting.contains_key(&f.path) || failed.contains(&f.path) || is_cancelled(&f.path) {
                 raw.push(RawInput {
                     path: f.path.clone(),
                     role,
@@ -1732,7 +1734,7 @@ pub fn plan_packing(
                         && !no_set_sets.contains(&set.key)
                         && !sources
                             .iter()
-                            .any(|p| failed.contains(p) || cancelled.contains(p))
+                            .any(|p| failed.contains(p) || is_cancelled(p))
                         && profile.packing.enabled
                     {
                         let found = check_file_sizes(&sources);
@@ -1860,7 +1862,7 @@ pub fn plan_packing(
                 });
                 continue;
             }
-            if sources.iter().any(|p| cancelled.contains(p)) {
+            if sources.iter().any(|p| is_cancelled(p)) {
                 report.status = RecipeStatus::Failed;
                 report.reason = Some("cancelled".into());
                 reports.push(report);

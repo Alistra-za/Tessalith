@@ -4742,18 +4742,27 @@ impl Engine {
         // policy, format, coverage and cutout all see the filled image. It runs before the derive step, so a target
         // a derive replaces loses its fill with it (Ruling 15). The filled analysis is cached in memory by both files'
         // stamps and the fill (Note FM31), so a re-plan of unchanged files loads nothing here.
+        let mut plain = HashMap::new();
+        if !fills.candidates.is_empty() {
+            for (i, j) in jobs.iter().enumerate() {
+                visit!(FillLookups, 1);
+                if j.pack.is_none() && j.derive.is_none() && j.cube.is_none() {
+                    plain.entry(j.input.as_path()).or_insert(i);
+                }
+            }
+        }
         let fill_items: Vec<_> = fills
             .candidates
             .iter()
             .filter_map(|c| {
-                let ji = jobs.iter().position(|j| {
-                    j.input == c.target
-                        && j.pack.is_none()
-                        && j.derive.is_none()
-                        && j.cube.is_none()
-                })?;
+                visit!(FillLookups, 1);
+                let &ji = plain.get(c.target.as_path())?;
                 let set = set_by_key(&sets, &c.set_key)?;
-                let f = files.iter().find(|f| f.path == c.target)?;
+                // A fill targets a member, never a share. Discovery keeps one file per path (Note BQ1).
+                let f = set.members.iter().map(|&i| &files[i]).find(|f| {
+                    visit!(FillLookups, 1);
+                    f.path == c.target
+                })?;
                 Some((c, ji, set, f))
             })
             .collect();

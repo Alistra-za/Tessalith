@@ -937,3 +937,39 @@ fn a_derived_set_picks_the_first_competing_maps_and_lists_every_source() {
     want.sort();
     assert_eq!(d.members, want);
 }
+
+#[test]
+fn a_large_cancel_does_not_scan_the_list_per_member() {
+    let mut counts = vec![];
+    for n in [5000, 10000] {
+        let files: Vec<_> = (0..n)
+            .map(|i| file(&format!("s{i}"), "colour.png"))
+            .collect();
+        let sets: Vec<_> = (0..n)
+            .map(|i| set(&format!("s{i}"), vec![i], vec![]))
+            .collect();
+        let cancelled: Vec<_> = files.iter().map(|f| f.path.clone()).collect();
+        visits::reset();
+        let plan = with_ctx(|ctx| {
+            plan_packing(
+                ctx,
+                &sets,
+                &files,
+                &mut vec![],
+                &[],
+                &cancelled,
+                &mut vec![],
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+                &Default::default(),
+                Path::new("out"),
+                &Default::default(),
+            )
+        });
+        assert!(plan.candidates.is_empty());
+        counts.push(visits::get(Row::CancelledPaths));
+    }
+    assert_eq!(counts, [10000, 20000]);
+}

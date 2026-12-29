@@ -84,6 +84,8 @@ fn a_whole_batch_plans_without_a_scan_or_an_index_per_set() {
     // One sharer index for the helper reports, one image-path index for the recipes' reads.
     assert_eq!(t(Row::SharerBuilds), 1);
     assert_eq!(t(Row::PackBuilds), 1);
+    let visits = t(Row::FillLookups);
+    assert_eq!(visits, 4 * n);
     let fills = t(Row::FillTargets);
     assert!((n..=8 * n).contains(&fills), "{fills} fill job visits");
     // The shader choices index their sets a bounded number of times (the pre-edit, prepare and plan calls), not once
