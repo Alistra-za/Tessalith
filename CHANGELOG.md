@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: A locked Vanilla copy can stay up to date after the PBR manifest is lost. The list leaves that decision to the run.
 - Fixed: The export list reports an unreadable Vanilla copy when a changed PBR source requires the copy to be read.
 - Fixed: A read-only `manifest.lock` lets an export finish when its textures and Vanilla copies are up to date.
 - Fixed: Export stops before replacing a texture if `_sdc/manifest.lock` is a broken link.

@@ -5038,3 +5038,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **TO1 Lock entry (SK2, LY13).** Check the directory entry itself, since a broken link can look absent when followed. Only a missing entry or temporary sharing contention can pass without a successful write-open.
 - **TO2 Record preflight.** A queued encode or check in place needs the lock before dispatch. Vanilla copies check independently before the first publication attempt, including an equal-byte refresh. A phase with only skips or current files needs no append.
 - **TO3 Waiting copies (PX38).** A Vanilla copy that cannot stay current and is due a read gets a full read in the inventory too. A byte lock can allow the open and block the read.
+- **TO4 Missing PBR record.** For the inventory alone, the Vanilla copy’s record can stand in for the planned PBR encode with `copied_from` as the twin’s stamp. The run still requires its own publication and ownership checks.

@@ -1800,21 +1800,29 @@ fn run_phases(
                     keep.push(j);
                 } else {
                     copy_record |= list.await_twin(&vreq, &j, &t.output, || {
-                        // Written again from the same source and settings, the PBR file records what it does now.
-                        let Some(e) = planned_record(&pbr_records, &pbr_req, &t.output) else {
+                        let Some(mine) = planned_record(&van_records, &vreq, &j.output) else {
                             return false;
                         };
-                        let ev = ev_covers(&vreq, e, t);
-                        if currency(e, t, &encoders, &bc6h, ev) != Currency::Current {
+                        // A copy carries the PBR encode and its stamp. If that record was lost,
+                        // adoption can leave both files in place. This predicts no ownership.
+                        let twin = match planned_record(&pbr_records, &pbr_req, &t.output) {
+                            Some(e) => e.clone(),
+                            None if mine.output_sha256.is_some() => ManifestEntry {
+                                output_stamp: mine.copied_from,
+                                ..mine.clone()
+                            },
+                            None => return false,
+                        };
+                        let ev = ev_covers(&vreq, &twin, t);
+                        if currency(&twin, t, &encoders, &bc6h, ev) != Currency::Current {
                             return false;
                         }
                         let c = Copy {
                             job: j.clone(),
-                            twin: e.clone(),
+                            twin,
                             twin_output: t.output.clone(),
                         };
-                        let mine = planned_record(&van_records, &vreq, &j.output);
-                        let look = look_at_copy(&c, mine, &vreq, &encoders).2;
+                        let look = look_at_copy(&c, Some(mine), &vreq, &encoders).2;
                         matches!(look, CopyLook::UpToDate)
                     });
                 }

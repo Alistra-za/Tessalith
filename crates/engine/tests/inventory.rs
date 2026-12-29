@@ -1530,6 +1530,27 @@ fn a_locked_copy_whose_record_fits_is_the_runs_to_decide() {
     drop(held);
 }
 
+#[cfg(windows)]
+#[test]
+fn a_locked_copy_can_stand_after_the_pbr_manifest_is_lost() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    export(&req, Some(&sp));
+    let pbr = loc.join("Mod PBR");
+    std::fs::remove_file(Manifest::at(&pbr).path()).unwrap();
+    req.overwrite = OverwriteScope::Foreign;
+    let _held = lock(&loc.join("Mod Vanilla").join(CUP));
+    let rows = listed_then_run(&req, Some(&sp));
+    let got = state(&rows, &format!("Vanilla {CUP}"));
+    assert!(matches!(got, DecidedByRun(_)), "{got:?}");
+    assert!(Manifest::at(&pbr).path().is_file());
+    assert_eq!(
+        state(&look(&req, Some(&sp)).unwrap(), &format!("Vanilla {CUP}")),
+        Current
+    );
+}
+
 /// The list's own opens of a destination pass `publish::on_read`, so `converts_dry_run_does_no_new_reads` sees them.
 #[test]
 fn the_lists_opens_of_a_destination_are_counted() {
