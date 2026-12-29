@@ -17,7 +17,7 @@ pub enum ValueAccumulator {
 }
 
 /// How often the Grid pre-select (`InRange::select`) took its exact slow path.
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PreselectCounts {
     /// `InRange::select` calls.
@@ -28,7 +28,7 @@ pub struct PreselectCounts {
     pub exact_scores: u64,
 }
 
-#[cfg(any(test, feature = "test-hooks"))]
+#[cfg(test)]
 impl std::ops::AddAssign for PreselectCounts {
     fn add_assign(&mut self, other: Self) {
         self.selects += other.selects;
@@ -42,7 +42,7 @@ impl std::ops::AddAssign for PreselectCounts {
 pub struct SelectHooks {
     #[cfg(test)]
     pub(super) mutation: Option<Mutation>,
-    #[cfg(any(test, feature = "test-hooks"))]
+    #[cfg(test)]
     pub(super) counts: PreselectCounts,
 }
 
@@ -75,9 +75,6 @@ fn first_least<M: Metric + ?Sized>(
 
 /// Error terms prepared for candidate re-indexing.
 pub trait Metric {
-    #[cfg(feature = "test-hooks")]
-    const VALUE_ACCUMULATOR: Option<ValueAccumulator> = None;
-
     type Src: Copy;
     type SrcPre: Copy;
     type DecPre: Copy + Default;
@@ -182,9 +179,6 @@ pub fn value_grid_source(src: &[[f32; 3]; 16]) -> Option<[f32; 48]> {
 pub struct InRange;
 
 impl Metric for InRange {
-    #[cfg(feature = "test-hooks")]
-    const VALUE_ACCUMULATOR: Option<ValueAccumulator> = Some(ValueAccumulator::Grid);
-
     type Src = [f32; 3];
     type SrcPre = [f32; 3];
     type DecPre = [f32; 3];
@@ -255,7 +249,7 @@ impl Metric for InRange {
         if hooks.mutation == Some(Mutation::NoFallback) {
             candidates = 0;
         }
-        #[cfg(any(test, feature = "test-hooks"))]
+        #[cfg(test)]
         {
             hooks.counts.selects += 1;
             hooks.counts.slow += u64::from(candidates != 0);
@@ -338,9 +332,6 @@ impl Add for WideError {
 pub struct WideValue;
 
 impl Metric for WideValue {
-    #[cfg(feature = "test-hooks")]
-    const VALUE_ACCUMULATOR: Option<ValueAccumulator> = Some(ValueAccumulator::Wide);
-
     type Src = [f32; 3];
     type SrcPre = [f32; 3];
     type DecPre = [f32; 3];
