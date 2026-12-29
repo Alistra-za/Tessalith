@@ -203,7 +203,7 @@ pub fn draw(ui: &mut egui::Ui, m: &mut AppModel, s: &mut SetPreview) {
                 if simulated {
                     ui.label(JSON_WINS);
                 }
-                ui.label(egui::RichText::new(cap_text(s.enc.cap)).small());
+                ui.label(egui::RichText::new(cap_text()).small());
                 mesh_line(ui, s, simulated);
                 members(ui, s, view, false);
                 shapes(ui, s, false);

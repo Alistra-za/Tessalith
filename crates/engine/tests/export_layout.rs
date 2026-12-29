@@ -212,3 +212,78 @@ fn a_textures_folder_that_holds_only_the_export_is_not_source_layout() {
     std::fs::write(root.join("textures/readme.txt"), b"mine").unwrap();
     assert_eq!(request(&root, &out).output_root, out);
 }
+
+#[path = "common/plan_events.rs"]
+mod plan_events;
+
+#[test]
+fn nested_textures_warns_only_for_the_missing_part_of_the_prefix() {
+    use engine::{codes::Code, events::EventKind};
+    let d = tempfile::tempdir().unwrap();
+    let tex = d.path().join("Mod/textures");
+    let root = tex.join("armor");
+    png(&root.join("x.png"));
+    std::fs::create_dir_all(root.join("textures")).unwrap();
+    let warnings = |out: &Path| {
+        let (_, events) = plan_events::plan_events(request(&root, out));
+        events
+            .into_iter()
+            .filter_map(|e| match e.kind {
+                EventKind::Warning(w) if w.code == Code::InNestedTextures => {
+                    Some(w.message.replace('\\', "/"))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(warnings(&root).is_empty());
+    for (out, missing) in [
+        (&tex, "armor/"),
+        (&d.path().join("elsewhere"), "textures/armor/"),
+    ] {
+        let got = warnings(out);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].ends_with(&format!("without {missing}.")), "{got:?}");
+    }
+}
+
+#[test]
+fn mixed_nested_textures_warns_once_on_the_project() {
+    use engine::events::EventKind;
+    for nested in ["Textures", "Mod/Textures"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures/armor");
+        let out = d.path().join("out");
+        let inside = root.join(nested);
+        png(&inside.join("x.png"));
+        let check = || {
+            let (p, events) = plan_events::plan_events(request(&root, &out));
+            assert_eq!(p.request.output_root, out);
+            events
+                .into_iter()
+                .filter_map(|e| match e.kind {
+                    EventKind::Warning(w) if w.code == engine::codes::Code::InNestedTextures => {
+                        assert!(w
+                            .message
+                            .replace('\\', "/")
+                            .ends_with("without textures/armor/."));
+                        assert!(e.set.is_none() && e.job.is_none() && e.path.is_none());
+                        assert!(
+                            w.message
+                                .replace('\\', "/")
+                                .contains(&format!("armor/{nested}")),
+                            "{}",
+                            w.message
+                        );
+                        Some(w)
+                    }
+                    _ => None,
+                })
+                .count()
+        };
+        assert_eq!(check(), 0);
+        png(&root.join("a.png"));
+        png(&root.join("sub/b.png"));
+        assert_eq!(check(), 1);
+    }
+}

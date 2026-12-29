@@ -275,6 +275,25 @@ fn a_blocked_subsurface_tick_is_greyed_while_off_and_can_be_unticked_while_on() 
     }
 }
 
+#[test]
+fn foliage_exclusions_in_the_json_key_menu_work_both_ways() {
+    for (on, off) in [
+        ("subsurface_foliage", "Hair"),
+        ("subsurface_foliage", "Multilayer (coat)"),
+        ("hair", "Foliage subsurface"),
+        ("multilayer", "Foliage subsurface"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut h = editor(d.path(), &[(on, json!(true))]);
+        h.get_by_label("+ key").click();
+        h.run();
+        assert!(
+            h.get_by_label(off).accesskit_node().is_disabled(),
+            "{on}: {off}"
+        );
+    }
+}
+
 /// Note TA6: a Foliage set excludes what a Standard one does.
 #[test]
 fn either_subsurface_type_greys_hair_and_multilayer() {

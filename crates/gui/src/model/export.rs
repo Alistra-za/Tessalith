@@ -7,7 +7,7 @@ use engine::also::AlsoSummary;
 use engine::api::{BatchSummary, CancelToken, Stopped, CHECKED_IN_PLACE, CHECKED_IN_PLACE_FAILED};
 use engine::codes::{Code, Warning};
 use engine::command_wire::RecordFailure;
-use engine::events::{copied_name, EngineEvent, EventKind, SkipKind};
+use engine::events::{copied_name, job_label, EngineEvent, EventKind, SkipKind};
 use engine::outcome::{FileOutcome, Omission};
 use engine::publish::{path_key, same_file, NotWritten};
 use engine::sets::fold_id;
@@ -1250,17 +1250,18 @@ impl ExportModel {
         }
         s += "## Warnings by code\n\n";
         for (code, keys) in self.by_code() {
-            let _ = writeln!(
-                s,
-                "- **{}** ({}): {}",
-                code.as_str(),
-                keys.len(),
-                keys.join(", ")
-            );
+            let _ = write!(s, "- **{}** ({}): ", code.as_str(), keys.len());
+            for (i, key) in keys.iter().enumerate() {
+                if i > 0 {
+                    s += ", ";
+                }
+                s += &job_label(key);
+            }
+            s.push('\n');
         }
         s += "\n## Files\n\n| Output | State |\n|---|---|\n";
         for r in &self.rows {
-            let _ = writeln!(s, "| {} | {} |", r.job_key, r.state.label());
+            let _ = writeln!(s, "| {} | {} |", job_label(&r.job_key), r.state.label());
         }
         s
     }

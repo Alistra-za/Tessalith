@@ -43,6 +43,48 @@ fn a_feature_without_its_texture_blocks() {
 }
 
 #[test]
+fn subsurface_clashes_name_both_enabled_switches() {
+    for key in ["hair", "multilayer"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_ready(d.path());
+        for switch in ["subsurface", "subsurface_foliage", key] {
+            m.set_json_value("landscape/rock01", switch, Some(json!(true)));
+        }
+        let blocks = export_blocks(&m);
+        let clash = blocks
+            .iter()
+            .find(|b| b.text.contains("can't both be on"))
+            .unwrap();
+        let fix = format!("set subsurface = false and subsurface_foliage = false or {key} = false");
+        assert!(clash.toml.ends_with(&fix), "{}", clash.toml);
+    }
+}
+
+#[test]
+fn foliage_clashes_name_the_stored_switch() {
+    for key in ["hair", "multilayer"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = pbr_ready(d.path());
+        m.set_json_value("landscape/rock01", "subsurface_foliage", Some(json!(true)));
+        let blocks = export_blocks(&m);
+        let missing = blocks
+            .iter()
+            .filter(|b| b.text.contains("no subsurface texture"))
+            .collect::<Vec<_>>();
+        assert_eq!(missing.len(), 1, "{blocks:?}");
+        assert!(missing[0].text.contains("subsurface foliage"));
+        m.set_json_value("landscape/rock01", key, Some(json!(true)));
+        let blocks = export_blocks(&m);
+        assert!(
+            blocks.iter().any(|b| b.text.contains("can't both be on")
+                && b.text.contains(key)
+                && b.toml.contains("subsurface_foliage = false")),
+            "{blocks:?}"
+        );
+    }
+}
+
+#[test]
 fn exclusive_features_in_one_set_block() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());

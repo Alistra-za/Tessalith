@@ -236,7 +236,7 @@ pub enum Feature {
     Fuzz,
 }
 
-/// The settings key that turns each feature on.
+/// The primary key of each feature. Foliage is another switch for Subsurface (TH2).
 pub const FEATURE_KEYS: [(Feature, &str); 7] = [
     (Feature::Emissive, "emissive"),
     (Feature::Parallax, "parallax"),
@@ -255,7 +255,19 @@ pub fn feature_key(f: Feature) -> &'static str {
         .expect("every feature has a key")
 }
 
+/// The setting to name when explaining a clash with an enabled feature.
+pub(crate) fn enabled_key(s: &Settings, f: Feature) -> &'static str {
+    if f == Feature::Subsurface && sub_mode(s) == SubMode::Foliage {
+        FOLIAGE_KEY
+    } else {
+        feature_key(f)
+    }
+}
+
 pub fn feature_on(s: &Settings, f: Feature) -> bool {
+    if f == Feature::Subsurface {
+        return sub_mode(s) != SubMode::Off;
+    }
     s.get(feature_key(f))
         .and_then(Value::as_bool)
         .unwrap_or(false)

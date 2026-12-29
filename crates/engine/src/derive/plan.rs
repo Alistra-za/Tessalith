@@ -518,12 +518,18 @@ pub fn plan_derived(
                     ),
                 )
                 .with_data(json!({ "output": slash(&input.output), "other": slash(other) }));
-                // Final review TA12: keyed by the member's own (unfolded) output, so the kept job's row gets no
-                // `file_failed`. shortcut: an unfolded set's conflict (two inputs, one output) still shares the
-                // key; upgrade if one is reported.
-                let refused = InputFile {
-                    output: own,
-                    ..input.clone()
+                // TI3: the unfolded name can itself belong to the winner. An error job never writes,
+                // so its key can use a reserved, non-DDS name without claiming a real output.
+                let mut refused = input;
+                refused.output = if taken.contains_key(&fold(&own)) {
+                    req.output_root.join(format!(
+                        "{}{}/{}",
+                        crate::events::REFUSED_RECIPE,
+                        set.id,
+                        kind.id()
+                    ))
+                } else {
+                    own
                 };
                 jobs.push(recipe_error_job(ctx, &refused, &key, st, kind.id(), w));
                 continue;

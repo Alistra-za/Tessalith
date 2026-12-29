@@ -253,6 +253,71 @@ fn pictures<S>(h: &egui_kittest::Harness<'_, S>) -> Vec<eframe::egui::Rect> {
         .collect()
 }
 
+#[test]
+fn wheel_zoom_keeps_the_point_under_the_pointer() {
+    use eframe::egui;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = pane_harness(d.path(), [903.0, 601.0], 1.25);
+    let pane = pictures(&h)[1];
+    let size = [pane.width(), pane.height()];
+    let at = [0.31, 0.64];
+    let before = h.state().view.uv_at(size, (64, 64), at);
+    let zoom = h.state().view.zoom;
+    h.hover_at(pane.lerp_inside(egui::vec2(at[0], at[1])));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 90.0),
+        source: egui::MouseWheelSource::Wheel,
+        phase: egui::TouchPhase::Move,
+        modifiers: Default::default(),
+    });
+    h.run_steps(10);
+    let after = h.state().view.uv_at(size, (64, 64), at);
+    assert!(h.state().view.zoom > zoom);
+    for i in 0..2 {
+        assert!(
+            (after[i] - before[i]).abs() < 1e-4,
+            "{before:?} -> {after:?}"
+        );
+    }
+}
+
+#[test]
+fn primary_drag_keeps_the_grabbed_point_under_the_pointer() {
+    use eframe::egui;
+    let d = tempfile::tempdir().unwrap();
+    let mut h = pane_harness(d.path(), [903.0, 601.0], 1.25);
+    let pane = pictures(&h)[0];
+    let size = [pane.width(), pane.height()];
+    let from = pane.center();
+    let delta = egui::vec2(24.0, -16.0);
+    let to = from + delta;
+    let before = h.state().view.uv_at(size, (64, 64), [0.5, 0.5]);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    h.hover_at(from);
+    h.step();
+    h.event(button(from, true));
+    h.step();
+    h.event(egui::Event::PointerMoved(to));
+    h.step();
+    h.event(button(to, false));
+    h.step();
+    let at = [0.5 + delta.x / size[0], 0.5 + delta.y / size[1]];
+    let after = h.state().view.uv_at(size, (64, 64), at);
+    for i in 0..2 {
+        assert!(
+            (after[i] - before[i]).abs() < 1e-4,
+            "{before:?} -> {after:?}"
+        );
+    }
+}
+
 /// 1:1 is one texel per screen pixel at any screen scale, with panes that start and end on a pixel, so no texel is
 /// drawn wider than another.
 #[test]

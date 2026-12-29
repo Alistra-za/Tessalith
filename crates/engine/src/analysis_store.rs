@@ -31,7 +31,8 @@ const TOUCH_AFTER: Duration = Duration::from_secs(24 * 3600);
 /// block's length.
 /// 9: an orientation tag turns a JPEG or TIFF, a TIFF's associated alpha is divided out, and `SourceInfo::reread` says
 /// so (Note SD2), and `Analysis::cross_min` (Note SD4); an entry written under 8 holds the facts of the file read plainly.
-pub const ANALYSIS_VERSION: u32 = 9;
+/// 10: `Analysis::differing_pairs` for grayscale swizzles (Note TI4).
+pub const ANALYSIS_VERSION: u32 = 10;
 
 const EXT: &str = "ent";
 

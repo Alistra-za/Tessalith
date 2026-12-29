@@ -454,7 +454,7 @@ pub struct Candidate {
     pub notes: Vec<(Code, String)>,
     /// `PACK-SOURCE-RESIZED` when a source is smaller than the largest (Note FM30), read from the headers.
     pub resized: Option<Warning>,
-    /// Why a defaulted fuzz channel has no source although a fuzz map is shared in (`plan_packing`'s `shortcut:`):
+    /// Why a defaulted fuzz channel has no source although a fuzz map is shared in (Note TF):
     /// added to its `PACK-DEFAULTED` message and as its `data.why`.
     pub fuzz_why: Option<String>,
     /// [`ResolvedJob::entries`] of its job.
@@ -1211,6 +1211,43 @@ pub(crate) fn has_fuzz_map(set: &TextureSet) -> bool {
     set.suffixes.contains(RawMap::Fuzz.id())
 }
 
+/// A packed source has no job of its own. Only the final jobs tell whether the lender packed this map
+/// and whether the borrower already uses it (Note TF).
+pub(crate) fn packed_fuzz_share(
+    jobs: &crate::shader::JobIndex,
+    set: &TextureSet,
+    lender: &str,
+    file: &InputFile,
+    output_root: &Path,
+) -> Option<Warning> {
+    let packs = |j: &ResolvedJob| {
+        j.pack
+            .as_ref()
+            .is_some_and(|pack| pack.sources.iter().any(|s| s.path == file.path))
+    };
+    // A typed raw map can fill the slot under another name even when map_members skips its suffix.
+    if !jobs.in_set(lender).any(packs)
+        || jobs.in_set(&set.key).any(|j| {
+            j.profile.subtype == Subtype::PbrFuzz
+                || packs(j)
+                || j.fill
+                    .as_ref()
+                    .is_some_and(|fill| fill.source.path == file.path)
+        })
+    {
+        return None;
+    }
+    let base = name(Path::new(&set.key));
+    let lender = crate::sets::set_id(output_root, lender);
+    Some(Warning::new(
+        Code::PackUnusedInput,
+        format!(
+            "{lender} packs {}. This set gets no {base}_f.dds. Add a separate fuzz map to this set.",
+            name(&file.path)
+        ),
+    ).with_data(json!({"missing_slot": "fuzz"})))
+}
+
 /// A recipe as [`plan_packing`] works it out, once.
 struct Prepared {
     recipe: super::Recipe,
@@ -1394,12 +1431,9 @@ pub fn plan_packing(
                     }
                     continue;
                 }
-                // shortcut: a file has one job (a packed source has no job of its own: the run's terminal events,
-                // `api.rs`), so a shared fuzz map its own set converts is no source of this set's mask; its G
-                // PACK-DEFAULTED says why. The mirror is silent: a lender that packs it into its own `_rfaos` leaves
-                // a PBR borrower no `<base>_f.dds` and no row (the file's job is consumed, so nothing carries one).
-                // A set whose only fuzz map is shared in gets no Fuzz-1a pick (`api::pbr_read_fuzz`). Upgrade all
-                // three when a packed source may also keep its own job (follow-up F10).
+                // shortcut: a shared fuzz map has one job. When two sets need different forms, the borrower's
+                // default or missing file is explained with a separate-map fix (TF). Revisit when packed sources
+                // can also have conversion jobs (F10).
                 let own_job = !waiting.contains_key(&f.path)
                     && !failed.contains(&f.path)
                     && !cancelled.contains(&f.path);
@@ -2030,21 +2064,25 @@ pub fn finish_recipe(
     let out = name(&c.virtual_input.output);
     for &(i, slot) in &c.defaulted {
         if let ChannelSource::Default { value } = &c.job.channels[i] {
-            let mut message = format!(
-                "{out} {}: no {} source; neutral default {value}",
-                CHANNELS[i],
-                slot.id()
-            );
             let mut data = json!({
                 "output": slash(&c.virtual_input.output),
                 "channel": CHANNELS[i],
                 "slot": slot,
                 "value": value,
             });
-            if let (Slot::Fuzz, Some(why)) = (slot, &c.fuzz_why) {
-                message = format!("{message}; {why}");
+            let message = if let (Slot::Fuzz, Some(why)) = (slot, &c.fuzz_why) {
                 data["why"] = json!(why);
-            }
+                format!(
+                    "{out} {}: {why}, so the default {value} (no fuzz) is used. Add a separate fuzz map to this set.",
+                    CHANNELS[i]
+                )
+            } else {
+                format!(
+                    "{out} {}: no {} source; neutral default {value}",
+                    CHANNELS[i],
+                    slot.id()
+                )
+            };
             job.warnings
                 .push(Warning::new(Code::PackDefaulted, message).with_data(data));
         }

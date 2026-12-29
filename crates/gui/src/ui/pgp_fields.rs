@@ -33,6 +33,9 @@ pub(crate) fn edit_key(key: &str) -> &str {
 }
 
 fn feature_of(key: &str) -> Option<Feature> {
+    if key == FOLIAGE_KEY {
+        return Some(Feature::Subsurface);
+    }
     let key = edit_key(key);
     FEATURE_KEYS
         .iter()
@@ -647,13 +650,7 @@ fn row_control(
     let right = room.right;
     // A ticked Foliage can be unticked while blocked, though `disabled_reason` reads `subsurface` alone.
     let ticked_sub = k.key == "subsurface" && sub_mode(&c.eff) != SubMode::Off;
-    // Hair and Multilayer exclude Foliage too (Note TA6).
-    let foliage_rules_out = matches!(k.key, "hair" | "multilayer")
-        && sub_mode(&c.eff) != SubMode::Off
-        && c.eff.get(k.key) != Some(&Value::Bool(true));
-    let reason = disabled_reason(k, c)
-        .filter(|_| !ticked_sub || c.read_only.is_some())
-        .or_else(|| foliage_rules_out.then(|| "off: subsurface is on".into()));
+    let reason = disabled_reason(k, c).filter(|_| !ticked_sub || c.read_only.is_some());
     let r = ui.add_enabled_ui(reason.is_none(), |ui| {
         if own.is_none() && matches!(k.kind, KeyKind::Number(_) | KeyKind::Rgb | KeyKind::Rgba) {
             // An unset value shows what applies, greyed.

@@ -74,7 +74,7 @@ fn without_a_scan_db_the_panel_says_so_and_shows_the_simulated_sphere() {
     h.get_by_label(FRAME_LABEL);
     h.get_by_label(NO_SCAN);
     h.get_by_label(JSON_WINS);
-    h.get_by_label(&cap_text(2048));
+    h.get_by_label("Preview at 2048 px, export writes full size");
     h.get_by_label_contains("Diffuse: fresh");
     h.get_by_label("Built-in shape: patched as PGPatcher would");
     // No render thread has answered, so there is no off line yet (no stand-in list flashes first).
@@ -335,7 +335,7 @@ fn every_built_in_shape_is_selectable() {
 fn the_cap_is_2048_and_settings_round_trip() {
     let d = tempfile::tempdir().unwrap();
     let s = sdc_gui::settings::GuiSettings::default();
-    assert_eq!(SetPreview::from_settings(None).enc.cap, DEFAULT_CAP);
+    assert_eq!(DEFAULT_CAP, 2048);
     assert!(SetPreview::from_settings(None).enabled);
     let p = d.path().join("gui.toml");
     s.save(&p).unwrap();
@@ -457,7 +457,6 @@ set_preview_max = 4096
     .unwrap();
     let (s, err) = sdc_gui::settings::GuiSettings::load(&p);
     assert_eq!(err, None);
-    assert_eq!(SetPreview::from_settings(None).enc.cap, DEFAULT_CAP);
     assert_eq!(DEFAULT_CAP, 2048);
     // Saving drops the key.
     s.save(&p).unwrap();

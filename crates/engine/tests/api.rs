@@ -3662,3 +3662,39 @@ fn an_in_place_output_is_not_its_own_reference() {
     );
     assert_eq!(side(), written);
 }
+
+#[test]
+fn chan_not_gray_uses_the_selected_exr_alpha_read_from_cache() {
+    use engine::session::Session;
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("test_m.exr");
+    image::DynamicImage::ImageRgba32F(ImageBuffer::from_fn(16, 16, |x, _| {
+        let a = (x + 1) as f32 / 16.0;
+        Rgba([a, a, 0.25, a])
+    }))
+    .save(&input)
+    .unwrap();
+    let session = Session::new().unwrap();
+    let rep = Reporter::new(Arc::new(NullSink), "test");
+    for straight in [false, true] {
+        let mut req = BatchRequest::new(vec![input.clone()], d.path().join("out"), Target::Cs);
+        req.overrides = [
+            "subtype=envmask",
+            "alpha.policy=data",
+            "channels.swizzle=rga1",
+            &format!("alpha.exr_straight={straight}"),
+        ]
+        .iter()
+        .map(|s| parse_set(s).unwrap())
+        .collect();
+        let p = session.plan(req, &rep, &CancelToken::default()).unwrap();
+        let j = &p.jobs[0];
+        assert_eq!(
+            j.warnings.iter().any(|w| w.code == Code::ChanNotGray),
+            !straight,
+            "{straight}: {:?}",
+            j.warnings
+        );
+    }
+    assert_eq!(session.cache().loads(), 1);
+}

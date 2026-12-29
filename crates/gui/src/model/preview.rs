@@ -364,15 +364,13 @@ fn decode_chain(
         .collect()
 }
 
-/// The CPU decode of a preview's mips (RGBA f32), for the readouts, the heatmap and the no-BC-support fallback. Each
-/// mip decodes on its first read (L12): an encode with the heatmap off and no readout decodes none. A mip that fails
-/// to decode comes back black, never missing. A cube (`faces == 6`, face-major levels) decodes to one horizontal cross
-/// per mip (Note DT16).
+/// Full mip decodes (RGBA f32) for the heatmap and CPU upload. Point reads can reuse a ready mip (Note FY2).
+/// A failed decode gives opaque black. A cube decodes to one horizontal cross per mip (Note DT16).
 #[derive(Debug, Default)]
 pub struct Decoded {
     /// The layout the encoded bytes are in (a DDS input's own, which `PreviewResult::format` only names for display).
-    fmt: Option<DdsPixelFormat>,
-    mips: Vec<OnceLock<Vec<[f32; 4]>>>,
+    pub(super) fmt: Option<DdsPixelFormat>,
+    pub(super) mips: Vec<OnceLock<Vec<[f32; 4]>>>,
     /// An `AsSrgbCodes` result's upload-ready codes, one `Rgba16Float` buffer per mip
     /// ([`PreviewOut::decode_if_cpu_path`]); empty for every other result.
     codes: Vec<Vec<u8>>,
@@ -450,7 +448,7 @@ impl PreviewOut {
     /// upload-ready codes ([`PreviewOut::upload_codes`], Note NC6) while the decode stays for the readout and the
     /// heatmap. The worker calls this before the hand-off, so the UI thread never decodes or converts for such an
     /// upload (L12). A BC encode stays lazy: its upload is GPU-side where the adapter supports BC, and a mip then
-    /// decodes on its first readout or heatmap read.
+    /// needs a full decode only for a full-image read such as a heatmap.
     /// shortcut: a worker that holds a mip's `OnceLock` (a heatmap job) makes a UI read of that mip wait for it;
     /// upgrade by decoding the heatmap's mip before it is queued if that ever shows.
     pub fn decode_if_cpu_path(mut self) -> Self {

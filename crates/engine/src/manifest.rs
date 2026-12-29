@@ -36,7 +36,7 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.7.0";
 /// the cubemap moves to the current version with FMT-BC6H-SOURCE (Note NC2). These colour types and `hdr_sky` share
 /// the 3.3.0 arm for the BC6H Max refinement (Note NG5), including outputs written earlier on the unreleased 3.3.0
 /// branch. In 3.4 `pbr_normal` moves to the current version because BC5 is allowed for it under cs (Note IP). In 3.5 the colour types that can reach Kaiser and `hdr_sky` move
-/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type that shipped before 3.7 was on 3.5.0. 3.6 moves no arm (Note PB2). 3.7 moves the types that bake a normal's variance into roughness (`rmaos`, `skin_rfaos`, `coat_normal` and `complex_material`), which adds 1/κ (Note PS); `coat_normal`'s coat roughness mips also average r² (Note PR7), and its new `hair_normal_flow` starts on 3.7.0 (Note PP). `ui_sky` and `hdr_sky` move too: menu and sky art has no mips, and in a block format its sides are now multiples of 4 (Note RM1). No `_` arm: a new `Subtype` fails to compile until it gets one.
+/// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type that shipped before 3.7 was on 3.5.0. 3.6 moves no arm (Note PB2). 3.7 moves the types that bake a normal's variance into roughness (`rmaos`, `skin_rfaos`, `coat_normal` and `complex_material`), which adds 1/κ (Note PS); `coat_normal`'s coat roughness mips also average r² (Note PR7), and its new `hair_normal_flow` starts on 3.7.0 (Note PP). `ui_sky` and `hdr_sky` move too: menu and sky art has no mips, and in a block format its sides are now multiples of 4 (Note RM1). 3.8 moves no arm (Note TI). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
     match st {
@@ -1208,7 +1208,7 @@ mod tests {
             };
             assert_eq!(encode_version(st), want, "{st:?}");
         }
-        assert_eq!(ENGINE_VERSION, "3.7.0");
+        assert_eq!(ENGINE_VERSION, "3.8.0");
     }
 
     #[test]

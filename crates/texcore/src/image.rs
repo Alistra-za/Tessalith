@@ -1,6 +1,44 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Round a stored value to the nearest 8-bit code, clamping to `[0, 1]` first.
+/// NaN maps to 0.
+#[inline]
+pub fn code8(v: f32) -> u8 {
+    // `f32::round` is a library call on baseline x86-64, and `as` checks for overflow. Adding 2^23 leaves the nearest
+    // whole number, ties to even, in the low mantissa bits; a tie that went down is moved up. Exact for 0..=255.
+    const SHIFT: f32 = 8_388_608.0;
+    let x = if v > 0.0 { v } else { 0.0 };
+    let x = if x < 1.0 { x } else { 1.0 } * 255.0;
+    let shifted = x + SHIFT;
+    (shifted.to_bits() + u32::from(x - (shifted - SHIFT) >= 0.5)) as u8
+}
+
+/// The widest spread, in 8-bit codes, that still counts as one value (Note FM36).
+pub const FLAT_CODES: i32 = 4;
+
+/// Bit order for [`differing_pairs`], RGB pairs first.
+pub const CHANNEL_PAIRS: [(usize, usize); 6] = [(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (2, 3)];
+
+/// Accumulate channel pairs that differ by more than four codes anywhere. EXR straight
+/// samples are available only before un-premultiplication, so both reads use this rule.
+#[inline]
+pub fn differing_pairs(mut differing_pairs: u8, code: &[[u8; 4]]) -> u8 {
+    if differing_pairs == 0b11_1111 {
+        return differing_pairs;
+    }
+    let mut largest = [0u8; 6];
+    for c in code {
+        for (i, (a, b)) in CHANNEL_PAIRS.into_iter().enumerate() {
+            largest[i] = largest[i].max(c[a].abs_diff(c[b]));
+        }
+    }
+    for (i, d) in largest.into_iter().enumerate() {
+        differing_pairs |= u8::from(d > FLAT_CODES as u8) << i;
+    }
+    differing_pairs
+}
+
 /// Float RGBA image, row-major. Values are in the stage's own domain (stored, linear light, vector, …).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Rgba32F {
@@ -101,6 +139,24 @@ pub fn pot_dims((w, h): (u32, u32)) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pair_maxima_keep_earlier_bits_and_include_the_block_tail() {
+        let mut bits = 0;
+        for (i, (a, b)) in [(0, 1), (0, 2), (1, 2), (0, 3), (1, 3), (2, 3)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut block = [[100; 4]; 253];
+            block[0] = [96, 100, 97, 99];
+            let at = [1, 252, 15, 16, 240, 72][i];
+            block[at][a] = 103;
+            block[at][b] = 98;
+            bits = differing_pairs(bits, &block);
+            assert_eq!(bits, (1 << (i + 1)) - 1);
+        }
+        assert_eq!(differing_pairs(bits, &[]), 0b11_1111);
+    }
 
     /// Pin: operand order decides the float bits (the 16288.79 triple differs when the sum is reordered).
     #[test]

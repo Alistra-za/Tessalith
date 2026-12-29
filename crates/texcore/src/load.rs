@@ -39,6 +39,7 @@ pub struct ExrStored {
     pub min_bits: [u32; 3],
     pub max_bits: [u32; 3],
     pub nonfinite: [u64; 3],
+    pub differing_pairs: u8,
 }
 
 impl ExrStored {
@@ -217,19 +218,30 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
         let mut nonfinite = [0u64; 3];
-        for p in &mut px {
-            for c in 0..3 {
-                if p[c].is_finite() {
-                    min[c] = min[c].min(p[c]);
-                    max[c] = max[c].max(p[c]);
-                } else {
-                    nonfinite[c] += 1;
+        let mut differing_pairs = 0;
+        let mut block = [[0u8; 4]; 256];
+        for pixels in px.chunks_mut(block.len()) {
+            if differing_pairs != 0b11_1111 {
+                let codes = &mut block[..pixels.len()];
+                for (dst, src) in codes.iter_mut().zip(pixels.iter()) {
+                    *dst = src.map(crate::image::code8);
                 }
+                differing_pairs = crate::image::differing_pairs(differing_pairs, codes);
             }
-            let a = p[3];
-            if a > 0.0 {
-                for c in &mut p[..3] {
-                    *c /= a;
+            for p in pixels {
+                for c in 0..3 {
+                    if p[c].is_finite() {
+                        min[c] = min[c].min(p[c]);
+                        max[c] = max[c].max(p[c]);
+                    } else {
+                        nonfinite[c] += 1;
+                    }
+                }
+                let a = p[3];
+                if a > 0.0 {
+                    for c in &mut p[..3] {
+                        *c /= a;
+                    }
                 }
             }
         }
@@ -238,6 +250,7 @@ fn decode<R: std::io::BufRead + std::io::Seek>(
         Some(ExrStored {
             min_bits: bits(min),
             max_bits: bits(max),
+            differing_pairs,
             nonfinite,
         })
     } else {
@@ -517,6 +530,19 @@ mod tests {
         let (img, _, meta) = load_meta(&f.0, true, true).unwrap();
         assert_eq!(img.px, [[0.75, 0.2, 0.1, 0.5], [0.9, 0.3, 0.05, 0.0]]);
         assert_eq!(meta.exr_stored, None);
+    }
+
+    #[test]
+    fn stored_exr_pairs_include_the_last_partial_block_before_division() {
+        let f = temp("stored-pairs.exr");
+        let img = image::ImageBuffer::from_fn(257, 1, |x, _| {
+            let b = if x == 256 { 0.75 } else { 0.5 };
+            image::Rgba([0.5, 0.5, b, 0.5])
+        });
+        image::DynamicImage::ImageRgba32F(img).save(&f.0).unwrap();
+        let (_, _, meta) = load_image_meta(&f.0).unwrap();
+        // Only RB, GB and BA. After division RGB would round to white throughout.
+        assert_eq!(meta.exr_stored.unwrap().differing_pairs, 0b10_0110);
     }
 
     /// A load that does not ask for the metadata un-premultiplies the same pixels and records no maxima (the plan

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: When sharing a fuzz map leaves a PBR set without its `_f.dds` or a skin set with the default mask, the plan names the other set and explains how to supply the missing map.
+- Fixed: When a rule converts a fuzz map for a set that uses Glow, the plan names the DDS file that Glow ignores.
+- Fixed: Vanilla and CM diffuse recipes clamp linear EXR colours before converting to sRGB and enlarging the albedo. `if-changed` rebuilds Tessalith’s outputs derived from float albedos once.
+- Fixed: `sdc uv` leaves uncovered texels clear around slanted triangles that wrap across many tiles. Extreme repeats still use the wrapped bounding box to keep the command responsive.
+- Fixed: `CHAN-NOT-GRAY` checks the channels selected by the swizzle, including alpha. Each file is analysed again on its first plan after the update.
+- Fixed: When two sets derive the same file, the failure belongs to the refused set in the export results and `--json`. If both paths are taken, the Files tab, Markdown report and `--verbose` show the set and recipe.
+- Fixed: When a nested `textures` folder changes where other files export, the project warns once and names the missing prefix.
+- Fixed: `sdc convert` refuses incompatible game path prefixes before writing any files, including when you mix files and folders.
 - Fixed: with MO2's overwrite folder outside the instance, the Meshes list no longer says its scan was of the folder that holds it.
 - Fixed: `sdc nif set --clips` no longer writes new text keys, with only `start` and `end`, over a clip whose text keys can't be read. It names the clip and the reason, and writes nothing.
 - Fixed: when two shapes of a mesh have the same warning, each Problems row now names its shape, and a click on it selects that shape.
@@ -12,10 +20,18 @@
 - With **Subsurface** set to Foliage, **Hair** and **Multilayer** are now greyed out, as they are with Standard.
 - **Turn off subsurface** in Problems now turns off Foliage too.
 - Fixed: the helper panel no longer offers a fuzz map the green channel of `_rfaos` where packing would then refuse it.
+- Fixed: The set preview encodes up to two textures at a time to limit memory use on large sets.
+- Fixed: Checking a pixel in the texture preview no longer decodes the whole mip on the window thread.
+- Fixed: short and `Data/` paths in XPMF profiles keep PBR normals at BC7 by default and get the same preview and export checks as full paths.
+- Fixed: a `_cnr` map no longer switches on Multilayer over Foliage. Problems and the PGPatcher JSON editor flag the same conflicts as for Standard.
+- Fixed: Advanced Skin `.csskin.json` points to the exported controls map even when a texture set record moves it to a deeper or shallower folder.
+- Fixed: **Old names** leaves out textures that XPMF profiles still use, even when the profile omits `.dds` or the project has no `textures` folder.
+- Fixed: when both Subsurface switches clash with Hair or Multilayer, the suggested TOML edit names both switches.
 - After a scan that was cancelled while it read the plugins, Tessalith no longer says that no texture set uses a texture, that no plugin record uses a mesh, that the target mod isn't in the scan, or, in the hint of **Tag as grass**, that no grass record names a texture. Scan again to get the records.
 - An open path list no longer filters every scanned path each frame.
 - The JSON editor's path picker lists the latest scan's paths, not sometimes the previous scan's.
 - The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
+- A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.
 
 ## 3.7.0
 

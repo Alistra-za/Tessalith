@@ -7,7 +7,9 @@ use crate::config::*;
 use crate::encode::{bc6h_rgb_in_range, bc6h_route_for_canonical, bc6h_value_route, Bc6hRoute};
 use crate::image::Rgba32F;
 use crate::ops::{domain_for, linear_to_srgb, Domain, Work};
+use crate::profile::{self, Stage as Timing};
 use half::f16;
+use rayon::prelude::*;
 
 /// Pixels handed to an encoder: 8-bit RGBA for the LDR formats, raw IEEE half bits for BC6H.
 #[derive(Debug, Clone, PartialEq)]
@@ -184,26 +186,29 @@ pub fn to_encoder_input(level: &Rgba32F, work: &Work, p: &Profile) -> EncoderInp
     // decodes as black, so it is quantised as black too and validation compares like with like.
     let cut =
         (work.alpha_present && p.bc1_one_bit_alpha()).then(|| crate::encode::alpha_cut(&p.alpha));
-    EncoderInput::Ldr(
-        level
-            .px
-            .iter()
-            .map(|q| {
-                let rgb = stored_rgb(q, work.domain);
-                let a = if work.alpha_present {
-                    unorm8(q[3])
-                } else {
-                    255
-                };
-                let px = [unorm8(rgb[0]), unorm8(rgb[1]), unorm8(rgb[2]), a];
-                match cut {
-                    Some(c) if a < c => [0; 4],
-                    Some(_) => [px[0], px[1], px[2], 255],
-                    None => px,
-                }
-            })
-            .collect(),
-    )
+    let texel = |q: &[f32; 4]| {
+        let rgb = stored_rgb(q, work.domain);
+        let a = if work.alpha_present {
+            unorm8(q[3])
+        } else {
+            255
+        };
+        let px = [unorm8(rgb[0]), unorm8(rgb[1]), unorm8(rgb[2]), a];
+        match cut {
+            Some(c) if a < c => [0; 4],
+            Some(_) => [px[0], px[1], px[2], 255],
+            None => px,
+        }
+    };
+    let w = level.width as usize;
+    let mut out = vec![[0u8; 4]; level.px.len()];
+    let rows = out.par_chunks_mut(w).zip(level.px.par_chunks(w));
+    profile::for_each_row(rows, Timing::Quantize, |(dst, src)| {
+        for (o, q) in dst.iter_mut().zip(src) {
+            *o = texel(q);
+        }
+    });
+    EncoderInput::Ldr(out)
 }
 
 #[cfg(test)]
@@ -228,6 +233,35 @@ mod tests {
             squared_roughness: None,
             nonfinite_samples: 0,
             source_coverage: None,
+        }
+    }
+
+    #[test]
+    fn transfer_rows_match_individual_texels() {
+        let mut img = Rgba32F::new(37, 19, [0.0; 4]);
+        for (i, q) in img.px.iter_mut().enumerate() {
+            let v = i as f32 / 702.0;
+            *q = [v - 0.1, 1.2 - v, v * v, (i % 17) as f32 / 16.0];
+        }
+        for (alpha, cut) in [(false, false), (true, false), (true, true)] {
+            let mut p = profile(Subtype::Diffuse);
+            if cut {
+                p.format = Format::Bc1;
+                p.encoder.bc1_alpha = true;
+            }
+            assert_eq!(p.bc1_one_bit_alpha(), cut);
+            let w = work(img.px[0], Domain::LinearLight, alpha);
+            let EncoderInput::Ldr(out) = to_encoder_input(&img, &w, &p) else {
+                panic!()
+            };
+            assert_eq!(out.len(), img.px.len());
+            for (&q, actual) in img.px.iter().zip(out) {
+                let single = Rgba32F::new(1, 1, q);
+                assert_eq!(
+                    to_encoder_input(&single, &w, &p),
+                    EncoderInput::Ldr(vec![actual])
+                );
+            }
         }
     }
 

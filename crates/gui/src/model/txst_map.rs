@@ -618,7 +618,7 @@ pub fn blue_read_normals(m: &AppModel) -> BTreeMap<PathBuf, Option<String>> {
             ] {
                 match block.get(key) {
                     Some(serde_json::Value::String(path)) => {
-                        let path = slot_path_key(&path.replace('/', "\\"));
+                        let path = super::xpmf_json::normal_key(path);
                         let written = written.get_or_init(|| written_outputs(m, &views));
                         items.extend(written.get(&path).map(|w| w.item));
                     }
@@ -657,7 +657,7 @@ pub fn blue_read_normals(m: &AppModel) -> BTreeMap<PathBuf, Option<String>> {
                 format!("{file}, on disk, reads this normal as it is stored")
             };
             for name in &left.normals {
-                let w = written.get(&slot_path_key(&name.replace('/', "\\")));
+                let w = written.get(name);
                 let Some(job) = w.and_then(|w| m.item(w.item)?.job.as_ref()) else {
                     continue;
                 };

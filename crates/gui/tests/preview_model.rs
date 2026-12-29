@@ -32,10 +32,11 @@ fn encoding_is_off_by_default_and_encode_now_encodes_once() {
     };
     assert_eq!(out.result.source.first_level, 0);
     assert_eq!(out.decoded.len(), out.result.levels.len());
-    // L12: with the heatmap off nothing decodes until a readout reads a mip.
     assert!(!m.view.heatmap);
     assert_eq!(out.decoded.decoded_count(), 0);
-    m.preview_texel(0, (0, 0));
+    assert!(m.preview_texel(0, (0, 0)).encoded.is_some());
+    assert_eq!(out.decoded.decoded_count(), 0);
+    assert!(out.decoded_mip(0).is_some());
     assert_eq!(out.decoded.decoded_count(), 1);
 }
 
