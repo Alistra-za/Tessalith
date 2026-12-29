@@ -1542,14 +1542,23 @@ pub fn plan_packing(
         // to `_rmaos`: its green is asked of the set as it would be with that fill.
         let fuzz = raw.iter().filter(|r| r.role == RawMap::Fuzz);
         for r in fuzz.filter(|_| ctx.target == Target::Cs) {
-            let mut with = sel.clone();
-            with.entry(r.path.clone()).or_default().fills =
-                Some(vec![crate::helper::FillTarget::Packed {
-                    suffix: RecipeKind::Rfaos.suffix(),
-                    channel: 1,
-                }]);
-            let (pick, _) = chosen_recipe(ctx, set, &named, &raw, &with, None);
-            let built = super::set_recipes(ctx.target, &raw, pick, false, &with, false).recipes;
+            let fills = vec![crate::helper::FillTarget::Packed {
+                suffix: RecipeKind::Rfaos.suffix(),
+                channel: 1,
+            }];
+            let previous = if let Some(s) = sel.get_mut(&r.path) {
+                Some(s.fills.replace(fills))
+            } else {
+                sel.entry(r.path.clone()).or_default().fills = Some(fills);
+                None
+            };
+            let (pick, _) = chosen_recipe(ctx, set, &named, &raw, &sel, None);
+            let built = super::set_recipes(ctx.target, &raw, pick, false, &sel, false).recipes;
+            if let Some(fills) = previous {
+                sel.get_mut(&r.path).unwrap().fills = fills;
+            } else {
+                sel.remove(&r.path);
+            }
             if !built.iter().any(|x| x.kind == RecipeKind::Rfaos) {
                 out.refused_green.insert((set.key.clone(), r.path.clone()));
             }

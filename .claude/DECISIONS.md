@@ -5013,3 +5013,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 ## Note TK — Shared fuzz maps and planning checks (main team, 2026-12-28)
 
 - **TK1 Fuzz as the only PBR evidence (JQ51).** On CS, when a hand-written share leaves the borrower on automatic Default without a fuzz map of its own, `PACK-UNUSED-INPUT` names the map and lender if the lender packs it or has a ready PBR fuzz conversion. A hand role, a borrower already using the map or a separate fuzz texture rules that out. The unused file row and TF1 cover different cases.
+- **TK2 Green channel offers.** Check each CS fuzz map with its proposed hand fill. A set normally has one fuzz map, and assigning it can change both the automatic recipe and which source names the recipe key (PY2).

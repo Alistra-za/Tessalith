@@ -342,6 +342,33 @@ fn a_skeleton_patch_stays_within_its_allocation_budget() {
     );
 }
 
+#[test]
+fn an_unrelated_skipped_target_costs_no_helper_lookup_allocations() {
+    use engine::helper::{plan::FillPlan, report::reports};
+    let _x = exclusive();
+    let (reg, overrides, input) = policy_ctx_fixture("helper.role", "fuzz", 1);
+    let allow = Default::default();
+    let ctx = policy_ctx(&reg, &overrides, None, &allow);
+    let (_, _, set) = facts_parts();
+    let sets = [set];
+    let files = [input];
+    let kinds = [("x".to_string(), engine::pack::RecipeKind::Rfaos)].into();
+    let count = |fills: &FillPlan| {
+        counted_here(|| reports(&ctx, &sets, &files, &[], fills, &kinds, &Default::default()))
+    };
+    let mut fills = FillPlan::default();
+    count(&fills);
+    let (before, bare, _) = count(&fills);
+    assert_eq!(before.len(), 1);
+    fills
+        .skipped_targets
+        .insert(("y".into(), "x.png".into()), vec![]);
+    let (after, with, _) = count(&fills);
+    assert_eq!(before, after);
+    eprintln!("helper report allocations: {bare} bare, {with} with unrelated target");
+    assert_eq!(with, bare);
+}
+
 /// Bytes a warm `cs-compact` plan allocates for a 512 px `foo_n.png` beside a kept BC1 `foo.dds` of `side` px.
 fn warm_compact_plan_bytes(side: u32) -> u64 {
     use engine::dds::{dds_bytes, DdsDesc, ResolvedHeader};
