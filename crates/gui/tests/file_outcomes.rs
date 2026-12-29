@@ -885,14 +885,21 @@ fn a_refused_vanilla_profile_omits_only_the_copy() {
     );
 }
 
-/// A throwaway omissions vector leaves exactly the same preview. Check the argument at the call site.
 #[test]
-fn review_requests_no_omissions_when_building_pgpatcher_text() {
-    let source = include_str!("../src/model/review.rs");
-    let (_, args) = source.split_once("pbr_export::json_text(").unwrap();
-    let (args, _) = args.split_once(") {").unwrap();
-    assert!(
-        args.trim_end().trim_end_matches(',').ends_with("None"),
-        "{args}"
-    );
+fn only_export_collects_pgpatcher_omissions() {
+    use sdc_gui::model::pbr_export::OMITTED_ENTRIES;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = excluded(pbr_ready(d.path()), ROCK);
+    idle_long(&mut m);
+    m.expire_review_json();
+    OMITTED_ENTRIES.set((0, 0));
+    m.review_writes();
+    assert_eq!(OMITTED_ENTRIES.get(), (1, 0));
+    export(&mut m);
+    assert_eq!(OMITTED_ENTRIES.get().1, 1);
+    assert!(m
+        .export
+        .omissions
+        .iter()
+        .any(|o| o.kind == FileKind::PgPatcher && o.set == ROCK));
 }

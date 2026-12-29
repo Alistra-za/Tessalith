@@ -3957,7 +3957,7 @@ impl AppModel {
         self.refresh_left_profiles();
         let skin = self.pending_cs_skin.take();
         self.finish_guarded(skin);
-        let hair = self.pending_hair.take();
+        let hair = self.pending_hair.take().map(|p| p.after_run(&self.export));
         self.finish_guarded(hair);
         if unchanged {
             self.export.run_revision = Some(self.project_revision());

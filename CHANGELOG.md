@@ -4,8 +4,8 @@
 
 - Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
 - Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.
-- Fixed: When a hair normal changes case and stops carrying flow, export warns once if a JSON without a record still says `normal_flow` is true.
-- Fixed: After a case change, exporting one hair set clears its old packed flag even when another folder has a hard link to its normal.
+- Fixed: When export changes a packed hair normal to an ordinary normal, it warns once if an unrecorded JSON still says `normal_flow` is true, even after a case change.
+- Fixed: After a case change, exporting one hair set clears its old packed flag even when another set has a hard link to its normal in the same folder.
 - Fixed: Review and export spend less time checking packed hair normals in a large export folder.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.

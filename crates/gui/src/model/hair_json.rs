@@ -318,15 +318,23 @@ pub struct PendingHair {
     note_only: bool,
 }
 
+// Hard links share a file, but each directory entry can have its own JSON.
+fn same_entry(a: &Path, b: &Path) -> bool {
+    one_regular_file(a, b).unwrap_or(false)
+        && std::fs::canonicalize(a).is_ok_and(|x| std::fs::canonicalize(b).is_ok_and(|y| x == y))
+}
+
 /// A recorded JSON whose name differs from a writer's output only in the fold takes that writer and its spelling, which
 /// the manifest has, when both name one file; otherwise it is another file's, which no texture writes. Asked per export,
 /// not in the cached plan: the disk decides.
 fn as_on_disk(mut r: HairRow) -> HairRow {
     // By the DDS too: the JSON may be deleted.
     let same = |a: &Path, b: &Path| one_regular_file(a, b).unwrap_or(false);
-    // A DDS hard link in a fold-twin folder has its own JSON and may be outside this run.
-    r.aliases
-        .sort_by_key(|(_, o)| o.parent() != r.json.parent());
+    r.aliases.sort_by_cached_key(|(_, o)| {
+        let json = same_entry(&r.json, &o.with_extension("json"));
+        let dds = same_entry(&r.normal, o);
+        (!json, !dds, o.parent() != r.json.parent())
+    });
     let alias = std::mem::take(&mut r.aliases)
         .into_iter()
         .find(|(_, o)| same(&r.normal, o) || same(&r.json, &o.with_extension("json")));
@@ -349,35 +357,37 @@ pub(super) fn prepare_export(m: &AppModel) -> Option<PendingHair> {
         return p;
     };
     let packed = |e: &ManifestEntry| e.subtype() == Some(Subtype::HairNormalFlow);
-    if !entries.values().any(packed) {
+    let mut before: Vec<_> = entries
+        .values()
+        .filter(|e| packed(e))
+        .map(|e| manifest_root.join(&e.output))
+        .filter(|n| below(&root, n) && n.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds")))
+        .collect();
+    if before.is_empty() {
         return p;
     }
-    // The run records its output spelling. An exact ordinary record there must beat a stale packed alias (SX2).
-    let mut previous = Alike::default();
-    for e in entries.values() {
-        let normal: PathBuf = manifest_root.join(&e.output).components().collect();
-        if below(&root, &normal)
-            && normal
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
-        {
-            previous.push(&normal.with_extension("json"), packed(e));
+    // A third spelling can revive a stale packed record. Only competing layouts need a hash before the run.
+    let folds: HashSet<_> = before.iter().map(|n| path_key(n)).collect();
+    let all = !m.leaves_sets_out();
+    let mut vanilla = Alike::default();
+    if !all && p.is_none() {
+        for j in m.primary_items().filter_map(|i| i.job.as_ref()) {
+            vanilla.push(&j.output, ());
         }
     }
-    let all = !m.leaves_sets_out();
-    let mut seen = HashSet::new();
-    let before: Vec<_> = m
-        .items
-        .iter()
-        .filter_map(|i| {
-            let j = i.job.as_ref()?;
-            if !(is_normal(j) && (all || m.item_in_run(i)) && below(&root, &j.output)) {
-                return None;
-            }
-            let json = j.output.with_extension("json");
-            (previous.get(&json) == Some(&true) && seen.insert(json)).then(|| j.output.clone())
-        })
-        .collect();
+    let owned = p.as_ref().map_or(&vanilla, |p| &p.owned);
+    let mut ordinary = Alike::default();
+    for e in entries.values().filter(|e| !packed(e)) {
+        let n = manifest_root.join(&e.output);
+        if below(&root, &n)
+            && folds.contains(&path_key(&n))
+            && (all || owned.get(&n).is_some())
+            && matches!(written_subtype(&entries, &manifest_root, &n), Ok(Some(_)))
+        {
+            ordinary.push(&n.with_extension("json"), ());
+        }
+    }
+    before.retain(|n| ordinary.get(&n.with_extension("json")).is_none());
     if p.is_none() && !before.is_empty() {
         p = m.sets_doc.as_ref().map(|_| PendingHair {
             root: root.clone(),
@@ -492,6 +502,24 @@ fn records_seen(m: &AppModel, p: &PendingHair) -> Arc<BTreeMap<String, ManifestE
 pub(super) type Files = Vec<(Option<String>, PathBuf)>;
 
 impl PendingHair {
+    /// Only a write in the main folder can change a layout, including one discovered after Review.
+    pub(super) fn after_run(mut self, export: &super::export::ExportModel) -> Self {
+        use super::export::RowState;
+        if !self.packed_before.is_empty() {
+            let mut packed = Alike::default();
+            for n in self.packed_before.drain(..) {
+                packed.push(&n.with_extension("json"), ());
+            }
+            let written = export.rows.iter().filter(|r| {
+                !r.also && matches!(r.state, RowState::Done { .. } | RowState::Copied(_))
+            });
+            let paths = written.filter_map(|r| export.outputs.get(&r.job_key).map(Path::new));
+            let changed = paths.filter(|n| packed.get(&n.with_extension("json")).is_some());
+            self.packed_before.extend(changed.map(Path::to_path_buf));
+        }
+        self
+    }
+
     /// The JSON files Review lists, relative to `root`.
     pub(super) fn expected(&self) -> Vec<String> {
         let listed = self.listed.iter();
@@ -538,12 +566,8 @@ impl PendingHair {
         let may = |r: &HairRow| {
             let last = record_for(shas, &r.json);
             // A gone texture's DDS may have been replaced even where the recorded type would leave its JSON alone.
-            if r.gone
-                && !matches!(
-                    self.due(&mut |_| Ok(None), r, last, &mut vec![]),
-                    Due::Nothing
-                )
-            {
+            let unknown = || self.due(&mut |_| Ok(None), r, last, &mut vec![]);
+            if r.gone && !matches!(unknown(), Due::Nothing) {
                 return true;
             }
             // Whether the normal, and the flow, are the planned one.
@@ -568,12 +592,7 @@ impl PendingHair {
                 let near = at.entry(path_key(&r.json)).or_default();
                 let same = |&i: &usize| {
                     let old = &listed[i];
-                    let normal = old.with_extension("dds");
-                    old == &r.json
-                        || one_regular_file(&normal, &r.normal).unwrap_or(false)
-                            && std::fs::canonicalize(normal).is_ok_and(|a| {
-                                std::fs::canonicalize(&r.normal).is_ok_and(|b| a == b)
-                            })
+                    old == &r.json || same_entry(&old.with_extension("dds"), &r.normal)
                 };
                 if let Some(i) = near.iter().copied().find(same) {
                     listed[i].clone_from(&r.json);
@@ -922,7 +941,6 @@ impl super::json_finish::Guarded for PendingHair {
             let file = guarded_write(&r.json, &text, kind, set, approved, &mut out, fin);
             fin.add(file, done);
         }
-        // A JSON just written has its record. On the next run the ordinary spelling wins over any old packed alias.
         for normal in &self.packed_before {
             let json = normal.with_extension("json");
             let ordinary = matches!(

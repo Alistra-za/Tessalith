@@ -2141,6 +2141,53 @@ fn a_linked_normal_uses_the_writer_in_the_recorded_folder() {
 
 #[cfg(windows)]
 #[test]
+fn a_folder_case_change_keeps_the_same_entry_beside_a_hard_link() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let hair = root.join("hair");
+    textures(&hair, "ς", false);
+    if hair.join("σ_n.png").exists() {
+        eprintln!("skipped: this volume folds the two sigmas into one file");
+        return;
+    }
+    textures(&hair, "σ", false);
+    let mut toml = String::from("[inputs]\n\"hair/ς_n.png\" = { as = \"Hair/ς_n.png\" }\n");
+    toml += &uncompressed("hair/", "ς");
+    toml += &uncompressed("hair/", "σ");
+    let mut m = open(d.path(), &root, &toml);
+    export(&mut m);
+    let mine = "textures/Hair/ς_n.dds";
+    let other = "textures/hair/σ_n.dds";
+    let n = out(&m, mine);
+    assert_eq!(
+        m.item("hair/ς_n.png").unwrap().job.as_ref().unwrap().output,
+        n
+    );
+    let twin = out(&m, other);
+    std::fs::remove_file(&twin).unwrap();
+    std::fs::hard_link(&n, &twin).unwrap();
+    let old = out(&m, "textures/hair/ς_n.json");
+    std::fs::write(&old, PACKED).unwrap();
+    let key = old.to_string_lossy().replace('\\', "/");
+    let sha = engine::publish::sha256_hex(PACKED.as_bytes());
+    m.sets_doc
+        .as_mut()
+        .unwrap()
+        .record_table(HashTable::Hair, &[(key.clone(), sha)].into(), &[key].into())
+        .unwrap();
+    m.invalidate_views();
+    scope_to(&mut m, "/ς");
+    let listed = lines(&m);
+    m.export_from_review();
+    idle_long(&mut m);
+    check(&m, mine, false, Some(CLEARED));
+    check(&m, other, false, None);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].path, n.with_extension("json"));
+}
+
+#[cfg(windows)]
+#[test]
 fn a_case_change_warns_once_about_an_unrecorded_packed_flag() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("textures");
@@ -2164,6 +2211,65 @@ fn a_case_change_warns_once_about_an_unrecorded_packed_flag() {
     check(&m, n, false, Some(text));
     assert!(!notes(&m).contains(STALE), "{}", notes(&m));
     assert!(m.export.files.is_empty(), "{:?}", m.export.files);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_third_spelling_of_an_ordinary_normal_does_not_warn_again() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("wigs"), "X", false);
+    let mut m = open(d.path(), &root, &uncompressed("wigs/", "X"));
+    export(&mut m);
+    let n = "textures/wigs/X_n.dds";
+    check(&m, n, false, None);
+    let manifest = engine::manifest::Manifest::at(&out(&m, "textures"));
+    let entries = manifest.read().unwrap();
+    let mut ordinary = entries["wigs/X_n.dds"].raw.clone();
+    ordinary["output"] = "wigs/x_n.dds".into();
+    let packed = serde_json::json!({
+        "schema": engine::manifest::MANIFEST_SCHEMA, "spelling":"exact", "output":"wigs/X_N.dds",
+        "profile":{"subtype":"hair_normal_flow"}, "output_sha256":engine::publish::sha256_hex(b"old packed")
+    });
+    let before = format!("{packed}\n{ordinary}\n{}\n", entries["wigs/X.dds"].raw);
+    std::fs::write(manifest.path(), &before).unwrap();
+    let mine = r#"{"normal_flow":true,"mine":1}"#;
+    std::fs::write(out(&m, n).with_extension("json"), mine).unwrap();
+    for _ in 0..2 {
+        export(&mut m);
+        if !m.export.not_written.is_empty() {
+            overwrite_all(&mut m);
+        }
+        assert!(manifest.read().unwrap().contains_key("wigs/X_n.dds"));
+        check(&m, n, false, Some(mine));
+        assert!(!notes(&m).contains(STALE), "{}", notes(&m));
+    }
+}
+
+#[test]
+fn a_normal_discovered_by_export_warns_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = project(d.path(), true);
+    export(&mut m);
+    check(&m, X_N, true, Some(PACKED));
+    let mut m = moved(m, d.path());
+    let hair = d.path().join("textures/hair");
+    remove_x(&mut m, &hair, &["x_flow.png", "x_n.png"]);
+    m.set_export_without_review(true);
+    idle_long(&mut m);
+    assert!(m.item("hair/x_n.png").is_none());
+    px(&hair.join("x_n.png"), [128, 128, 255]);
+    m.export_clicked();
+    assert!(
+        m.review.is_none() && m.export.running.is_some(),
+        "{}",
+        m.status_line
+    );
+    idle_long(&mut m);
+    check(&m, X_N, false, Some(PACKED));
+    assert_eq!(notes(&m).matches(STALE).count(), 1, "{}", notes(&m));
+    export(&mut m);
+    assert!(!notes(&m).contains(STALE), "{}", notes(&m));
 }
 
 /// Two directory entries whose names fold together, with one DDS identity and two absent JSON destinations.

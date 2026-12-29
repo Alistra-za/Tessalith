@@ -5,12 +5,13 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-187
+- Next number: bug-190
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-189 | 2026-12-29 | Hair bugs review 1 | 4 | Review lists a removed normal’s JSON twice when its records differ only in case and the DDS is gone. Export reports one outcome for the same JSON. Check the JSON directory entry too when the DDS cannot identify it. | Minor, edge case | `crates/gui/src/model/hair_json.rs` `PendingHair::list` | open |
 | bug-186 | 2026-12-28 | last bugs review 2 | new | JSON editor: when a colour pill moves to another row while the user types in it (more digits, a resized window), its fields get new ids, the focus goes and the typed value is dropped. Smallest fix: one fixed scope for the colour fields in both layouts. | Important, edge case | `crates/gui/src/ui/pgp_fields.rs` `control`, `ui/color.rs` | open |
 | bug-185 | 2026-12-28 | GUI shares review 1 | Minor | Reloading a new share line and the loss of its source together reports that the set used to share the file. Compare against the last landed shares so a new line cannot invent an earlier loan. | Minor, edge case | crates/gui/src/model/sets.rs (shares_now), model/mod.rs (reload) | open |
 | bug-184 | 2026-12-28 | Set bugs review 2 | 3a | When a `no_set` Advanced Skin pack fails with `PACK-SIZE-MISMATCH`, its `_f` map can disappear from the plan's input list. After a failed plan, Clear and From this set then refuse an unrelated share chain even when no inputs changed. | Minor, edge case | `crates/gui/src/model/sets.rs` (check_chain_plan), `crates/engine/src/api.rs` (end_lost_sources) | open |
