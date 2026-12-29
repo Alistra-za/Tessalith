@@ -90,9 +90,9 @@ fn pbr_like(st: Subtype) -> bool {
 pub(super) struct ViewIndex {
     /// `SetsDoc::rev` of the document the views show.
     sets_rev: u64,
-    views: Arc<Vec<SetView>>,
+    pub(super) views: Arc<Vec<SetView>>,
     /// The first view that lists the item.
-    by_member: HashMap<String, usize>,
+    pub(super) by_member: HashMap<String, usize>,
     locked: BTreeMap<String, String>,
 }
 
@@ -281,6 +281,7 @@ impl AppModel {
             return;
         }
         let tables = self.row_tables(key, "subtype");
+        let shares = self.slot_follow(key, new);
         self.batch_edit(label, |m| {
             m.edit(label, |p| match new {
                 Some(st) => tables.set(p, "subtype", &json!(st)),
@@ -288,6 +289,15 @@ impl AppModel {
             });
             // The pick may have created the table another member would now use as its stem.
             m.follow_subtype_pick(label, key, new);
+            // Note TE3: the sharing sets follow the file to its new slot, in this step.
+            if let Some(f) = shares {
+                m.edit_docs(label, None, true, move |_, s| {
+                    for id in &f.sets {
+                        s.set_borrow(id, f.from, None);
+                        s.set_borrow(id, f.to, Some(&f.lender));
+                    }
+                });
+            }
         });
     }
 

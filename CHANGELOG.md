@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a set sharing a texture now follows it when a type change moves it to another slot, or when its packed file's maps move to another set. Where it can't follow, or the file is renamed or deleted on disk, a message names the sets that lost it.
 - Fixed: saving an input rename brought back by crash recovery now asks about both project files when another window changed `sdc-project.toml`, so a set's settings don't stay under the old name.
 - Fixed: in a set without a diffuse whose maps lie in different folders, a switch of the packing recipe now keeps the recipe and the fill values.
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.

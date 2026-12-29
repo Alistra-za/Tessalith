@@ -3317,7 +3317,9 @@ impl AppModel {
                 {
                     self.applied_seq = seq;
                     self.land_recipes_of(&view.items, &view.recipes);
+                    let shared = self.shares_now();
                     self.apply_partial(view, &scope, &new);
+                    self.note_vanished_shares(shared);
                 }
             }
             _ => {}
@@ -3699,7 +3701,9 @@ impl AppModel {
                         if let Some(inputs) = &self.last_inputs {
                             self.landed_membership.clone_from(&inputs.set_edits);
                         }
-                        self.apply_plan(view)
+                        let shared = self.shares_now();
+                        self.apply_plan(view);
+                        self.note_vanished_shares(shared);
                     }
                     Err(f) => self.plan_failed(f),
                 }

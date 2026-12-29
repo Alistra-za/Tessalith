@@ -1706,11 +1706,7 @@ The GUI moves from egui, eframe and egui_kittest 0.36.2 to 0.37.0. A user sees n
   - Amends HF1.
 - **JN6 Not done and known limits.**
   - B2-4 (store borrows by file) is not chosen: it is a format change, and a recipe change renames a packed key (`_rmaos` ↔ `_rfaos`) while set and slot stay.
-  - `shortcut:` these leave the share stale with no count, and the card's **?** says so. Upgrade if a user loses a share that way:
-    - a type change that moves the file to another slot or makes it a helper;
-    - a packed output whose raw maps move;
-    - files renamed on disk outside the GUI;
-    - a lent file deleted on disk: after the next plan the lender no longer has it, each sharing set's slot shows the red **?** ("(it has none)") with **Remove from set** and a Problems row, and no toast names the sets.
+  - A type change, a packed output whose raw maps move, and a lent file renamed or deleted on disk are followed or named by TE2 to TE4.
   - A packed output whose raw maps are not members of its set keeps lending until the set's card goes; its sharing sets then go empty with no toast. No fixture reaches this today: a pack whose raw maps are moved to another set follows them (final fix wave probe).
   - **Remove from set** on a share line that fills nothing (`remove_missing`) passes nothing on, unlike B2-12 (JN4): the sets sharing through that line showed nothing before and show nothing after.
   - A written cycle (m6): a Share into a slot can point a set X at the new source S while S's own hand-edited line for that slot still names X. Only a hand edit makes a set own a file and share the same slot. The view-time walk stops on the cycle: S lends its own file, X fills from S, and S's card shows "(it has none)" for its line. Not cleared automatically.
@@ -4977,3 +4973,6 @@ The owner allowed the run and the recording of its sound. Skyrim SE 1.6.1170 wit
 ## Note TE - What follows a file or a name that moves (backlog bug-152 to 154; builder, 2026-12-28)
 
 - **TE1 A recipe is stored where the engine reads it (amends PY7's consequences for the GUI).** In a set without a diffuse a packed file is named after its recipe's first source, so the two recipes can have two names. The GUI reads, writes and clears `packing.recipe` under the name of the recipe the set builds with none written (`chosen_recipe`), and carries the fills to the new output's own name. The engine counts a `[files]` entry it read for the kind it builds as naming a file.
+- **TE2 The sharing sets follow a packed output with its raw maps (amends JN2).** When the drop dialog's Move or a new set takes the last raw map a set packs, the sets sharing that packed slot from it share it from the target set, in the same undo step. While the set keeps another raw map of the pack, they stay.
+- **TE3 A type pick takes the share to the new slot number (amends JN6).** A sharing set moves from `borrow.slot<old>` to `borrow.slot<new>`, in the pick's undo step, when it has no file and no share line in the new number and locks neither. Nothing moves when the lender has another file in the old or the new number, while a plan is pending or failed, or for a type reset.
+- **TE4 What can't follow is named.** When a plan lands and a shared slot is empty although its line stayed, because the file is gone from disk or has another slot or none now, one Info message names the sets and the files. The line stays (HE3). A file that can't be asked about is not called gone, and a renamed file is never matched to its new name.
