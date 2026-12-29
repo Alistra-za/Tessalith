@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: The preset editor shows the inherited DDS colour tag when a later rule switches from HDR to BC7 without setting a tag.
 - Fixed: Dragging a set over another card no longer copies the whole list of set names on each frame.
 - Fixed: Opening a folder from Recent or the folder picker now takes in the text you’re typing, including in a popped-out window, before asking about unsaved edits.
 - Fixed: Copy settings skips BC7 weighting when the source’s changed texture type still needs a successful plan.

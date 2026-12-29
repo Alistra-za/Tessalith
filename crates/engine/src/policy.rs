@@ -766,6 +766,21 @@ impl FormatSources {
     }
 }
 
+/// Merge the matching rules of a preset branch in order, including the HDR tag fallback (Note NC9).
+pub fn merge_preset_rules<'a>(
+    doc: &mut Value,
+    rules: impl Iterator<Item = std::borrow::Cow<'a, Value>>,
+) {
+    let mut sources = FormatSources::default();
+    let mut prov = BTreeMap::new();
+    let rule = Provenance::Rule(String::new());
+    for patch in rules {
+        sources.note_hdr_rule(doc, &prov, &patch, &rule);
+        merge_json(doc, &patch);
+    }
+    sources.drop_hdr_rule_tag(doc, &mut prov);
+}
+
 fn apply(
     doc: &mut Value,
     prov: &mut BTreeMap<String, Provenance>,

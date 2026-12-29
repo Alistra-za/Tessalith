@@ -771,3 +771,16 @@ fn a_glob_is_lower_cased_as_the_engine_does() {
         Some(json!(3))
     );
 }
+
+#[test]
+fn a_tagless_bc7_rule_drops_the_preceding_hdr_rules_tag() {
+    use engine::config::{ColorTag, Format};
+    let text = two_entries(HDR, "format = \"bc7\"", "");
+    let (_d, mut m) = open_two(&text);
+    let shown = d_branch(&mut m).0;
+    assert_eq!(
+        (shown.format, shown.color.tag),
+        (Format::Bc7, ColorTag::Srgb)
+    );
+    plan_agrees(&mut m);
+}

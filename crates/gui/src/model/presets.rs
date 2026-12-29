@@ -1580,20 +1580,25 @@ impl PresetsModel {
                         let layered = |without: &[usize], strip: &[usize]| {
                             doc.clone().map(|mut d| {
                                 let mut by_alpha = false;
-                                for (i, r) in rules.iter().enumerate() {
+                                let patches = rules.iter().enumerate().filter_map(|(i, r)| {
+                                    use std::borrow::Cow;
                                     match facts.applies(r) {
                                         Some(true) if strip.contains(&i) => {
                                             let mut o = r.overrides.clone();
                                             strip_weighting(&mut o);
-                                            merge_json(&mut d, &o)
+                                            Some(Cow::Owned(o))
                                         }
                                         Some(true) if !without.contains(&i) => {
-                                            merge_json(&mut d, &r.overrides)
+                                            Some(Cow::Borrowed(&r.overrides))
                                         }
-                                        None => by_alpha = true,
-                                        _ => {}
+                                        None => {
+                                            by_alpha = true;
+                                            None
+                                        }
+                                        _ => None,
                                     }
-                                }
+                                });
+                                engine::policy::merge_preset_rules(&mut d, patches);
                                 (d, by_alpha)
                             })
                         };
