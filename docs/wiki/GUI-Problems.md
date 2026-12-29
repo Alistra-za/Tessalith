@@ -64,6 +64,7 @@ A row you must act on has its fix as a button.
 | *No mesh of the latest scan uses this diffuse yet…* (the PGPatcher entry is still written; LOD meshes don't count) | No button: the set still exports. |
 | *No texture set of the latest scan uses this texture* (grey) | No button: the set still exports. |
 | *Replaces {file} of the target mod in the load order* (an output the target mod already ships) | No button: the set still exports. Rename its outputs to keep the target's file ([Renaming](GUI-Bulk-and-Rename.md#renaming)). <!-- D:HL6 --> |
+| *The latest scan did not read the plugins or was stopped before it finished…* (on Project) | No button: [scan your mods](Mod-Scanning.md) again before you export, or automatic PBR grass picks and maps from texture sets can be wrong. <!-- D:OR1 --> |
 | *Preset {id} was skipped: it clashes with {other} on aliases* | **Remove aliases from {id}**: [Presets and targets](Presets-and-Targets.md#checking-and-installing). |
 | *Preset {id} is not installed…* (or *was skipped*), when `sdc.toml` or the user config names it | **Choose preset…**, or **Use the default** when `sdc.toml` names it. |
 | *sdc.toml: "{setting}" can't be used. Until you…* (or *User config*) | [Nothing is exported while it waits](GUI-Main-Window.md#when-a-setting-needs-your-choice). **Use the default**, or set it: **Choose mode…**, **Choose preset…**, **Also options…**, or **Open in editor**, then **Reload**. |

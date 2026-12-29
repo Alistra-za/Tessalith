@@ -2449,6 +2449,123 @@ fn a_scan_cancelled_while_it_reads_the_plugins_claims_no_missing_record() {
     assert!(says_no_texture_set(rock_on(d.path(), &db), "folder"));
 }
 
+/// The Problems rows that say the latest scan did not read the plugins.
+fn unread_rows(m: &AppModel) -> Vec<sdc_gui::model::bottom::Problem> {
+    problems(m)
+        .iter()
+        .filter(|p| {
+            p.text
+                .starts_with("The latest scan did not read the plugins")
+        })
+        .cloned()
+        .collect()
+}
+
+/// A window on two sets, one of them PBR with an albedo a grass record may name, reading the scan at `db`.
+fn window_on(dir: &Path, db: &Path) -> AppModel {
+    let r = dir.join("textures/plants");
+    std::fs::create_dir_all(&r).unwrap();
+    for (n, c) in [
+        ("g.png", [64, 128, 38]),
+        ("g_n.png", [128, 128, 255]),
+        ("g_rmaos.png", [128, 0, 255]),
+        ("h.png", [90, 90, 90]),
+    ] {
+        png(&r, n, c);
+    }
+    let mut m = support::opened(dir);
+    m.scan_db = Some(db.to_path_buf());
+    m.poll();
+    idle(&mut m);
+    m
+}
+
+/// NB-11: one project Warning while the latest scan did not read the plugins.
+#[test]
+fn problems_warns_while_the_latest_scan_did_not_read_the_plugins() {
+    use sdc_gui::model::bottom::{flagged, At, Level};
+    let inst = esm_instance();
+    let off = std::sync::atomic::AtomicBool::new(false);
+    let db = inst.path().join("scan.db");
+
+    let d = tempfile::tempdir().unwrap();
+    let mut first = window_on(d.path(), &db);
+    assert!(sdc_gui::model::sets::views(&first).len() > 1, "premise");
+    assert!(unread_rows(&first).is_empty(), "no scan at all");
+    run_scan(inst.path(), &off, &|_| {});
+    first.poll();
+    assert!(unread_rows(&first).is_empty(), "full scan");
+
+    let d2 = tempfile::tempdir().unwrap();
+    let mut second = window_on(d2.path(), &db);
+    let ready_before = flagged(&second).ready_rows;
+
+    first.scan_started();
+    cancelled_plugin_scan(inst.path());
+    first.poll();
+    assert!(unread_rows(&first).is_empty(), "while a scan runs");
+    first.scan_finished(true, false);
+    first.poll();
+    second.poll();
+    for (m, case) in [(&first, "this window"), (&second, "second window")] {
+        let rows = unread_rows(m);
+        assert_eq!(rows.len(), 1, "{case}: once, {rows:?}");
+        assert_eq!(
+            (rows[0].level, &rows[0].at),
+            (Level::Warning, &At::Project),
+            "{case}"
+        );
+        assert!(rows[0].mark.is_some(), "{case}: marked as other warnings");
+    }
+    assert_eq!(flagged(&second).ready_rows, ready_before + 1);
+    assert!(
+        sdc_gui::model::pbr_export::export_blocks(&second).is_empty(),
+        "export stays possible"
+    );
+    let d3 = tempfile::tempdir().unwrap();
+    assert_eq!(
+        unread_rows(&window_on(d3.path(), &db)).len(),
+        1,
+        "after a restart"
+    );
+
+    // A good scan, then one stopped before it enables its origins, then a restart (bug-179).
+    run_scan(inst.path(), &off, &|_| {});
+    let early = modscan::scan::run(
+        &modscan::scan::Source::Mo2(modscan::mo2::Instance::load(inst.path(), None).unwrap()),
+        &mut modscan::store::Store::open(&db).unwrap(),
+        &std::sync::atomic::AtomicBool::new(true),
+        &|_| {},
+        &|| vec![],
+    );
+    assert!(early.is_err(), "premise: cancelled before the plugins");
+    let d4 = tempfile::tempdir().unwrap();
+    assert_eq!(
+        unread_rows(&window_on(d4.path(), &db)).len(),
+        1,
+        "stopped early after a good scan"
+    );
+
+    // A later scan this window left unsettled has its own lines (Note CW2).
+    second.scan_started();
+    second.scan_finished(false, false);
+    assert!(unread_rows(&second).is_empty(), "unsettled");
+
+    run_scan(inst.path(), &off, &|_| {});
+    first.poll();
+    assert!(unread_rows(&first).is_empty(), "gone after a full scan");
+    modscan::scan::run(
+        &modscan::scan::Source::Folder(inst.path().join("mods/A")),
+        &mut modscan::store::Store::open(&db).unwrap(),
+        &off,
+        &|_| {},
+        &|| vec![],
+    )
+    .unwrap();
+    first.poll();
+    assert!(unread_rows(&first).is_empty(), "a Folder scan");
+}
+
 #[test]
 fn the_mapping_dialog_of_a_cancelled_plugin_pass_does_not_say_the_mod_is_absent() {
     let inst = scan_fixture::instance_fixture("+A\n");

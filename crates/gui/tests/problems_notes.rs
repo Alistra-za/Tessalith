@@ -6793,6 +6793,7 @@ fn the_stored_mark_kinds_never_change() {
             "CFG-SKIPPED",
             "SLOT-LINK-GONE",
             "SLOT-PATH-MISSING",
+            "PLUGINS-UNREAD",
         ]
     );
     assert_eq!(

@@ -286,8 +286,10 @@ pub mod kind {
     pub const CFG_PRESET_SKIPPED: &str = "CFG-PRESET-SKIPPED";
     /// A skipped setting's row (Note PV); the same string as the engine's `Code::CfgSkipped`.
     pub const CFG_SKIPPED: &str = "CFG-SKIPPED";
+    /// Note OR1: the latest scan did not read the plugins.
+    pub const PLUGINS_UNREAD: &str = "PLUGINS-UNREAD";
     /// Every kind above.
-    pub const ALL: [&str; 11] = [
+    pub const ALL: [&str; 12] = [
         NIF_WARNING,
         PGP_PITFALL,
         SET_MISSING_ENTRY,
@@ -299,6 +301,7 @@ pub mod kind {
         CFG_SKIPPED,
         SLOT_LINK_GONE,
         SLOT_PATH_MISSING,
+        PLUGINS_UNREAD,
     ];
 }
 
@@ -1635,6 +1638,11 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             kind::SKIN_SKIP,
         ));
     }
+    // Note OR1: `records_unknown` without the unsettled half, whose own lines speak (Note CW2).
+    if !views.is_empty() && !m.scan_store_unsettled && m.records_unknown() {
+        let p = row(Level::Warning, At::Project, PLUGINS_UNREAD_ROW.into(), None);
+        out.push(kinded(p, kind::PLUGINS_UNREAD));
+    }
     if let Some(w) = &m.layout_warning {
         out.push(row(
             Level::Warning,
@@ -2201,6 +2209,9 @@ pub const TAG_AS_GRASS_HOVER: &str = "A 1:2 image whose bottom half is a normal 
 /// [`TAG_AS_GRASS_HOVER`] when the scan did not read the plugins: no grass record was looked at.
 pub const TAG_AS_GRASS_HOVER_UNREAD: &str = "A 1:2 image whose bottom half is a normal map, as complex grass is. It \
      is converted as a diffuse until it is tagged. Tag as grass writes subtype = \"complex_grass\" for it in sdc.toml.";
+/// The row while the latest scan did not read the plugins (Note OR1).
+pub const PLUGINS_UNREAD_ROW: &str = "The latest scan did not read the plugins or was stopped before it finished: \
+     automatic PBR grass picks and maps from texture sets can be wrong. Scan your mods again before you export";
 /// The hover of a `Straight alpha` row (Note FC10, BQ15).
 pub const STRAIGHT_ALPHA_HOVER: &str = "OpenEXR stores colour multiplied by alpha, so Tessalith divides it back on \
      load. If this file's colour is not premultiplied (straight alpha), Straight alpha reads it as stored \
