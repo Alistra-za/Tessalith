@@ -2710,3 +2710,43 @@ fn a_landing_indexes_ten_thousand_sets_with_shares() {
     eprintln!("landing over {read} shares: {calls} allocation calls");
     assert!(calls <= 150_000, "{calls} calls for {read} shares");
 }
+
+#[test]
+fn mapped_views_join_records_through_an_index() {
+    // 2026-12-29, largest of five plus 10%. Views 9,898 / 19,702 (69,597 / 259,101
+    // with scans), outputs 4,118 / 8,220 (33,817 / 127,619 with scans).
+    for (n, view_budget, output_budget) in [(100, 10_888, 4_530), (200, 21_673, 9_042)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let _redirect = redirected_app_data(tmp.path());
+        let mut m = support::many_sets(tmp.path(), n);
+        let views = sdc_gui::model::sets::views(&m);
+        let doc = m.sets_doc.as_mut().unwrap();
+        for v in views.iter() {
+            doc.create_set(&v.id);
+        }
+        let map = sdc_gui::sets_doc::TxstMap {
+            plugin: "Skyrim.esm".into(),
+            formid: "000800".into(),
+            edid: "MyBody".into(),
+            slots: [(1, "textures/a/b.dds".into())].into(),
+            base: None,
+        };
+        doc.set_txst(&views[0].id, Some(&map));
+        m.invalidate_views();
+        let (rebuilt, calls, _) = counted(|| sdc_gui::model::sets::views(&m));
+        assert_eq!(rebuilt.len(), n);
+        eprintln!("mapped views {n}: {calls} calls");
+        let doc = m.sets_doc.as_mut().unwrap();
+        for v in views.iter().skip(1) {
+            doc.set_txst(&v.id, Some(&map));
+        }
+        doc.entries();
+        let (_, outputs, _) = counted(|| sdc_gui::model::txst_map::record_entries(&m, &views));
+        eprintln!("mapped outputs {n}: {outputs} calls");
+        assert!(calls <= view_budget, "{calls} allocations for {n} views");
+        assert!(
+            outputs <= output_budget,
+            "{outputs} allocations for {n} mappings"
+        );
+    }
+}

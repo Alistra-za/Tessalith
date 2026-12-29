@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Set cards update faster in large projects with texture set mappings.
 - Fixed: Review is more responsive with many Undecided textures.
 - Fixed: For PBR sets with a saved output name and an automatic match, Vanilla and Complex Material copies keep their source folder. Earlier copies stay on disk.
 - Fixed: Reload and Undo report a lost share only for a set that previously shared the file.

@@ -1808,7 +1808,12 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
             entry_view(m, &by_key, v, e, &own, &lender_borrow, &mut lent);
         }
     }
-    fill_from_records(m, &mut views, &entries, &own_slots);
+    // A record still names the view id while a rename waits for its plan.
+    if entries.iter().any(|e| e.txst.is_some()) {
+        fill_from_records(m, &mut views, &own_slots, |id| {
+            first_of.get(&fold_id(id)).map(|&i| &entries[i])
+        });
+    }
     for v in &mut views {
         finish_view(m, v, None);
     }

@@ -96,6 +96,14 @@ pub fn record_entries(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey
         .collect()
 }
 
+fn first_by_id<'a, T>(rows: impl Iterator<Item = (&'a str, T)>) -> HashMap<String, T> {
+    let mut first = HashMap::with_capacity(rows.size_hint().0);
+    for (id, row) in rows {
+        first.entry(fold_id(id)).or_insert(row);
+    }
+    first
+}
+
 /// Keep the record's game path beside its installation path through output selection.
 pub(super) fn record_outputs(
     m: &AppModel,
@@ -106,7 +114,10 @@ pub(super) fn record_outputs(
     };
     let mut out = vec![];
     let entries = doc.entries();
-    // Once per pass, and only when a base mapping needs the files' default names.
+    if !entries.iter().any(|e| e.txst.is_some()) {
+        return out;
+    }
+    let by_id = first_by_id(views.iter().map(|v| (v.id.as_str(), v)));
     let defaults = entries
         .iter()
         .any(|e| e.txst.as_ref().is_some_and(TxstMap::is_base))
@@ -116,7 +127,7 @@ pub(super) fn record_outputs(
     let mut prefix = None;
     for e in first_entries(&entries) {
         let Some(txst) = &e.txst else { continue };
-        let Some(v) = views.iter().find(|v| same_id(&v.id, &e.id)) else {
+        let Some(&v) = by_id.get(&fold_id(&e.id)) else {
             continue;
         };
         if m.record_ignored(v) {
@@ -190,14 +201,14 @@ fn pbr_on_cs(m: &AppModel, slots: &BTreeMap<SlotKind, SlotFill>) -> bool {
 /// Where each set's own files are written: game path (`game_key`) → (set id, item key). A
 /// file in a slot its set's record names is at the record's path, else at its last plan's `job_key`. The first writer
 /// in display order keeps a path two sets write (that is the duplicate row's business).
-fn written_index<'a>(
+fn written_index<'a, 'b>(
     m: &AppModel,
-    entries: &[SetEntry],
+    entry: impl Fn(&str) -> Option<&'b SetEntry>,
     sets: impl Iterator<Item = (&'a str, &'a BTreeMap<SlotKind, SlotFill>)>,
 ) -> HashMap<String, (String, String)> {
     let mut out = HashMap::new();
     for (id, slots) in sets {
-        let txst = entry_of(entries, id)
+        let txst = entry(id)
             .and_then(|e| e.txst.as_ref())
             .filter(|_| !pbr_on_cs(m, slots));
         for item in slots.values().filter_map(|f| match f {
@@ -304,24 +315,17 @@ fn slot_taken(v: &SetView, e: &SetEntry, n: u8) -> bool {
 /// Note HG: empty record slots of each mapped set borrow from the set that writes that path, or count as supplied.
 /// Runs after `entry_view`, so an explicit borrow, a `slotN` and a pin are already there to win. `own_slots` are the
 /// sets' own files by id, as the plan has them (before any borrow).
-pub(super) fn fill_from_records(
+pub(super) fn fill_from_records<'a>(
     m: &AppModel,
     views: &mut [SetView],
-    entries: &[SetEntry],
     own_slots: &[(String, BTreeMap<SlotKind, SlotFill>)],
+    entry: impl Fn(&str) -> Option<&'a SetEntry>,
 ) {
-    if !entries.iter().any(|e| e.txst.is_some()) {
-        return;
-    }
-    let written = written_index(m, entries, own_slots.iter().map(|(i, s)| (i.as_str(), s)));
-    let host_slots = |id: &str| {
-        own_slots
-            .iter()
-            .find(|(i, _)| same_id(i, id))
-            .map(|(_, s)| s)
-    };
+    let written = written_index(m, &entry, own_slots.iter().map(|(i, s)| (i.as_str(), s)));
+    let hosts = first_by_id(own_slots.iter().map(|(id, slots)| (id.as_str(), slots)));
+    let host_slots = |id: &str| hosts.get(&fold_id(id)).copied();
     for v in views.iter_mut() {
-        let Some(e) = entry_of(entries, &v.id) else {
+        let Some(e) = entry(&v.id) else {
             continue;
         };
         let Some(txst) = &e.txst else { continue };
@@ -904,7 +908,7 @@ pub(super) fn record_shared_sets(m: &AppModel, views: &[SetView]) -> Vec<String>
                 .iter()
                 .filter(|w| !same_id(&w.id, &v.id))
                 .map(|w| (w.id.as_str(), &w.slots));
-            let written = written_index(m, &entries, others);
+            let written = written_index(m, |id| entry_of(&entries, id), others);
             let (writer, _) = written.get(&record_key(m, v, path)?)?;
             let w = views.iter().find(|w| same_id(&w.id, writer))?;
             w.skin.then(|| e.id.clone())
