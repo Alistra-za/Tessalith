@@ -216,9 +216,12 @@ pub(super) struct Switch {
 }
 
 impl AppModel {
-    fn recipe_pair(&self, key: &str, base: &str) -> [RowTables<'static>; 2] {
-        let base = self.item(key).and_then(|i| i.recipe_base()).unwrap_or(base);
-        ["rfaos", "rmaos"].map(|s| self.packed_tables(&format!("{base}_{s}")))
+    fn recipe_pair(&self, key: Option<&str>, base: &str) -> [RowTables<'static>; 2] {
+        let base = key
+            .and_then(|k| self.item(k))
+            .and_then(|i| i.recipe_base())
+            .unwrap_or(base);
+        ["rfaos", "rmaos"].map(|s| self.packed_tables(key, &format!("{base}_{s}")))
     }
 
     /// The switch of the set `base` from the recipe `current` to `new`, or why it cannot be made: its choice, or a fill it
@@ -234,7 +237,7 @@ impl AppModel {
         before: Option<&PendingRecipe>,
     ) -> Result<Switch, String> {
         let from = format!("{base}_{}", current.suffix());
-        let [rfaos, rmaos] = self.recipe_pair(item, base);
+        let [rfaos, rmaos] = self.recipe_pair(Some(item), base);
         let (recipe_to, recipe_other) = match new {
             RecipeKind::Rfaos => (rfaos, rmaos),
             _ => (rmaos, rfaos),
@@ -251,8 +254,8 @@ impl AppModel {
             })
             .cloned()
             .unwrap_or_else(|| format!("{base}_{}", new.suffix()));
-        let to = self.packed_tables(&key);
-        let other = self.packed_tables(&from);
+        let to = self.packed_tables(Some(item), &key);
+        let other = self.packed_tables(Some(item), &from);
         let job = self.packed_job(item);
         // The fill in force: a table under another extension can hold one that sorts after it and never applied.
         let applied = job.map(|_| {
@@ -503,7 +506,7 @@ impl AppModel {
         self.recipe_switch(p, packed_key, base, current, new, None)
             .err()
             .or_else(|| {
-                let mut pair = self.recipe_pair(packed_key, base).into_iter();
+                let mut pair = self.recipe_pair(Some(packed_key), base).into_iter();
                 let place = pair.find_map(|t| t.skipped(p, "packing.recipe"))?;
                 Some(unusable(&place))
             })
@@ -516,7 +519,9 @@ impl AppModel {
         else {
             return PackRecipe::Auto;
         };
-        let [on_rfaos, on_rmaos] = (self.recipe_pair(packed_key, base))
+        // A read by the old spelling after a switch may have no item left under that key.
+        let owner = self.item(packed_key).map(|i| i.key.as_str());
+        let [on_rfaos, on_rmaos] = (self.recipe_pair(owner, base))
             .map(|t| written_recipe(t.own_value(p, "packing.recipe")));
         if on_rfaos != PackRecipe::Auto {
             return on_rfaos;
@@ -651,7 +656,7 @@ impl AppModel {
             return false;
         }
         let written = |value| written_recipe(value) != PackRecipe::Auto;
-        let mut pair = self.recipe_pair(packed_key, base).into_iter();
+        let mut pair = self.recipe_pair(Some(packed_key), base).into_iter();
         pair.any(|t| t.any_own(p, "packing.recipe", written))
     }
 
@@ -665,7 +670,7 @@ impl AppModel {
         if self.target != Target::Cs || self.project.as_ref().is_none_or(ProjectDoc::read_only) {
             return;
         }
-        let pair = self.recipe_pair(packed_key, base);
+        let pair = self.recipe_pair(Some(packed_key), base);
         let mark = self.recipe_mark(packed_key);
         self.edit_docs("Packing recipe", None, true, move |p, s| {
             if let Some(mark) = mark {
@@ -785,7 +790,7 @@ impl AppModel {
             || p.read_only()
             || self.target != Target::Cs
             || self
-                .recipe_pair(&item, base)
+                .recipe_pair(Some(&item), base)
                 .iter()
                 .any(|t| t.skipped(p, "packing.recipe").is_some())
         {

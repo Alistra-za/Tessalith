@@ -695,7 +695,8 @@ impl AppModel {
     /// The tables of the packed output `key`, planned or not, found by its name alone: its first source, whose extension
     /// the engine puts behind the name, is known only once it is planned (Note PU11). So a table counts without an
     /// extension or with that of any image, and an edit writes the one without, which the engine applies for each.
-    pub(super) fn packed_tables(&self, key: &str) -> RowTables<'static> {
+    /// Only a read by name without a landed item may omit the owner.
+    pub(super) fn packed_tables(&self, item: Option<&str>, key: &str) -> RowTables<'static> {
         let Some(doc) = &self.project else {
             return RowTables::Own(FileTables::default());
         };
@@ -705,7 +706,19 @@ impl AppModel {
             all.extend(doc.spellings(&format!("{bare}.{ext}")));
         }
         all.sort();
-        let alone = |k: &String| matches!(self.input_match(k), None | Some(InputMatch::Packed));
+        // A lone producer of the proposed name can belong to another set (PY7).
+        let alone = |k: &String| match self.input_match(k) {
+            None => true,
+            Some(InputMatch::Packed) if item.is_none() => true,
+            Some(InputMatch::Packed) => item
+                .and_then(|key| self.item(key))
+                .and_then(|i| self.producers.get(i.set_key.as_ref()?))
+                .into_iter()
+                .flatten()
+                .filter_map(|p| p.virtual_key.as_deref())
+                .any(|name| engine::overrides::path_key_matches(k, name)),
+            _ => false,
+        };
         let own: Vec<String> = all.iter().filter(|k| alone(k)).cloned().collect();
         let named = own.iter().filter(|k| k.to_lowercase() == bare);
         let there = writable(doc, named).cloned();

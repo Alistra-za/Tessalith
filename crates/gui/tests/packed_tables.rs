@@ -3134,3 +3134,36 @@ fn an_extension_recipe_does_not_belong_to_a_stale_bare_mark() {
     assert_eq!(code(&m, RFAOS, 2), Some(79));
     assert_eq!(m.explicit_recipe(RFAOS), PackRecipe::Rfaos);
 }
+
+#[test]
+fn a_recipe_switch_cannot_take_another_sets_packed_name() {
+    let d = tempfile::tempdir().unwrap();
+    let files = [
+        "src/rock.png",
+        "src/rock_roughness.png",
+        "src/rock_fuzz.png",
+        "src/other.png",
+        "src/stone_roughness.png",
+    ];
+    let toml = r#"[inputs."src/other.png"]
+as = "b/rock.png"
+[files."src/rock_fuzz.png"]
+helper.role = "fuzz"
+[files."src/rock_rfaos"]
+packing.fill.ao = 10
+[files."src/rock_rmaos"]
+packing.fill.ao = 40
+"#;
+    let mut m = support::textures_fixture(d.path(), &files, toml);
+    m.edit_docs("t", None, true, |_, s| {
+        s.add_member("b/rock", "src/stone_roughness.png");
+    });
+    idle(&mut m);
+    assert_eq!(code(&m, "src/rock_rfaos", 2), Some(10));
+    assert_eq!(code(&m, "src/rock_rmaos", 2), Some(40));
+    let before = text(&m);
+    let why = m.set_packing_recipe("src/rock_rmaos", PackRecipe::Rfaos);
+    idle(&mut m);
+    assert_eq!(text(&m), before);
+    assert_eq!(why.as_deref(), Some(NAME_TAKEN));
+}
