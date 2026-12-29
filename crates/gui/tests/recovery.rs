@@ -2356,3 +2356,30 @@ fn reloads_that_drop_the_restore_step_dismiss_its_undo_notice() {
     });
     assert_eq!(notices, [false; 4]);
 }
+
+#[test]
+fn saving_after_a_single_reload_retires_the_other_files_named_alternative() {
+    let d = tempfile::tempdir().unwrap();
+    let root = mod_folder(d.path());
+    let file = root.join("sdc.toml");
+    std::fs::write(&file, ORIGINAL).unwrap();
+    age(&file, 86_400);
+    let older = "# older\ntarget = \"cs\"\n";
+    crash(&file, older);
+    let chosen = crash(&file, CRASHED);
+    let index = root.join("sdc.toml.recovery.index.json");
+    let mut m = open(root.clone());
+    assert_eq!(text(&m), CRASHED);
+    assert!(restore_toast(&m));
+    m.resolve_external_change(DocKind::Project, false);
+    idle(&mut m);
+    assert!(!restore_toast(&m) && !m.can_undo());
+    assert!(std::fs::read_to_string(&index)
+        .unwrap()
+        .contains(&engine::publish::sha256_hex(older.as_bytes())));
+    m.save().unwrap();
+    assert_eq!(std::fs::read_to_string(file).unwrap(), CRASHED);
+    assert!(!chosen.exists());
+    assert_eq!(holding(&root, older).len(), 1);
+    assert!(!index.exists(), "the named alternative stayed indexed");
+}

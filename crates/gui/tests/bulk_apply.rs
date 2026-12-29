@@ -2209,3 +2209,70 @@ fn a_selection_of_cubes_says_the_filter_and_edge_do_nothing() {
     assert_eq!(idle(&m, &[ROCK, LEAF, NORMAL]), [""; 0]);
     assert_eq!(idle(&m, &[NORMAL, ROCK]), [""; 0]);
 }
+
+#[test]
+fn bulk_format_and_tag_follow_a_failed_mode_switch() {
+    use engine::config::{ColorTag, Format, Target};
+    use sdc_gui::model::bulk::bulk_fields;
+    let choices =
+        [Target::Vanilla, Target::Cs].map(|to| {
+            let d = tempfile::tempdir().unwrap();
+            let mut m = support::textures_fixture(d.path(), &["a.png", "b.png"],
+            "[files.\"a.png\"]\nsubtype = \"diffuse\"\n[files.\"b.png\"]\nsubtype = \"diffuse\"\n");
+            let keys = strings(&["a.png", "b.png"]);
+            if to == Target::Cs {
+                m.set_target(Target::Vanilla);
+            } else {
+                for k in &keys {
+                    m.decide(k, Answer::Subtype(engine::config::Subtype::PbrAlbedo));
+                }
+            }
+            idle_long(&mut m);
+            assert_ne!(m.target, to);
+            m.hold_plan_results = true;
+            m.set_target(to);
+            crate::sets_model::fail_the_plan(&mut m);
+            m.hold_plan_results = false;
+            let rows = bulk_fields(&m, &keys);
+            let options = |f| &rows.iter().find(|r| r.field == f).unwrap().option_reach;
+            let hdr = options("format")
+                .iter()
+                .any(|(_, v, _)| *v == json!(Format::Rgba16f));
+            let tag = json!(if to == Target::Cs {
+                ColorTag::Unorm
+            } else {
+                ColorTag::Srgb
+            });
+            let reach = options("color.tag")
+                .iter()
+                .find(|(_, v, _)| v == &tag)
+                .map(|r| r.2);
+            let op = BulkOp::Set(tag.clone());
+            let writes = plan_bulk_edit(&m, &keys, "color.tag", &op)
+                .iter()
+                .filter(|(_, c)| *c == Change::Write)
+                .count();
+            let before = m.project.as_ref().unwrap().text();
+            m.apply_bulk_edit(&keys, "color.tag", op);
+            let written = if to == Target::Cs {
+                keys.iter()
+                    .all(|k| file(&m, k, "color.tag").as_ref() == Some(&tag))
+            } else {
+                m.project.as_ref().unwrap().text() == before
+            };
+            m.apply_bulk_edit(&keys, "format", BulkOp::Set(json!(Format::Rgba16f)));
+            if to == Target::Cs {
+                for key in &keys {
+                    assert_eq!(file(&m, key, "format"), Some(json!(Format::Rgba16f)));
+                    assert_eq!(
+                        file(&m, key, "color.tag"),
+                        Some(json!(ColorTag::NotApplicable))
+                    );
+                }
+            } else {
+                assert_eq!(m.project.as_ref().unwrap().text(), before);
+            }
+            (hdr, reach, writes, written)
+        });
+    assert_eq!(choices, [(false, None, 0, true), (true, Some(2), 2, true)]);
+}

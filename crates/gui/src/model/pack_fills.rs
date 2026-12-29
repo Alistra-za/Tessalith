@@ -256,6 +256,9 @@ impl AppModel {
             .unwrap_or_else(|| format!("{base}_{}", new.suffix()));
         let to = self.packed_tables(Some(item), &key);
         let other = self.packed_tables(Some(item), &from);
+        if to.unnamed() || recipe_to.unnamed() || self.reserved_pack(&from.to_lowercase()) {
+            return Err(NAME_TAKEN.into());
+        }
         let job = self.packed_job(item);
         // The fill in force: a table under another extension can hold one that sorts after it and never applied.
         let applied = job.map(|_| {
@@ -345,9 +348,6 @@ impl AppModel {
                 .then(|| recipe_other.shared_sets(p, "packing.recipe"))
                 .flatten()
         };
-        if to.unnamed() || recipe_to.unnamed() {
-            return Err(NAME_TAKEN.into());
-        }
         let off = recipe_to.why(p, "packing.recipe").or_else(wins);
         match off.or_else(|| fills.iter().find_map(|(_, f, _)| to.why(p, f))) {
             Some(why) => Err(why.to_string()),
@@ -779,13 +779,22 @@ impl AppModel {
             .push((super::history::Follow::Recipe(Box::new(pending)), merge));
     }
 
-    pub(super) fn landed_recipe(&self, pending: &PendingRecipe) -> Option<Switch> {
+    pub(super) fn landed_recipe(&mut self, pending: &PendingRecipe) -> Option<Switch> {
+        if self.own_subtype(&pending.diffuse).as_ref()?.as_str()? != "skin_albedo"
+            || self.item(&pending.diffuse)?.set_key.as_ref()? != &pending.set
+        {
+            return None;
+        }
+        if self.disputed_rfaos(&pending.set) || self.reserved_pack(&pending.key.to_lowercase()) {
+            self.messages
+                .notify(super::messages::Severity::Info, NAME_TAKEN);
+            return None;
+        }
         let (item, _) = self.lead_packed(&pending.diffuse, &|| self.view_index())?;
         let landed = self.item(&item)?;
         let (base, current) = split_packed_key(&pending.key)?;
         let p = self.project.as_ref()?;
-        if self.own_subtype(&pending.diffuse).as_ref()?.as_str()? != "skin_albedo"
-            || landed.set_key.as_ref()? != &pending.set
+        if landed.set_key.as_ref()? != &pending.set
             || landed.job.as_ref()?.pack.as_ref()?.kind != RecipeKind::Rfaos
             || self.recipe_written(&item)
             || !self

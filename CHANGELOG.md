@@ -3,9 +3,9 @@
 ## Unreleased
 
 - Fixed: Reloading project files dismisses the crash-restore notice when it clears the Undo step.
-- Fixed: During export, **Clear read-only flag** confirms the change and keeps approvals and any queued **Overwrite**.
-- Fixed: The incomplete-scan warning stays until both mesh evidence and known paths have been read, even if an edit interrupts the refresh.
-- Fixed: After a failed switch to Vanilla, the set editor’s **Format** menu no longer lets you pick an sRGB format.
+- Fixed: **Clear read-only flag** keeps Undo, Review and queued exports unless it retries a failed load while idle with no unsaved edits.
+- Fixed: The incomplete-scan warning stays until Tessalith finishes reading shader data and texture paths from the scan, even if an edit interrupts the refresh.
+- Fixed: If planning fails after a Mode change, **Format** and **DDS tag** follow the selected Mode in the set editor, texture settings and bulk edits.
 - Fixed: After a failed plan, stepping a fill away and back with the arrow keys and leaving the box applies the displayed value. Esc cancels.
 - Fixed: After resetting **Enable parallax** on a loose complex material, the reset button disappears even if planning fails.
 - Fixed: A packing recipe switch waiting for a fuzz map keeps a fill added during the wait, even if another file extension has an older fill.

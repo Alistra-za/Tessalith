@@ -3190,3 +3190,79 @@ fn a_late_recipe_prefers_a_new_fill_to_a_dormant_extension() {
     idle(&mut m);
     assert_eq!(text(&m), filled);
 }
+
+#[test]
+fn a_late_switch_cannot_claim_a_refused_recipes_name() {
+    for (diffuse, new_fuzz, old_fuzz, first, second) in [
+        (
+            "src/rock.png",
+            "src/rock_fuzz.png",
+            "src/stone_fuzz.png",
+            "src/rock_metallic.png",
+            "src/stone_roughness.png",
+        ),
+        (
+            "src/other.png",
+            "src/stone_fuzz.png",
+            "src/rock_fuzz.png",
+            "src/rock_roughness.png",
+            "src/stone_metallic.png",
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let files = [
+            "src/rock.png",
+            "src/other.png",
+            new_fuzz,
+            old_fuzz,
+            first,
+            second,
+        ];
+        let toml = format!(
+            r#"[inputs."src/other.png"]
+as = "b/rock.png"
+[files."{diffuse}"]
+subtype = "diffuse"
+[files."{old_fuzz}"]
+helper.role = "fuzz"
+[files."src/rock_rfaos"]
+packing.fill.ao = 10
+[files."src/rock_rmaos"]
+packing.fill.ao = 40
+"#
+        );
+        let mut m = support::textures_fixture(d.path(), &files, &toml);
+        m.accept = engine::policy::AcceptSuggestions::None;
+        m.clear_field(new_fuzz, "subtype");
+        m.edit_docs("t", None, true, |_, s| {
+            s.add_member("b/rock", second);
+            s.add_member("b/rock", "src/stone_fuzz.png");
+        });
+        idle(&mut m);
+        let name = "src/rock_rfaos";
+        assert_eq!(code(&m, name, 2), Some(10));
+        assert_eq!(code(&m, "src/rock_rmaos", 2), Some(40));
+        m.set_field(diffuse, "subtype", json!(Subtype::SkinAlbedo));
+        let typed = text(&m);
+        idle(&mut m);
+        assert!(
+            m.items.iter().any(|i| i
+                .job
+                .as_ref()
+                .is_some_and(|j| engine::pack::plan::refused_name(j).is_some()
+                    && j.output.ends_with("b/rock_rfaos.dds"))),
+            "{diffuse}: {}",
+            text(&m)
+        );
+        assert_eq!(text(&m), typed);
+        assert!(
+            m.messages.entries().any(|e| e.text == NAME_TAKEN),
+            "{diffuse}"
+        );
+        for recipe in [PackRecipe::Rfaos, PackRecipe::Rmaos] {
+            let direct = m.set_packing_recipe(name, recipe);
+            assert_eq!(direct.as_deref(), Some(NAME_TAKEN));
+            assert_eq!(text(&m), typed);
+        }
+    }
+}

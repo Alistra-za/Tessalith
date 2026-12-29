@@ -186,7 +186,7 @@ pub struct Producer {
     pub sources: Vec<String>,
     pub game_key: Option<String>,
     pub output_key: engine::sets::OutputKey,
-    /// A packed output's `virtual_key`.
+    /// A packed name, including a refused recipe's claim. Only packed() outputs are inputs.
     pub(super) virtual_key: Option<String>,
     game_path: String,
 }
@@ -427,7 +427,11 @@ impl PlanView {
                         |p| p.sources.iter().map(|s| key_of(root, &s.path)).collect(),
                     ),
                     output_key: producer_key,
-                    virtual_key: packed.then(|| virtual_key(&key, job)),
+                    virtual_key: if packed {
+                        Some(virtual_key(&key, job))
+                    } else {
+                        refused_name(job).map(|p| key_of(root, &p))
+                    },
                     game_path: job.game_path.clone(),
                     game_key: None,
                 });
@@ -693,6 +697,7 @@ impl PlanView {
             let names: std::collections::HashSet<String> = producers
                 .values()
                 .flatten()
+                .filter(|p| p.packed())
                 .filter_map(|p| Some(p.virtual_key.as_ref()?.to_lowercase()))
                 .chain(plan.jobs.iter().filter_map(refused_name).flat_map(|p| {
                     [p.with_extension(""), p].map(|p| key_of(root, &p).to_lowercase())

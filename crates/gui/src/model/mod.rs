@@ -9486,21 +9486,18 @@ impl AppModel {
     }
 
     /// Clear the read-only flag on this project's settings or sets file (FC10). Reload only
-    /// when nothing is unsaved and no export is using the documents.
+    /// to retry a load error on this file while idle, with no unsaved changes (VD7).
     pub fn clear_read_only_flag(&mut self, path: &std::path::Path) -> Result<(), String> {
         if self.saves_nothing() {
             return Err(export_mode::SAVES_NOTHING.into());
         }
-        let ours = [
-            self.project.as_ref().map(|p| p.path()),
-            self.sets_doc.as_ref().map(|s| s.path()),
-        ]
-        .into_iter()
-        .flatten()
-        .any(|p| p == path);
-        if !ours {
+        let rejected = if let Some(p) = self.project.as_ref().filter(|p| p.path() == path) {
+            p.read_only()
+        } else if let Some(s) = self.sets_doc.as_ref().filter(|s| s.path() == path) {
+            s.read_only()
+        } else {
             return Err(format!("{} is not this project's file", path.display()));
-        }
+        };
         let fail = |e: std::io::Error| format!("{}: {e}", path.display());
         let mut perm = std::fs::metadata(path).map_err(fail)?.permissions();
         #[allow(
@@ -9512,7 +9509,7 @@ impl AppModel {
         self.refresh_banner();
         if self.unsaved() {
             self.status_line = "Read-only flag cleared: Save to write your changes".into();
-        } else if self.export.in_flight() {
+        } else if !rejected || self.busy() || self.export.in_flight() || self.export_queued() {
             // A permissions change is no request to reload or revoke the export's approvals (VD7).
             let cleared = "Read-only flag cleared";
             self.status_line = cleared.into();
@@ -10430,6 +10427,82 @@ mod tests {
         m.check_sources();
         assert!(m.hand_edit_waiting);
         m
+    }
+
+    #[test]
+    fn clearing_a_flag_keeps_review_and_saved_undo() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("sdc.toml");
+        std::fs::write(&file, "target = \"cs\"\n").unwrap();
+        let mut m = bare_model();
+        m.open_folder(root.path().to_owned());
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        m.set_target(Target::Vanilla);
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        m.save().unwrap();
+        m.open_review();
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(m.can_undo() && m.review.is_some() && !m.unsaved());
+        for unrelated in [None, Some("Settings were not read".to_owned())] {
+            m.kept_banner = unrelated;
+            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&file, permissions).unwrap();
+            m.refresh_banner();
+            m.clear_read_only_flag(&file).unwrap();
+            assert_eq!(
+                (m.can_undo(), m.review.is_some(), m.full_plan_pending()),
+                (true, true, false)
+            );
+            assert_eq!(m.status_line, "Read-only flag cleared");
+        }
+    }
+
+    #[test]
+    fn clearing_a_flag_retries_a_rejected_file_only_when_idle() {
+        let root = tempfile::tempdir().unwrap();
+        let file = root.path().join("sdc-project.toml");
+        std::fs::write(&file, "[[broken\n").unwrap();
+        let mut m = bare_model();
+        m.open_folder(root.path().to_owned());
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(m.banner.is_some() && !m.unsaved());
+        std::fs::write(&file, "[project]\n").unwrap();
+        let clear = |m: &mut AppModel| {
+            let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+            permissions.set_readonly(true);
+            std::fs::set_permissions(&file, permissions).unwrap();
+            m.refresh_banner();
+            m.clear_read_only_flag(&file).unwrap();
+        };
+        m.export_after_plan = true;
+        m.queued_intent = Some(ExportIntent {
+            approvals: [("b".into(), ("b.dds".into(), "cd".into()))].into(),
+            scope: None,
+            revision: 0,
+            nif_approvals: Approvals::new(),
+        });
+        m.export.approvals = [("a".into(), ("a.json".into(), "ab".into()))].into();
+        clear(&mut m);
+        assert_eq!(
+            (
+                m.export_queued(),
+                m.queued_intent.is_some(),
+                m.export.approvals.len()
+            ),
+            (true, true, 1)
+        );
+        assert_eq!(m.status_line, "Read-only flag cleared");
+        m.export_after_plan = false;
+        m.queued_intent = None;
+        m.export.approvals.clear();
+        m.votes_pending = Some((m.votes_gen, false));
+        clear(&mut m);
+        assert!(m.sets_doc.as_ref().unwrap().read_only());
+        m.votes_pending = None;
+        clear(&mut m);
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(m.banner.is_none() && !m.sets_doc.unwrap().read_only());
     }
 
     #[test]
