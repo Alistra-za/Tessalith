@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// How long `review_json` reuses its read of the JSON files. Tests expire it with `expire_review_json` instead of
+/// How long `review_json_shared` reuses its read of the JSON files. Tests expire it with `expire_review_json` instead of
 /// sleeping past it.
 pub const REVIEW_JSON_TTL: Duration = Duration::from_secs(1);
 
@@ -359,7 +359,7 @@ pub(super) struct WritesCache {
     value: Arc<ReviewWrites>,
 }
 
-/// The exports `review_json` prepared, kept beside its lines so `review_writes` reads the texts they would write
+/// The exports `review_json_shared` prepared, kept beside its lines so `review_writes` reads the texts they would write
 /// without preparing them again (ruling 3c-46).
 pub(super) struct Prepared {
     pgp: Option<pbr_export::PendingJson>,
@@ -393,7 +393,7 @@ impl Prepared {
     }
 }
 
-/// `review_json`'s cache: its view key and the Tree Anim evidence's revision (ruling 3c-51 (c), as the JSON editor's
+/// `review_json_shared`'s cache: its view key and the Tree Anim evidence's revision (ruling 3c-51 (c), as the JSON editor's
 /// key) and the project revision its approvals were made for, when it was read, its lines and what it prepared.
 pub(super) type JsonCache = (
     super::ViewKey,
@@ -750,7 +750,7 @@ impl AppModel {
         self.review_writes_builds.get()
     }
 
-    /// Tests: end `review_json`'s cache and the header's drawing cache now, as `REVIEW_JSON_TTL` passing would.
+    /// Tests: end `review_json_shared`'s cache and the header's drawing cache now, as `REVIEW_JSON_TTL` passing would.
     #[cfg(feature = "test-hooks")]
     pub fn expire_review_json(&self) {
         self.review_json_cache.take();
@@ -779,7 +779,7 @@ impl AppModel {
     }
 
     /// E7: every file the export touches (the DDS and JSON outputs, and the files saved and recorded around them),
-    /// for Review's footer. Cached like `review_json`: the `Arc` is rebuilt when the key moves or `REVIEW_JSON_TTL`
+    /// for Review's footer. Cached like `review_json_shared`: the `Arc` is rebuilt when the key moves or `REVIEW_JSON_TTL`
     /// passes (disk state). Ruling 3c-49: a hit compares revisions and small values in place, so a frame whose key is
     /// unchanged asks the disk nothing, hashes nothing and builds no path.
     pub fn review_writes(&self) -> Arc<ReviewWrites> {
@@ -1369,20 +1369,20 @@ impl AppModel {
         }
     }
 
-    /// C4: the JSON files the export would write and their state on disk. Cached (K3) per view key for
-    /// `REVIEW_JSON_TTL`, since Review draws it every frame and it reads the files (AG128).
+    /// An owned copy of the Review lines for tests (PJ2).
+    #[cfg(feature = "test-hooks")]
     pub fn review_json(&self) -> Vec<JsonLine> {
-        #[cfg(feature = "test-hooks")]
         super::hot(super::Hot::JsonCopies);
         self.review_json_parts().0.to_vec()
     }
 
-    /// [Self::review_json] shared: Review draws it every frame, so a cache hit copies none of the lines.
+    /// JSON files the export would write and their state on disk. Review draws them every frame,
+    /// so a cache hit within `REVIEW_JSON_TTL` copies none of the lines (PJ2).
     pub fn review_json_shared(&self) -> Arc<Vec<JsonLine>> {
         self.review_json_parts().0
     }
 
-    /// `review_json`'s lines and the exports it prepared for them (`review_writes` reads their texts, ruling 3c-46).
+    /// `review_json_shared`'s lines and the exports it prepared for them (`review_writes` reads their texts, ruling 3c-46).
     fn review_json_parts(&self) -> (Arc<Vec<JsonLine>>, Arc<Prepared>) {
         let key = self.view_key();
         if let Some((k, ev, at, lines, prep)) = &*self.review_json_cache.borrow() {
@@ -1548,6 +1548,7 @@ impl AppModel {
     }
 
     /// Export can start with a folder open.
+    #[cfg(feature = "test-hooks")]
     pub fn can_export(&self) -> bool {
         self.root.is_some() && self.export_off().is_none()
     }
@@ -1571,7 +1572,7 @@ impl AppModel {
     }
 
     /// Note RJ7: this export has a JSON file to write. The header asks each frame, so the answer is kept until the view,
-    /// the project or the evidence moves; unlike `review_json` no time ends it, as a preparation can read the disk.
+    /// the project or the evidence moves; unlike `review_json_shared` no time ends it, as a preparation can read the disk.
     fn json_due(&self) -> bool {
         let revs = self.json_cache_revs();
         super::cached(
@@ -2169,16 +2170,18 @@ impl AppModel {
     }
 
     /// `header_answer().accent`.
+    #[cfg(feature = "test-hooks")]
     pub fn header_accent(&self) -> bool {
         self.header_answer().accent
     }
 
     /// E3: the header's Export button: `Review {n} files…`, or `Export {n} files now` when a click writes.
+    #[cfg(feature = "test-hooks")]
     pub fn header_export_text(&self) -> String {
         self.export_text(&self.header_answer())
     }
 
-    /// [`Self::header_export_text`] for the answer the header already has (it asks once per frame).
+    /// The Export button's text for the answer the header already has (it asks once per frame).
     pub fn export_text(&self, a: &HeaderAnswer) -> String {
         // Final review M5: with no folder open there is no count to give ("Review 0 files" greeted a new user).
         if self.root.is_none() {

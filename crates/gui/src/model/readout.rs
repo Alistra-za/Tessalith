@@ -327,20 +327,4 @@ impl AppModel {
             },
         )
     }
-
-    /// The images of the left and right sides at absolute mip `mip`: the source and the current encode.
-    pub fn compare_sides(&self, mip: usize) -> (Option<Side<'_>>, Option<Side<'_>>) {
-        let shown = self.preview.encoded.shown();
-        let right = shown.and_then(|o| decoded_side(o, mip));
-        let left = shown.and_then(|o| {
-            let s = &o.result.source;
-            let l = s.levels.get(mip.checked_sub(s.first_level)?)?;
-            Some(Side {
-                width: l.width,
-                height: l.height,
-                px: &l.px,
-            })
-        });
-        (left, right)
-    }
 }

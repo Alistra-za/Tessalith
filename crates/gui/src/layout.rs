@@ -348,7 +348,6 @@ pub fn capture(
     l.filter_set = filter.set.name().to_string();
     l.sort = prefs.sort.name().to_string();
     l.tile = prefs.tile;
-    l.sets_filters = vec![];
     l.sets_shader = sets.shader.map(|s| s.id().to_string());
     l.preview_channel = view.channel.shader_id() as u8;
     l.look = look_now(looks.0, &prev.look);

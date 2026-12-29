@@ -169,7 +169,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/picker.rs` - all file pickers off the UI thread, one at a time; `Picker`, `PickerKind`, `PickerPurpose`, `PickerSpec`, `Picked`.
 - `src/model/presets.rs` - preset creator (user presets folder, category rows, rows, branches, filter fallback); `category_title`, `CategoryRow`, `group_of`, `family_of`, `layout`, `suffixes_of`, `Row`, `Branch`.
 - `src/model/preview.rs` - preview state machine for the expanded texture (requests, timing via `tick`, wanted results); `PreviewModel`, `SourceState`, `EncodedState`, `PreviewOut`.
-- `src/model/readout.rs` - pixel readout under the cursor from CPU images; `PixelReadout`, `texel_readout`, `normal_readout`, `compare_sides`, `preview_texel`.
+- `src/model/readout.rs` - pixel readout under the cursor from CPU images; `PixelReadout`, `texel_readout`, `normal_readout`, `preview_texel`.
 - `src/model/reencode.rs` - re-encoding a DDS input (the `reencode` selector); `set_reencode`, `reencode_on`, `reencode_blocker`.
 - `src/model/recent.rs` - which Recent folders are gone, looked for off-thread, and the click that opens one; `RecentFolders`, `open_recent`, `remove_recent`; the same looks for the recent archives, `drop_gone_archives`.
 - `src/model/rename.rs` - rename dialog model (Inputs aliases, Outputs base names); `RenameDialog`, `RenameMode`, `RenamePlan`, `Recipe`, `can_apply`.
@@ -283,7 +283,7 @@ Other mod.rs helpers: `centre_over_meshes` (docked Presets/JSON/Settings tool in
 
 ### src/settings/
 
-- `src/settings/layout.rs` - the `[layout]` table of gui.toml, each field read on its own. `LayoutSettings`, `WindowSettings`, `LookSettings`, `WIDTH_IDS`, `FILTER_NAMES`, `SETS_FILTER_NAMES`, `HIDE_HELPERS`, `DETAILS_NAMES`, `sanitize`.
+- `src/settings/layout.rs` - the `[layout]` table of gui.toml, each field read on its own. `LayoutSettings`, `WindowSettings`, `LookSettings`, `WIDTH_IDS`, `HIDE_HELPERS`, `DETAILS_NAMES`, `sanitize`.
 
 ### src/render/
 

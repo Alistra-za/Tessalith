@@ -1009,90 +1009,33 @@ fn an_open_texture_menu_visits_each_set_once() {
     assert_eq!(visits, views(&m).len() as u64);
 }
 
-/// H08 (Note PJ3): the Slot commands dialog describes the eight slots of the set it has found, not of the set it looks
-/// up again by name eight times, each lookup folding ids across the list.
 #[test]
 fn slot_commands_describe_the_slots_of_the_view_they_found() {
-    use sdc_gui::model::sets::{slot_gives, slot_gives_of, views};
+    use sdc_gui::model::sets::{slot_gives_of, views};
     let tmp = tempfile::tempdir().unwrap();
     let _redirect = redirected_app_data(tmp.path());
     let m = support::many_sets(tmp.path(), BULK_SETS);
     let all = views(&m);
     let last = all.last().expect("the last set");
     let start = engine::sets::id_folds();
-    let (by_name, before, _) = counted(|| {
-        (1..=8u8)
-            .map(|n| slot_gives(&m, &last.id, n))
-            .collect::<Vec<_>>()
-    });
-    let after_search = engine::sets::id_folds();
     let (by_view, calls, _) = counted(|| {
         (1..=8u8)
             .map(|n| slot_gives_of(&m, last, n))
             .collect::<Vec<_>>()
     });
-    eprintln!(
-        "eight slots of the last of {BULK_SETS} sets: by name {before} calls, by view {calls}"
-    );
-    assert_eq!(by_name, by_view);
+    eprintln!("eight slots of the last of {BULK_SETS} sets: {calls} calls");
     assert!(
         by_view.iter().any(|g| g != "nothing"),
         "every slot is empty, so the text would not show a file name"
     );
-    assert!(
-        after_search - start > 10_000,
-        "by name did not scan the sets"
-    );
-    assert_eq!(engine::sets::id_folds(), after_search, "by view folded ids");
-    assert!(before <= SLOT_GIVES_CALLS, "ASCII lookups allocated");
+    assert_eq!(engine::sets::id_folds(), start, "by view folded ids");
     assert!(
         calls <= SLOT_GIVES_CALLS,
         "{calls} calls, budget {SLOT_GIVES_CALLS}"
     );
 }
-// Measured 2026-12-20: 11 calls (the eight texts, their lists and the result vector), also 11 by name since Q119. One more for margin.
+// Measured 2026-12-20: 11 calls (the eight texts, their lists and the result vector). One more for margin.
 const SLOT_GIVES_CALLS: u64 = 12;
-
-/// H08 through the dialog itself: opening Slot commands for a set looks no set up by name (`slot_gives`), whatever the
-/// helper costs, since the dialog already holds the view it found.
-#[test]
-fn the_slot_commands_dialog_looks_no_set_up_by_name() {
-    let tmp = tempfile::tempdir().unwrap();
-    let _redirect = redirected_app_data(tmp.path());
-    let m = support::many_sets(tmp.path(), BULK_SETS);
-    let last = sdc_gui::model::sets::views(&m)
-        .last()
-        .expect("the last set")
-        .id
-        .clone();
-    let st = sdc_gui::ui::slot_commands::SlotCmdState {
-        open: Some(last),
-        ..Default::default()
-    };
-    let mut h = egui_kittest::Harness::builder()
-        .with_context_setup(|ctx| {
-            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
-        })
-        .with_size(eframe::egui::vec2(1280.0, 800.0))
-        .build_ui_state(
-            |ctx,
-             (m, st): &mut (
-                sdc_gui::model::AppModel,
-                sdc_gui::ui::slot_commands::SlotCmdState,
-            )| {
-                sdc_gui::ui::slot_commands::draw(ctx, m, st);
-            },
-            (m, st),
-        );
-    h.run();
-    let before = sdc_gui::model::hot_calls(sdc_gui::model::Hot::SlotNameLookups);
-    h.step();
-    let by_name = sdc_gui::model::hot_calls(sdc_gui::model::Hot::SlotNameLookups) - before;
-    assert_eq!(
-        by_name, 0,
-        "the dialog found its set by name {by_name} times"
-    );
-}
 
 /// Note RG7: an open slot menu lists the files of 10,000 other sets and 1,000 of its own set from the kept rows. A frame
 /// with it open copies none of them; the submenus are closed, so nothing else reads them.

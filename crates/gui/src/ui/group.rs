@@ -183,7 +183,7 @@ fn paint_header(
         ui.painter()
             .rect_filled(rect, w.corner_radius, w.weak_bg_fill);
     }
-    // The arrow, as `columns::strip_sensing` draws its own, turned a quarter turn when open (pointing down).
+    // The arrow, as `columns::strip_button` draws its own, turned a quarter turn when open (pointing down).
     let color = if header.hovered() {
         visuals.strong_text_color()
     } else {

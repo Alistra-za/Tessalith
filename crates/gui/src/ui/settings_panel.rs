@@ -2216,7 +2216,7 @@ fn panel_cache(
     let own = |v: &&mut FieldView| crate::model::uses_applied(Some(job), v.field);
     let doc = model.project.as_ref();
     // One answer for all of these rows: they read the same tables.
-    let tables = std::cell::LazyCell::new(|| model.row_tables(key, VARIANCE_BAKE));
+    let tables = model.row_tables(key);
     for v in views.iter_mut().filter(own) {
         v.edited = doc.is_some_and(|p| {
             if crate::model::resets_by_table(Some(job), v.field) {
@@ -2263,7 +2263,6 @@ fn panel_cache(
     let mut green = green_view(model.target, job);
     if let Some(v) = &mut green {
         // As above: the plan can have its value from an entry that no reset of this texture clears.
-        let tables = model.row_tables(key, v.field);
         v.edited = doc.is_some_and(|p| tables.owns(p, v.field));
     }
     let cache = Arc::new(PanelCache {
@@ -2921,6 +2920,8 @@ fn used_by_group(
     }
 }
 
+const REENCODE_HOVER: &str = "Decode it and encode it again with this project's settings. Block-compressed files lose some quality.";
+
 /// Draw texture `key`'s settings on `surface`. The preview strip (`Surface::Strip`) keeps the decision box, the Format
 /// row and the Alpha, Mipmaps and Compression groups, without provenance text.
 pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface) {
@@ -3043,18 +3044,17 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 ItemStatus::NeedsDecision | ItemStatus::Ready => ui.label(""),
             };
             if kind == ItemKind::Dds {
-                ui.label(
-                    "Already a DDS file: it is left as it is and not written to the export.",
-                );
+                ui.label("Already a DDS file: it is left as it is and not written to the export.");
                 // Note FI3: the S6 `reencode` selector from a button, not a hand edit.
-                let mut hover = String::from(
-                    "Decode it and encode it again with this project's settings. Block-compressed files lose some quality."
-                );
+                let mut hover = String::from(REENCODE_HOVER);
                 if writes_into_source(ui.ctx(), model, key, &job_key) {
                     hover.push_str(" It cannot be written into the folder it comes from.");
                 }
                 let r = ui
-                    .add_enabled(reencode_off.is_none(), egui::Button::new("Re-encode this file"))
+                    .add_enabled(
+                        reencode_off.is_none(),
+                        egui::Button::new("Re-encode this file"),
+                    )
                     .on_hover_text(hover);
                 let r = match &reencode_off {
                     Some(why) => super::disabled_reason(r, why),

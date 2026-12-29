@@ -882,6 +882,7 @@ pub fn no_files_yet(f: &Flagged, v: &sets::SetView) -> bool {
 }
 
 /// `set_ready_in` with its own `flagged` fetch; a loop over sets fetches once and calls `set_ready_in`.
+#[cfg(feature = "test-hooks")]
 pub fn set_ready(m: &AppModel, v: &sets::SetView) -> bool {
     set_ready_in(&flagged(m), v)
 }
@@ -2306,6 +2307,7 @@ fn unreadable_path(message: &str) -> Option<&str> {
 
 /// The list narrowed by `f`: a set keeps its own rows and its members' rows; `Undecided` keeps the Decide rows.
 /// `None` and `Set` list the worklist (`Problem::in_worklist`); `Notes` and `SetNotes` list every note.
+#[cfg(feature = "test-hooks")]
 pub fn filtered(m: &AppModel, f: Option<&ProblemsFilter>) -> Arc<Vec<Problem>> {
     filtered_by(m, f, NameKind::Filter)
 }
@@ -2561,6 +2563,7 @@ pub enum ReasonGo {
 /// members that take "ready" away (the rows `set_ready` reads), hidden kinds included, in list order. A missing map
 /// whose slot the set editor draws a row for goes to that slot's **Assign…**; every other row goes to itself in
 /// Problems.
+#[cfg(feature = "test-hooks")]
 pub fn set_reasons(m: &AppModel, key: &str) -> Vec<Reason> {
     with_counted_rows(m, key, reasons_for_view).unwrap_or_default()
 }
@@ -2626,6 +2629,7 @@ pub fn hidden_reason_kinds(m: &AppModel, v: &sets::SetView) -> Vec<Code> {
 /// `f` on the view of the set `key` names and the rows that take its "ready" away, in list order. `key` is a set's
 /// scope key: see `scope_key`. `None` for a name no set has, the empty string among them, or for a ready set: the
 /// cached answer the cards read, so a ready set never scans the rows.
+#[cfg(feature = "test-hooks")]
 fn with_counted_rows<T>(
     m: &AppModel,
     key: &str,

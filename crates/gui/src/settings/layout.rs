@@ -1,5 +1,7 @@
 //! `[layout]` in `gui.toml`: the window and the arrangement the app comes back to (DECISIONS AG3, AG17).
 //! Every field is read on its own: a value of the wrong shape or range is ignored, never a whole-file failure.
+use crate::model::texture_view::{ColumnPrefs, SetFilter, SortKey};
+use crate::model::view::Channel;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -9,17 +11,6 @@ use std::collections::BTreeMap;
 pub const WIDTH_IDS: [&str; 4] = ["textures", "sets", "meshes-tree", "preview-settings"];
 /// The one Textures filter that is saved and restored, by its `gui.toml` name.
 pub const HIDE_HELPERS: &str = "hide-helpers";
-/// The Textures filter names the loader accepts, so an old file loads without an error. Only [`HIDE_HELPERS`] is
-/// restored; the status pills are read and ignored (review E19).
-pub const FILTER_NAMES: [&str; 5] = [
-    "needs-decision",
-    "warnings",
-    "failed",
-    "not-in-set",
-    HIDE_HELPERS,
-];
-/// The Sets column pill names the loader accepts from an old file; they are read and ignored (review E19).
-pub const SETS_FILTER_NAMES: [&str; 3] = ["attention", "ready", "no-json"];
 /// The widths (points) panel `name` can be saved at; any other is ignored. A side column can be drawn at its own least
 /// width, less the part of a pixel egui rounds away.
 pub fn width_range(name: &str) -> std::ops::RangeInclusive<f32> {
@@ -76,19 +67,19 @@ fn lenient_one<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> 
 fn lenient_any<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(toml::Value::deserialize(d)?
         .try_into()
-        .unwrap_or_else(|_| "any".into()))
+        .unwrap_or_else(|_| SetFilter::default().name().into()))
 }
 
 fn lenient_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(toml::Value::deserialize(d)?
         .try_into()
-        .unwrap_or_else(|_| "name".into()))
+        .unwrap_or_else(|_| SortKey::default().name().into()))
 }
 
 fn lenient_tile<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
     Ok(toml::Value::deserialize(d)?
         .try_into::<f32>()
-        .unwrap_or(96.0))
+        .unwrap_or(ColumnPrefs::TILE_DEFAULT))
 }
 
 fn one() -> f32 {
@@ -113,17 +104,10 @@ pub struct WindowSettings {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LookSettings {
-    /// The key of the studio HDRI toggle before the HDRI came from a file: read and ignored (`hdri = true` loads as
-    /// Solid), never written.
-    #[serde(deserialize_with = "lenient", skip_serializing_if = "Option::is_none")]
-    pub hdri: Option<bool>,
     /// What is behind the model: `solid` or `hdri`; none or an unknown name is Solid.
     #[serde(deserialize_with = "lenient")]
     pub mode: Option<String>,
-    #[serde(deserialize_with = "lenient")]
-    pub grey: Option<f32>,
-    /// The solid background colour, sRGB 0..=1 per channel (GUI suggestions item 2). `grey` is read only when this is
-    /// missing (a gui.toml from before), and never written.
+    /// The solid background colour, sRGB 0..=1 per channel.
     #[serde(deserialize_with = "lenient")]
     pub bg: Option<[f32; 3]>,
     #[serde(deserialize_with = "lenient")]
@@ -149,15 +133,10 @@ impl LookSettings {
         let fix = |v: &mut Option<f32>, (lo, hi): (f32, f32)| {
             *v = v.filter(|f| f.is_finite()).map(|f| f.clamp(lo, hi));
         };
-        fix(&mut self.grey, (0.0, 1.0));
         self.bg = self
             .bg
             .filter(|c| c.iter().all(|f| f.is_finite()))
             .map(|c| c.map(|f| f.clamp(0.0, 1.0)));
-        // The legacy `hdri` flag is read and dropped, so a look saved back unchanged (`look_now`) never writes it.
-        self.hdri = None;
-        // A legacy `grey` becomes `bg` on load, so a look saved back unchanged (`look_now`) never writes `grey`.
-        self.bg = self.bg.or(self.grey.take().map(|g| [g; 3]));
         fix(&mut self.sun, (0.0, 4.0));
         fix(&mut self.point, (0.0, 4.0));
         fix(&mut self.radius, (0.1, 10.0));
@@ -184,8 +163,7 @@ pub struct LayoutSettings {
     /// The Meshes view instead of the Textures view.
     #[serde(deserialize_with = "lenient")]
     pub meshes_view: bool,
-    /// The Textures filters that are kept, by [`FILTER_NAMES`] name: only `hide-helpers` is saved and restored. The
-    /// status pills in an old file are read and ignored, and the next save drops them (review E19).
+    /// Only the Helpers group remembers its state (LM12).
     #[serde(deserialize_with = "lenient_strings")]
     pub filters: Vec<String>,
     /// The Textures combo filters: a sub-type id, a format id (none: Any), and the set membership one
@@ -201,13 +179,7 @@ pub struct LayoutSettings {
     pub sort: String,
     #[serde(deserialize_with = "lenient_tile")]
     pub tile: f32,
-    /// The Sets column pills of an old file, by [`SETS_FILTER_NAMES`] name: read and ignored, never saved (review
-    /// E19). Its shader filter below (a `Shader` id; none: Any) is kept; its search is not saved (R17).
-    #[serde(
-        deserialize_with = "lenient_strings",
-        skip_serializing_if = "Vec::is_empty"
-    )]
-    pub sets_filters: Vec<String>,
+    /// The Sets shader filter. Neither the pills nor the search are saved (LM12).
     #[serde(deserialize_with = "lenient")]
     pub sets_shader: Option<String>,
     /// The preview channel, as `Channel::shader_id`.
@@ -242,12 +214,11 @@ impl Default for LayoutSettings {
             filters: vec![],
             filter_subtype: None,
             filter_format: None,
-            filter_set: "any".into(),
-            sort: "name".into(),
-            tile: 96.0,
-            sets_filters: vec![],
+            filter_set: SetFilter::default().name().into(),
+            sort: SortKey::default().name().into(),
+            tile: ColumnPrefs::TILE_DEFAULT,
             sets_shader: None,
-            preview_channel: 0,
+            preview_channel: Channel::default().shader_id() as u8,
             look: None,
             set_look: None,
             hdri_file: None,
@@ -271,35 +242,24 @@ impl LayoutSettings {
         self.widths
             .retain(|k, w| WIDTH_IDS.contains(&k.as_str()) && width_range(k).contains(w));
         self.bottom_height = self.bottom_height.filter(|h| sane(*h, 100.0, 8000.0));
-        let mut seen: Vec<String> = vec![];
-        self.filters.retain(|f| {
-            let keep = FILTER_NAMES.contains(&f.as_str()) && !seen.contains(f);
-            seen.push(f.clone());
-            keep
-        });
-        let mut seen: Vec<String> = vec![];
-        self.sets_filters.retain(|f| {
-            let keep = SETS_FILTER_NAMES.contains(&f.as_str()) && !seen.contains(f);
-            seen.push(f.clone());
-            keep
-        });
+        self.filters.retain(|f| f == HIDE_HELPERS);
+        self.filters.truncate(1);
         self.sets_shader = self
             .sets_shader
             .take()
             .filter(|s| engine::shader::Shader::ALL.iter().any(|k| k.id() == s));
-        if !["any", "in", "not-in"].contains(&self.filter_set.as_str()) {
-            self.filter_set = "any".into();
+        if SetFilter::from_name(&self.filter_set).is_none() {
+            self.filter_set = SetFilter::default().name().into();
         }
-        if !["name", "size", "status"].contains(&self.sort.as_str()) {
-            self.sort = "name".into();
+        if SortKey::from_name(&self.sort).is_none() {
+            self.sort = SortKey::default().name().into();
         }
-        self.tile = if self.tile.is_finite() && (64.0..=192.0).contains(&self.tile) {
-            self.tile
-        } else {
-            96.0
-        };
-        if self.preview_channel > 5 {
-            self.preview_channel = 0;
+        let (min, max) = ColumnPrefs::TILE_RANGE;
+        if !sane(self.tile, min, max) {
+            self.tile = ColumnPrefs::TILE_DEFAULT;
+        }
+        if Channel::from_id(u32::from(self.preview_channel)).is_none() {
+            self.preview_channel = Channel::default().shader_id() as u8;
         }
         for l in [&mut self.look, &mut self.set_look].into_iter().flatten() {
             l.clamp();

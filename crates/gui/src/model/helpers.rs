@@ -212,7 +212,7 @@ impl AppModel {
         if let Some(why) = off {
             return self.refuse(key, field, &why);
         }
-        let tables = self.row_tables(key, field);
+        let tables = self.row_tables(key);
         self.edit(label, move |p| match v {
             Some(v) => tables.set(p, field, &v),
             None => tables.reset(p, field, &[]),
@@ -231,7 +231,7 @@ impl AppModel {
             return self.refuse(key, ROLE_FIELD, &why);
         }
         let k = key.to_string();
-        let row = self.row_tables(key, ROLE_FIELD);
+        let row = self.row_tables(key);
         // The engine applies every table that names the file in key order: the last one with the field decides.
         let tables = |p: &ProjectDoc, k: &str| {
             let mut t = p.matching_file_keys(k);
@@ -285,7 +285,7 @@ impl AppModel {
         if let Some(why) = self.row_off(key, FILLS_FIELD) {
             return self.refuse(key, FILLS_FIELD, &why);
         }
-        let tables = self.row_tables(key, FILLS_FIELD);
+        let tables = self.row_tables(key);
         self.write_helper_fills("Helper fills", Some(key), vec![(key, tables, list)]);
     }
 
@@ -297,10 +297,8 @@ impl AppModel {
 
     /// `false` clears `helper.invert`, or is written where a table that another texture shares would still turn it on.
     pub fn set_helper_invert(&mut self, key: &str, on: bool) {
-        let shared = (self.project.as_ref()).and_then(|p| {
-            self.row_tables(key, INVERT_FIELD)
-                .shared_value(p, INVERT_FIELD)
-        });
+        let shared = (self.project.as_ref())
+            .and_then(|p| self.row_tables(key).shared_value(p, INVERT_FIELD));
         let write = on || shared == Some(json!(true));
         self.helper_edit("Helper invert", key, INVERT_FIELD, write.then(|| json!(on)));
     }

@@ -81,7 +81,7 @@ impl AppModel {
         let mut blocked = None;
         let mut edits = Vec::new();
         for k in keys {
-            let tables = self.row_tables(k, REENCODE_FIELD);
+            let tables = self.row_tables(k);
             let why = if on {
                 tables.why(p, REENCODE_FIELD)
             } else {

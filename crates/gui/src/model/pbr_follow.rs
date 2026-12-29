@@ -304,7 +304,7 @@ impl AppModel {
         if self.project.as_ref().is_none_or(|p| p.read_only()) {
             return;
         }
-        let tables = self.row_tables(key, "subtype");
+        let tables = self.row_tables(key);
         let shares = self.slot_follow(key, new);
         self.batch_edit(label, |m| {
             m.edit(label, |p| match new {
@@ -327,7 +327,7 @@ impl AppModel {
 
     /// The type's part of Reset all settings, PBR follow-on included: its text that can't be used stays (Note PV).
     pub(super) fn clear_type_along(&mut self, label: &str, key: &str) {
-        let tables = self.row_tables(key, "subtype");
+        let tables = self.row_tables(key);
         self.batch_edit(label, |m| {
             m.edit(label, |p| tables.clear(p, &["subtype"]));
             m.follow_subtype_pick(label, key, None);

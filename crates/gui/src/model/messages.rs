@@ -55,13 +55,13 @@ pub enum EntryAction {
 
 impl super::AppModel {
     /// The card a row's Show names, in the current list; `None` when another project is open or the card went.
+    #[cfg(feature = "test-hooks")]
     pub fn logged_set_target(&self, action: &EntryAction) -> Option<super::SetTarget> {
         self.logged_set_in(&super::sets::views(self), action)
             .map(|(_, target)| target)
     }
 
-    /// [`Self::logged_set_target`] over a list the caller already holds (`sets::views` is cached by revision, but a
-    /// row per frame should not rebuild the `Arc` each), with the card's index in it.
+    /// The card and index for Show in the caller's list, so each row avoids another clone of the views Arc.
     pub fn logged_set_in(
         &self,
         views: &[super::sets::SetView],
@@ -278,6 +278,7 @@ impl Messages {
     }
 
     /// Toasts waiting for a free place.
+    #[cfg(feature = "test-hooks")]
     pub fn queued(&self) -> usize {
         self.queue.len()
     }

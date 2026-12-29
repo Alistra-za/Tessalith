@@ -528,19 +528,12 @@ pub(crate) fn spawn<M: Send + 'static>(
         .name("tessalith-set-preview".into())
         .spawn(move || {
             let msg = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-                .unwrap_or_else(|p| panicked(panic_text(&*p)));
+                .unwrap_or_else(|p| panicked(crate::worker::panic_text(&*p)));
             let _ = tx.send(msg);
         });
     if let Err(e) = spawned {
         let _ = refused.send(failed(format!("no thread could be started: {e}")));
     }
-}
-
-fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
-    p.downcast_ref::<&str>()
-        .map(|s| s.to_string())
-        .or_else(|| p.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "panic".into())
 }
 
 pub(crate) fn ms(t0: Instant) -> f64 {

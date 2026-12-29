@@ -293,11 +293,6 @@ impl PreviewRenderer {
         self.max_dim
     }
 
-    /// Whether `slot` holds a texture to draw.
-    pub fn has(&self, slot: Slot) -> bool {
-        self.slots[slot.index()].is_some()
-    }
-
     pub fn clear(&mut self, slot: Slot) {
         self.slots[slot.index()] = None;
     }
