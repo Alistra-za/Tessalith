@@ -875,14 +875,19 @@ impl Manifest {
     /// by the list of it, never by a reader. It creates nothing, and a lock another process holds passes.
     pub(crate) fn check_appendable(&self) -> io::Result<()> {
         let lock = self.dir().join("manifest.lock");
-        let why = match std::fs::metadata(&lock) {
+        let why = match std::fs::symlink_metadata(&lock) {
             Ok(m) if m.is_dir() => "is a folder".to_string(),
             // Without `create`: a look, which changes neither the file nor its date.
             Ok(_) => match std::fs::OpenOptions::new().write(true).open(&lock) {
                 Err(e) if !crate::publish::sharing_violation(&e) => e.to_string(),
                 _ => return Ok(()),
             },
-            Err(_) => return Ok(()),
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound || crate::publish::sharing_violation(&e) =>
+            {
+                return Ok(())
+            }
+            Err(e) => e.to_string(),
         };
         let why = format!("{}: {why}; no record can be written", lock.display());
         Err(io::Error::new(io::ErrorKind::InvalidInput, why))
@@ -1938,6 +1943,27 @@ mod tests {
         let mut want = bytes;
         want.extend_from_slice(late);
         assert!(std::fs::read(m.path()).unwrap() == want);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_dangling_lock_refuses_publication() {
+        let d = tempfile::tempdir().unwrap();
+        let m = Manifest::at(d.path());
+        std::fs::create_dir_all(m.dir()).unwrap();
+        let lock = m.dir().join("manifest.lock");
+        // A junction needs no symlink privilege.
+        let missing = d.path().join("absent");
+        let link = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&lock)
+            .arg(&missing)
+            .output()
+            .unwrap();
+        assert!(link.status.success(), "{link:?}");
+        assert!(std::fs::symlink_metadata(&lock).is_ok());
+        assert!(std::fs::metadata(&lock).is_err());
+        assert!(m.check_appendable().is_err());
     }
 
     /// FS-C21: a lock file that cannot be opened at all (a folder at its path) is not contention. `load` skips the
