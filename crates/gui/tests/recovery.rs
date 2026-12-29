@@ -2126,6 +2126,45 @@ fn an_old_recovery_with_the_text_of_a_windows_file_is_removed() {
     assert!(left.is_empty(), "{left:#?}");
 }
 
+#[test]
+fn the_final_comment_is_compared_as_save_writes_it() {
+    use sdc_gui::crash_log::{kind_of, Recovery};
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("sdc.toml");
+    std::fs::write(&file, "\u{feff}target = \"cs\"\r\n# note").unwrap();
+    let changed = "target = \"cs\"\n# notes\n";
+    assert_eq!(
+        kind_of(&file, changed, None),
+        Recovery::Pending(changed.into())
+    );
+    assert_eq!(
+        kind_of(&file, "target = \"cs\"\n# note\n", None),
+        Recovery::Empty
+    );
+}
+
+#[test]
+fn only_a_changed_final_comment_is_an_unsaved_edit() {
+    for (comment, changed) in [("note", false), ("notes", true)] {
+        let d = tempfile::tempdir().unwrap();
+        let root = mod_folder(d.path());
+        let file = root.join("sdc.toml");
+        let rec = crash(&file, &format!("target = \"cs\"\n# {comment}\n"));
+        age(&rec, 1000);
+        std::fs::write(&file, "target = \"cs\"\n# note").unwrap();
+        let m = open(root);
+        assert!(!m.is_dirty() && !restore_toast(&m));
+        assert_eq!(rec.exists(), changed, "{:?}", warnings(&m));
+        assert_eq!(
+            warnings(&m)
+                .iter()
+                .filter(|w| w.contains("sdc.toml.recovery"))
+                .count(),
+            usize::from(changed)
+        );
+    }
+}
+
 /// One message with their number for a file with many recoveries that can't be read, not one for each.
 #[cfg(windows)]
 #[test]

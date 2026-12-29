@@ -1020,14 +1020,13 @@ pub fn set_aside(
     if index.index.entries.is_empty() {
         return vec![];
     }
-    let read = std::fs::read(file).ok();
-    let doc = read.as_deref().map(engine::publish::sha256_hex);
+    let read = std::fs::read_to_string(file).ok();
     // A recovery holds the editor's text, which the file may spell with other line ends, a byte order mark or no last
     // line end. From the same read, and only for a candidate that needs it.
     let text = std::cell::OnceCell::new();
     let editor = || {
         let parse = || {
-            let doc = std::str::from_utf8(read.as_deref()?).ok()?;
+            let doc = read.as_deref()?;
             Some(doc.parse::<toml_edit::DocumentMut>().ok()?.to_string())
         };
         text.get_or_init(parse).as_deref()
@@ -1047,9 +1046,8 @@ pub fn set_aside(
         // Another window may have rotated the offered file away since: then this is the copy to keep.
         let copy = shared && offered.is_some_and(|(p, s)| holds(p, s));
         if !copy
-            && doc.as_deref() != Some(c.sha256.as_str())
-            && !holds_text(&c.bytes, [read.as_deref(), editor().map(str::as_bytes)])
-            && !std::str::from_utf8(&c.bytes).is_ok_and(nothing)
+            && !std::str::from_utf8(&c.bytes)
+                .is_ok_and(|t| holds_text(t, read.as_deref(), editor()) || nothing(t))
         {
             if !seen.iter().any(|s| s.eligible && s.sha256 == c.sha256) {
                 index.record(Op::Drop(c.sha256));
@@ -1228,29 +1226,21 @@ impl RecoveryFound {
 /// [`RecoveryFound::kind`] of a recovery's `text`.
 pub fn kind_of(file: &Path, text: &str, doc_text: Option<&str>) -> Recovery {
     let on_disk = std::fs::read_to_string(file).ok();
-    let norm = lf(text);
-    let held = [on_disk.as_deref(), doc_text];
-    if held.into_iter().flatten().any(|t| lf(t) == norm) {
+    if holds_text(text, on_disk.as_deref(), doc_text) {
         Recovery::Empty
     } else {
         Recovery::Pending(text.to_string())
     }
 }
 
-/// Whether `bytes` are one of `texts`, line endings aside (SH3).
-fn holds_text(bytes: &[u8], texts: [Option<&[u8]>; 2]) -> bool {
-    let lf = |b: &[u8]| std::str::from_utf8(b).ok().map(lf);
-    lf(bytes).is_some_and(|own| {
-        texts
-            .into_iter()
-            .flatten()
-            .any(|t| lf(t).as_ref() == Some(&own))
-    })
-}
-
-/// Line endings as `\n`, so a CRLF copy of the same text compares equal.
-fn lf(s: &str) -> String {
-    s.replace("\r\n", "\n")
+/// Save follows a nonempty file's line endings even after a final comment (TX1).
+fn holds_text(text: &str, disk: Option<&str>, editor: Option<&str>) -> bool {
+    let lf = text.replace("\r\n", "\n");
+    [disk, editor]
+        .into_iter()
+        .flatten()
+        .any(|t| t.replace("\r\n", "\n") == lf)
+        || disk.is_some_and(|t| !t.is_empty() && crate::model::presets::written_like(t, text) == t)
 }
 
 /// Note LY: discovery. `file`'s recovery files that are in its index, at Tessalith's names and newer than the
