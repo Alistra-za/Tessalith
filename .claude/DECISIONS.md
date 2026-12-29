@@ -5035,4 +5035,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 
 ## Note TP - Test-tool scripts ask before they create -Out (backlog bug-57; builder, 2026-12-28)
 
-- **TP1 `doc-shots.ps1` and `ui-drive.ps1` refuse a protected `-Out` themselves.** A `-Out` in or under `%APPDATA%\sdc` or `%LOCALAPPDATA%\sdc` stops the script before it creates anything there (`Assert-NotUserData`, `tools/profile-paths.ps1`). The Rust guard stays: it covers a run without the scripts.
+- **TP1 `doc-shots.ps1` and `ui-drive.ps1` refuse a protected `-Out` themselves.** A `-Out`, or the `-Collect` folder of `ui-drive.ps1`, in or under `%APPDATA%\sdc` or `%LOCALAPPDATA%\sdc` stops the script before it writes anything there; `~` and `\\?\` spellings count (`Resolve-Out`, `Assert-NotUserData`, `tools/profile-paths.ps1`). The Rust guard stays for `-Out`: it covers a run without the scripts.

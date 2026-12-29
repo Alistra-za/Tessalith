@@ -29,7 +29,7 @@ function Test-Contained([string]$child, [string]$parent) {
     $p = Split-Components (Resolve-Real $parent)
     if ($p.Count -gt $c.Count) { return $false }
     for ($i = 0; $i -lt $p.Count; $i++) {
-        if ($c[$i] -ine $p[$i]) { return $false }
+        if (-not [string]::Equals($c[$i], $p[$i], [StringComparison]::OrdinalIgnoreCase)) { return $false }
     }
     $true
 }
@@ -51,8 +51,15 @@ function Get-ProtectedList {
     )
 }
 
+# The one spelling a script both checks and creates: `~` and relative paths as PowerShell reads them, without the
+# `\\?\` prefix, which would hide a protected folder from the comparison.
+function Resolve-Out([string]$dir) {
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($dir)
+    [IO.Path]::GetFullPath(($full -replace '^[\\/]{2}[?.][\\/]UNC[\\/]', '\\' -replace '^[\\/]{2}[?.][\\/](?=[A-Za-z]:)', ''))
+}
+
 # The folders the Rust test tools refuse (crates/gui/tests/support/app_data_guard.rs), for a script to ask before it
-# creates anything there. $dir is absolute.
+# creates anything there. $dir is from Resolve-Out.
 function Assert-NotUserData([string]$dir) {
     foreach ($base in $env:APPDATA, $env:LOCALAPPDATA) {
         if ($base -and (Test-Contained $dir (Join-Path $base 'sdc'))) {
