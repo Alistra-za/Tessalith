@@ -5152,3 +5152,5 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **VB2 RFAOS marks and fills (TV2, TV3).** Check ownership against the files document on each side of a crash restore. Equal waits belong to distinct type steps, and the newest matching step gets first choice. A separate **Packing recipe** step preserves Redo and becomes the state that Undo of the next redone step restores.
 
 - **VB3 Input names and automatic normals (JS5, TY3).** When an input name changes which files belong together, reconsider the other untouched normals in the affected sets. Start from the plain or landscape type so the old PBR normal cannot decide the set’s shader. A follow that settles while the rename is still on top joins that step and leaves the baseline alone. Manual types, user alpha policies and locked slots keep their choices. Reconsidering the automatic type during an input rename does not claim a user type edit, including on Undo and Redo (JY6).
+
+- **VB4 Duplicate (RH3).** When replay skips a normal in the baseline, keep the type that Duplicate recorded for removal. Undo removes the original automatic entry and Redo can restore it.

@@ -1037,6 +1037,56 @@ fn redo(m: &mut AppModel) {
     assert!(m.wait_idle(WAIT));
 }
 
+#[test]
+fn undoing_a_retyped_duplicate_leaves_a_clean_project() {
+    use sdc_gui::model::sets::DropChoice;
+    let d = tempfile::tempdir().unwrap();
+    let key = "a/coat2_n.png";
+    let root = d.path().join("textures");
+    for name in [
+        "a/coat.png",
+        "a/coat_n.png",
+        "a/coat_rmaos.png",
+        "a/coat2.png",
+        "a/coat2_rmaos.png",
+        "a/plain.png",
+    ] {
+        rgb(&root, name, [128, 128, 255]);
+    }
+    let mut m = AppModel::new(Default::default(), None, support::session());
+    m.open_folder(root.clone());
+    support::idle(&mut m);
+    assert!(!root.join("sdc-project.toml").exists());
+    let before = (text(&m), m.sets_doc.as_ref().unwrap().text());
+    assert!(!m.unsaved());
+    support::accept_drop(&mut m, "a/coat_n.png", "a/coat2", DropChoice::Duplicate).unwrap();
+    support::idle(&mut m);
+    assert_eq!(m.untouched_normal(key), Some(Subtype::PbrNormal));
+    support::accept_drop(&mut m, key, "a/plain", DropChoice::Move).unwrap();
+    support::idle(&mut m);
+    assert_eq!(m.untouched_normal(key), Some(Subtype::PbrNormal));
+    assert!(support::rename_inputs(&mut m, &[(key, "a/plain_n.png")]));
+    support::idle(&mut m);
+    assert_eq!(m.untouched_normal(key), Some(Subtype::Normal));
+    for _ in 0..2 {
+        undo(&mut m);
+        assert_eq!(m.untouched_normal(key), Some(Subtype::PbrNormal));
+        undo(&mut m);
+        undo(&mut m);
+        assert!(!m.root.as_ref().unwrap().join(key).exists());
+        assert_eq!((text(&m), m.sets_doc.as_ref().unwrap().text()), before);
+        assert!(!m.sets_doc.as_ref().unwrap().user_dirty());
+        assert!(
+            !m.unsaved(),
+            "the copy left an automatic entry in the baseline"
+        );
+        redo(&mut m);
+        redo(&mut m);
+        redo(&mut m);
+        assert_eq!(m.untouched_normal(key), Some(Subtype::Normal));
+    }
+}
+
 /// Note RH3: Undo of "Duplicate the source for this set" takes the copy's automatic entry with it, and Redo brings
 /// both back.
 #[test]
