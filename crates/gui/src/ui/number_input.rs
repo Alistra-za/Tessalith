@@ -83,27 +83,37 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
     // DragValue suppresses changed() on a pick back to the old job's value, and parses even an
     // untouched field on blur. Only an actual edit can replace a setting after failure (TW6).
     let edited = id.with("edited");
-    if r.has_focus()
-        && ui.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(
-                    e,
-                    egui::Event::Text(_)
-                        | egui::Event::Paste(_)
-                        | egui::Event::Cut
-                        | egui::Event::Key {
-                            key: egui::Key::Delete | egui::Key::Backspace,
-                            pressed: true,
-                            ..
-                        }
-                )
+    if r.has_focus() {
+        // DragValue consumes Up/Down. A step has no text to parse, but a later text edit must parse.
+        let step = ui.input(|i| {
+            i.raw.events.iter().rev().find_map(|e| match e {
+                egui::Event::Key {
+                    key: egui::Key::ArrowUp | egui::Key::ArrowDown,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } if modifiers.matches_logically(egui::Modifiers::NONE) => Some(true),
+                egui::Event::Text(_)
+                | egui::Event::Paste(_)
+                | egui::Event::Cut
+                | egui::Event::Key {
+                    key: egui::Key::Delete | egui::Key::Backspace,
+                    pressed: true,
+                    ..
+                } => Some(false),
+                _ => None,
             })
-        })
-    {
-        ui.data_mut(|d| d.insert_temp(edited, ()));
+        });
+        if let Some(step) = step {
+            ui.data_mut(|d| d.insert_temp(edited, step));
+        }
     }
-    let typed = r.lost_focus() && ui.data_mut(|d| d.remove_temp::<()>(edited)).is_some();
-    out.is_some() || r.drag_stopped() || (typed && parsed.get())
+    let committed = r.lost_focus()
+        && ui
+            .data_mut(|d| d.remove_temp::<bool>(edited))
+            .is_some_and(|step| step || parsed.get())
+        && !ui.input(|i| i.key_pressed(egui::Key::Escape));
+    out.is_some() || r.drag_stopped() || committed
 }
 
 /// Whether Esc took the focus from the widget `r` in this pass or the one before: what was typed and not written yet goes.

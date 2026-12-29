@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: After a failed plan, stepping a fill away and back with the arrow keys and leaving the box applies the displayed value. Esc cancels.
 - Fixed: After resetting **Enable parallax** on a loose complex material, the reset button disappears even if planning fails.
 - Fixed: A packing recipe switch waiting for a fuzz map keeps a fill added during the wait, even if another file extension has an older fill.
 - Fixed: If a packing recipe switch would use another set’s packed texture name, Tessalith refuses the switch and keeps both sets’ fills.

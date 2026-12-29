@@ -672,3 +672,33 @@ fn a_failed_plan_allows_typing_the_fill_from_the_last_plan() {
         Some(json!(93))
     );
 }
+
+#[test]
+fn a_failed_plan_allows_stepping_back_to_the_last_fill() {
+    use egui::Key;
+    use engine::config::RawMap;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock(d.path());
+    m.set_pack_fill(PACKED, RawMap::Metallic, Some(93));
+    idle(&mut m);
+    let mut h = failed_edit(m, |m| m.set_pack_fill(PACKED, RawMap::Metallic, Some(74)));
+    for end in [Key::Escape, Key::Tab] {
+        widget(&h, Role::SpinButton, "metallic fill").focus();
+        h.run_steps(3);
+        for key in [Key::ArrowUp, Key::ArrowDown] {
+            h.key_press(key);
+            h.run_steps(3);
+            assert!(!h.state().plan_wait());
+        }
+        h.key_press(end);
+        h.run_steps(4);
+        let commit = end == Key::Tab;
+        let doc = h.state().project.as_ref().unwrap();
+        assert_eq!(
+            doc.file_value(PACKED, "packing.fill.metallic"),
+            Some(json!(if commit { 93 } else { 74 })),
+            "{end:?}"
+        );
+        assert_eq!(h.state().plan_wait(), commit);
+    }
+}

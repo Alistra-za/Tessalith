@@ -5150,3 +5150,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **VD1 Packed names (PY7).** A recipe edit can use a table matched by one packed output only if that output belongs to the edited set. The plan still refuses duplicate names.
 - **VD2 Pending recipes (TV2).** Match the live settings against the original packed file name, including its extension, when the plan lands. A dormant entry cannot take precedence over a new active fill.
 - **VD3 Parallax (TW6).** For loose and packed complex materials the reset follows the document’s own entry, so it disappears as soon as the entry is cleared.
+- **VD4 Fill steps (TW6).** After a failed plan, leaving a fill box commits a final Up or Down step even at the displayed value. A later text edit must parse. Esc cancels.
