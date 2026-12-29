@@ -68,9 +68,9 @@ The 3D view renders with Direct3D 11 and the Community Shaders shader files buil
 ## What the 3D view assumes
 
 - **The PGPatcher simulation** needs the `cs` target and a PBR set. Other sets show their plain textures.
-- **A real mesh needs a scan** ([Mod scanning](Mod-Scanning.md)). "No scanned mesh uses this diffuse" means the scan found none. Meshes from Skyrim LE aren't drawn, and a built-in shape can't match an entry's match keys, so it shows plain textures.
+- **A real mesh needs a scan** ([Mod scanning](Mod-Scanning.md)). "No scanned mesh uses this diffuse" means the scan found none. Meshes from Skyrim LE aren't drawn. A built-in shape shows plain textures if it can't match the entry.
 - **Your JSON wins** over other mods' PGPatcher configs.
-- **A BC5 or RG8 normal** shows with its blue rebuilt in a PBR or Advanced Skin set, as [Community Shaders 2.1.0 and newer](Texture-Types.md#formats-and-mips) does. If a shape of the mesh reads the same normal through a shader that doesn't rebuild it, every shape shows it as stored, which looks too dark. <!-- D:PB8 -->
+- **BC5 and RG8 tangent-space normals** get blue back after filtering on TruePBR shapes and on faces and bodies with Advanced Skin shading enabled. Other mesh shapes read the stored channels. A plain built-in standing in for either shader gets blue back before filtering, except for a kept DDS, which can look dark. <!-- D:TU1 -->
 - **Large textures** are previewed at a capped size ("Preview at N px, export writes full size").
 - **A skin's `.csskin.json`** (Community Shaders' Advanced Skin) is read from the scanned mods, loose or in a BSA, for a face or body shape: its values, and its `controls`, `wet` and `detail` textures. A map you pick on the skin card wins over it. With such a file, a map it does not name is not used; without one, or with a faulty one, the preview looks for `_rfaos` and `_wet` textures by name. A file with an error is ignored, with the reason listed. A file added or exported since the last scan needs a new scan. <!-- D:ON -->
 - **Subsurface Scattering** softens the light on heads and bodies, with Community Shaders' default settings. It is only a few tenths of a millimetre wide, so zoom in on a face to see it.

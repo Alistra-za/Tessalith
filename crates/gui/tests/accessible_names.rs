@@ -1084,9 +1084,9 @@ fn the_meshes_search_is_named() {
     h.get_by_role_and_label(Role::TextInput, "Search paths and mods");
 }
 
-/// L27: the resets of Format and Texture type say what they reset, on one texture and over several.
+/// Every edited row names its reset in both panels, including the separate Filter row.
 #[test]
-fn the_resets_of_format_and_type_name_their_row() {
+fn the_resets_of_edited_settings_name_their_row() {
     use engine::config::{ColorTag, Format, Subtype};
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
@@ -1094,22 +1094,38 @@ fn the_resets_of_format_and_type_name_their_row() {
     for k in keys {
         m.decide(k, sdc_gui::model::Answer::Subtype(Subtype::PbrAlbedo));
         m.set_format(k, Format::Rgba8, ColorTag::Srgb);
+        m.set_field(k, "mips.filter", serde_json::json!("tent"));
+        m.set_field(k, "mips.levels", serde_json::json!(2));
     }
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     m.select_item(keys[0]);
     open_texture_groups(&mut m);
     let mut h = tall_harness(m);
+    let mut faults = vec![];
     for several in [false, true] {
         if several {
             h.state_mut().click_item(keys[1], true, false);
             assert!(h.state().in_bulk(), "premise");
         }
         h.run();
-        for name in ["Reset Format", "Reset Texture type"] {
+        let bare = h.query_all_by_role_and_label(Role::Button, "↺").count();
+        if bare != 0 {
+            faults.push((several, "↺", bare));
+        }
+        for name in [
+            "Reset Format",
+            "Reset Texture type",
+            "Reset Filter",
+            "Reset Levels",
+            "Reset DDS tag",
+        ] {
             let n = h.query_all_by_role_and_label(Role::Button, name).count();
-            assert_eq!(n, 1, "{name}, several {several}");
+            if n != 1 {
+                faults.push((several, name, n));
+            }
         }
     }
+    assert!(faults.is_empty(), "(bulk, name, count): {faults:?}");
 }
 
 /// P56: each Files row's reveal button says which file it shows.

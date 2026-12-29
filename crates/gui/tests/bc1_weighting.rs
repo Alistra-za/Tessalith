@@ -632,7 +632,7 @@ fn the_reset_clears_both_fields() {
     m.select_item(ROCK);
     let mut h = harness(m);
     let combo = h.get_by_role_and_label(Role::ComboBox, NAME).rect();
-    h.query_all_by_label("↺")
+    h.query_all_by_label("Reset BC1/BC3 weighting")
         .find(|n| (n.rect().center().y - combo.center().y).abs() < 4.0)
         .expect("the row's ↺")
         .click();

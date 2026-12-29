@@ -895,6 +895,19 @@ fn compact_controls_have_one_width() {
     }
 }
 
+#[test]
+fn the_strip_names_the_mip_reset_after_the_tick_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path());
+    m.set_field(KEY, "mips.levels", serde_json::json!(2));
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.expand(KEY);
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let h = harness(m, 1600.0);
+    h.get_by_role_and_label(Role::Button, "Reset Mipmaps");
+    assert!(h.query_by_label("Reset Levels").is_none());
+}
+
 /// The scroll-bar margin `hint_and_reset` keeps (Note JI3) also applies in the strip, whose last cell is narrow: an
 /// edited row's ↺ stays clear of the row's combo and inside the strip (Note RJ18).
 #[test]
@@ -908,7 +921,7 @@ fn a_strip_reset_stays_beside_its_combo() {
     let h = harness(m, 1600.0);
     let strip = support::panel(&h.ctx, "preview-settings");
     let resets: Vec<Rect> = h
-        .query_all_by_label("↺")
+        .query_all_by_label("Reset Effort")
         .map(|n| n.rect())
         .filter(|r| strip.contains(r.center()))
         .collect();

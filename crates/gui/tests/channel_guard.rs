@@ -335,7 +335,7 @@ fn the_row_reads_the_own_entry_and_its_reset_button_clears_it() {
     let tick = h
         .get_by_role_and_label(Role::CheckBox, "Channel guard G")
         .rect();
-    h.query_all_by_label("↺")
+    h.query_all_by_label("Reset Channel guard")
         .find(|n| (n.rect().center().y - tick.center().y).abs() < 4.0)
         .expect("the Channel guard row's ↺")
         .click();
