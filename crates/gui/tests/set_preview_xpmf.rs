@@ -215,6 +215,44 @@ fn profile_textures_feed_the_layer() {
 }
 
 #[test]
+fn without_textures_preview_uses_the_sets_own_diffuse_under_data() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = crate::xpmf_export::without_textures(d.path());
+    let v = set_views(&m)
+        .into_iter()
+        .find(|v| v.id == "data/rock01")
+        .unwrap();
+    m.select_set(&v.key);
+    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    s.set_mato_layer(true);
+    run(&mut s, &m);
+    assert_eq!(
+        source(&s, DIFFUSE),
+        Some(member_bytes(&s, SlotKind::Diffuse))
+    );
+}
+
+#[test]
+fn xpmf_spellings_serve_the_project_texture_in_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut m, mut s) = opened(dir.path(), None);
+    m.set_xpmf_on(ID, true);
+    let doc = sdc_gui::model::xpmf_json::preview_profile(&m, ID).unwrap();
+    let path = doc["noiseTexture"]
+        .as_str()
+        .unwrap()
+        .strip_suffix(".dds")
+        .unwrap();
+    m.set_xpmf_value(ID, "noiseTexture", Some(json!(format!("Data/{path}"))));
+    s.set_mato_layer(true);
+    run(&mut s, &m);
+    assert_eq!(
+        source(&s, NOISE),
+        Some(member_bytes(&s, SlotKind::ProjectedNoise))
+    );
+}
+
+#[test]
 fn texture_change_cycles_layer() {
     let dir = tempfile::tempdir().unwrap();
     let (mut m, mut s) = opened(dir.path(), None);

@@ -13,6 +13,11 @@
 - Fixed: the helper panel no longer offers a fuzz map the green channel of `_rfaos` where packing would then refuse it.
 - Fixed: The set preview encodes up to two textures at a time to limit memory use on large sets.
 - Fixed: Checking a pixel in the texture preview no longer decodes the whole mip on the window thread.
+- Fixed: short and `Data/` paths in XPMF profiles keep PBR normals at BC7 by default and get the same preview and export checks as full paths.
+- Fixed: a `_cnr` map no longer switches on Multilayer over Foliage. Problems and the PGPatcher JSON editor flag the same conflicts as for Standard.
+- Fixed: Advanced Skin `.csskin.json` points to the exported controls map even when a texture set record moves it to a deeper or shallower folder.
+- Fixed: **Old names** leaves out textures that XPMF profiles still use, even when the profile omits `.dds` or the project has no `textures` folder.
+- Fixed: when both Subsurface switches clash with Hair or Multilayer, the suggested TOML edit names both switches.
 
 ## 3.7.0
 

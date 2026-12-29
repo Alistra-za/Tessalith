@@ -98,6 +98,36 @@ fn the_writer_uses_the_resolved_value() {
 }
 
 #[test]
+fn foliage_excludes_automatic_coat_but_yields_to_explicit_features() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = mod_folder(d.path()).join("landscape");
+    for tail in ["cnr", "s"] {
+        image::ImageBuffer::from_pixel(64, 64, image::Rgb([128u8, 128, 255]))
+            .save(dir.join(format!("rock01_{tail}.png")))
+            .unwrap();
+    }
+    let mut m = pbr_opened(d.path());
+    let id = "landscape/rock01";
+    let entry = |m: &sdc_gui::model::AppModel| {
+        serde_json::from_str::<serde_json::Value>(&text(m)).unwrap()["entries"][0].clone()
+    };
+    assert_eq!(entry(&m)["coat_diffuse"], true);
+    m.set_json_value(id, "subsurface_foliage", Some(json!(true)));
+    let e = entry(&m);
+    assert_eq!(e["subsurface_foliage"], true, "{e}");
+    for key in ["subsurface", "multilayer", "coat_normal", "coat_diffuse"] {
+        assert!(e.get(key).is_none(), "{e}");
+    }
+    for key in ["multilayer", "hair"] {
+        m.set_json_value(id, key, Some(json!(true)));
+        let e = entry(&m);
+        assert_eq!(e[key], true, "{e}");
+        assert!(e.get("subsurface_foliage").is_none(), "{e}");
+        m.set_json_value(id, key, None);
+    }
+}
+
+#[test]
 fn without_the_member_nothing_is_written() {
     let d = tempfile::tempdir().unwrap();
     let t = text(&pbr_opened(d.path()));

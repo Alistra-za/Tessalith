@@ -4517,3 +4517,8 @@ ARCHIVED (wording before the edit; superseded in part by Note ON, 2026-12-27)
 
 ARCHIVED (wording before the edit; superseded in part by Note TF, 2026-12-28)
 - **TF1 Shared maps on CS (JQ51).** When the lender packs the shared fuzz map and the PBR borrower lacks its own `_f`, the borrower gets `PACK-UNUSED-INPUT` on the set because the packed source has no separate job. When the lender converts the map and the borrower's fuzz mask defaults, the existing `PACK-DEFAULTED` reason gives the same advice to add a separate map.
+
+## Note SZ - What Old names lists, and the paths of an XPMF profile (builder, 2026-12-27)
+
+ARCHIVED (wording before the edit; superseded in part by Note TH, 2026-12-28)
+- **SZ2 What something still names is left out (agent ruling):** a path typed into a slot, and every string and key of a JSON file below the export and output folders (a file that doesn't parse is cut at its quotes), compared with the old file from the last `textures` folder of its own place, case ignored; also the file's stem (its name without the extension and without a known suffix, where it has one), with `pbr\` left out or put in front, as PGPatcher names a set. It proves no use and no lack of it (RF2): meshes and plugins are not read, and nothing is moved.

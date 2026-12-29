@@ -5765,11 +5765,22 @@ fn a_coat_entry_waits_for_a_lender_whose_file_is_still_bc5() {
 #[test]
 fn a_coat_entry_in_a_kept_json_keeps_its_normal_bc7() {
     for active in [true, false] {
-        kept_json(active);
+        kept_json(active, None);
     }
 }
 
-fn kept_json(active: bool) {
+#[test]
+fn xpmf_spellings_do_not_apply_to_recorded_coat_slots() {
+    for path in [
+        r"Data\textures\pbr\b\cape_n.dds",
+        r"pbr\b\cape_n",
+        "textures/pbr/b/cape_n.dds",
+    ] {
+        kept_json(true, Some(path));
+    }
+}
+
+fn kept_json(active: bool, other_path: Option<&str>) {
     use engine::config::Format;
     let format = |m: &AppModel| {
         let key = format!("{B}_n.png");
@@ -5786,6 +5797,9 @@ fn kept_json(active: bool) {
     for e in doc["entries"].as_array_mut().unwrap() {
         if e.get("slot7").is_some() {
             e["multilayer"] = json!(active);
+            if let Some(other) = other_path {
+                e["slot7"] = json!(other);
+            }
         }
     }
     let text = serde_json::to_vec(&doc).unwrap();
@@ -5796,8 +5810,12 @@ fn kept_json(active: bool) {
     export_through(&mut m);
     settle(&mut m);
     assert_eq!(std::fs::read(&path).unwrap(), text, "premise: kept");
-    let want = if active { Format::Bc7 } else { Format::Bc5 };
-    assert_eq!(format(&m), want, "multilayer {active}");
+    let want = if active && other_path.is_none() {
+        Format::Bc7
+    } else {
+        Format::Bc5
+    };
+    assert_eq!(format(&m), want, "multilayer {active}, path {other_path:?}");
 }
 
 /// Note SG: the export that takes a coat link out of the JSON still keeps the normal it named; the next one is free.

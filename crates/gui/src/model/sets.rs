@@ -664,7 +664,7 @@ impl SlotShown<'_> {
 }
 
 /// The settings keys of the game slots, so a reader allocates none (`slot_shown` runs per row per frame).
-const SLOT_KEYS: [&str; LAST_GAME_SLOT as usize] = [
+pub(super) const SLOT_KEYS: [&str; LAST_GAME_SLOT as usize] = [
     "slot1", "slot2", "slot3", "slot4", "slot5", "slot6", "slot7", "slot8",
 ];
 

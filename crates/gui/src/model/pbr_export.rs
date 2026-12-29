@@ -13,7 +13,10 @@ use crate::pgp::prefix::{
     check_file_name, check_json_path, default_prefix, matches_nothing, output_rel,
     pitfalls_and_keys, subsurface_pitfalls,
 };
-use crate::pgp::settings::{blocked_by, feature_key, feature_on, Feature, Settings, FEATURE_KEYS};
+use crate::pgp::settings::{
+    blocked_by, enabled_key, feature_key, feature_on, sub_mode, Feature, Settings, SubMode,
+    FEATURE_KEYS, FOLIAGE_KEY,
+};
 use crate::pgp::validate::validate;
 use crate::pgp::writer::{document, live, to_text, EntryInput};
 use crate::project::toml_text;
@@ -448,7 +451,11 @@ pub fn missing_texture_texts(
 ) -> Vec<(String, &'static str)> {
     let mut out = vec![];
     for (f, slot, name, what) in NEEDS {
-        if feature_on(s, f) && blocked_by(s, f).is_none() && !has(slot) {
+        // Each missing-map message names the specific switch, including Foliage below.
+        if s.get(feature_key(f)) == Some(&Value::Bool(true))
+            && blocked_by(s, f).is_none()
+            && !has(slot)
+        {
             let text = format!("{id}: {name} is on but the set has no {what}");
             out.push((text, feature_key(f)));
         }
@@ -679,10 +686,13 @@ fn set_blocks(m: &AppModel, v: &SetView) -> Vec<ExportIssue> {
 /// What turns the feature `f` of `v` off. A Community Shaders block of the set gives the entry its glint and replaces the
 /// set's own key (`cs_pbr::overlay`).
 fn off_key(m: &AppModel, v: &SetView, f: Feature) -> String {
+    if f == Feature::Subsurface && sub_mode(&v.settings) == SubMode::Conflict {
+        return format!("subsurface = false and {FOLIAGE_KEY} = false");
+    }
     if f == Feature::Glint && m.cs_block(&v.id, super::cs_pbr::Kind::Txst).is_some() {
         return "glintParameters.enabled = false in [sets.cs_txst]".into();
     }
-    format!("{} = false", feature_key(f))
+    format!("{} = false", enabled_key(&v.settings, f))
 }
 
 fn path_lower(p: &std::path::Path) -> String {
@@ -998,7 +1008,7 @@ fn coat_paths(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::Object(o) => {
             if coat_flags(&o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()) {
-                out.extend(o.get("slot7").and_then(Value::as_str).map(str::to_string));
+                out.extend(o.get("slot7").and_then(Value::as_str).map(slot_path_key));
             }
             o.values().for_each(|v| coat_paths(v, out));
         }

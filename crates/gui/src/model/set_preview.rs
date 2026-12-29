@@ -2895,7 +2895,7 @@ fn xpmf_textures(doc: &serde_json::Map<String, Value>) -> Vec<XpmfTex> {
             Some(XpmfTex {
                 canonical,
                 shown: path.to_string(),
-                path: canon(path),
+                path: super::xpmf_json::texture_key(path, '/'),
                 own: None,
             })
         })
@@ -2936,7 +2936,7 @@ impl SetPreview {
             m.item(&mem.slot.item)
                 .and_then(|i| i.job.as_ref())
                 .and_then(|j| super::xpmf_json::data_rel(root, &j.output))
-                .is_some_and(|r| canon(super::txst_map::game_rel(&r)) == want)
+                .is_some_and(|r| super::xpmf_json::output_key(&r) == want)
         })?;
         let path = mem.slot.paths.first()?.clone();
         Some((path, mem.state.shown().map(|e| e.id)))
