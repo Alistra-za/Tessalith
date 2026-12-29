@@ -18,8 +18,8 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | c6c4771b | crates/cli/src/dilate.rs | Float images, such as a 32-bit TIFF, are refused rather than dilated. | Dilate reads only 8- and 16-bit images, and the file is skipped with a message. | A float push-pull is wanted. |
 | 05bed040 | crates/cli/src/not_written.rs | The identity is read after the write returns, so a file put there in between is taken as the one written. | not stated | A writer here returns its own handle. |
 | 96d0389a | crates/cli/src/not_written.rs | A deleted file's id can be reused at an alias, so the new file passes as the one written. | Described as best effort under FS-T1, with no reason given. | not stated |
+| cda850cc | crates/cli/src/uv.rs | Beyond 1,048,576 strips on the shorter axis, the wrapped UV box covers the whole mask. | Even at 16K this takes about 64 repeats on both axes. Only an extreme sliver risks hiding padding gaps, and no covered texel is lost. | A real mesh gets a solid mask from such a thin diagonal. |
 | 20ed8f89 | crates/cli/src/uv.rs | Every texel in a triangle's bounding box gets a separating-axis test on the ordinary path. Huge triangles at 16384 are slow. | not stated | Big atlases make sdc uv slow. |
-| 1b0aa1fc | crates/cli/src/uv.rs | A triangle repeating more than 16 times along an axis marks its whole UV box, not its exact shape. | not stated | Trim sheets need the exact shape. |
 | 67bacfa7 | crates/cli/src/uv.rs | An island across the 0/1 edge of a tiling texture counts as two islands. | The padding window is not wrapped either, so the two stay consistent. | Wrapped layouts need it. |
 | 10bb9317 | crates/cli/src/uv.rs | The mask, labels, window minimum and maximum buffers and pixels together require several GB at 16384 by 16384. | not stated | The largest sizes are wanted on small machines. |
 | 0963c5d6 | crates/cli/src/uv.rs | Each texture reads and parses its NIFs again without a parse cache. | not stated | A recursive run over many textures proves slow. |
@@ -28,7 +28,6 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | dd2507e1 | crates/engine/build.rs | The commit string can go stale with core.logAllRefUpdates disabled or when the branch moves outside this worktree. | Watching shared branch refs rebuilt every worktree on any commit. Missing watched paths also force rebuilds. | not stated |
 | 821692cf | crates/engine/src/also/mod.rs | A junction or 8.3 name is not resolved, so one folder can compare as two. | No canonicalize, because the folders may not exist yet. | A user reports it. |
 | 22c89f53 | crates/engine/src/also/mod.rs | A packed job is never copied from a twin, so it is encoded again. | Its raw sources' packed_source events belong to its own encode. | A pre-packed copy matters for speed. |
-| cb531256 | crates/engine/src/api.rs | Later input folders share the first folder's output prefix. | not stated | Multi-root CLI runs need their own prefix. |
 | e29cbf75 | crates/engine/src/api.rs | Gap builds labelled 3.4.0 can still emit legacy fast routes. | not stated | Such a build is known to have reached users. |
 | df272be1 | crates/engine/src/api.rs | 3.0.1 builds from before Note LI also wrote max for radius 10. | not stated | Such a build is known to have reached users. |
 | ff3157d7 | crates/engine/src/api.rs | The skin classification pre-pass misses sub-types named by rules. | Rules need the analysis, which runs later. | A rule names a skin sub-type. |
@@ -45,10 +44,7 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | f0283fe1 | crates/engine/src/api.rs | A Rename target is checked against the pre-edit sets, so a shader can go to the wrong set. | Only a hand-edited project reaches this. | The GUI writes such an edit sequence. |
 | 1afe70a2 | crates/engine/src/api.rs | A 3.0.1 record is read as the new max, even from a dev build that wrote radius 10. | not stated | not stated |
 | 0620077d | crates/engine/src/config.rs | Components are read only where the family puts them, so a mixed pack placed elsewhere is misread. | not stated | The first such type is built. |
-| d25eb64a | crates/engine/src/derive/assemble.rs | A float EXR colour map is taken as stored values, not converted. | not stated | Such sets turn up in planning. |
 | d89077fc | crates/engine/src/derive/plan.rs | A grass set with no _n writes no stack, silently. | not stated | Such sets turn up. |
-| 6a236985 | crates/engine/src/derive/plan.rs | When two inputs already share one unfolded output, the refused and kept jobs still share a key. | not stated | An unfolded output conflict is reported. |
-| e9a4635b | crates/engine/src/discover.rs | HQ8 is all or nothing, and looks two levels down only; files beside a nested folder export without textures. | not stated | Such a layout shows up. |
 | a32a60cd | crates/engine/src/discover.rs | A folder reached through a junction or .. is not recognised as the same folder. | not stated | That shows up. |
 | 1a898d3e | crates/engine/src/encode/a1.rs | Moving an input across a textures folder can change its terrain classification and encoding route. | not stated | Such a route change is reported. |
 | e2c36809 | crates/engine/src/group.rs | Preset aliases are not cut from base names when no registry is passed. | The GUI calls this without a registry. | A recipe takes an aliased pre-packed source. |
@@ -64,7 +60,6 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | 5db2c35c | crates/engine/src/policy.rs | Only two inputs per thread are kept folded. A third interleaved input folds again on every call. | A derived job and its source are matched against one override in turn. | A caller interleaves more files. |
 | 55691602 | crates/engine/src/policy.rs | A cross cube's swizzled alpha is not judged, so it can be lost without a word. | Unused cells are never written; only the source's alpha is judged. | A user meets it. |
 | fd3fdc67 | crates/engine/src/policy.rs | +inf is counted with NaN, so +inf blocks too. | Blocking is the conservative outcome. | A user meets it. |
-| 4e72600f | crates/engine/src/policy.rs | A swizzle mixing varying channels uses the source RGB spread in place of the selected pair's spread. | The analysis holds no other pair of spreads. | The analysis version changes for another reason. |
 | 1dd05a66 | crates/engine/src/policy.rs | Alpha taken from a colour channel receives no BC1 soft-alpha share warning. | Colour channels have no histogram. | A user encounters this case. |
 | 319b1e13 | crates/engine/src/publish.rs | Rust case tables differ from NTFS upcase tables, so names may fold differently. | The fold only blocks and never grants alone (FS-C31). | A real collision is found. |
 | 08860ef9 | crates/engine/src/publish.rs | Non-Windows has no share modes, so a write before the stamp is read is stamped. | Windows is the supported target. | not stated |

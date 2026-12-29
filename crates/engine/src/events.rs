@@ -15,6 +15,25 @@ use std::sync::{Arc, Mutex};
 
 pub const EVENT_SCHEMA: u32 = 2;
 
+pub(crate) const REFUSED_RECIPE: &str = "_sdc/refused/";
+
+/// A job key for display. A refused recipe has no output path (TI3). Its key may
+/// include the Also folder added by [`PrefixSink`].
+pub fn job_label(key: &str) -> std::borrow::Cow<'_, str> {
+    let refused = key
+        .strip_prefix(REFUSED_RECIPE)
+        .or_else(|| key.split_once('/')?.1.strip_prefix(REFUSED_RECIPE));
+    if let Some((set, recipe)) = refused.and_then(|s| s.rsplit_once('/')) {
+        if crate::derive::DeriveKind::ALL
+            .iter()
+            .any(|k| k.id() == recipe)
+        {
+            return format!("{set} ({recipe})").into();
+        }
+    }
+    key.into()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {

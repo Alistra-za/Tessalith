@@ -204,7 +204,10 @@ impl HumanSink {
             }
             // A failed recipe's `path` is its first source, which another set may own: the output names what failed.
             EventKind::FileFailed { stage, error } => Some(match ev.job.as_deref() {
-                Some(output) => format!("FAIL  {path} -> {output} at {stage:?}: {error}"),
+                Some(output) => format!(
+                    "FAIL  {path} -> {} at {stage:?}: {error}",
+                    engine::events::job_label(output)
+                ),
                 None => format!("FAIL  {path} at {stage:?}: {error}"),
             }),
             // Note PT: the event also names the key of an output that failed to plan, so `convert` prints these lines from
@@ -281,6 +284,34 @@ impl EventSink for TeeSink {
 #[cfg(test)]
 mod tests {
     use super::validation_clause;
+
+    #[test]
+    fn refused_recipe_names_the_set_in_verbose_output() {
+        use engine::events::{EngineEvent, EventKind, Stage, EVENT_SCHEMA};
+        let mut event = EngineEvent {
+            schema: EVENT_SCHEMA,
+            seq: 1,
+            ts: String::new(),
+            batch: String::new(),
+            set: None,
+            path: Some("steel.png".into()),
+            job: Some("Vanilla/_sdc/refused/textures/armor/steel/vanilla_diffuse".into()),
+            kind: EventKind::FileFailed {
+                stage: Stage::Write,
+                error: "conflict".into(),
+            },
+        };
+        let sink = super::HumanSink::new();
+        assert_eq!(
+            sink.line(&event).unwrap(),
+            "FAIL  steel.png -> textures/armor/steel (vanilla_diffuse) at Write: conflict"
+        );
+        event.job = Some("Vanilla/_sdc/refused/textures/armor/steel.dds".into());
+        assert!(sink
+            .line(&event)
+            .unwrap()
+            .contains("Vanilla/_sdc/refused/textures/armor/steel.dds"));
+    }
 
     #[test]
     fn the_done_line_validation_clause_has_three_cases() {

@@ -121,6 +121,7 @@ pub fn row_class(code: Code) -> RowClass {
         | ValMipError
         | InPackingInput
         | InNonfinite
+        | InNestedTextures
         | InUnreadable
         | InAliasInvalid
         | OutUnknownExisting
@@ -348,6 +349,7 @@ fn names_its_map(code: Code) -> bool {
         code,
         Code::EncBc1WeightsIgnored
             | Code::FmtBc6hSource
+            | Code::InNestedTextures
             | Code::PackDefaulted
             | Code::PackConflict
             | Code::PackUnusedInput

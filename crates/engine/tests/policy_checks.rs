@@ -3161,6 +3161,7 @@ fn kaiser_range_reads_the_exr_straight_maxima_when_set() {
     a.exr_stored = Some(engine::analyse::ExrStoredStats {
         min: [0.0; 3],
         max: [0.75, 0.2, 0.1],
+        differing_pairs: 0,
         nonfinite: [0; 3],
     });
     for (straight, want) in [("true", MipFilter::Kaiser), ("false", MipFilter::Tent)] {
@@ -4625,6 +4626,7 @@ fn a_swizzled_alpha_of_a_straight_exr_reads_the_stored_red() {
         a.nonfinite[0] = bad;
         a.exr_stored = Some(engine::analyse::ExrStoredStats {
             min: [stored_min, 0.0, 0.0],
+            differing_pairs: 0,
             max: [1.0; 3],
             nonfinite: [stored_bad, 0, 0],
         });
@@ -4690,4 +4692,44 @@ fn the_one_bit_warning_reads_the_source_alpha_only_when_it_is_written() {
             "{swizzle}"
         );
     }
+}
+
+#[test]
+fn chan_not_gray_compares_the_selected_pairs_pixel_by_pixel() {
+    let check = |swizzle: &str, blue: bool, alpha: bool| {
+        let mut ramp = Rgba32F::new(16, 16, [0.0; 4]);
+        for (i, px) in ramp.px.iter_mut().enumerate() {
+            let r = i as f32 / 255.0;
+            *px = [
+                r,
+                r,
+                if blue { 1.0 - r } else { r },
+                if alpha { 1.0 - r } else { r },
+            ];
+        }
+        let j = run_info(
+            Target::Cs,
+            "textures/a/x_m.png",
+            Some("m"),
+            &["m"],
+            ramp,
+            &RGBA8,
+            &[
+                "subtype=envmask",
+                "alpha.policy=data",
+                &format!("channels.swizzle={swizzle}"),
+            ],
+            &[],
+        );
+        codes(&j).contains(&Code::ChanNotGray)
+    };
+    assert_eq!(
+        [
+            check("rgg1", true, true),
+            check("rga1", false, true),
+            check("rga1", true, false),
+            check("brb1", true, false)
+        ],
+        [false, true, false, true]
+    );
 }

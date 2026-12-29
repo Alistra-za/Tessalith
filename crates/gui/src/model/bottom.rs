@@ -1635,6 +1635,14 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             kind::SKIN_SKIP,
         ));
     }
+    if let Some(w) = &m.layout_warning {
+        out.push(row(
+            Level::Warning,
+            At::Project,
+            w.message.clone(),
+            Some(w.code),
+        ));
+    }
     // Note FC3 (Y4): an entry of the folder the plan could not read, with its folder to open.
     for w in &m.unreadable {
         // The row shows one fixed sentence, so the mark names the entry: below the project, since sdc-project.toml

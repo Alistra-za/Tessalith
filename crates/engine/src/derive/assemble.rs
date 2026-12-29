@@ -63,6 +63,11 @@ pub fn assemble_derived(job: &DeriveJob) -> Result<Assembled, PackError> {
 /// [`assemble_derived`] and the plain mean of the roughness slot (TA16, `DERIVE-NIF-SUGGEST`), read from the
 /// scalars it builds anyway, so planning decodes nothing twice.
 pub fn assemble_derived_rough(job: &DeriveJob) -> Result<(Assembled, f64), PackError> {
+    assemble_for_plan(job).map(|(a, rough, _)| (a, rough))
+}
+
+/// The last value identifies the float albedo recipe from the actual decode (Note TI6).
+pub(crate) fn assemble_for_plan(job: &DeriveJob) -> Result<(Assembled, f64, bool), PackError> {
     use DeriveKind::*;
     let paths: Vec<PathBuf> = job.sources.iter().map(|s| s.path.clone()).collect();
     // A malformed job (the planner never builds one) fails rather than panicking a worker.
@@ -73,22 +78,37 @@ pub fn assemble_derived_rough(job: &DeriveJob) -> Result<(Assembled, f64), PackE
     let found = check_file_sizes(&paths)?;
     let (dims, canvas) = (found.0, canvas_source(&found));
     let (w, h) = dims;
-    let colour = |slot: &Option<PathBuf>, what: &str| {
+    let colour = |albedo: bool| {
+        let (slot, what) = if albedo {
+            (&job.albedo, "albedo")
+        } else {
+            (&job.normal, "normal")
+        };
         let p = slot.as_ref().ok_or_else(|| LoadError::Decode {
             path: first.clone(),
             msg: format!("a {} job has no {what}", job.kind.id()),
         })?;
-        let (img, info) = load_image(p)?;
+        let (mut img, info) = load_image(p)?;
+        // Diffuse recipes and the enlargement of their inputs both work in sRGB codes (TI6).
+        if albedo && info.is_float {
+            for px in &mut img.px {
+                for c in &mut px[..3] {
+                    if c.is_finite() {
+                        *c = crate::ops::linear_to_srgb(c.clamp(0.0, 1.0));
+                    }
+                }
+            }
+        }
         // `check_file_sizes` read the headers; a file replaced since then is caught here. The albedo's alpha is the
         // output's, so its colour is interpolated weighted by it.
         Ok::<_, PackError>((fit_source(img, dims, true, canvas, p)?, info))
     };
     let k = job.kind;
     let albedo = matches!(k, VanillaDiffuse | CmDiffuse | GrassStack)
-        .then(|| colour(&job.albedo, "albedo"))
+        .then(|| colour(true))
         .transpose()?;
     let normal = matches!(k, LegacyN | GrassStack)
-        .then(|| colour(&job.normal, "normal"))
+        .then(|| colour(false))
         .transpose()?;
     let scalars = channels_image(
         [
@@ -195,14 +215,9 @@ pub fn assemble_derived_rough(job: &DeriveJob) -> Result<(Assembled, f64), PackE
         bit_depth: infos.clone().map(|i| i.bit_depth).max().unwrap_or(8),
         channels: 4,
         has_alpha: !(k == EnvM || (matches!(k, VanillaDiffuse | CmDiffuse) && land && !has_p)),
-        // The RGB is in the colour map's coding; the scalars are [0, 1] data whatever their file type, so a float
-        // `_p` or roughness must not pick the linear source transfer (review I1). `false` for `cm_m`/`env_m`.
-        // shortcut: a float (EXR) colour map is taken as stored values; the recipe was calibrated on coded 8-bit
-        // maps, so convert or refuse it in planning if such sets turn up.
-        is_float: albedo
-            .as_ref()
-            .or(normal.as_ref())
-            .is_some_and(|c| c.1.is_float),
+        // Diffuse RGB is already coded. Neither a scalar nor the bottom half of a grass stack
+        // may select the linear transfer for it.
+        is_float: albedo.is_none() && normal.as_ref().is_some_and(|c| c.1.is_float),
         // Never inherited: a derived map's values are the recipe's, not a half-float DDS's stored ones (Note NC3).
         stored_half: false,
         reread: infos.clone().any(|i| i.reread),
@@ -223,6 +238,7 @@ pub fn assemble_derived_rough(job: &DeriveJob) -> Result<(Assembled, f64), PackE
             non_gray,
         },
         mean_rough,
+        albedo.is_some_and(|c| c.1.is_float),
     ))
 }
 

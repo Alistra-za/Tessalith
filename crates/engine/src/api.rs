@@ -372,7 +372,6 @@ impl BatchRequest {
     /// and the manifest stay relative to it, while `output_paths` stay relative to `export` (`export_root`).
     /// Discovery then skips the whole export folder, unless that folder holds the input root (HQ5: it writes beside
     /// the source). A first input that is a file, or no input, adds nothing.
-    // shortcut: later input folders share the first one's prefix; upgrade if multi-root CLI runs need their own.
     pub fn set_export(&mut self, export: PathBuf) {
         let root = self.inputs.first().filter(|p| p.is_dir());
         self.output_root = match root {
@@ -383,6 +382,50 @@ impl BatchRequest {
         let holds_root = root.is_some_and(|r| crate::discover::holds(&export, r));
         self.skip_root = (moved && !holds_root).then(|| export.clone());
         self.export_root = moved.then_some(export);
+    }
+
+    // A conversion has one output root. Inspection can still list unrelated folders (Note TI1).
+    fn check_prefixes(&self) -> Result<(), EngineError> {
+        // `prepare` names an input that doesn't exist; its prefix would only hide that.
+        if self.inputs.len() < 2 || self.inputs.iter().any(|i| !i.exists()) {
+            return Ok(());
+        }
+        let export = self.export_root.as_ref().unwrap_or(&self.output_root);
+        let expected = self.output_root.strip_prefix(export).map_err(|_| {
+            EngineError::Usage(format!(
+                "{} lies outside {}",
+                self.output_root.display(),
+                export.display()
+            ))
+        })?;
+        let first = &self.inputs[0];
+        for (i, input) in self.inputs.iter().enumerate() {
+            let root = if input.is_dir() {
+                input.as_path()
+            } else if expected.as_os_str().is_empty() {
+                continue;
+            } else {
+                input.parent().unwrap_or(input)
+            };
+            let prefix = crate::discover::root_prefix(root, export, &self.own_exports);
+            if !prefix
+                .as_os_str()
+                .eq_ignore_ascii_case(expected.as_os_str())
+            {
+                if i == 0 {
+                    return Err(EngineError::Usage(format!(
+                        "The game path prefix of {} has changed. Start the conversion again.",
+                        first.display()
+                    )));
+                }
+                return Err(EngineError::Usage(format!(
+                    "{} and {} have different game path prefixes. Run these inputs one by one.",
+                    first.display(),
+                    input.display()
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Asks `folder_guard` about the output root and the folder of each of `outputs`.
@@ -3314,6 +3357,7 @@ impl Engine {
     /// [`Engine::preflight`]'s checks of `req`, kept for [`Engine::plan_checked`]: a caller that needs the config before
     /// the plan ([`Checked::export`]) has it checked once.
     pub fn check(&self, req: BatchRequest) -> Result<Checked, EngineError> {
+        req.check_prefixes()?;
         let setup = self.setup(&req)?;
         Ok(Checked { req, setup })
     }
@@ -3508,6 +3552,7 @@ impl Engine {
         cancel: &CancelToken,
         cache: &AnalysisCache,
     ) -> Result<(Plan, Prepared, BTreeSet<String>, BTreeSet<String>), EngineError> {
+        req.check_prefixes()?;
         self.plan_of(req, None, None, rep, cancel, cache)
     }
 
@@ -3582,6 +3627,18 @@ impl Engine {
         let found = found.map_or_else(|| self.find_inputs(req), Ok)?;
         let unreadable = found.unreadable_entries();
         let Found { mut files, unread } = found;
+        let layout_warning = req
+            .export_root
+            .is_none()
+            .then(|| {
+                crate::discover::mixed_layout(
+                    &req.inputs,
+                    &req.output_root,
+                    &req.own_exports,
+                    &files,
+                )
+            })
+            .flatten();
         // F3b: `[inputs]` aliases rename files before anything reads their names.
         let read_as_warnings = match (&project_config, project_root(req)) {
             (Some(c), Some(root)) if !c.inputs.is_empty() => {
@@ -3600,7 +3657,11 @@ impl Engine {
                 inputs: files.len(),
             },
         );
-        for w in warnings.into_iter().chain(read_as_warnings) {
+        for w in warnings
+            .into_iter()
+            .chain(layout_warning)
+            .chain(read_as_warnings)
+        {
             rep.emit(None, None, EventKind::Warning(w));
         }
         for (_, u) in &unread {
@@ -4923,8 +4984,9 @@ impl Engine {
                     let _input =
                         profile_first_source(req.profile.as_ref(), &c.job.sources, |s| &s.path);
                     let _span = profile::span(Timing::PlanDerive);
-                    let (asm, mean_rough) = crate::derive::assemble::assemble_derived_rough(&c.job)
-                        .map_err(PlanFailure::of_pack)?;
+                    let (asm, mean_rough, float_albedo) =
+                        crate::derive::assemble::assemble_for_plan(&c.job)
+                            .map_err(PlanFailure::of_pack)?;
                     cache.count_loads(c.job.sources.len() as u64);
                     stage.set(Stage::Analyse);
                     let analysis = analyse_with(
@@ -4938,9 +5000,16 @@ impl Engine {
                     #[cfg(feature = "test-hooks")]
                     panic_while_planning_for_test(&c.input.output, Stage::Resolve);
                     let set = set_by_key(&sets, &c.set_key).expect("a candidate's set is planned");
-                    Ok(crate::derive::plan::finish_derived(
+                    let mut job = crate::derive::plan::finish_derived(
                         &ctx, c, set, &analysis, &asm.info, mean_rough,
-                    ))
+                    );
+                    if float_albedo {
+                        // TI6: the albedo is the first source. Its role is part of the path-free
+                        // recipe identity, so only these outputs lose their 3.7.0 match.
+                        let recipe = job.derive.as_mut().expect("a derived job");
+                        recipe.sources[0].role.push_str(":linear-to-srgb");
+                    }
+                    Ok(job)
                 },
             );
             let failed_before = failed.len();

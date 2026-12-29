@@ -2504,3 +2504,218 @@ fn a_shared_landscape_height_is_looked_up_not_walked() {
     let seen = visits::get(Row::HeightOwners);
     assert!(seen > 0 && seen <= 4 * packed, "{seen}");
 }
+
+#[test]
+fn refused_unfolded_set_has_its_own_failure_key() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    for dir in ["textures/pbr/weapons", "textures/weapons"] {
+        steel(&inputs, dir, Some([100, 200, 250, 255]), false);
+    }
+    let (summary, events) = plan_and_run(DeriveMode::Vanilla, &inputs, d.path(), |r, _| {
+        r.set_shaders
+            .insert("textures/weapons/steel".into(), Shader::Pbr);
+    });
+    let mut done = BTreeSet::new();
+    let mut failed = BTreeSet::new();
+    for e in events {
+        match e.kind {
+            EventKind::FileDone { .. } => {
+                done.insert(e.job.unwrap());
+            }
+            EventKind::FileFailed { .. } => {
+                failed.insert(e.job.unwrap());
+            }
+            _ => {}
+        }
+    }
+    assert!(done.contains("textures/weapons/steel.dds"), "{done:?}");
+    assert_eq!(summary.failed, 2);
+    assert_eq!(failed.len(), 2);
+    assert!(failed.is_disjoint(&done), "{failed:?} vs {done:?}");
+}
+
+fn diffuse_mip0(path: &Path) -> Vec<[u8; 4]> {
+    let f = read_dds(&std::fs::read(path).unwrap()).unwrap();
+    let (w, h, r) = f.levels[0].clone();
+    assert_eq!((w, h), (16, 16));
+    let Decoded::Ldr(px) = decode_level(f.format, w, h, &f.data[r]).unwrap() else {
+        panic!("LDR expected")
+    };
+    px
+}
+
+#[test]
+fn float_albedo_clamps_before_enlargement() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    let dir = inputs.join("textures/pbr/arm");
+    for stem in ["iron", "steel"] {
+        png(
+            &dir.join(format!("{stem}_rmaos.png")),
+            16,
+            16,
+            [90, 31, 128, 255],
+        );
+    }
+    let color = |x, y| {
+        [
+            if x < 4 { 255u8 } else { 117 },
+            if y < 4 { 0 } else { 187 },
+            83,
+        ]
+    };
+    ImageBuffer::from_fn(8, 8, |x, y| image::Rgb(color(x, y)))
+        .save(dir.join("steel.png"))
+        .unwrap();
+    image::DynamicImage::ImageRgb32F(ImageBuffer::from_fn(8, 8, |x, y| {
+        let [r, g, b] = color(x, y).map(|c| engine::ops::srgb_to_linear(f32::from(c) / 255.0));
+        image::Rgb([if x < 4 { 4.0 } else { r }, if y < 4 { -0.2 } else { g }, b])
+    }))
+    .save(dir.join("iron.exr"))
+    .unwrap();
+    for mode in [DeriveMode::Vanilla, DeriveMode::Cm] {
+        let (s, _) = plan_and_run(mode, &inputs, d.path(), |r, derive| {
+            if let Some(d) = derive {
+                d.params.keep_metal_brightness = true;
+                r.overrides.push(parse_set("format=rgba8").unwrap());
+            }
+        });
+        assert_eq!(s.failed, 0);
+        let out = d.path().join("vanilla/textures/arm");
+        let png = diffuse_mip0(&out.join("steel.dds"));
+        let exr = diffuse_mip0(&out.join("iron.dds"));
+        let delta = [0, 1, 2].map(|i| {
+            png.iter()
+                .zip(&exr)
+                .map(|(a, b)| a[i].abs_diff(b[i]))
+                .max()
+                .unwrap()
+        });
+        assert!(delta.iter().all(|&n| n <= 1), "{mode:?}: {delta:?}");
+    }
+}
+
+#[test]
+fn float_albedo_reports_nan_and_infinities() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    let dir = inputs.join("textures/pbr/arm");
+    png(&dir.join("iron_rmaos.png"), 16, 16, [90, 31, 128, 255]);
+    image::DynamicImage::ImageRgb32F(ImageBuffer::from_fn(16, 16, |x, y| {
+        image::Rgb(if (x, y) == (2, 5) {
+            [f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
+        } else {
+            [0.2, 0.3, 0.4]
+        })
+    }))
+    .save(dir.join("iron.exr"))
+    .unwrap();
+    let (_, events) = cs_then(DeriveMode::Vanilla, &inputs, d.path(), |_, _| {});
+    let samples: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Warning(w) if w.code == Code::InNonfinite => w.data["samples"].as_u64(),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(samples, [3]);
+}
+
+#[test]
+fn float_albedo_matches_png_and_only_its_legacy_recipe_is_stale() {
+    use engine::manifest::{sha256_file, Manifest, ManifestRecord};
+    use engine::ops::srgb_to_linear;
+    let mut differences = vec![];
+    let mut rewrites = vec![];
+    for mode in [DeriveMode::Vanilla, DeriveMode::Cm] {
+        let d = tempfile::tempdir().unwrap();
+        let inputs = d.path().join("in");
+        let dir = inputs.join("textures/pbr/arm");
+        let rgb = [128u8, 83, 192];
+        png(
+            &dir.join("steel.png"),
+            16,
+            16,
+            [rgb[0], rgb[1], rgb[2], 255],
+        );
+        let linear = rgb.map(|c| srgb_to_linear(f32::from(c) / 255.0));
+        image::DynamicImage::ImageRgb32F(ImageBuffer::from_pixel(16, 16, image::Rgb(linear)))
+            .save(dir.join("iron.exr"))
+            .unwrap();
+        for stem in ["steel", "iron"] {
+            png(
+                &dir.join(format!("{stem}_rmaos.png")),
+                16,
+                16,
+                [90, 208, 201, 255],
+            );
+        }
+        let run = || {
+            plan_and_run(mode, &inputs, d.path(), |r, derive| {
+                if let Some(d) = derive {
+                    d.params.keep_metal_brightness = true;
+                    r.overrides.push(parse_set("format=rgba8").unwrap());
+                }
+            })
+            .0
+        };
+        let out = d.path().join("vanilla");
+        let png_key = "textures/arm/steel.dds";
+        let exr_key = "textures/arm/iron.dds";
+        let summary = run();
+        assert_eq!(summary.failed, 0);
+        let png_px = diffuse_mip0(&out.join(png_key));
+        let exr_px = diffuse_mip0(&out.join(exr_key));
+        let manifest = Manifest::at(&out);
+        let records = manifest.read().unwrap();
+        let identity = records[png_key].sources[0].derive.as_ref().unwrap();
+        let bytes = sha256_file(&out.join(png_key)).unwrap();
+        // 3.7.0, uncompressed RGBA8 so the byte pin is independent of the block encoder.
+        let (old_id, old_bytes) = match mode {
+            DeriveMode::Vanilla => (
+                "670974213fd268ef00ebb681765d809c6b99acdf5df6d4ea7d4f1750c715b643",
+                "c3f99853a48fe67759d5c61493cf27c6fa19ac3da37f9cc460627e0517a03f5f",
+            ),
+            DeriveMode::Cm => (
+                "d4935fc3a0e5d98edb57a20fdf790f5bd62f2886de2eacf6436328c0c4ec66d0",
+                "779232ea1e0e4d0901a5ca8550a430c49faf2416c004dfc22cc82789dde37dd3",
+            ),
+        };
+        assert_eq!(identity, old_id);
+        assert_eq!(bytes, old_bytes);
+        assert_eq!(png_px.len(), exr_px.len());
+        differences.push(
+            png_px
+                .iter()
+                .flatten()
+                .zip(exr_px.iter().flatten())
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap(),
+        );
+        // In 3.7.0 both albedos used the same path-independent recipe.
+        for key in [png_key, exr_key] {
+            let mut old: ManifestRecord = serde_json::from_value(records[key].raw.clone()).unwrap();
+            old.engine_version = "3.7.0".into();
+            for (source, previous) in old.sources.iter_mut().zip(&records[png_key].sources) {
+                source.derive = Some(identity.clone());
+                source.derive_role.clone_from(&previous.derive_role);
+            }
+            manifest.append(&old).unwrap();
+        }
+        let again = run();
+        let updated = manifest.read().unwrap();
+        rewrites.push((
+            again.converted,
+            updated[exr_key].sources[0].derive.as_ref() != Some(identity),
+        ));
+        assert_eq!(updated[png_key].engine_version, "3.7.0");
+        assert_eq!(run().converted, 0);
+    }
+    assert!(
+        differences.iter().all(|&n| n <= 1),
+        "{differences:?}, {rewrites:?}"
+    );
+    assert_eq!(rewrites, [(1, true); 2]);
+}

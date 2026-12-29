@@ -40,6 +40,8 @@ pub struct Analysis {
     pub alpha_hist: AlphaHistogram,
     /// R, G and B agree within 4/255 for every pixel.
     pub grayscale: bool,
+    /// RG, RB, GB, RA, GA, BA. A bit is set if some pixel differs by more than 4 codes (Note TI4).
+    pub differing_pairs: u8,
     /// Share of pixels whose alpha code is not 255.
     pub non_white_share: f64,
     /// Predicted 1x1 alpha (box average of the base).
@@ -81,6 +83,7 @@ pub struct ExrStoredStats {
     pub min: [f32; 3],
     pub max: [f32; 3],
     pub nonfinite: [u64; 3],
+    pub differing_pairs: u8,
 }
 
 impl From<crate::load::ExrStored> for ExrStoredStats {
@@ -89,6 +92,7 @@ impl From<crate::load::ExrStored> for ExrStoredStats {
             min: s.min(),
             max: s.max(),
             nonfinite: s.nonfinite,
+            differing_pairs: s.differing_pairs,
         }
     }
 }
@@ -97,6 +101,20 @@ impl From<crate::load::ExrStored> for ExrStoredStats {
 pub(crate) const NORMAL_LEN_TOL: f64 = 0.1;
 
 impl Analysis {
+    /// Whether the three source channels selected by a swizzle agree within four codes at every pixel.
+    pub(crate) fn gray_channels(&self, channels: [usize; 3], straight: bool) -> bool {
+        let pairs = match self.exr_stored {
+            Some(s) if straight => s.differing_pairs,
+            _ => self.differing_pairs,
+        };
+        crate::image::CHANNEL_PAIRS
+            .iter()
+            .enumerate()
+            .all(|(i, &(a, b))| {
+                pairs & (1 << i) == 0 || !channels.contains(&a) || !channels.contains(&b)
+            })
+    }
+
     /// The pixels read as a tangent-space normal map: unit length when decoded as `*2 - 1`, with Z >= 0 so blue sits
     /// high.
     pub fn looks_like_tangent_normal(&self) -> bool {
@@ -188,22 +206,7 @@ pub fn low_alpha_is_speck_noise(
 /// smallest-mip alpha is at or above it is a plain env mask, and source alpha whose minimum reaches it is opaque.
 pub const CS_COMPLEX_GATE_CODE: u8 = 251;
 
-/// Round a stored value to the nearest 8-bit code, clamping to `[0, 1]` first.
-/// NaN maps to 0.
-#[inline]
-pub fn code8(v: f32) -> u8 {
-    // `f32::round` is a library call on baseline x86-64, and `as` checks for overflow. Adding 2^23 leaves the nearest
-    // whole number, ties to even, in the low mantissa bits; a tie that went down is moved up. Exact for 0..=255.
-    const SHIFT: f32 = 8_388_608.0;
-    let x = if v > 0.0 { v } else { 0.0 };
-    let x = if x < 1.0 { x } else { 1.0 } * 255.0;
-    let shifted = x + SHIFT;
-    (shifted.to_bits() + u32::from(x - (shifted - SHIFT) >= 0.5)) as u8
-}
-
-/// The widest spread, in 8-bit codes, that still counts as one value: R, G and B within it are grey
-/// ([`Analysis::grayscale`]), and a channel whose range is within it is flat ([`is_flat`], Note FM36).
-pub const FLAT_CODES: i32 = 4;
+pub use crate::image::{code8, FLAT_CODES};
 
 /// Whether a channel that stores `min..=max` holds one value, to [`FLAT_CODES`].
 pub fn is_flat(min: f32, max: f32) -> bool {
@@ -234,7 +237,7 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
     let mut nonfinite = [0u64; 4];
     let mut inf255 = 0u64;
     let mut len_n = 0u64;
-    let (mut gray, mut len_err, mut peak) = (true, 0.0f64, 0f32);
+    let (mut differing_pairs, mut len_err, mut peak) = (0u8, 0.0f64, 0f32);
     let mut codes = hints.bands.then(|| Box::new([[0u64; 256]; 4]));
     let mut alpha_codes = [0u64; 256];
     // One simple pass per statistic over a block that stays in the L1 cache: the compiler turns each into vector code,
@@ -260,10 +263,7 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
                 }
             }
         }
-        gray = gray
-            && code
-                .iter()
-                .all(|c| c[0].max(c[1]).max(c[2]) - c[0].min(c[1]).min(c[2]) <= FLAT_CODES as u8);
+        differing_pairs = crate::image::differing_pairs(differing_pairs, code);
         low_alpha += px
             .iter()
             .map(|p| u64::from(is_low_alpha(p[3])))
@@ -365,7 +365,8 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
         channels: ch,
         alpha,
         alpha_hist: hist,
-        grayscale: gray,
+        grayscale: differing_pairs & 0b111 == 0,
+        differing_pairs,
         non_white_share: (count as u64 - hist.eq255) as f64 / n,
         mean_alpha: ch[3].mean,
         normal_len_err: len_err / ln,

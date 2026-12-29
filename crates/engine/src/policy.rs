@@ -2812,8 +2812,6 @@ fn cube_checks(p: &Profile, add: &mut impl FnMut(Code, String)) {
 /// the default, so it is the user's: it is named only when that channel is flat (an A pick on a source with no alpha
 /// channel reads 255). When the picked R, G, B or A is flat and another channel varies, the first varying one in R, G, B, A
 /// order is suggested.
-// shortcut: where a swizzle mixes varying channels (`rgg1`), R, G and B of the source are compared in their place, because
-// the analysis holds no other pair; store the pairs' spreads when its version moves for another reason.
 fn gray_pick_problem(p: &Profile, a: &Analysis, has_alpha: bool) -> Option<String> {
     let pick = p.channels.grayscale_source;
     let has_alpha = has_alpha && crate::ops::reads_source_alpha(p);
@@ -2831,15 +2829,19 @@ fn gray_pick_problem(p: &Profile, a: &Analysis, has_alpha: bool) -> Option<Strin
     };
     let flat = |c: usize| crate::analyse::is_flat(range(c).0, range(c).1);
     let one = letter(0) == letter(1) && letter(1) == letter(2);
-    let lanes = [0, 1, 2].map(range);
-    let colours = (0..3).all(|c| matches!(letter(c), Some('r' | 'g' | 'b')));
+    let source = |i| letter(i).and_then(|c| if has_alpha { "rgba" } else { "rgb" }.find(c));
     let gray = if one {
-        !flat(0) || (a.grayscale && colours)
+        !flat(0)
+            || (a.gray_channels([0, 1, 2], p.alpha.exr_straight)
+                && matches!(letter(0), Some('r' | 'g' | 'b')))
+    } else if let [Some(r), Some(g), Some(b)] = [0, 1, 2].map(source) {
+        a.gray_channels([r, g, b], p.alpha.exr_straight)
     } else {
-        let constant = lanes.iter().any(|(min, max)| min == max);
+        // A literal or synthesised channel has no pair statistics (FM36).
+        let lanes = [0, 1, 2].map(range);
         let min = lanes.iter().fold(f32::MAX, |min, lane| min.min(lane.0));
         let max = lanes.iter().fold(f32::MIN, |max, lane| max.max(lane.1));
-        crate::analyse::is_flat(min, max) || (a.grayscale && (colours || !constant))
+        crate::analyse::is_flat(min, max)
     };
     let picked = match pick {
         GraySource::R => Some(0),
@@ -4401,6 +4403,7 @@ mod tests {
                 p.channels.swizzle = Some("rgbr".into());
                 p.alpha.exr_straight = straight;
                 a.exr_stored = Some(ExrStoredStats {
+                    differing_pairs: 0,
                     min: [1.0; 3],
                     max: [1.0; 3],
                     nonfinite: [0; 3],
