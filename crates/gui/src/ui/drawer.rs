@@ -70,10 +70,15 @@ pub fn files_tab(ui: &mut egui::Ui, model: &mut AppModel, state: &mut DrawerStat
             let height = left.max(4.0 * row);
             files(ui, model, state, height, &mut picked, &mut reveal);
         });
-    if let Some(key) = picked {
+    if let Some((also, key)) = picked {
         // Note IN12: from Archives the selected texture is shown in Textures, as a Problems file click does.
         super::navigate(ui.ctx(), model, move |ctx, m| {
-            if m.select_job(&key) && super::header::archives_view_active(ctx) {
+            let selected = if also {
+                m.select_source(Path::new(&key))
+            } else {
+                m.select_job(&key)
+            };
+            if selected && super::header::archives_view_active(ctx) {
                 super::header::set_meshes_view(ctx, false);
             }
         });
@@ -557,7 +562,7 @@ fn files(
     model: &AppModel,
     state: &mut DrawerState,
     height: f32,
-    picked: &mut Option<String>,
+    picked: &mut Option<(bool, String)>,
     reveal: &mut Option<std::path::PathBuf>,
 ) {
     let filter = state.filter;
@@ -581,9 +586,16 @@ fn files(
                     continue;
                 };
                 ui.horizontal(|ui| {
-                    let label = engine::events::job_label(&r.job_key);
+                    let label = r.label();
                     if ui.selectable_label(false, label.as_ref()).clicked() {
-                        *picked = Some(r.job_key.clone());
+                        *picked = Some((
+                            r.also,
+                            if r.also {
+                                r.path.clone()
+                            } else {
+                                r.job_key.clone()
+                            },
+                        ));
                     }
                     ui.label(r.state.label());
                     if !r.warnings.is_empty() {

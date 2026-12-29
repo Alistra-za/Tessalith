@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Files labels each Also output and selects its source when you click it, even if a main export file has the same name.
 - Fixed: When an Also folder and the main export use the same file name, their warnings, marks and file counts stay separate.
 - Fixed: If another window unloads plugins during a scan, Problems and the CS PBR card no longer mistake an empty match for proof that no texture set uses a texture.
 - Fixed: After a scan in another window, automatic picks and the grass hint follow the new records, even if this window’s scan stopped.

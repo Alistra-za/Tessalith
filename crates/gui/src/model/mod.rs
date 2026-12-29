@@ -6212,6 +6212,20 @@ impl AppModel {
         }
     }
 
+    /// An Also output has no primary job. A pack may share its first source's input path.
+    pub(crate) fn select_source(&mut self, path: &Path) -> bool {
+        let Some(i) = self
+            .items
+            .iter()
+            .find(|i| i.kind != ItemKind::Packed && i.input == path)
+        else {
+            return false;
+        };
+        let key = i.key.clone();
+        self.select_item(&key);
+        true
+    }
+
     /// Select the texture whose output is `job_key`. False when no item has that output.
     pub fn select_job(&mut self, job_key: &str) -> bool {
         let Some(k) = self

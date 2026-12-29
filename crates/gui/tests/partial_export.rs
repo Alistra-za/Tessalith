@@ -1959,3 +1959,62 @@ fn a_borrowed_copy_never_lands_on_the_file_of_a_set_outside_the_run() {
         assert!(run == "whole" || now.1 == before.1, "{run}");
     }
 }
+
+#[test]
+fn clicking_an_also_file_follows_its_source_when_the_job_key_is_reused() {
+    use egui_kittest::kittest::Queryable;
+    use sdc_gui::model::Selection;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr(d.path());
+    m.set_also_tick(AlsoTarget::Vanilla, true);
+    m.set_also_settings(|c| c.names.vanilla = Some("pbr".into()));
+    idle_long(&mut m);
+    whole(&mut m);
+    let key = "pbr/arm/steel.dds";
+    let other = "pbr/arm/iron.png";
+    let src = "pbr/arm/steel.png";
+    let also = m
+        .export
+        .rows
+        .iter()
+        .find(|r| r.also && r.job_key == key)
+        .unwrap();
+    assert_eq!(Path::new(&also.path), m.item(src).unwrap().input);
+    // A later plan gave this primary job key to iron. Files still shows the last export.
+    for item in &mut m.items {
+        if item.key == other {
+            item.job_key = key.into();
+        } else if item.key == src {
+            item.job_key = "renamed.dds".into();
+        }
+    }
+    m.selection = Selection::None;
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(1600.0, 1100.0))
+        .build_ui_state(
+            |ui, m: &mut AppModel| {
+                sdc_gui::ui::drawer::files_tab(ui, m, &mut Default::default());
+            },
+            m,
+        );
+    h.run();
+    let label = format!("Also: {key}");
+    let count = h.query_all_by_label(key).count();
+    if let Some(row) = h.query_by_label(&label) {
+        row.click();
+    } else {
+        h.query_all_by_label(key).nth(1).unwrap().click();
+    }
+    h.run();
+    assert_eq!(
+        (count, h.state().selection.clone()),
+        (1, Selection::Item(src.into()))
+    );
+    h.get_by_label(&label);
+    h.get_by_label(key).click();
+    h.run();
+    assert_eq!(h.state().selection, Selection::Item(other.into()));
+}
