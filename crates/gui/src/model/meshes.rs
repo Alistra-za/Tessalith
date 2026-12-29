@@ -506,18 +506,25 @@ pub fn scan_written(db: &Path) -> Option<String> {
     Some(crate::crash_log::date(secs))
 }
 
-/// The folder the scan in `store` read: the parent of the Overwrite origin's root (an MO2 scan always adds one,
-/// `modscan/src/mo2.rs`), else the root of the only mod origin (a folder scan), else `None`.
-// shortcut: an MO2 `overwrite_directory` outside the instance names the wrong folder, and the file time is the store's
-// last write (either file), which any later write moves (a migration, a later NIF-team table); upgrade when modscan
-// records the instance and the scan time. Only enabled origins count: earlier scans stay as disabled rows.
+/// The folder the scan in `store` read: for an MO2 scan (it always adds an Overwrite origin, `modscan/src/mo2.rs`) the
+/// parent of that origin's root, when a mod's folder is in a folder beside it, as in MO2's own layout; an
+/// `overwrite_directory` moved elsewhere says nothing about where the rest was. Else the root of the only mod origin (a
+/// folder scan), else `None`. Only enabled origins count: earlier scans stay as disabled rows.
+// shortcut: an MO2 scan with `mod_directory` or `overwrite_directory` moved, or with no mod enabled, names no folder,
+// and the file time is the store's last write (either file), which any later write moves (a migration, a later NIF-team
+// table); upgrade when modscan records the instance and the scan time.
 fn scan_root(store: &Store) -> Option<String> {
     let rows = store.enabled_scan_roots().ok()?;
-    if let Some((_, root)) = rows
+    if let Some((_, overwrite)) = rows
         .iter()
         .find(|(k, _)| *k == modscan::store::KIND_OVERWRITE)
     {
-        return Path::new(root).parent().map(|p| p.display().to_string());
+        let base = Path::new(overwrite).parent()?;
+        let beside = |(k, root): &(i32, String)| {
+            *k == modscan::store::KIND_MOD
+                && Path::new(root).parent().and_then(Path::parent) == Some(base)
+        };
+        return rows.iter().any(beside).then(|| base.display().to_string());
     }
     match rows.as_slice() {
         [(_, root)] => Some(root.clone()),

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: with MO2's overwrite folder outside the instance, the Meshes list no longer says its scan was of the folder that holds it.
 - Fixed: `sdc nif set --clips` no longer writes new text keys, with only `start` and `end`, over a clip whose text keys can't be read. It names the clip and the reason, and writes nothing.
 - Fixed: when two shapes of a mesh have the same warning, each Problems row now names its shape, and a click on it selects that shape.
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
