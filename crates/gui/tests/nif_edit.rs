@@ -16930,6 +16930,7 @@ fn nif_warnings_are_problems() {
                     block: shader,
                     field: Field::Slsf1
                 }),
+                several: false,
             },
             NifProblem {
                 level: NifLevel::Warning,
@@ -16942,6 +16943,7 @@ fn nif_warnings_are_problems() {
                     block: ctrl,
                     field: Field::Frequency
                 }),
+                several: false,
             },
         ],
         "one row each, the blocker once"
@@ -24345,6 +24347,7 @@ fn a_worklist_row_of_a_texture_slot_selects_its_shape() {
     );
     // the set is both shapes'
     assert_eq!(row.shape.as_deref(), Some("A and 1 more"));
+    assert!(row.several);
     m.show_nif_tab("meshes/x.nif", row.tab, row.field, row.target.as_ref());
     assert!(
         matches!(m.edit.as_ref().unwrap().selection, Selection::Shape(_)),
@@ -24406,6 +24409,7 @@ fn two_shapes_with_one_warning_have_rows_of_their_own() {
         .collect();
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_ne!(rows[0], rows[1]);
+    assert!(rows.iter().all(|p| p.several), "{rows:?}");
     m.select_edit(Selection::Shape(a));
     m.show_nif_tab(
         "meshes/x.nif",
@@ -24453,6 +24457,113 @@ fn a_stale_worklist_row_selects_no_other_shape() {
     assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(a));
     m.show_nif_tab("meshes/x.nif", row.tab, row.field, row.target.as_ref());
     assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(b));
+}
+
+/// An edit of U offset on `block`'s shader whose base the file doesn't hold: its row is a conflict or "missing".
+fn stale_edit(m: &mut MeshesModel, shape: Option<&str>, block: u32) {
+    m.edit_push(
+        vec![Op::SetField {
+            at: Anchor {
+                block,
+                kind: "BSLightingShaderProperty".into(),
+                shape: shape.map(str::to_string),
+                role: Role::Shader,
+            },
+            field: Field::UvOffset(0),
+            value: Value::F32(1f32.to_bits()),
+            base: Value::F32(5f32.to_bits()),
+        }],
+        None,
+    );
+}
+
+fn shader_of(m: &MeshesModel, shape: u32) -> u32 {
+    m.edit
+        .as_ref()
+        .unwrap()
+        .model
+        .shape(shape)
+        .unwrap()
+        .shader
+        .unwrap()
+}
+
+fn rows_starting(m: &MeshesModel, start: &str) -> Vec<sdc_gui::model::meshes::NifProblem> {
+    let rows = m.nif_problems();
+    let rows = rows.iter().filter(|p| p.text.starts_with(start));
+    rows.cloned().collect()
+}
+
+/// Review R1: the recorded block of an edit whose shape is gone is a number of the old file.
+#[test]
+fn a_row_of_an_edit_whose_shape_is_gone_selects_no_shape() {
+    for (name, start) in [(Some("A"), "A: "), (None, "UV offset U")] {
+        let (mut m, [b, c]) = two_warned_shapes("B", "C");
+        let block = shader_of(&m, c);
+        stale_edit(&mut m, name, block);
+        let rows = rows_starting(&m, start);
+        assert_eq!(rows.len(), 1, "{:?}", m.nif_problems());
+        assert_eq!(rows[0].shape, None);
+        m.select_edit(Selection::Shape(b));
+        m.show_nif_tab("meshes/x.nif", rows[0].tab, None, rows[0].target.as_ref());
+        assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(b));
+    }
+}
+
+/// Review R2: the row of a conflicted extra data edit selects the shape that has the data.
+#[test]
+fn a_conflicted_extra_data_edit_selects_its_shape() {
+    let (mut m, [a, b]) = two_warned_shapes("A", "B");
+    for shape in [a, b] {
+        let e = m.edit.as_ref().unwrap();
+        let at = nif::edit::anchor_role(&e.model, Some(shape), Role::Shape).unwrap();
+        m.edit_push(
+            vec![Op::AddExtra {
+                at,
+                kind: "NiIntegerExtraData".into(),
+                name: "n".into(),
+                value: ExtraValue::Int(5),
+            }],
+            None,
+        );
+    }
+    let e = m.edit.as_ref().unwrap();
+    let role = Role::Extra {
+        on_root: false,
+        name: "n".into(),
+        kind: "NiIntegerExtraData".into(),
+        nth: 0,
+    };
+    let at = nif::edit::anchor_role(&e.model, Some(b), role).unwrap();
+    m.edit_push(
+        vec![Op::EditExtra {
+            at,
+            value: ExtraValue::Int(1),
+            base: ExtraValue::Int(2),
+        }],
+        None,
+    );
+    let rows = rows_starting(&m, "B: Edit extra data");
+    assert_eq!(rows.len(), 1, "{:?}", m.nif_problems());
+    m.select_edit(Selection::Shape(a));
+    m.show_nif_tab("meshes/x.nif", rows[0].tab, None, rows[0].target.as_ref());
+    assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(b));
+}
+
+/// Review R4: conflicts on two shapes of one name (or of none) say which.
+#[test]
+fn conflicts_on_two_shapes_of_one_name_are_told_apart() {
+    let (mut m, shapes) = two_warned_shapes("S", "S");
+    for shape in shapes {
+        let block = shader_of(&m, shape);
+        stale_edit(&mut m, Some("S"), block);
+    }
+    let told: Vec<_> = rows_starting(&m, "S: UV offset U")
+        .into_iter()
+        .map(|p| p.shape.unwrap_or_default())
+        .collect();
+    let number = |s| format!("#{}", m.edit.as_ref().unwrap().model.index3d[&s]);
+    assert_eq!(told, shapes.map(number));
 }
 
 /// Outside Edit, In game / Source is greyed while a scan runs, not silently dead.

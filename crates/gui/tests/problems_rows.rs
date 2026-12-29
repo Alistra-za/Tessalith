@@ -274,6 +274,7 @@ fn nif(level: NifLevel, path: &str, text: &str, tab: NifTab) -> NifProblem {
         field: None,
         shape: None,
         target: None,
+        several: false,
     }
 }
 
@@ -302,6 +303,44 @@ fn a_nif_rows_mark_does_not_depend_on_its_shape() {
     assert_eq!(text, "Blade: slot 5 is empty");
     assert!(mark.is_some());
     assert_eq!(mark, old_mark);
+}
+
+/// Review R6: one mark covers the warning on every shape, and the row's button says so when more than one has it.
+#[test]
+fn a_nif_mark_button_says_it_covers_every_shape() {
+    for several in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened(d.path());
+        let mut p = nif(
+            NifLevel::Warning,
+            "meshes/a.nif",
+            "slot 5 is empty",
+            NifTab::Shader,
+        );
+        p.several = several;
+        m.set_nif_problems(Arc::new(vec![p]));
+        let rows = problems(&m);
+        let row = rows.iter().find(|p| matches!(p.at, At::Nif(_))).unwrap();
+        assert_eq!(
+            row.detail.as_deref(),
+            several.then_some(bottom::ONE_MARK_EVERY_SHAPE)
+        );
+        m.show_tab(sdc_gui::model::bottom::BottomTab::Problems);
+        let mut h = harness(m);
+        h.run();
+        h.query_all_by_label_contains("Mark as intended: ")
+            .find(|b| {
+                let name = b.accesskit_node().label().unwrap_or_default();
+                name.ends_with("slot 5 is empty")
+            })
+            .expect("the row's mark button")
+            .hover();
+        h.run();
+        let said = h.query_by_label_contains(
+            "stops counting against Ready. Undo brings it back. One mark covers",
+        );
+        assert_eq!(said.is_some(), several);
+    }
 }
 
 /// An Info row (here a NIF one) never takes "ready" away: the flagged counts do not move.

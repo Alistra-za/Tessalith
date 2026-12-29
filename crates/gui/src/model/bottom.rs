@@ -441,6 +441,9 @@ pub enum At {
     Nif(String),
 }
 
+/// The hover of a NIF row, and of its mark button, when more than one shape has its warning.
+pub const ONE_MARK_EVERY_SHAPE: &str = "One mark covers this warning on every shape of this mesh.";
+
 /// Note FC3: a row's action, drawn as its button. Each arm is built by the row kind that needs it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fix {
@@ -1287,6 +1290,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 if let Some(shape) = &n.shape {
                     p.text = format!("{shape}: {}", p.text);
                 }
+                p.detail = n.several.then(|| ONE_MARK_EVERY_SHAPE.into());
                 p
             })
     };

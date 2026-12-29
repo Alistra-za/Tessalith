@@ -2114,6 +2114,32 @@ fn an_overwrite_folder_outside_the_instance_names_no_folder() {
     assert_eq!(s.root, None);
 }
 
+/// Review R7: `ModOrganizer.ini` may write the mods folder in another case and with `/`; it is still beside overwrite.
+#[cfg(windows)]
+#[test]
+fn a_mods_folder_spelled_another_way_still_names_the_instance() {
+    let d = instance("+A\n");
+    let ini = d.path().join("ModOrganizer.ini");
+    let mut text = std::fs::read_to_string(&ini).unwrap();
+    let mods = d.path().join("mods").display().to_string();
+    text.push_str("[Settings]\nmod_directory=");
+    text.push_str(&mods.to_uppercase().replace('\\', "/"));
+    std::fs::write(&ini, text).unwrap();
+    put(d.path(), "mods/A/meshes/x.nif", None);
+    let mut m = scan_model(d.path().join("scan.db"));
+    m.activate_with(None);
+    m.use_instance(d.path().to_path_buf(), "Default".into());
+    start_scan(&mut m);
+    wait(&mut m);
+    assert_eq!(m.error, None);
+    m.reload();
+    let s = m.scan_source().expect("a scan source");
+    assert_eq!(
+        s.root.as_deref(),
+        Some(d.path().display().to_string().as_str())
+    );
+}
+
 /// Review E16: a folder scan names the folder.
 #[test]
 fn a_folder_scan_names_the_folder() {

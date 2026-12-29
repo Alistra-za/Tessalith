@@ -1800,6 +1800,7 @@ fn nif(level: sdc_gui::model::meshes::NifLevel, path: &str) -> sdc_gui::model::m
         field: None,
         shape: None,
         target: None,
+        several: false,
     }
 }
 

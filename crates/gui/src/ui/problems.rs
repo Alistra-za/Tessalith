@@ -456,11 +456,15 @@ pub(super) fn mark_click(
         (false, true) => return None,
     };
     let b = ui.add_enabled(off.is_none(), egui::Button::new(text));
+    let tip = match (&p.at, &p.detail) {
+        (At::Nif(_), Some(more)) => format!("{tip} {more}").into(),
+        _ => std::borrow::Cow::Borrowed(tip),
+    };
     b.widget_info(|| {
         let name = format!("{text}: {}", row_name(p));
         egui::WidgetInfo::labeled(egui::Role::Button, off.is_none(), name)
     });
-    super::off_or_tip(b, off, tip)
+    super::off_or_tip(b, off, &tip)
         .clicked()
         .then(|| (key.clone(), !p.intended, row_name(p)))
 }

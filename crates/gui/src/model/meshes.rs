@@ -512,7 +512,8 @@ pub fn scan_written(db: &Path) -> Option<String> {
 /// folder scan), else `None`. Only enabled origins count: earlier scans stay as disabled rows.
 // shortcut: an MO2 scan with `mod_directory` or `overwrite_directory` moved, or with no mod enabled, names no folder,
 // and the file time is the store's last write (either file), which any later write moves (a migration, a later NIF-team
-// table); upgrade when modscan records the instance and the scan time.
+// table); record the instance and the scan time in modscan if a user asks why the line names no folder, or takes the
+// date for the scan's.
 fn scan_root(store: &Store) -> Option<String> {
     let rows = store.enabled_scan_roots().ok()?;
     if let Some((_, overwrite)) = rows
@@ -520,9 +521,12 @@ fn scan_root(store: &Store) -> Option<String> {
         .find(|(k, _)| *k == modscan::store::KIND_OVERWRITE)
     {
         let base = Path::new(overwrite).parent()?;
+        // as Windows compares: `ModOrganizer.ini` may spell the mods folder in another case
+        let key = engine::publish::path_key(base);
         let beside = |(k, root): &(i32, String)| {
+            let above = Path::new(root).parent().and_then(Path::parent);
             *k == modscan::store::KIND_MOD
-                && Path::new(root).parent().and_then(Path::parent) == Some(base)
+                && above.is_some_and(|a| engine::publish::path_key(a) == key)
         };
         return rows.iter().any(beside).then(|| base.display().to_string());
     }

@@ -546,6 +546,7 @@ pub fn nif_problem_warning(text: &str) -> sdc_gui::model::meshes::NifProblem {
         field: None,
         shape: None,
         target: None,
+        several: false,
     }
 }
 
