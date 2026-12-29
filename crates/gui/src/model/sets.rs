@@ -4283,9 +4283,9 @@ impl AppModel {
 
     /// Note TE4: names the sets whose share of `before` the landed plan left empty while their line stayed: the file is
     /// gone from disk, or has another slot or none. A file that can't be asked about is not called gone.
-    // shortcut: a file that went while the project was closed has no plan before it, so no message names it. Harmless:
-    // nothing is lost on disk or in the documents, and the sharing card shows the red ? with a Problems row. Keep the
-    // last plan's shares in the project if a user reports a share lost unnoticed between two sessions.
+    // shortcut: there is no loss message for a file removed between sessions. Only an external change while
+    // closed can miss the comparison. The line stays and its card shows a red ? when visible. Problems lists
+    // the missing share only for sets in the run. Persist share evidence if a user misses such a loss.
     pub(super) fn note_vanished_shares(&mut self, before: Option<ShareSnapshot>) {
         let (Some(before), Some(doc)) = (before, &self.sets_doc) else {
             self.uncertain_shares.clear();

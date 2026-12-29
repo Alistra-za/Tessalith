@@ -7406,3 +7406,34 @@ fn an_unreadable_share_waits_for_evidence() {
     idle(&mut m);
     assert_eq!(lost_lines(&m), [LEAF_LOST]);
 }
+
+#[test]
+fn an_excluded_missing_share_marks_its_card_alone() {
+    use sdc_gui::model::{bottom::problems, set_groups::GroupTarget};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    m.move_to_group(&["landscape/leaf".into()], GroupTarget::New("out".into()))
+        .unwrap();
+    idle(&mut m);
+    m.set_group_excluded("out", true).unwrap();
+    idle(&mut m);
+    m.save().unwrap();
+    let root = m.root.clone().unwrap();
+    std::fs::remove_file(root.join("landscape/rock01_normal.png")).unwrap();
+    let mut again = sdc_gui::model::AppModel::new(m.settings.clone(), None, session());
+    again.open_folder(root);
+    idle(&mut again);
+    let all = set_views(&again);
+    let leaf = view(&all, "landscape/leaf");
+    assert!(!again.in_run(&leaf.key));
+    assert!(leaf
+        .missing
+        .iter()
+        .any(|x| matches!(x, Missing::Borrow { slot: 2, .. })));
+    assert!(
+        !problems(&again)
+            .iter()
+            .any(|p| p.text.contains("slot2 from landscape/rock01")),
+        "an excluded set should have no Problems row"
+    );
+}
