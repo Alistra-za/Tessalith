@@ -28,6 +28,7 @@
 - An open path list no longer filters every scanned path each frame.
 - The JSON editor's path picker lists the latest scan's paths, not sometimes the previous scan's.
 - The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
+- A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.
 
 ## 3.7.0
 

@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use vfs::archive::{
     check_exclude, create, exclude_key, excluded, extract, game_path, rule_hint, rule_key, Archive,
     CreateError, CreateOptions, CreateReport, ExtractError, ExtractOptions, ExtractReport, Fate,
@@ -47,6 +47,8 @@ pub const CREATE_STOPPED: &str = "the create stopped";
 /// Why Create is off (with the name's, the size's and a rule's own errors, and the reasons above).
 pub const NO_INPUT: &str = "Choose a folder to pack";
 pub const NO_DEST: &str = "Choose where the archives go";
+/// A look at a disk that the form waits for.
+pub const CHECKING: &str = "Checking the folder…";
 /// The Split archives at field's errors, one message per `vfs::pack::SizeError` the field can reach (Note IW3);
 /// `FractionalBytes` needs a bare number in bytes, so it shares `SIZE_FORMAT`.
 pub const SIZE_EMPTY: &str = "Enter a size in GiB, for example 1.5";
@@ -307,7 +309,7 @@ impl Spelling {
             .unwrap_or(&options.name);
         Some(Spelling {
             dest: options.dest.clone(),
-            dest_id: std::fs::canonicalize(&options.dest).ok(),
+            dest_id: None,
             name: spelled.to_owned(),
             note: format!(
                 "An earlier run in this folder wrote {file}, so Create keeps that spelling."
@@ -1838,9 +1840,65 @@ impl RecentRow {
     }
 }
 
+/// What a look leaves to do, on the window's thread.
+type Answer = Box<dyn FnOnce(&mut ArchivesModel) + Send>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Who {
+    Create,
+    Pack,
+}
+
+/// A Create or Pack that waits until the page holds nothing in its destination.
+struct Wait {
+    ticket: u64,
+    dest: PathBuf,
+    /// The look has answered and what it named is let go of; `stamp` is what the page held then.
+    cleared: bool,
+    /// The destination is there, so it can hold an archive.
+    there: bool,
+    stamp: (u64, u64),
+}
+
+struct PageLooks {
+    tx: Sender<Answer>,
+    rx: Receiver<Answer>,
+}
+
+impl Default for PageLooks {
+    fn default() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        PageLooks { tx, rx }
+    }
+}
+
 /// The Archives view's model, held by `SdcApp` beside the Meshes one.
 #[derive(Default)]
 pub struct ArchivesModel {
+    looks: PageLooks,
+    /// The `input_seq` of the Mod folder choice (Choose…, a drop, the link) that waits for a look; Create is off.
+    input_look: Option<u64>,
+    /// Moves on every drop, so an older drop's archive is not opened after a newer one.
+    drop_seq: u64,
+    /// When the Open folder look that has not answered was started.
+    open_look: Option<Instant>,
+    /// A Create or Pack found no thread to check with, for `take_check_failed`.
+    check_failed: bool,
+    /// The `draft_id` of each Leave out a file… look that has not answered.
+    exclude_looks: Vec<u64>,
+    /// Moves on every landed result.
+    result_seq: u64,
+    /// The Create and the Pack that wait for `release` (Note OP1).
+    create_wait: Option<(Wait, CreateOptions, String)>,
+    pack_wait: Option<Wait>,
+    /// The Pack's wait is over, for `take_pack_released`.
+    pack_released: bool,
+    /// Moves on every wait, so a cancelled one's answer finds nothing.
+    tickets: u64,
+    /// Threads joining replaced open workers that have not answered.
+    joining: u32,
+    /// The Open folder request's answer, for `SdcApp::ui`: the path, and whether it is a folder.
+    open_folder_answer: Option<(PathBuf, bool)>,
     /// The UI thread's shared picker (`Picker::default`), so one open file dialog blocks every picker button.
     pub picker: super::picker::Picker,
     pub tab: PageTab,
@@ -1934,8 +1992,16 @@ pub struct ArchivesModel {
     kept: Option<Kept>,
     /// The open project's own export folder (`set_project_export`).
     pub project_export: Option<PathBuf>,
-    /// Whether `project_export` is a folder, looked up when it changes, when the Create tab comes up, when the page is shown again, when the window regains focus and when the link is used, never per frame.
+    /// The last answer to whether `project_export` is a folder, asked again when it changes, when the Create tab comes up, when the page is shown again, when the window regains focus and when the link is used, never per frame.
     project_export_there: bool,
+    /// The looks at `project_export` (Note ST1).
+    pub export_looks: super::looks::FolderLooks,
+    /// The link click that waits for a look: the folder, its choice's `input_seq` and the draft it was made in.
+    use_export: Option<(PathBuf, u64, u64)>,
+    /// Moves on every choice of the Mod folder.
+    input_seq: u64,
+    /// The window a look wakes, set by `SdcApp::ui` and the page.
+    pub repaint: egui::Context,
     /// The open worker of the archive on the page, and its stop flag (checked between its blocks of sizes).
     open_worker: Option<JoinHandle<()>>,
     open_stop: Arc<AtomicBool>,
@@ -1992,6 +2058,18 @@ pub struct ArchivesModel {
     /// Tests: Leave out a file… takes the picked path to be this kind (a link needs rights some runners lack).
     #[cfg(feature = "test-hooks")]
     pub leaf_kind: Option<LeafKind>,
+    /// Tests: every look of the page calls this first, on its thread, and no frame waits for it.
+    #[cfg(feature = "test-hooks")]
+    pub look_gate: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Tests: how long a close waits for the Open folder look, instead of half a second.
+    #[cfg(feature = "test-hooks")]
+    pub open_wait: Option<Duration>,
+    /// Tests: the look after this many others finds no thread.
+    #[cfg(feature = "test-hooks")]
+    pub fail_look_in: Option<usize>,
+    /// Tests: the next survey worker waits for this lock first and sees no stop flag meanwhile.
+    #[cfg(feature = "test-hooks")]
+    pub survey_stuck: Option<Arc<std::sync::Mutex<()>>>,
     /// Tests: the next job's worker ends without sending its result.
     #[cfg(feature = "test-hooks")]
     pub drop_result: bool,
@@ -2034,6 +2112,50 @@ impl ArchivesModel {
         self.open_worker.as_ref().is_none_or(|h| h.is_finished())
     }
 
+    /// Note OP1: `work` looks at a disk on its own thread, which is never joined, and `poll` runs what it returns. False
+    /// when no thread could be started. Under `test-hooks` with no test gate the answer is taken at once.
+    fn look(&mut self, work: impl FnOnce() -> Answer + Send + 'static) -> bool {
+        #[cfg(feature = "test-hooks")]
+        if let Some(n) = self.fail_look_in.take() {
+            match n.checked_sub(1) {
+                Some(left) => self.fail_look_in = Some(left),
+                None => return false,
+            }
+        }
+        let (tx, ctx) = (self.looks.tx.clone(), self.repaint.clone());
+        #[cfg(feature = "test-hooks")]
+        let gate = self.look_gate.clone();
+        #[cfg(feature = "test-hooks")]
+        let held = gate.is_some();
+        let started = std::thread::Builder::new()
+            .name("archives look".into())
+            .spawn(move || {
+                #[cfg(feature = "test-hooks")]
+                if let Some(gate) = gate {
+                    gate();
+                }
+                let _ = tx.send(work());
+                ctx.request_repaint();
+            });
+        #[cfg(feature = "test-hooks")]
+        let started = started.map(|t| {
+            if !held {
+                let _ = t.join();
+                self.take_looks();
+            }
+        });
+        started.is_ok()
+    }
+
+    fn take_looks(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok(answer) = self.looks.rx.try_recv() {
+            answer(self);
+            changed = true;
+        }
+        changed
+    }
+
     /// Opens `path` on the "archive-open" thread; a newer open wins. The worker sends the archive (or why it could not
     /// be opened), then every file's sizes in blocks, then "done". While a Create runs, an archive in its destination
     /// is refused (`BEING_CREATED`).
@@ -2047,17 +2169,42 @@ impl ArchivesModel {
         self.stale_open.retain(|h| !h.is_finished());
         self.stale_open.extend(self.open_worker.take());
         if let Job::Creating { options, .. } = &self.job {
-            if path
-                .parent()
-                .is_some_and(|p| same_folder(p, &options.dest) == Some(true))
-            {
-                self.browse = Browse::Failed {
-                    path,
-                    message: BEING_CREATED.into(),
-                };
+            if let Some(parent) = path.parent().map(Path::to_owned) {
+                let dest = options.dest.clone();
+                self.browse = Browse::Opening(path.clone());
+                let shown = path.clone();
+                let started = self.look(move || {
+                    let same = same_folder(&parent, &dest) == Some(true);
+                    Box::new(move |m: &mut ArchivesModel| {
+                        if generation != m.generation {
+                            return;
+                        }
+                        match &m.job {
+                            Job::Creating { options, .. } if options.dest != dest => m.open(path),
+                            Job::Creating { .. } if same => {
+                                m.browse = Browse::Failed {
+                                    path,
+                                    message: BEING_CREATED.into(),
+                                };
+                            }
+                            _ => m.start_open(path),
+                        }
+                    })
+                });
+                if !started {
+                    self.browse = Browse::Failed {
+                        path: shown,
+                        message: "could not start a thread to look at its folder".into(),
+                    };
+                }
                 return;
             }
         }
+        self.start_open(path);
+    }
+
+    fn start_open(&mut self, path: PathBuf) {
+        let generation = self.generation;
         let stop = Arc::new(AtomicBool::new(false));
         self.open_stop = stop.clone();
         #[cfg(feature = "test-hooks")]
@@ -2291,23 +2438,11 @@ impl ArchivesModel {
     }
 
     fn poll_messages(&mut self) -> bool {
-        let mut changed = self.poll_job();
+        self.export_landed();
+        let looked = self.take_looks();
+        let mut changed = self.poll_job() || looked;
         // Answers first, so a newly picked folder is never drawn with the old folder's counts.
-        for d in self.picker.take() {
-            changed = true;
-            match (d.purpose, d.path) {
-                (PickerPurpose::ArchiveOpen, Some(p)) => self.open(p),
-                (PickerPurpose::ArchiveExtractFolder, Some(p)) => self.extract_dest = Some(p),
-                (PickerPurpose::ArchiveCreateInput(g), Some(p)) if self.create_pick_ok(g) => {
-                    self.set_create_input(p)
-                }
-                (PickerPurpose::ArchiveCreateDest(g), Some(p)) if self.create_pick_ok(g) => {
-                    self.create.dest = Some(p)
-                }
-                (PickerPurpose::ArchiveCreateExclude(id), p) => self.exclude_picked(id, p),
-                _ => {}
-            }
-        }
+        changed |= self.take_picks();
         changed |= self.survey_tick();
         let Some(rx) = self.rx.take() else {
             return changed;
@@ -2333,6 +2468,27 @@ impl ArchivesModel {
             }
         }
         self.rx = Some(rx);
+        changed
+    }
+
+    /// Applies the file dialogs' answers that have arrived.
+    fn take_picks(&mut self) -> bool {
+        let mut changed = false;
+        for d in self.picker.take() {
+            changed = true;
+            match (d.purpose, d.path) {
+                (PickerPurpose::ArchiveOpen, Some(p)) => self.open(p),
+                (PickerPurpose::ArchiveExtractFolder, Some(p)) => self.extract_dest = Some(p),
+                (PickerPurpose::ArchiveCreateInput(g), Some(p)) if self.create_pick_ok(g) => {
+                    self.set_create_input(p)
+                }
+                (PickerPurpose::ArchiveCreateDest(g), Some(p)) if self.create_pick_ok(g) => {
+                    self.create.dest = Some(p)
+                }
+                (PickerPurpose::ArchiveCreateExclude(id), p) => self.exclude_picked(id, p),
+                _ => {}
+            }
+        }
         changed
     }
 
@@ -2466,31 +2622,106 @@ impl ArchivesModel {
 
     /// The link under the Mod folder row: chooses the project's export folder as Choose… would.
     /// A folder that has gone since the last look changes nothing and hides the link; an open dialog ignores the
-    /// activation, and a closed dialog's undrained Mod folder answer is discarded, being the earlier choice.
+    /// activation, and a closed dialog's undrained Mod folder answer is applied first, being the earlier choice.
     pub fn use_project_export(&mut self) {
-        if self.picker.busy() {
+        if !self.claim_input_choice() {
             return;
         }
+        if let Some(p) = self.project_export.clone() {
+            self.use_export = Some((p, self.new_choice(), self.draft_id));
+        }
         self.recheck_project_export();
-        if let Some(folder) = self.project_export_link().map(Path::to_owned) {
-            if self.claim_input_choice() {
-                self.set_create_input(folder);
-            }
+    }
+
+    /// A choice of the Mod folder is made: it replaces any that still waits.
+    fn new_choice(&mut self) -> u64 {
+        self.input_seq += 1;
+        self.input_look = Some(self.input_seq);
+        self.input_seq
+    }
+
+    fn end_choice(&mut self, ticket: u64) -> bool {
+        let current = self.input_look == Some(ticket);
+        if current {
+            self.input_look = None;
+        }
+        current
+    }
+
+    /// The link click is over with no folder chosen.
+    fn end_link(&mut self) {
+        if let Some((_, ticket, _)) = self.use_export.take() {
+            self.end_choice(ticket);
         }
     }
 
-    /// A folder dropped while the Create tab shows: the Mod folder, as Choose… sets it. The first folder of a drop;
-    /// nothing while a dialog is open, whose later answer would undo it.
+    /// A drop on the page. The first `.bsa` file opens in Browse; else, while the Create tab shows, the first folder is
+    /// the Mod folder, as Choose… sets it, and nothing while a dialog is open, whose later answer would undo it.
     pub fn drop_folders(&mut self, paths: &[PathBuf]) {
-        if self.tab != PageTab::Create {
-            return;
+        let paths = paths.to_vec();
+        self.drop_seq += 1;
+        // Whether it holds a folder is not known yet: on Create the drop counts as a choice from now on.
+        let claimed = self.tab == PageTab::Create && self.claim_input_choice();
+        let ticket = claimed.then(|| self.new_choice());
+        let (drop, generation, draft) = (self.drop_seq, self.generation, self.draft_id);
+        let started = self.look(move || {
+            let archive = dropped_archive(&paths).cloned();
+            let folder = match archive {
+                Some(_) => None,
+                None => paths.into_iter().find(|p| p.is_dir()),
+            };
+            Box::new(move |m: &mut ArchivesModel| {
+                let current = ticket.is_some_and(|t| m.end_choice(t));
+                if let Some(p) = archive {
+                    if drop == m.drop_seq && generation == m.generation {
+                        m.set_tab(PageTab::Browse);
+                        m.open(p);
+                    }
+                } else if let Some(folder) = folder {
+                    let fits = current && draft == m.draft_id && m.tab == PageTab::Create;
+                    if fits {
+                        m.set_create_input(folder);
+                    }
+                }
+            })
+        });
+        if let (false, Some(t)) = (started, ticket) {
+            self.end_choice(t);
         }
-        let Some(folder) = paths.iter().find(|p| p.is_dir()) else {
-            return;
-        };
-        if self.claim_input_choice() {
-            self.set_create_input(folder.clone());
-        }
+    }
+
+    /// The Open folder request: a thread asks whether `path` is (still) a folder, `take_open_folder` has the answer.
+    pub fn look_open_folder(&mut self, path: PathBuf) {
+        self.open_look = Some(Instant::now());
+        self.look(move || {
+            let folder = path.is_dir();
+            Box::new(move |m: &mut ArchivesModel| {
+                m.open_look = None;
+                m.open_folder_answer = Some((path, folder));
+            })
+        });
+    }
+
+    /// Whether a close should still wait to serve **Open folder** (Note IQ4): at most half a second for its look.
+    pub fn open_folder_pending(&self) -> bool {
+        let wait = Duration::from_millis(500);
+        #[cfg(feature = "test-hooks")]
+        let wait = self.open_wait.unwrap_or(wait);
+        self.open_folder_request.is_some() || self.open_look.is_some_and(|t| t.elapsed() < wait)
+    }
+
+    /// Whether the Pack that asked still waits.
+    pub fn pack_waiting(&self) -> bool {
+        self.pack_wait.is_some()
+    }
+
+    /// True once after a Create or Pack found no thread to check its destination with.
+    pub fn take_check_failed(&mut self) -> bool {
+        std::mem::take(&mut self.check_failed)
+    }
+
+    pub fn take_open_folder(&mut self) -> Option<(PathBuf, bool)> {
+        self.open_folder_answer.take()
     }
 
     /// `SdcApp::ui` says each frame whether the Archives view is on screen; a hidden page stops its survey. A model
@@ -2505,11 +2736,14 @@ impl ArchivesModel {
         }
     }
 
-    /// Whether a drop or the link may set the Mod folder now; an answer of a closed Choose… that this model has not
-    /// polled yet is discarded, so it cannot replace this later choice.
-    fn claim_input_choice(&self) -> bool {
-        self.picker
-            .claim_free(|p| matches!(p, PickerPurpose::ArchiveCreateInput(_)))
+    /// A drop or the link is made now, so it may claim the Mod folder: not while a dialog is open, whose later answer
+    /// would undo it. An answer of a closed one that has not been polled is the earlier choice and is applied first.
+    fn claim_input_choice(&mut self) -> bool {
+        let free = !self.picker.busy();
+        if free {
+            self.take_picks();
+        }
+        free
     }
 
     /// The export folder may have been made or removed since it was last looked up.
@@ -2518,9 +2752,45 @@ impl ArchivesModel {
         if self.project_export.is_some() {
             super::hot(super::Hot::ExportDirChecks);
         }
-        self.project_export_there = self.project_export.as_deref().is_some_and(Path::is_dir);
+        if let Some(p) = &self.project_export {
+            self.export_looks.stale();
+            self.export_looks.look_again(&self.repaint, p);
+        }
+        self.export_landed();
     }
 
+    /// Takes what the export folder's looks have answered, and finishes a link click that waited for it.
+    fn export_landed(&mut self) {
+        let moved = self
+            .use_export
+            .as_ref()
+            .is_some_and(|(folder, ..)| self.project_export.as_ref() != Some(folder));
+        if moved {
+            self.end_link();
+        }
+        let Some(p) = &self.project_export else {
+            self.project_export_there = false;
+            return;
+        };
+        let answered = self.export_looks.answered(&self.repaint, p);
+        self.project_export_there = self
+            .export_looks
+            .last(p)
+            .flatten()
+            .is_some_and(|k| k.is_dir());
+        if !answered {
+            if self.export_looks.failed(p) {
+                self.end_link();
+            }
+            return;
+        }
+        let Some((folder, ticket, draft)) = self.use_export.take() else {
+            return;
+        };
+        if self.end_choice(ticket) && self.project_export_there && draft == self.draft_id {
+            self.set_create_input(folder);
+        }
+    }
     /// Tests: how many times the rows were built.
     #[cfg(feature = "test-hooks")]
     pub fn rows_built(&self) -> u64 {
@@ -2779,7 +3049,13 @@ impl ArchivesModel {
         let reads = self.survey_reads.take();
         #[cfg(feature = "test-hooks")]
         let not_on = self.survey_not_on.take();
+        #[cfg(feature = "test-hooks")]
+        let stuck = self.survey_stuck.take();
         let work = move || {
+            #[cfg(feature = "test-hooks")]
+            if let Some(stuck) = stuck {
+                drop(stuck.lock());
+            }
             #[cfg(feature = "test-hooks")]
             assert_ne!(
                 not_on,
@@ -2907,16 +3183,23 @@ impl ArchivesModel {
 
     /// No extract or create runs; a shown result never counts. Every start and every picker answer asks this.
     fn no_job_runs(&self) -> bool {
-        !self.job_running()
+        !self.job_running() && !self.create_checking()
     }
 
     /// Why no job can start now: one runs, or a file dialog is open. A shown result does not block a start.
     fn job_problem(&self) -> Option<&'static str> {
         if self.job_running() {
             Some(JOB_RUNNING)
+        } else if self.create_checking() {
+            Some(CHECKING)
         } else {
             self.picker.off()
         }
+    }
+
+    /// A choice for the draft whose look has not answered: Create would run the draft without it.
+    fn draft_checking(&self) -> bool {
+        self.input_look.is_some() || self.exclude_looks.contains(&self.draft_id)
     }
 
     /// Why Create is off (the first reason), or `None`. Text only: no file is read.
@@ -2954,6 +3237,7 @@ impl ArchivesModel {
             .or(c.size_error.as_deref())
             .or(c.exclude_error.as_deref())
             .or(c.except_error.as_deref())
+            .or_else(|| self.draft_checking().then_some(CHECKING))
             .or_else(|| self.job_problem())
     }
 
@@ -2974,7 +3258,20 @@ impl ArchivesModel {
         if self.spelling.is_some() {
             let dest = self.create.dest.as_ref();
             if self.dest_id.as_ref().map(|(d, _)| d) != dest {
-                self.dest_id = dest.map(|d| (d.clone(), std::fs::canonicalize(d).ok()));
+                let dest = dest.cloned();
+                self.dest_id = dest.clone().map(|d| (d, None));
+                if let Some(d) = dest {
+                    self.look(move || {
+                        let id = std::fs::canonicalize(&d).ok();
+                        Box::new(move |m: &mut ArchivesModel| {
+                            if let Some((at, kept)) = &mut m.dest_id {
+                                if *at == d {
+                                    *kept = id;
+                                }
+                            }
+                        })
+                    });
+                }
             }
         }
     }
@@ -3114,10 +3411,33 @@ impl ArchivesModel {
         if !self.no_job_runs() {
             return;
         }
-        let d = &mut self.create;
-        let same = d.input.as_deref().is_some_and(|input| {
-            input == folder.as_path() || same_folder(input, &folder) == Some(true)
+        self.input_seq += 1;
+        self.input_look = None;
+        let old = match &self.create.input {
+            Some(old) if *old != folder => old.clone(),
+            old => {
+                let same = old.is_some();
+                return self.choose_input(folder, same);
+            }
+        };
+        // Which folder it is decides what becomes of the picked files, so nothing changes until the answer.
+        let (ticket, draft) = (self.input_seq, self.draft_id);
+        self.input_look = Some(ticket);
+        let started = self.look(move || {
+            let same = same_folder(&old, &folder) == Some(true);
+            Box::new(move |m: &mut ArchivesModel| {
+                if m.end_choice(ticket) && draft == m.draft_id && m.no_job_runs() {
+                    m.choose_input(folder, same);
+                }
+            })
         });
+        if !started {
+            self.end_choice(ticket);
+        }
+    }
+
+    fn choose_input(&mut self, folder: PathBuf, same: bool) {
+        let d = &mut self.create;
         let had_folder = d.input.is_some();
         if same {
             if d.name.is_empty() {
@@ -3187,14 +3507,37 @@ impl ArchivesModel {
         if id != self.draft_id || asked != Some(self.pick_generation) || !self.no_job_runs() {
             return;
         }
-        let Some(input) = &self.create.input else {
+        let Some(input) = self.create.input.clone() else {
             return;
         };
-        // Resolve the containing folder before folding the key. Keep the file name as picked.
-        let rel = std::fs::canonicalize(input).ok().and_then(|input| {
-            let parent = std::fs::canonicalize(path.parent()?).ok()?;
-            below(&input, &parent.join(path.file_name()?))
+        #[cfg(feature = "test-hooks")]
+        let as_kind = self.leaf_kind;
+        self.exclude_looks.push(id);
+        let started = self.look(move || {
+            // Resolve the containing folder before folding the key. Keep the file name as picked.
+            let rel = std::fs::canonicalize(&input).ok().and_then(|input| {
+                let parent = std::fs::canonicalize(path.parent()?).ok()?;
+                below(&input, &parent.join(path.file_name()?))
+            });
+            #[cfg(feature = "test-hooks")]
+            let kind = as_kind.unwrap_or_else(|| LeafKind::of(&path));
+            #[cfg(not(feature = "test-hooks"))]
+            let kind = LeafKind::of(&path);
+            Box::new(move |m: &mut ArchivesModel| {
+                if let Some(at) = m.exclude_looks.iter().position(|&d| d == id) {
+                    m.exclude_looks.remove(at);
+                }
+                if id == m.draft_id && m.no_job_runs() {
+                    m.exclude_looked(rel, kind);
+                }
+            })
         });
+        if !started {
+            self.exclude_looks.pop();
+        }
+    }
+
+    fn exclude_looked(&mut self, rel: Option<PathBuf>, kind: LeafKind) {
         let Some(rel) = rel else {
             self.exclude_note = Some(OUTSIDE_INPUT.into());
             return;
@@ -3205,10 +3548,6 @@ impl ArchivesModel {
             return;
         }
         // The walk skips a link, so its name would exclude a regular file that differs only by case.
-        #[cfg(feature = "test-hooks")]
-        let kind = self.leaf_kind.unwrap_or_else(|| LeafKind::of(&path));
-        #[cfg(not(feature = "test-hooks"))]
-        let kind = LeafKind::of(&path);
         if kind != LeafKind::File {
             self.exclude_note = Some(NOT_A_FILE_PICK.into());
             return;
@@ -3252,41 +3591,184 @@ impl ArchivesModel {
         self.start_create_with(exclude, exclude_except);
     }
 
-    /// Lets go of every handle this page holds on an archive in `dest` (or whose folder cannot be resolved): Browse is
-    /// closed, the open workers a newer open replaced are joined, and an Extract result of such an archive is
-    /// dismissed. A publish exclusively opens the copy it displaces, which fails while this app holds a handle (Note
-    /// NW1). A running Extract is not cancelled: Pack and Create then end with their own message.
-    pub fn release_folder(&mut self, dest: &Path) {
-        // A folder that is not there holds no archive. One that is there but cannot be compared counts as the open
-        // archive's (`lies_in`).
-        if matches!(dest.try_exists(), Ok(false)) {
-            return;
-        }
-        let shown = match &self.browse {
-            Browse::Open(o) => Some(o.archive.path()),
-            Browse::Opening(p) => Some(p.as_path()),
-            _ => None,
-        };
-        let lies_in = |p: &Path| {
-            p.parent()
-                .and_then(|f| same_folder(f, dest))
-                .unwrap_or(true)
-        };
-        if shown.is_some_and(lies_in) {
-            self.close_browse();
-        }
-        // Each was told to stop when a newer open replaced it; none may still hold its archive open.
-        for h in self.stale_open.drain(..) {
-            let _ = h.join();
-        }
-        if matches!(&self.job, Job::Extracted { request, .. } if lies_in(request.archive.path())) {
-            self.dismiss_result();
+    /// Lets go of every handle this page holds on an archive in `dest` (or whose folder cannot be resolved), then lets
+    /// Pack start (`take_pack_released`): Browse is closed, the open workers a newer open replaced are joined, and an
+    /// Extract result of such an archive is dismissed. A publish exclusively opens the copy it displaces, which fails
+    /// while this app holds a handle (Note NW1). A running Extract is not cancelled: Pack and Create then end with their
+    /// own message. A thread does the looking and the joining, so the answer can come frames later.
+    pub fn release_for_pack(&mut self, dest: &Path) {
+        self.pack_released = false;
+        self.pack_wait = Some(self.new_wait(dest));
+        self.ask_release(Who::Pack);
+    }
+
+    /// True once when the Pack that asked may start.
+    pub fn take_pack_released(&mut self) -> bool {
+        std::mem::take(&mut self.pack_released)
+    }
+
+    /// The Pack dialog's Cancel while its folder is checked.
+    pub fn cancel_pack_release(&mut self) {
+        self.pack_wait = None;
+        self.pack_released = false;
+    }
+
+    /// Whether Create waits for the look at its destination.
+    pub fn create_checking(&self) -> bool {
+        self.create_wait.is_some()
+    }
+
+    /// The page's Cancel while Create's folder is checked.
+    pub fn cancel_check(&mut self) {
+        self.create_wait = None;
+    }
+
+    fn new_wait(&mut self, dest: &Path) -> Wait {
+        self.tickets += 1;
+        Wait {
+            ticket: self.tickets,
+            dest: dest.to_path_buf(),
+            cleared: false,
+            there: false,
+            stamp: (0, 0),
         }
     }
 
+    fn wait_of(&mut self, who: Who) -> Option<&mut Wait> {
+        match who {
+            Who::Create => self.create_wait.as_mut().map(|w| &mut w.0),
+            Who::Pack => self.pack_wait.as_mut(),
+        }
+    }
+
+    /// What the page holds: moves with every open and every landed result.
+    fn held(&self) -> (u64, u64) {
+        (self.generation, self.result_seq)
+    }
+
+    /// Asks a thread which of the page's archives lie in the waiting destination.
+    fn ask_release(&mut self, who: Who) {
+        let stamp = self.held();
+        let shown = match &self.browse {
+            Browse::Open(o) => Some(o.archive.path().to_path_buf()),
+            Browse::Opening(p) => Some(p.clone()),
+            _ => None,
+        };
+        let extracted = match &self.job {
+            Job::Extracted { request, .. } => Some(request.archive.path().to_path_buf()),
+            _ => None,
+        };
+        let Some(wait) = self.wait_of(who) else {
+            return;
+        };
+        wait.cleared = false;
+        let (ticket, dest) = (wait.ticket, wait.dest.clone());
+        let started = self.look(move || {
+            // A folder that is not there holds no archive. One that is there but cannot be compared counts as the
+            // archive's (`lies_in`).
+            let there = !matches!(dest.try_exists(), Ok(false));
+            let lies_in = |p: Option<PathBuf>| {
+                there
+                    && p.is_some_and(|p| {
+                        p.parent()
+                            .and_then(|f| same_folder(f, &dest))
+                            .unwrap_or(true)
+                    })
+            };
+            let (shown, extracted) = (lies_in(shown), lies_in(extracted));
+            Box::new(move |m: &mut ArchivesModel| {
+                if m.wait_of(who).is_none_or(|w| w.ticket != ticket) {
+                    return;
+                }
+                // The page holds something else now: look again.
+                if stamp != m.held() {
+                    return m.ask_release(who);
+                }
+                if shown {
+                    m.close_browse();
+                }
+                if extracted {
+                    m.dismiss_result();
+                }
+                let now = m.held();
+                if let Some(w) = m.wait_of(who) {
+                    (w.cleared, w.there, w.stamp) = (true, there, now);
+                }
+                m.advance_release(who);
+            })
+        });
+        if !started {
+            self.drop_wait(who);
+        }
+    }
+
+    /// Starts what waits once nothing it named is held: replaced open workers are joined first.
+    fn advance_release(&mut self, who: Who) {
+        let held = self.held();
+        let Some(wait) = self.wait_of(who).filter(|w| w.cleared) else {
+            return;
+        };
+        if wait.there {
+            if wait.stamp != held {
+                return self.ask_release(who);
+            }
+            if !self.stale_open.is_empty() {
+                return self.join_stale(who);
+            }
+            if self.joining > 0 {
+                return;
+            }
+        }
+        match who {
+            Who::Create => {
+                if let Some((_, options, cap_text)) = self.create_wait.take() {
+                    self.run_create(options, cap_text);
+                }
+            }
+            Who::Pack => {
+                self.pack_wait = None;
+                self.pack_released = true;
+            }
+        }
+    }
+
+    /// Each was told to stop when it was replaced; none may still hold its archive open.
+    fn join_stale(&mut self, who: Who) {
+        // Shared, so a thread that can't start does not take the handles with it.
+        let held = Arc::new(std::sync::Mutex::new(std::mem::take(&mut self.stale_open)));
+        let theirs = held.clone();
+        self.joining += 1;
+        let started = self.look(move || {
+            let handles = std::mem::take(&mut *theirs.lock().unwrap_or_else(|e| e.into_inner()));
+            for h in handles {
+                let _ = h.join();
+            }
+            Box::new(|m: &mut ArchivesModel| {
+                m.joining -= 1;
+                m.advance_release(Who::Create);
+                m.advance_release(Who::Pack);
+            })
+        });
+        if !started {
+            self.joining -= 1;
+            self.stale_open
+                .append(&mut held.lock().unwrap_or_else(|e| e.into_inner()));
+            self.drop_wait(who);
+        }
+    }
+
+    /// No thread to check with: nothing starts.
+    fn drop_wait(&mut self, who: Who) {
+        self.check_failed = true;
+        match who {
+            Who::Create => self.create_wait = None,
+            Who::Pack => self.pack_wait = None,
+        }
+    }
     /// Runs the draft with these leave-out and still-pack rules on the "archive-create" thread (the app passes the
-    /// lists its save published, Note IQ7). Nothing starts while `create_problem` has a reason. Browse is closed first
-    /// when its archive lies in the destination (see `release_folder`). The picked files go with this run.
+    /// lists its save published, Note IQ7). Nothing starts while `create_problem` has a reason. The run starts once the
+    /// page holds nothing in the destination (see `release_for_pack`), with the options of this call. The picked files
+    /// go with this run.
     pub fn start_create_with(&mut self, exclude: Vec<String>, exclude_except: Vec<String>) {
         if self.create_problem().is_some() {
             return;
@@ -3311,7 +3793,12 @@ impl ArchivesModel {
             exclude_except,
             exclude_files: d.exclude_files.clone(),
         };
-        self.release_folder(&options.dest);
+        let wait = self.new_wait(&options.dest);
+        self.create_wait = Some((wait, options, cap_text));
+        self.ask_release(Who::Create);
+    }
+
+    fn run_create(&mut self, options: CreateOptions, cap_text: String) {
         self.cancel_survey();
         self.create.exclude_files.clear();
         self.exclude_note = None;
@@ -3404,15 +3891,13 @@ impl ArchivesModel {
     }
 
     /// Browse shows nothing: the open worker's channel goes (with any archive it sent and `poll` has not taken) and the
-    /// worker is told to stop and joined, so no handle on its archive is left.
+    /// worker is told to stop and left for `join_stale`.
     fn close_browse(&mut self) {
         self.browse = Browse::Empty;
         self.generation += 1;
         self.rx = None;
         self.open_stop.store(true, Ordering::Relaxed);
-        if let Some(h) = self.open_worker.take() {
-            let _ = h.join();
-        }
+        self.stale_open.extend(self.open_worker.take());
     }
 
     /// A Create result's Open: `<dest>\<file_name>` of that run, in the Browse tab.
@@ -3448,7 +3933,7 @@ impl ArchivesModel {
 
     /// Runs `request` on the "archive-extract" thread. Nothing starts while a job runs.
     pub fn start_extract(&mut self, request: ExtractRequest, overwrite: Overwrite) {
-        if self.job_running() {
+        if !self.no_job_runs() {
             return;
         }
         self.pick_generation += 1;
@@ -3859,7 +4344,7 @@ impl ArchivesModel {
         result: Result<ExtractReport, String>,
     ) {
         self.offered = result.as_ref().map_or(0, |r| r.approvals().0.len());
-        self.dest_is_folder = request.dest.is_dir();
+        let dest = request.dest.clone();
         if self.open_when_done && result.is_ok() && !cancelled {
             self.open_folder_request = Some(request.dest.clone());
         }
@@ -3875,6 +4360,29 @@ impl ArchivesModel {
             cancelled,
             result,
         };
+        self.look_at_dest(dest, false);
+    }
+
+    /// What a landed result needs to know about its destination: whether it is a folder (Note IY4), and after a Create
+    /// that wrote, which folder it is (the spelling note).
+    fn look_at_dest(&mut self, dest: PathBuf, spelled: bool) {
+        self.dest_is_folder = false;
+        self.result_seq += 1;
+        let seq = self.result_seq;
+        self.look(move || {
+            let folder = dest.is_dir();
+            let id = spelled.then(|| std::fs::canonicalize(&dest).ok()).flatten();
+            Box::new(move |m: &mut ArchivesModel| {
+                if seq == m.result_seq {
+                    m.dest_is_folder = folder;
+                }
+                if let (Some(s), Some(id)) = (&mut m.spelling, id) {
+                    if s.dest == dest {
+                        s.dest_id = Some(id);
+                    }
+                }
+            })
+        });
     }
 
     /// A create's result becomes the page's job, with every string it draws built here, none per frame.
@@ -3930,9 +4438,10 @@ impl ArchivesModel {
             Err(CreateFailure::Declined(files)) => files.iter().map(question_row).collect(),
             _ => Vec::new(),
         };
-        self.dest_is_folder = options.dest.is_dir();
+        let (dest, spelled) = (options.dest.clone(), result.is_ok());
         self.band = Some(create_band(&options, &result));
         self.job = Job::Created { options, result };
+        self.look_at_dest(dest, spelled);
     }
 
     /// The shown result's mark and headline; `None` while no result shows.
@@ -4190,10 +4699,17 @@ impl CreateRules {
 
 impl Drop for ArchivesModel {
     fn drop(&mut self) {
-        // The survey checks its flag before each entry (and every 10 ms while a test holds it), so the join is short.
+        // The survey checks its flag before each entry, so it ends at once, unless a disk doesn't answer: it only
+        // reads, so the close leaves it then.
         if let Some(job) = self.survey_job.take() {
             job.cancel.store(true, Ordering::Relaxed);
-            let _ = job.handle.join();
+            let end = Instant::now() + Duration::from_millis(500);
+            while !job.handle.is_finished() && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if job.handle.is_finished() {
+                let _ = job.handle.join();
+            }
         }
         if matches!(self.job, Job::Creating { .. }) {
             self.cancel_job();

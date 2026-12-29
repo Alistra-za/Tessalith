@@ -143,6 +143,11 @@ impl FolderLooks {
         true
     }
 
+    /// Whether the last look at `p` couldn't start.
+    pub(super) fn failed(&self, p: &Path) -> bool {
+        self.kept.get(p).is_some_and(|k| k.failed)
+    }
+
     /// A click's own look: what is at `p` now. A second click while it is out starts nothing.
     pub fn look_for_click(&mut self, ctx: &egui::Context, p: &Path) -> std::io::Result<()> {
         if self.clicks_out.contains(p) {

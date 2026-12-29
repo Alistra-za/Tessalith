@@ -130,6 +130,8 @@ fn packed_before(dest: &Path, name: &str) -> Result<Vec<Packed>, String> {
 pub enum PackState {
     #[default]
     Editing,
+    /// The app's Archives page is letting go of the destination (Note OP1); holds the archives Replace approved.
+    Checking(Vec<Packed>),
     /// The destination holds these archives of an earlier Pack; nothing is packed until the user says Replace (Note RQ2).
     Asking(Vec<Packed>),
     /// `progress` is the last count Pack reported (`files_done` 0 until the first one arrives).
@@ -258,6 +260,19 @@ impl AppModel {
         self.pack.generation += 1;
     }
 
+    /// The click waits for the app: the dialog says so, and offers Cancel.
+    pub(crate) fn pack_check(&mut self) {
+        let rows = match std::mem::take(&mut self.pack.state) {
+            PackState::Asking(rows) => rows,
+            _ => Vec::new(),
+        };
+        self.pack.state = PackState::Checking(rows);
+    }
+
+    pub(crate) fn pack_checking(&self) -> bool {
+        matches!(self.pack.state, PackState::Checking(_))
+    }
+
     /// Why the Files tab's Pack… is off: an export is running, or the export folder is not there.
     pub fn pack_blocked<'a>(&self, folder: &'a ExportFolderState) -> Option<&'a str> {
         if self.export.running.is_some() {
@@ -366,7 +381,7 @@ impl AppModel {
         // Note RQ2: at both defaults, the archives there are of this folder.
         let own = d.name == default_name(&d.input) && d.dest == packed_beside(&d.input);
         let approved: HashSet<Packed> = match std::mem::take(&mut self.pack.state) {
-            PackState::Asking(rows) => rows.into_iter().collect(),
+            PackState::Asking(rows) | PackState::Checking(rows) => rows.into_iter().collect(),
             _ => HashSet::new(),
         };
         let cancel = Arc::new(AtomicBool::new(false));
@@ -469,6 +484,14 @@ impl AppModel {
     pub fn cancel_pack(&mut self) {
         if self.pack.running() {
             self.pack.cancel.store(true, Ordering::Relaxed);
+        }
+        if let PackState::Checking(rows) = &mut self.pack.state {
+            // Back where the click was made: the form, or the question.
+            let rows = std::mem::take(rows);
+            self.pack.state = match rows.is_empty() {
+                true => PackState::Editing,
+                false => PackState::Asking(rows),
+            };
         }
     }
 

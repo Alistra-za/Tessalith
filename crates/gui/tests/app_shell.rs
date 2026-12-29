@@ -6648,3 +6648,167 @@ fn typed_values_outlive_dont_save_and_a_later_keep_open() {
         }
     }
 }
+
+#[cfg(windows)]
+#[test]
+fn a_pack_waits_for_the_look_before_it_releases_and_starts() {
+    use egui::accesskit::Role;
+    use sdc_gui::model::archives::Browse;
+    use sdc_gui::model::PackState;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input);
+    click_pack(&mut h, &dest, "Mod").unwrap();
+    let bsa = only_bsa(&dest);
+    open_in_browse(&mut h, bsa.clone());
+    pack_input(d.path(), 2);
+    let before = std::fs::read(&bsa).unwrap();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let looks = gate.clone();
+    h.state_mut().archives.look_gate = Some(std::sync::Arc::new(move || drop(looks.lock())));
+    for cancel in [true, false] {
+        let held = gate.lock().unwrap();
+        press_pack(&mut h, &dest, "Mod");
+        h.run_steps(3);
+        h.get_by_label("Checking the folder…");
+        assert!(!h.state().model.pack.running(), "no answer yet");
+        assert!(
+            matches!(h.state().archives.browse, Browse::Open(_)),
+            "nothing is released before the answer"
+        );
+        h.state_mut().model.pack_clicked();
+        h.run_steps(2);
+        assert!(!h.state().model.pack.running(), "a second click");
+        assert!(h.state_mut().model.request_close(), "a look holds no close");
+        if cancel {
+            h.get_by_role_and_label(Role::Button, "Cancel").click();
+            h.run_steps(3);
+            drop(held);
+            let start = std::time::Instant::now();
+            step_until(&mut h, "the old answer", |_| {
+                start.elapsed() > std::time::Duration::from_millis(500)
+            });
+            assert!(matches!(h.state().model.pack_state(), PackState::Editing));
+            assert!(matches!(h.state().archives.browse, Browse::Open(_)));
+            assert_eq!(std::fs::read(&bsa).unwrap(), before);
+        } else {
+            drop(held);
+            step_until(&mut h, "the answer", |a| {
+                !matches!(a.model.pack_state(), PackState::Checking(_))
+            });
+            pack_done(&mut h).unwrap();
+            assert!(matches!(h.state().archives.browse, Browse::Empty));
+            assert_ne!(std::fs::read(&bsa).unwrap(), before);
+        }
+    }
+}
+
+#[test]
+fn a_pack_or_create_with_no_thread_to_check_with_says_so() {
+    use sdc_gui::model::archives::PageTab;
+    use sdc_gui::model::PackState;
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input.clone());
+    let said = |h: &app_harness::H| {
+        h.state()
+            .model
+            .messages
+            .entries()
+            .filter(|e| e.text.contains("could not start a thread"))
+            .count()
+    };
+    h.state_mut().archives.fail_look_in = Some(0);
+    press_pack(&mut h, &dest, "Mod");
+    h.run_steps(4);
+    assert!(matches!(h.state().model.pack_state(), PackState::Editing));
+    assert_eq!(said(&h), 1, "Pack");
+    h.state_mut().model.close_pack_result();
+    let a = &mut h.state_mut().archives;
+    a.set_tab(PageTab::Create);
+    a.set_create_input(input);
+    a.fail_look_in = Some(0);
+    a.start_create();
+    h.run_steps(4);
+    assert!(!h.state().archives.job_running());
+    assert_eq!(said(&h), 2, "Create");
+}
+
+#[test]
+fn a_minimized_window_starts_the_pack_it_waited_for() {
+    let d = tempfile::tempdir().unwrap();
+    let input = pack_input(d.path(), 1);
+    let dest = d.path().join("out");
+    let mut h = pack_harness(input);
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+    let looks = gate.clone();
+    h.state_mut().archives.look_gate = Some(std::sync::Arc::new(move || drop(looks.lock())));
+    let held = gate.lock().unwrap();
+    press_pack(&mut h, &dest, "Mod");
+    h.run_steps(3);
+    assert!(!h.state().model.pack.running(), "premise: waiting");
+    drop(held);
+    let mut raw = minimized_close();
+    for v in raw.viewports.values_mut() {
+        v.events.clear();
+    }
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !h.state().model.pack.running() {
+        app_harness::logic_only(&mut h, &raw);
+        assert!(std::time::Instant::now() < end, "no pack while minimized");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// M4: a close that waited for a job's end also waits for the Open folder look, but not for ever.
+#[test]
+fn a_close_waits_a_little_for_the_open_folder_look() {
+    use engine::api::{BatchSummary, CancelToken};
+    for answers in [true, false] {
+        app_data();
+        let d = tempfile::tempdir().unwrap();
+        let mut h = app_harness::plain_harness(model());
+        app_harness::settle(&mut h, 3);
+        let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let looks = gate.clone();
+        h.state_mut().shell_log = Some(vec![]);
+        h.state_mut().archives.look_gate = Some(std::sync::Arc::new(move || drop(looks.lock())));
+        // With an answer to come, a wait no slow machine can use up; without one, the real half second.
+        if answers {
+            h.state_mut().archives.open_wait = Some(std::time::Duration::from_secs(600));
+        }
+        let held = gate.lock().unwrap();
+        let m = &mut h.state_mut().model;
+        m.export.running = Some(CancelToken::default());
+        m.queue_export_done(Ok(BatchSummary::default()));
+        h.state_mut().archives.open_folder_request = Some(d.path().to_path_buf());
+        close_pass(&mut h, true);
+        h.run_steps(1);
+        if answers {
+            assert!(!sent(&h, is_close), "closed before the look");
+        }
+        let held = if answers {
+            drop(held);
+            None
+        } else {
+            Some(held)
+        };
+        let start = std::time::Instant::now();
+        loop {
+            h.run_steps(1);
+            if sent(&h, is_close) {
+                break;
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(30),
+                "no close"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let opened = h.state().shell_log.as_ref().is_some_and(|l| !l.is_empty());
+        assert_eq!(opened, answers);
+        drop(held);
+    }
+}
