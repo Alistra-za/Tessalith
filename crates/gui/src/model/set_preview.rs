@@ -2976,7 +2976,7 @@ fn xpmf_textures(doc: &serde_json::Map<String, Value>) -> Vec<XpmfTex> {
             Some(XpmfTex {
                 canonical,
                 shown: path.to_string(),
-                path: canon(path),
+                path: super::xpmf_json::texture_key(path, '/'),
                 own: None,
             })
         })

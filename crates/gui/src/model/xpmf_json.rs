@@ -209,6 +209,33 @@ pub(super) fn data_rel(root: &std::path::Path, output: &std::path::Path) -> Opti
     )
 }
 
+/// XPMF's schema accepts both separators and optional Data, textures and .dds (TH1).
+/// Only leading folders are optional. An interior textures folder belongs to the name.
+pub(super) fn texture_key(path: &str, separator: char) -> String {
+    let mut parts = path.split(['/', '\\']).filter(|p| !p.is_empty()).peekable();
+    for prefix in ["data", "textures"] {
+        parts.next_if(|p| p.eq_ignore_ascii_case(prefix));
+    }
+    let mut key = String::with_capacity(path.len() + "textures/.dds".len());
+    for part in parts {
+        if key.is_empty() {
+            key.push_str("textures");
+        }
+        key.push(separator);
+        key.push_str(part);
+    }
+    key.make_ascii_lowercase();
+    if !key.is_empty() && !key.ends_with(".dds") {
+        key.push_str(".dds");
+    }
+    key
+}
+
+/// The planned-output index uses backslashes.
+pub(super) fn normal_key(path: &str) -> String {
+    texture_key(path, '\\')
+}
+
 /// The sets that can have a profile: Landscape and PBR Landscape, on either target.
 pub fn is_landscape(v: &SetView) -> bool {
     v.shader
@@ -497,6 +524,7 @@ pub(crate) struct LeftProfile {
     /// The recorded hash, and whether the file holds other bytes, which no export replaces unasked.
     sha: String,
     pub(super) edited: bool,
+    /// Keys in the planned-output index, folded by the reader of this file.
     pub(super) normals: Vec<String>,
 }
 
@@ -505,7 +533,7 @@ fn read_normals(path: &Path) -> Option<Vec<String>> {
     let doc: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let keys = ["normalTexture", "detailNormalTexture"];
     let named = keys.iter().filter_map(|k| doc.get(k)?.as_str());
-    Some(named.map(str::to_string).collect())
+    Some(named.map(normal_key).collect())
 }
 
 /// What an export about to start writes once it has ended (computed when it starts, like the CS PBR files).
@@ -630,16 +658,13 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
     }
     let vs = views(m);
     let sets = Index::new(&vs, &entries);
-    // XPMF accepts any slashes and case (schema `texture`), so a typed path is compared to the outputs folded.
-    // shortcut: a typed path without its `textures/` or `.dds` is not matched to an output (so not checked); fold
-    // those too if users type them.
     // The project's own outputs, by folded game path: their places below the folder; with `vanilla`, the Vanilla
     // folder's names for them.
     let outputs = |vanilla: Option<&Places>| -> BTreeMap<String, String> {
         m.items
             .iter()
             .filter_map(|i| texture_rel(&p.root, i.job.as_ref()?, vanilla))
-            .map(|r| (lower(game_rel(&r)), r))
+            .map(|r| (game_rel(&r).to_ascii_lowercase(), r))
             .collect()
     };
     let places = match p.vanilla {
@@ -687,10 +712,10 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
             let own: Vec<String> = TEXTURES
                 .iter()
                 .filter_map(|(k, slot)| {
-                    let t = lower(doc.get(*k)?.as_str()?);
+                    let t = texture_key(doc.get(*k)?.as_str()?, '/');
                     let job = view.and_then(|v| slot_job(m, v.slots.get(slot)));
                     job.and_then(|j| texture_rel(&p.root, j, vanilla))
-                        .filter(|r| lower(game_rel(r)) == t)
+                        .filter(|r| game_rel(r).eq_ignore_ascii_case(&t))
                         .or_else(|| outputs.get(&t).cloned())
                 })
                 .collect();

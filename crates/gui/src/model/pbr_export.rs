@@ -998,7 +998,7 @@ fn coat_paths(v: &Value, out: &mut Vec<String>) {
     match v {
         Value::Object(o) => {
             if coat_flags(&o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()) {
-                out.extend(o.get("slot7").and_then(Value::as_str).map(str::to_string));
+                out.extend(o.get("slot7").and_then(Value::as_str).map(slot_path_key));
             }
             o.values().for_each(|v| coat_paths(v, out));
         }

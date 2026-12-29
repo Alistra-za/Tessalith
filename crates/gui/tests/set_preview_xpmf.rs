@@ -215,6 +215,26 @@ fn profile_textures_feed_the_layer() {
 }
 
 #[test]
+fn xpmf_spellings_serve_the_project_texture_in_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut m, mut s) = opened(dir.path(), None);
+    m.set_xpmf_on(ID, true);
+    let doc = sdc_gui::model::xpmf_json::preview_profile(&m, ID).unwrap();
+    let path = doc["noiseTexture"]
+        .as_str()
+        .unwrap()
+        .strip_suffix(".dds")
+        .unwrap();
+    m.set_xpmf_value(ID, "noiseTexture", Some(json!(format!("Data/{path}"))));
+    s.set_mato_layer(true);
+    run(&mut s, &m);
+    assert_eq!(
+        source(&s, NOISE),
+        Some(member_bytes(&s, SlotKind::ProjectedNoise))
+    );
+}
+
+#[test]
 fn texture_change_cycles_layer() {
     let dir = tempfile::tempdir().unwrap();
     let (mut m, mut s) = opened(dir.path(), None);

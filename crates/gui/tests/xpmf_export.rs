@@ -941,6 +941,93 @@ fn export_only(m: &mut AppModel, id: &str) {
     idle_long(m);
 }
 
+fn spellings(named: &str) -> Vec<String> {
+    let stem = named
+        .strip_prefix("textures/")
+        .unwrap()
+        .strip_suffix(".dds")
+        .unwrap();
+    let stem = stem.to_ascii_uppercase().replacen('/', "\\", 1);
+    ["", "TeXtUrEs/", "DaTa\\", "DATA/Textures\\"]
+        .into_iter()
+        .flat_map(|prefix| ["", ".DdS"].map(|ext| format!("{prefix}{stem}{ext}")))
+        .collect()
+}
+
+#[test]
+fn xpmf_spellings_keep_live_and_recorded_normals_bc7() {
+    use engine::dds::DdsPixelFormat;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, dds, named) = with_moss(d.path());
+    let bc7 = DdsPixelFormat::Bc7 { srgb: false };
+    for path in spellings(&named) {
+        m.set_xpmf_on(PBR_ID, true);
+        idle_long(&mut m);
+        m.set_xpmf_value(PBR_ID, "normalTexture", Some(json!(path)));
+        export(&mut m);
+        let active = dds_format(&dds);
+        assert_eq!(read_doc(&profile_path(&m))["normalTexture"], path);
+        m.set_xpmf_on(PBR_ID, false);
+        idle_long(&mut m);
+        export_only(&mut m, "pbr/landscape/moss");
+        assert_eq!(
+            [active, dds_format(&dds)],
+            [bc7, bc7],
+            "active and recorded {path}"
+        );
+        std::fs::remove_file(profile_path(&m)).unwrap();
+        export(&mut m);
+        assert_eq!(dds_format(&dds), DdsPixelFormat::Bc5);
+    }
+}
+
+#[test]
+fn xpmf_spellings_wait_for_missing_lenders() {
+    check_lender(false);
+}
+
+#[test]
+fn xpmf_spellings_wait_for_bc5_lenders() {
+    check_lender(true);
+}
+
+fn check_lender(on_disk: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, dds, named) = with_moss(d.path());
+    let why = if on_disk {
+        export(&mut m);
+        assert_eq!(dds_format(&dds), engine::dds::DdsPixelFormat::Bc5);
+        "export pbr/landscape/moss too"
+    } else {
+        "was not exported"
+    };
+    m.set_xpmf_on(PBR_ID, true);
+    idle_long(&mut m);
+    for path in spellings(&named) {
+        m.set_xpmf_value(PBR_ID, "detailNormalTexture", Some(json!(path)));
+        idle_long(&mut m);
+        export_only(&mut m, PBR_ID);
+        assert!(!profile_path(&m).exists(), "{path}");
+        let said = format!("{:?} {}", m.export.files, notes(&m));
+        assert!(said.contains(why), "{path}: {said}");
+        assert_eq!(dds.is_file(), on_disk);
+    }
+    m.set_xpmf_value(
+        PBR_ID,
+        "detailNormalTexture",
+        Some(json!("Data/other/moss_n")),
+    );
+    idle_long(&mut m);
+    export_only(&mut m, PBR_ID);
+    assert!(profile_path(&m).is_file(), "{}", notes(&m));
+    assert_eq!(dds.is_file(), on_disk);
+    let moss = m.item("pbr/landscape/moss_normal.png").unwrap();
+    assert_eq!(
+        moss.job.as_ref().unwrap().profile.format,
+        engine::config::Format::Bc5
+    );
+}
+
 /// Note SG: a profile on disk is read until an export has replaced it, and a scope change plans nothing.
 #[test]
 fn a_scoped_export_keeps_what_a_left_profile_names_bc7() {

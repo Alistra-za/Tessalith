@@ -174,7 +174,6 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | d392ba1b | crates/gui/src/model/txst_map.rs | A user junction inside the export folder is followed, so a write can land outside it. | It is treated as for every other output. | The engine's write boundary resolves real paths. |
 | 803614a6 | crates/gui/src/model/txst_map.rs | A link on game slot 5 with no kind of the set has no row, so it turns no feature on. | Slot 5 has no feature key yet, so there is no feature to turn on. | Slot 5 gets a feature key. |
 | d303a218 | crates/gui/src/model/viewport3d.rs | The preview changes only the slots, not the TXST DNAM flags or decal data. | not stated | A preview mismatch is traced to those flags or data. |
-| 97645efc | crates/gui/src/model/xpmf_json.rs | A typed path without textures/ or .dds is not matched to an output, so it is not checked. | not stated | Users type those forms. |
 | 802f936e | crates/gui/src/nif_cmd/mod.rs | Files are read one at a time, so a whole mod folder can take a long time. | not stated | A whole mod folder takes too long. |
 | ec5b2eaa | crates/gui/src/nif_cmd/sources.rs | Each texture can require searching every folder. The search stops at the first matching loose file. | not stated | A profile with thousands of mods is slow. |
 | f61e9b1f | crates/gui/src/project.rs | A write made after the re-check and before the move is replaced, as Windows cannot replace only if unchanged. | Windows has no replace-if-unchanged operation. | not stated |
