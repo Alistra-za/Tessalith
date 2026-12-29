@@ -108,6 +108,7 @@ pub struct TextureItem {
     pub waiting: bool,
     /// Note RJ4: the engine could not load this source file, which is why the item is `Failed`.
     pub unreadable: bool,
+    pub(super) recipe_names: Option<std::sync::Arc<engine::pack::plan::RecipeNames>>,
 }
 
 impl TextureItem {
@@ -141,6 +142,7 @@ impl TextureItem {
             helper: None,
             waiting: false,
             unreadable: false,
+            recipe_names: None,
         }
     }
 
@@ -482,6 +484,7 @@ impl PlanView {
                     .and_then(|_| session.cache().analysis_of(&job.input, job.source?))
                     .map(std::sync::Arc::new),
                 source: session.cache().source_info(job),
+                recipe_names: plan.recipe_names(job).cloned().map(std::sync::Arc::new),
                 waiting: job.waits_for_type() && !plan.no_set.contains(&job.input),
                 job: Some(job.clone()),
                 ..TextureItem::inert(key, job.input.clone(), name, kind, status)
