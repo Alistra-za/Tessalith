@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The 3D view and `sdc nif render` draw skin with the detail map of your installed Community Shaders, where the `.csskin.json` names none. Without one they draw no detail, as before. Scan your mods again to pick it up.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.

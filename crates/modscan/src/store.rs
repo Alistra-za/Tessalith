@@ -1678,7 +1678,7 @@ impl Store {
         let mut st = self.conn.prepare(&format!(
             "SELECT p.p FROM tex_winner w JOIN path p ON p.id = w.path_id
              JOIN origin o ON o.id = w.origin_id AND o.enabled = 1
-             WHERE p.p LIKE '%.dds'{words} ORDER BY p.p LIMIT ?"
+             WHERE p.p LIKE 'textures/%.dds'{words} ORDER BY p.p LIMIT ?"
         ))?;
         let v = st
             .query_map(rusqlite::params_from_iter(args), |r| r.get(0))?

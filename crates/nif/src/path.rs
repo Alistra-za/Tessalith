@@ -90,6 +90,10 @@ pub fn canon_texture_str(raw: &str) -> TexPath {
     }
 }
 
+/// The skin detail map of an installed Community Shaders (its `DetailTexture` default), as a canonical game path
+/// (Note OT). The one file outside `textures` that the scan resolves as a texture.
+pub const CS_SKIN_DETAIL: &str = "shaders/skin/skin_detail_n.dds";
+
 pub fn canon_mesh(rel: &str) -> String {
     slashes_lower(rel)
 }

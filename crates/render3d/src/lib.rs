@@ -1769,10 +1769,15 @@ impl Renderer {
         // linear). A hot-swap does not rebind it: sdc never encodes or swaps an RFAOS file (not a set member), and
         // a reload picks up an external edit. t74 (the skin card's wetness map, Note GN) the same way.
         // Note ON: only a build with the per-geometry profile reads the material file.
-        let file = skin_file_of(&self.skin_files, m)
-            .filter(|_| program.fields.contains("skinPerGeometryProfile.skinParams"));
+        let per_geometry = program.fields.contains("skinPerGeometryProfile.skinParams");
+        let file = skin_file_of(&self.skin_files, m).filter(|_| per_geometry);
         let p = m.skin();
         let named = |i: usize| file.and_then(|f| f.textures[i].as_ref());
+        // Note OT: where no file names a detail map, CS's `DetailTexture`.
+        let detail = named(2).cloned().or_else(|| {
+            (per_geometry && skin_file::compatible(m))
+                .then(|| nif::path::CS_SKIN_DETAIL.to_string())
+        });
         let mut detail_bc5 = false;
         for (reg, candidates, from_file) in [
             (
@@ -1785,7 +1790,7 @@ impl Renderer {
                 wet_candidates(m, file),
                 p.wet_map.is_none() && named(1).is_some(),
             ),
-            (72, named(2).cloned().into_iter().collect(), true),
+            (72, detail.into_iter().collect(), true),
         ] {
             let Some(kind) = draw::srv_kind_at(&program.pair.ps.reflection, reg) else {
                 continue;
@@ -1888,6 +1893,18 @@ impl Renderer {
                 rep.warnings
                     .push(format!("{path}: CS does not load this format; not bound"));
             }
+        }
+        // Note OT: CS's own detail map. One that isn't there or isn't usable is the flat default, without a message,
+        // so its report is dropped.
+        if skin_file::compatible(m) && named[2].is_none() {
+            let usable = |p: &str| textures(p).filter(|b| skin_file::single_2d(b));
+            self.texture(
+                nif::path::CS_SKIN_DETAIL,
+                true,
+                false,
+                &usable,
+                &mut LoadReport::default(),
+            );
         }
         // The name guesses stand for a build that reads no file.
         let (t71, t74) = (rfaos_candidates(m, None), wet_candidates(m, None));

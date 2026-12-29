@@ -2479,6 +2479,13 @@ impl SetPreview {
                 }
             }
         }
+        // Note OT: CS's installed skin detail map, optional.
+        let detail = nif::path::CS_SKIN_DETAIL;
+        if !map.contains_key(detail) {
+            if let Some(src) = self.vfs_lookup(detail) {
+                map.insert(detail.into(), FileSource::Optional(Box::new(src)));
+            }
+        }
         // The skin RFAOS and wetness (GN1) candidates too (render3d resolves only through this map), optional: a
         // failed read is quiet.
         for m in materials {

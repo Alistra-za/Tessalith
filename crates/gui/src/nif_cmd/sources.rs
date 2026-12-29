@@ -205,13 +205,20 @@ impl Sources {
                 }
             }
         }
-        let problem = |text: String| {
+        let tell = |text: String| {
             let mut p = problems.borrow_mut();
             if !p.contains(&text) {
                 p.push(text);
             }
         };
         move |norm: &str| {
+            // Note OT: Community Shaders' skin detail map is optional; failing to read it is no problem of the
+            // picture's.
+            let problem = |text| {
+                if norm != nif::path::CS_SKIN_DETAIL {
+                    tell(text);
+                }
+            };
             let rel = Path::new(norm);
             // A NIF comes from strangers: `textures/../..` would leave the folders.
             if !inside(rel) {

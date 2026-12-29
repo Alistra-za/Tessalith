@@ -73,6 +73,8 @@ Select a mesh to see its copy (**In game**, or **Source** for a PGPatcher-patche
 
 A Face Tint or Skin Tint shape also has an **Advanced Skin preview** card, for trying Community Shaders' extra skin textures in the 3D view (the textures themselves are on [Advanced skin](PBR-Landscape.md#advanced-skin)). <!-- D:GN1 --> Nothing here is saved: the picks reset when another mesh is shown and when **Edit** opens or closes. <!-- D:GN4 -->
 
+On such a shape the 3D view takes Community Shaders' skin detail map, `Shaders\Skin\skin_detail_n.dds`, from your installed copy (the winning mod's, or the game's `Data`) unless the `.csskin.json` names its own. Without one it draws no detail. <!-- D:OT1 -->
+
 ## Scan errors
 
 | Message | Meaning |

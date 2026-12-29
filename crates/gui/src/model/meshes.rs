@@ -2559,6 +2559,12 @@ fn texture_sources(
             textures.insert(t.clone(), FileSource::from_store(k, &r, t));
         }
     }
+    // Note OT: render3d asks for it for a skin shape, also one a later edit makes. Optional: a failed read is quiet.
+    let detail = nif::path::CS_SKIN_DETAIL;
+    if let Some((k, r)) = store.texture_location(detail)? {
+        let src = FileSource::from_store(k, &r, detail);
+        textures.insert(detail.into(), FileSource::Optional(Box::new(src)));
+    }
     for (ty, s) in paths {
         let slot = |i: usize| s.get(i).map_or("", String::as_str);
         for c in skin_map_guesses(*ty, slot(1), slot(7)) {

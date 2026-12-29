@@ -1939,6 +1939,38 @@ impl Drop for Viewport3d {
     }
 }
 
+/// [`read_source`] that keeps the last file on this thread and reads it again only when its size or date changes:
+/// Community Shaders' skin detail map is not read for every mesh (Note OT).
+fn read_kept(
+    src: &FileSource,
+    bsas: &RefCell<HashMap<PathBuf, Result<BsaIndex, String>>>,
+) -> Result<Vec<u8>, String> {
+    type Stamp = (PathBuf, u64, Option<std::time::SystemTime>);
+    thread_local! {
+        static KEPT: RefCell<Option<(Stamp, Vec<u8>)>> = const { RefCell::new(None) };
+    }
+    let file: &FileSource = match src {
+        FileSource::Optional(s) => s,
+        s => s,
+    };
+    let path = match file {
+        FileSource::Loose(p) => p,
+        FileSource::Bsa { archive, .. } => archive,
+        _ => return read_source(file, bsas),
+    };
+    let Ok(m) = std::fs::metadata(path) else {
+        return read_source(file, bsas);
+    };
+    let stamp = (path.clone(), m.len(), m.modified().ok());
+    let kept = KEPT.with_borrow(|k| k.as_ref().filter(|k| k.0 == stamp).map(|k| k.1.clone()));
+    if let Some(bytes) = kept {
+        return Ok(bytes);
+    }
+    let bytes = read_source(file, bsas)?;
+    KEPT.set(Some((stamp, bytes.clone())));
+    Ok(bytes)
+}
+
 /// The texture resolver over `map` (canonical path → bytes); read errors are collected in `errors`.
 fn resolver<'a>(
     map: &'a HashMap<String, FileSource>,
@@ -1947,7 +1979,11 @@ fn resolver<'a>(
 ) -> impl Fn(&str) -> Option<Vec<u8>> + 'a {
     move |norm: &str| {
         let src = map.get(norm)?;
-        match read_source(src, bsas) {
+        let read = match norm {
+            nif::path::CS_SKIN_DETAIL => read_kept(src, bsas),
+            _ => read_source(src, bsas),
+        };
+        match read {
             Ok(b) => Some(b),
             Err(_) if matches!(src, FileSource::Optional(_)) => None,
             Err(e) => {
@@ -2588,6 +2624,25 @@ fn notice_once(told: &mut Option<String>, now: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Note OT: the skin detail map is read again only when its size or date changes.
+    #[test]
+    fn the_skin_detail_map_is_read_once_per_change() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("detail.dds");
+        std::fs::write(&p, b"one").unwrap();
+        let src = FileSource::Optional(Box::new(FileSource::Loose(p.clone())));
+        let read = || read_kept(&src, &RefCell::default()).unwrap();
+        assert_eq!(read(), b"one");
+        // Same size and date: the kept bytes, so the file was not read.
+        let date = std::fs::metadata(&p).unwrap().modified().unwrap();
+        std::fs::write(&p, b"two").unwrap();
+        let f = std::fs::File::options().write(true).open(&p).unwrap();
+        f.set_modified(date).unwrap();
+        assert_eq!(read(), b"one");
+        std::fs::write(&p, b"three").unwrap();
+        assert_eq!(read(), b"three");
+    }
 
     /// Final review: a background error is told once while it holds, a new one is told, and after a frame without
     /// one (another background, or a fixed failure) the same error is told again.
