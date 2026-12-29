@@ -4701,12 +4701,7 @@ impl Engine {
                     &output,
                     "cancelled".into(),
                 );
-                packed.lost.extend(
-                    c.job
-                        .sources
-                        .iter()
-                        .map(|s| (c.set_key.clone(), c.kind, s.path.clone())),
-                );
+                packed.lost.push(pack::plan::virtual_key(&c.virtual_input));
                 packed.failed_recipes.push(FailedRecipe {
                     set_key: c.set_key.clone(),
                     kind: c.kind,
@@ -4731,12 +4726,7 @@ impl Engine {
                         &output,
                         error.clone(),
                     );
-                    packed.lost.extend(
-                        c.job
-                            .sources
-                            .iter()
-                            .map(|s| (c.set_key.clone(), c.kind, s.path.clone())),
-                    );
+                    packed.lost.push(pack::plan::virtual_key(&c.virtual_input));
                     packed.failed_recipes.push(FailedRecipe {
                         set_key: c.set_key.clone(),
                         kind: c.kind,
@@ -5572,18 +5562,7 @@ impl Engine {
         let lost_names = if unmatched_keys.is_empty() || packed.lost.is_empty() {
             Default::default()
         } else {
-            let mut kinds: HashMap<&Path, Vec<_>> = HashMap::new();
-            for (_, kind, p) in &packed.lost {
-                kinds.entry(p).or_default().push(*kind);
-            }
-            let names = files.iter().flat_map(|f| {
-                let kinds = kinds.get(f.path.as_path()).into_iter().flatten();
-                kinds.filter_map(|&k| {
-                    let name = pack::plan::virtual_input(f, k).rel;
-                    rel_of_path(&f.path.with_file_name(name.file_name()?))
-                })
-            });
-            forms(names.collect())
+            forms(packed.lost.iter().filter_map(|p| rel_of_path(p)).collect())
         };
         for key in (unmatched_keys.iter()).filter(|k| !lost_names.contains(&k.to_lowercase())) {
             rep.emit(

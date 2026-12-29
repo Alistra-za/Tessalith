@@ -13,10 +13,10 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Analysis and alpha: A, E, L, M, S, T, U, X, Y, AH, AK, BC, CL, CN, DQ, DS, DU, DV, DW, DZ, FC, FM, GY, HR, HV, JE, JO, JQ, JS, JY, LM, LZ, NC, NQ, NW, NX, PB, PC, PP, PQ, PR, SD, TI
 - Mips and resize: E, R, S, W, X, Y, CL, FM, HR, JS, LA, LX, LZ, NQ, NR, NS, NU, NX, PA, PP, PQ, PR, PS, PU, RC, RM, SD, SR, TI
 - Encoders: F, O, S, T, BZ, CB, CP, FE, FF, FJ, FM, FQ, FZ, HW, HX, HY, HZ, JB, JC, JT, JZ, LI, LN, LO, LT, LR, LU, NF, NC, NE, NH, LP, LY, NG, NK, NM, NL, NN, NR, NS, PC, PD, PO, PP, PR
-- Packing and helpers: B, H, I, M, R, W, AL, BB, BP, BQ, BV, CN, DR, DY, FB, FM, FQ, FV, HC, HE, HG, GV, GW, HL, HF, HH, HR, HS, JE, JQ, JR, JS, JW, LM, NS, NW, PB, PP, PQ, PR, PV, PW, PY, PZ, RU, TF, TI, TE, TJ, TK, TN, TO
+- Packing and helpers: B, H, I, M, R, W, AL, BB, BP, BQ, BV, CN, DR, DY, FB, FM, FQ, FV, HC, HE, HG, GV, GW, HL, HF, HH, HR, HS, JE, JQ, JR, JS, JW, LM, NS, NW, PB, PP, PQ, PR, PV, PW, PY, PZ, RU, TF, TI, TE, TJ, TK, TN, TO, TT
 - Bake: E, M, R, W, Y, AL, BP, CL, CO, DP, FM, FN, FO, FV, HD, GV, GW, JS, LA, LE, NU, PR, PS, PU, RM
 - Cubemaps: DL, DN, DS, DT, FA, FC, FM, FO, FQ, FT, FY, GU, HX, JY, LY, NU, PB, RM
-- Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, PX, RB, RC, RG, RS, SD, RN, SE, SG, SU, TN
+- Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, PX, RB, RC, RG, RS, SD, RN, SE, SG, SU, TN, TT
 - Manifest and outputs: F, M, N, S, Y, AE, AF, AL, BJ, BQ, BV, CN, CT, DM, DY, FC, FM, FZ, HB, HE, HQ, HF, HR, HS, HZ, JA, JB, JC, JQ, JR, JT, JS, JZ, JY, LA, LG, LI, LO, LS, LT, LR, LU, LV, NB, NC, LY, NH, LP, NG, NI, NK, NM, NL, IP, NN, NO, NP, IR, NQ, NR, NS, NU, NW, NY, NZ, PB, PC, PE, PO, PP, PQ, PR, PS, PU, PX, RC, RE, RL, RM, RU, RS, SA, SD, SG, SK, SZ, TI, TO
 - Exports (PGPatcher, CS PBR, CM, XPMF, Also): P, V, AA, AB, AC, AD, AF, AG, AN, AT, BO, BR, BV, BY, CN, CO, CV, GE, GI, FM, FN, FO, FP, FT, FW, FV, HB, GV, GW, HL, HQ, HF, HJ, HT, HS, JH, JI, JN, JR, JS, JY, LB, LJ, NA, LY, NK, IO, NR, NS, NW, NX, PB, PC, PP, PQ, IZ, PT, PX, PW, PZ, RG, RL, RY, RS, SJ, SK, SS, SQ, SZ, SX, TH, TI, TO
 - CLI: I, J, K, X, IW, BC, BQ, CN, DY, FC, FM, FX, GV, GW, GY, IB, HS, JA, JP, JQ, JT, JS, JY, LM, LG, LW, LZ, IK, IL, IM, IN, LY, NH, LP, NK, NN, IS, NQ, NR, NS, NW, PB, PC, PG, IY, PP, PS, PT, PU, PX, KB, KC, KD, PV, PY, RK, RC, RE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, RX, KX, KY, SF, KZ, OA, TI, TO
@@ -5062,3 +5062,7 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **TO5 Nested Also location (PX25, SK4).** Compute the layout before the first phase, counting the location as an export. For `convert` inside the input, a flat manifest in a phase folder takes precedence over a newly inferred prefix there, including when both histories exist. A flat manifest that cannot be checked is left for that phase to read or refuse.
 - **TO6 Also walk.** A lone file whose path differs from a recorded one in ASCII case at most counts as the output, including extra JSON files. For any other spelling, or when the walk finds several, match the recorded paths by exact spelling or entry identity. Hard links count as one file and a symbolic link is distinct from its target.
 - **TO7 Skipped fills (NW4).** Keep the first reason per helper path and target across phases. Include the path when distinct helpers in the skipped list share a filename.
+
+## Note TT — Packed keys and normal fills (main team, 2026-12-29)
+
+- **TT1 Lost recipes (PT8).** A failed or cancelled read silences the unmatched-key event for the packed name in the folder the set gave it. A moved or shared map’s own folder and name count only where a recipe actually uses them.

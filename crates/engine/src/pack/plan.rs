@@ -425,12 +425,18 @@ fn placed<'a>(
     }
 }
 
+/// The virtual name in the folder policy reads, even when the recipe never reaches resolution.
+pub(crate) fn virtual_key(vin: &InputFile) -> PathBuf {
+    vin.path
+        .with_file_name(vin.rel.file_name().unwrap_or_default())
+}
+
 /// Gives `job`, resolved from the virtual input `vin`, its real first source back; `vin`'s folders stay its names where
 /// the set gave them (`by_set`, [`Member`]).
 fn with_source(mut job: ResolvedJob, vin: &InputFile, by_set: bool, first: &Path) -> ResolvedJob {
     if by_set {
         job.named = Some(PackedName {
-            key: (vin.path).with_file_name(vin.rel.file_name().unwrap_or_default()),
+            key: virtual_key(vin),
             rel: vin.rel.clone(),
         });
         job.input = first.to_path_buf();
@@ -490,9 +496,8 @@ pub struct PackPlan {
     /// Generated AO maps skipped `GEN-REPLACED` because a pre-packed image's B holds AO (Note CO103); the caller
     /// drops them from their sets, as step 3b does its losers.
     pub gen_replaced: Vec<PathBuf>,
-    /// Backlog T17: (set key, recipe, source) of every source of a recipe pass 1 failed or cancelled; pass 2 adds its own.
-    /// While there is one, no `[files]` key is said to match nothing.
-    pub lost: Vec<(String, RecipeKind, PathBuf)>,
+    /// Virtual keys of recipes lost to failed or cancelled reads in either pass (Note PT8).
+    pub lost: Vec<PathBuf>,
     /// Note PT: the recipes that failed, were cancelled or were refused, for `Plan::unmade` and never an event. Pass 2 adds
     /// its own.
     pub failed_recipes: Vec<FailedRecipe>,
@@ -1851,11 +1856,7 @@ pub fn plan_packing(
                 let reason = format!("source {} could not be read", name(bad));
                 report.reason = Some(reason.clone());
                 reports.push(report);
-                out.lost.extend(
-                    sources
-                        .iter()
-                        .map(|p| (set.key.clone(), recipe.kind, p.clone())),
-                );
+                out.lost.push(virtual_key(&vin));
                 consumed.extend(sources.iter().cloned());
                 out.failed_recipes.push(FailedRecipe {
                     set_key: set.key.clone(),
@@ -1869,11 +1870,7 @@ pub fn plan_packing(
                 report.status = RecipeStatus::Failed;
                 report.reason = Some("cancelled".into());
                 reports.push(report);
-                out.lost.extend(
-                    sources
-                        .iter()
-                        .map(|p| (set.key.clone(), recipe.kind, p.clone())),
-                );
+                out.lost.push(virtual_key(&vin));
                 consumed.extend(sources.iter().cloned());
                 out.failed_recipes.push(FailedRecipe {
                     set_key: set.key.clone(),

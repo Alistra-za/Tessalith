@@ -1129,6 +1129,19 @@ fn each_map_of_a_refused_key_ends_once() {
     }
 }
 
+#[test]
+fn a_failed_moved_map_silences_only_the_placed_packed_key() {
+    let map = "a/foo_roughness.png";
+    let toml =
+        "[files.\"a/foo_rmaos\"]\nformat = \"bc7\"\n[files.\"b/bar_rmaos\"]\nformat = \"bc7\"\n";
+    let d = project(&[(map, 60), ("b/bar.png", 30)], toml);
+    std::fs::write(d.path().join("in").join(map), b"broken").unwrap();
+    let (p, ev) = plan_events(request(&d, Target::Cs, &[moved(map, "b/bar")]));
+    assert!(!p.failed.is_empty());
+    assert!(p.unmatched_keys.is_empty());
+    assert_eq!(unmatched(&ev), ["a/foo_rmaos"]);
+}
+
 /// A cancelled plan's text names no unmatched key; its events still name the genuine one, and not the key of the packed
 /// file the cancel stopped.
 #[test]
