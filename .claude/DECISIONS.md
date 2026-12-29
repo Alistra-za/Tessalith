@@ -33,7 +33,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, KX, KY, KZ, OA, OC
 - render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KQ, KU, KW, KZ, OB, OD, OG, OM, ON
 - pgpsim: AU, CM, GE, IG, IO, IX
-- Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN, SY
+- Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN, SY, TK
 
 ## Digest
 
@@ -5014,3 +5014,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 
 - **TK1 Fuzz as the only PBR evidence (JQ51).** On CS, when a hand-written share leaves the borrower on automatic Default without a fuzz map of its own, `PACK-UNUSED-INPUT` names the map and lender if the lender packs it or has a ready PBR fuzz conversion. A hand role, a borrower already using the map or a separate fuzz texture rules that out. The unused file row and TF1 cover different cases.
 - **TK2 Green channel offers.** Check each CS fuzz map with its proposed hand fill. A set normally has one fuzz map, and assigning it can change both the automatic recipe and which source names the recipe key (PY2).
+- **TK3 Comparison runs.** `mipq-compare.ps1` accepts either case for `-RunType`. It passes the lowercase spelling to the summary so the two validators agree.

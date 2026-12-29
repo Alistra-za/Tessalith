@@ -261,7 +261,6 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | 1caa61f6 | tools/cs-bundle.py | The walk differs from includes::expand on dot segments and angle-bracket includes. | This pin is unaffected, and closure tests catch any difference. | the next pin update |
 | e3756bd8 | tools/doc-lint.py | Doc scans read line by line, so split phrases are missed and code-fence text is judged as prose. | not stated | a page needs either |
 | 756bf4b5 | tools/mipq-compare.ps1 | The summary trusts its config list, which can hide a candidate if it disagrees with the report. | not stated | phase 2 passes the report's own list |
-| b6acc3d7 | tools/mipq-compare.ps1 | Run type 'Colour' passes the script check but fails the Python choices. | not stated | phase 2 lowercases it before the call |
 | cffd4bfa | tools/profile-corpus.ps1 | Links under the mod folder are skipped, so their files are not in the corpus. | Skipping links keeps the scan inside the mods folder. | an owner mod is a link |
 | 7f7bb1b9 | tools/profile-paths.ps1 | Mapped and subst drives are not resolved, so a protected path behind one is not caught. | not stated | a protected path is reached through one |
 | b706d30c | tools/profile-run.ps1 | The first attempt of a corpus and build needs an expected byte count typed by hand. | not stated | Expected records planned output sizes |
