@@ -369,6 +369,19 @@ fn a_saved_partner_beats_an_unrelated_recovery_without_losing_the_pair() {
     }
 }
 
+/// TR5: a partner no document takes never comes back, so its half is refused once and not on every load.
+#[test]
+fn an_edit_whose_partner_cannot_be_restored_is_refused_once() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_both(&toml, TOML_EDIT, &sets, "[broken");
+    let m = open(&root);
+    assert_eq!(texts(&m), [TOML, SETS], "{}", warned(&m));
+    let sha = engine::publish::sha256_hex(TOML_EDIT.as_bytes());
+    let seen = crash_log::discover(&toml, None, &[]).seen;
+    assert!(!seen.iter().any(|s| s.sha256 == sha), "{}", warned(&m));
+}
+
 fn assert_named_and_indexed(m: &sdc_gui::model::AppModel, doc: &std::path::Path, text: &str) {
     let seen = crash_log::discover(doc, None, &[]).seen;
     let sha = engine::publish::sha256_hex(text.as_bytes());

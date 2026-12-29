@@ -1194,6 +1194,35 @@ fn a_deferred_reader_shares_the_end_check_with_an_immediately_ready_overwrite() 
     );
 }
 
+/// TR3: an **Overwrite** clicked while an **Export set** still waits for its reader check replaces that click.
+#[test]
+fn an_overwrite_replaces_a_waiting_export_click() {
+    use crate::not_written::{is_dds, output, tick_all};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::ready_project(d.path(), &["a", "b"]);
+    m.defer_profile_answers = true;
+    record_reader(&mut m, &d.path().join("reader.json"), false, "");
+    m.set_export_without_review(true);
+    idle_long(&mut m);
+    m.export_clicked();
+    idle_long(&mut m);
+    let a = output(&m, "a");
+    std::fs::write(&a, b"foreign").unwrap();
+    m.export_clicked();
+    idle_long(&mut m);
+    assert!(!m.export.not_written.is_empty(), "{}", m.status_line);
+    tick_all(&mut m);
+    m.export_sets(
+        crate::partial_export::keys(&m, &["g/b"]),
+        "Export set".into(),
+    );
+    assert!(m.export_queued() && m.export.running.is_none());
+    m.overwrite_not_written().unwrap();
+    idle_long(&mut m);
+    assert!(is_dds(&a), "{}", m.status_line);
+    assert!(m.review.is_none(), "the older click opened Review");
+}
+
 #[cfg(windows)]
 #[test]
 fn an_unread_reader_has_a_whole_command_fix() {

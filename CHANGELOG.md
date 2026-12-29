@@ -45,9 +45,9 @@
 - Fixed: Returning to the window while Tessalith plans keeps the Changed on disk marks for files edited after the plan read them.
 - Tessalith checks recorded XPMF profiles and PGPatcher JSON files when you return to the window, open **Review** or ask to export. A waiting **Overwrite** checks when it can start.
 - **Export set** and **Export group** honor **Export without review** when only the check of recorded files is pending.
-- Opening or reloading a project clears the previous reader list. If the check fails, an open dialog stays in place and **Messages** reports the failure.
+- Opening or reloading a project forgets the recorded XPMF and PGPatcher files of the one before. If their check fails, an open dialog stays in place and **Messages** reports the failure.
 - Fixed: Open export folder checks the folder again just before starting Explorer, even after the window has been minimized.
-- After an interrupted crash recovery write, Tessalith can restore an edit whose partner is already saved. Other edits that can still be restored stay indexed and **Messages** names their files.
+- After an interrupted crash recovery write, Tessalith restores an edit whose partner is already saved, or else the last complete pair. Other edits that can still be restored are offered on a later open, and **Messages** names their files.
 - Fixed: When two outputs share a path set by a record mapping, `sdc export` points to the mapping that controls it.
 - Fixed: Old names stops checking JSON files and replacement textures when a newer check is waiting.
 

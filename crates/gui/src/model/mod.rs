@@ -490,6 +490,13 @@ struct Half {
     waits: Option<String>,
 }
 
+impl Half {
+    /// A later load can still offer it. One no document takes is released on this load.
+    fn may_restore(&self, s: &crate::crash_log::Seen) -> bool {
+        s.eligible && !self.unrestorable.contains(&s.sha256)
+    }
+}
+
 /// SY2: a saved partner counts only if that document stays as it is. A matching
 /// recovery skipped before reaching an older edit (held) takes precedence over that edit.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -677,7 +684,7 @@ fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: 
             || other
                 .seen
                 .iter()
-                .any(|s| s.eligible && rec.partners.contains(&s.sha256))
+                .any(|s| other.may_restore(s) && rec.partners.contains(&s.sha256))
         {
             mine.waits = Some(sha.to_owned());
         } else {
@@ -699,7 +706,7 @@ fn kept_for_a_partner(mine: &Half, other: Option<&Half>) -> Vec<String> {
         .iter()
         .filter(|s| {
             other.read_only
-                || (s.eligible && !other.nothing.contains(&s.sha256))
+                || (other.may_restore(s) && !other.nothing.contains(&s.sha256))
                 || other.waits.as_ref() == Some(&s.sha256)
         })
         .collect();
@@ -4301,6 +4308,8 @@ impl AppModel {
         if intent.approvals.is_empty() {
             return Ok(());
         }
+        // This click replaces an export click that still waits, or the older one would open Review over it (TR3).
+        self.disarm_write();
         // A `Sidecar` row still on the list reaches the export's new list when it starts (`start_export_pass_with`).
         self.look_at_profiles();
         self.export_go_with(Some(ExportIntent {
@@ -4789,11 +4798,11 @@ impl AppModel {
             return;
         }
         let whole = self.export_scope().is_none();
-        let pending =
-            self.full_plan_pending() || slot_paths::answers_due(self, self.export_scope());
-        if !pending {
+        if !self.full_plan_pending() {
             self.expand_scope_hosts();
         }
+        let pending =
+            self.full_plan_pending() || slot_paths::answers_due(self, self.export_scope());
         if !self.export_without_review() || (pending && !(whole && self.settled_writes_now)) {
             self.open_review();
             return;
