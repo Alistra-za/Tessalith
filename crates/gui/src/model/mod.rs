@@ -451,6 +451,10 @@ pub enum Hot {
     TailWalks,
     /// The JSON files read again for an Also export's walk.
     WalkListReads,
+    /// Full builds of the complex material JSON targets.
+    CmTargets,
+    /// Vanilla texture path requests for XPMF profiles.
+    VanillaPaths,
     /// Recorded-reader checks sent to a worker.
     ProfileChecks,
     /// Builds of the project's default output names.
@@ -1164,6 +1168,7 @@ pub(crate) struct ViewCache {
     pub json_due: Option<((u64, u64), bool)>,
     /// The keys `bottom::set_ready` looks up; reset with every `problems` build.
     pub flagged: Option<Arc<bottom::Flagged>>,
+    cm_targets: Option<(String, Arc<Vec<cm_json::CmTarget>>)>,
     /// Note GI: the XPMF card's values of one set (by id), `xpmf_json::card_values`.
     pub xpmf_card: Option<(String, Arc<xpmf_json::CardValues>)>,
     pub inspector: Option<(String, Arc<Vec<inspector::InspectorRow>>)>,
@@ -11199,6 +11204,51 @@ mod tests {
             "terminal failure must invalidate the row cache"
         );
         assert_eq!(m.pick_waits_cached(), Some(sets::PICK_PLAN_AGAIN));
+    }
+
+    #[test]
+    fn packed_entry_owners_follow_display_order_without_scanning() {
+        let d = tempfile::tempdir().unwrap();
+        let m = packed_named_model(d.path());
+        let mut views = (*sets::views(&m)).clone();
+        let packed = m
+            .items
+            .iter()
+            .find(|i| {
+                matches!(
+                    sets::item_output_key(&views, i),
+                    Some(OutputKey::Packed { .. })
+                )
+            })
+            .unwrap();
+        let mut first = views
+            .iter()
+            .find(|v| v.members.contains(&packed.key))
+            .unwrap()
+            .clone();
+        first.id = "first".into();
+        views.insert(0, first);
+        let owners = sets::packed_owners(&views);
+        for item in &m.items {
+            assert_eq!(
+                sets::item_output_key_in(&owners, item),
+                sets::item_output_key(&views, item)
+            );
+        }
+        assert!(
+            matches!(sets::item_output_key_in(&owners, packed), Some(OutputKey::Packed { set, .. }) if set == "first")
+        );
+        views.retain(|v| !v.members.contains(&packed.key));
+        assert_eq!(
+            sets::item_output_key_in(&sets::packed_owners(&views), packed),
+            None
+        );
+        assert_eq!(sets::item_output_key(&views, packed), None);
+        assert!(sets::OWNER_SCANS.get() > 0);
+        sets::OWNER_SCANS.set(0);
+        assert!(!pbr_export::json_entries(&m).is_empty());
+        assert!(!pbr_export::prepare(&m).unwrap().entries.is_empty());
+        assert_eq!(sets::OWNER_SCANS.get(), 0);
     }
 
     /// Final fix I1: the indexed `engine_inputs` and `output_candidates` equal the linear scans they replaced, on a

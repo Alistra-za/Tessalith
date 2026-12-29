@@ -503,6 +503,10 @@ pub(super) fn texture_rel(
     job: &ResolvedJob,
     vanilla: Option<&Places>,
 ) -> Option<String> {
+    #[cfg(feature = "test-hooks")]
+    if vanilla.is_some() {
+        super::hot(super::Hot::VanillaPaths);
+    }
     let Some(places) = vanilla else {
         return data_rel(root, &job.output);
     };
@@ -672,7 +676,12 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf>
         Some(_) => m.vanilla_places(&vs),
         None => Places::new(),
     };
-    let (own_outputs, vanilla_outputs) = (outputs(None), outputs(Some(&places)));
+    let own_outputs = outputs(None);
+    let vanilla_outputs = p
+        .vanilla
+        .as_ref()
+        .map(|_| outputs(Some(&places)))
+        .unwrap_or_default();
     // Note SG: every `pbr_normal`, by folded path, with its set where that one is outside the run.
     let lenders: HashMap<String, Option<String>> = (m.items.iter())
         .filter_map(|i| {

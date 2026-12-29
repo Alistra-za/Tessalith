@@ -3,6 +3,10 @@
 ## Unreleased
 
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
+- Fixed: `sdc uv` reports why an archive could not be opened for each affected mesh.
+- Fixed: The CLI uses PBR and CM in the text it prints when an Also export phase fails.
+- Fixed: Scripts reading `sdc convert --json` can use `check_passed` to tell whether validation in place succeeded.
+- Fixed: Large projects respond faster in Review, during export preparation and with the complex material card open.
 - Fixed: Large projects respond faster when you edit mapped sets, paste CS PBR settings across sets or filter exported files by warnings.
 - Fixed: Review is more responsive with many Undecided textures.
 - Fixed: For PBR sets with a saved output name and an automatic match, Vanilla and Complex Material copies keep their source folder. Earlier copies stay on disk.

@@ -11,7 +11,16 @@ use std::sync::{Arc, Mutex};
 /// name can look like advice.
 pub type Words = fn(Option<Code>, &str) -> Cow<'_, str>;
 
-pub fn as_it_is(_: Option<Code>, text: &str) -> Cow<'_, str> {
+pub fn words(code: Option<Code>, text: &str) -> Cow<'_, str> {
+    // The event and the final JSON error share the phase spelling on the wire.
+    if code == Some(Code::AlsoPhaseFailed) {
+        if let Some((phase @ ("Pbr" | "Cm"), why)) = text.split_once(" phase failed: ") {
+            return Cow::Owned(format!(
+                "{} phase failed: {why}",
+                phase.to_ascii_uppercase()
+            ));
+        }
+    }
     Cow::Borrowed(text)
 }
 
@@ -31,7 +40,7 @@ impl HumanSink {
             err: Mutex::new(std::io::stderr()),
             kept: Mutex::new((0, 0)),
             validated: false,
-            words: as_it_is,
+            words,
         }
     }
 

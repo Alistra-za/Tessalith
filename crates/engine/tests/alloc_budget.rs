@@ -122,6 +122,48 @@ const SET_EDIT_CALLS_PER_FILE: u64 = 15;
 /// all lookups. Collecting the keys in the skin question too makes it +26.
 const RECIPE_ENTRY_CALLS_PER_FILE: i64 = -62;
 
+#[test]
+fn same_id_matches_fold_id_without_ascii_allocations() {
+    use engine::sets::{fold_id, same_id};
+    let _guard = exclusive();
+    let ids = [
+        "",
+        "/",
+        r"\\",
+        "a",
+        "/A/",
+        r"\a\\",
+        "A/B",
+        r"\a\b/",
+        "A//B",
+        r"a\\B",
+        " a",
+        "a ",
+        "a/./b",
+        "a\0b",
+        "Straße",
+        "STRASSE",
+        "İ",
+        "i\u{307}",
+        "K",
+        "K",
+        "ΟΣ",
+        "ος",
+        "οσ",
+        "/É/ß",
+        r"é\ß",
+        "e\u{301}/ß",
+    ];
+    for a in ids {
+        for b in ids {
+            assert_eq!(same_id(a, b), fold_id(a) == fold_id(b), "{a:?} {b:?}");
+        }
+    }
+    let (equal, calls, _) = counted_here(|| same_id(r"\Landscape\Rock01/", "landscape/rock01"));
+    assert!(equal);
+    assert_eq!(calls, 0);
+}
+
 fn reporter() -> Reporter {
     Reporter::new(Arc::new(VecSink::default()), "t")
 }

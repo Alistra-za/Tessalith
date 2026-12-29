@@ -1198,6 +1198,7 @@ fn kept(nw: NotWritten) -> EventKind {
         kind: SkipKind::UnknownExisting,
         code: None,
         reason: nw.reason.to_string(),
+        check_passed: None,
         not_written: Some(Box::new(nw)),
     }
 }

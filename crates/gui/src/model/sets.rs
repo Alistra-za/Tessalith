@@ -7174,6 +7174,11 @@ pub(crate) fn writes_own_output(item: &TextureItem) -> bool {
         && item.kind != ItemKind::Helper
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static OWNER_SCANS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The engine key of the output `item` writes: its file, or its set and recipe for a packed output. `None` for an
 /// item that writes no output of its own.
 pub fn item_output_key(views: &[SetView], item: &TextureItem) -> Option<OutputKey> {
@@ -7183,6 +7188,8 @@ pub fn item_output_key(views: &[SetView], item: &TextureItem) -> Option<OutputKe
     }
     // Ruling 3b-F6: the producing set is the one the packed output is a member of, also when a borrow holds the slot
     // its card would fill.
+    #[cfg(test)]
+    OWNER_SCANS.set(OWNER_SCANS.get() + 1);
     let set = views.iter().find(|v| v.members.contains(&item.key))?;
     member_output_key(set, item)
 }

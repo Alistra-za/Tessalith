@@ -214,7 +214,7 @@ const WORDS: [(Option<Code>, &str, &str); 9] = [
 const ALLOW: &str = "acknowledge with --allow <code>";
 
 fn words(code: Option<Code>, text: &str) -> Cow<'_, str> {
-    let mut said = Cow::Borrowed(text);
+    let mut said = crate::human::words(code, text);
     for (of, theirs, ours) in WORDS {
         if (of.is_none() || of == code) && said.contains(theirs) {
             said = Cow::Owned(said.replace(theirs, ours));
@@ -1882,6 +1882,7 @@ mod tests {
                 kind: engine::events::SkipKind::Blocked,
                 code: Some(engine::codes::Code::CfgUnavailable),
                 reason: blocked("acknowledge with --allow <code> or change the setting"),
+                check_passed: None,
                 not_written: None,
             },
             ..events().remove(0)

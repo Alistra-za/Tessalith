@@ -2556,6 +2556,13 @@
     },
     {
       "properties": {
+        "check_passed": {
+          "description": "Result of validation in place. Absent when the file was not checked in place.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "code": {
           "anyOf": [
             {

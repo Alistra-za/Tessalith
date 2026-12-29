@@ -504,10 +504,17 @@ pub fn normalized_key(k: &str) -> String {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static LISTS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The file on disk whose name equals `path`'s apart from case, when the case differs (Note O6: a case-only
 /// rename). A record's key may be lower-cased (before FS-C31), so the old spelling is read from the folder.
 pub fn case_twin(path: &std::path::Path) -> Option<std::path::PathBuf> {
     let name = path.file_name()?.to_string_lossy().into_owned();
+    #[cfg(test)]
+    LISTS.set(LISTS.get() + 1);
     std::fs::read_dir(path.parent()?)
         .ok()?
         .flatten()
@@ -590,9 +597,10 @@ pub fn orphans<'a>(
     let mine: Vec<std::path::PathBuf> = this_run.map(|r| root.join(r)).collect();
     let folds: std::collections::BTreeSet<String> =
         mine.iter().map(|p| fold_key(&record_key(p))).collect();
+    let mut names = FolderNames::default();
     shas.keys()
         .filter_map(|k| {
-            let disk = disk_spelling(&under(k)?)?;
+            let disk = names.disk_spelling(&under(k)?)?;
             let written = folds.contains(&fold_key(k))
                 && mine
                     .iter()
@@ -617,26 +625,58 @@ pub(super) fn under_root(
     }
 }
 
-/// The file `p` names, spelled as on disk: `p` itself when its folder lists that exact name, else its case twin
-/// (`case_twin`'s test), when either is a file. A legacy key is lower-cased, and on a case-sensitive folder the key's
-/// own spelling may be gone while the twin remains.
-fn disk_spelling(p: &std::path::Path) -> Option<std::path::PathBuf> {
-    let name = p.file_name()?;
-    let folded = name.to_string_lossy().to_lowercase();
-    let mut twin = None;
-    for n in std::fs::read_dir(p.parent()?)
-        .ok()?
-        .flatten()
-        .map(|e| e.file_name())
-    {
-        if n == name {
-            return p.is_file().then(|| p.to_path_buf());
-        }
-        if twin.is_none() && n.to_string_lossy().to_lowercase() == folded {
-            twin = Some(p.with_file_name(n));
-        }
+/// Only for a single preview or orphan report. No listing grants ownership or survives into a write.
+#[derive(Default)]
+pub(super) struct FolderNames(HashMap<PathBuf, HashMap<String, Vec<std::ffi::OsString>>>);
+
+impl FolderNames {
+    fn matching(&mut self, path: &std::path::Path) -> Option<&[std::ffi::OsString]> {
+        let parent = path.parent()?;
+        let files = self.0.entry(parent.to_owned()).or_insert_with(|| {
+            #[cfg(test)]
+            LISTS.set(LISTS.get() + 1);
+            let mut files = HashMap::<_, Vec<_>>::new();
+            if let Ok(entries) = std::fs::read_dir(parent) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    files
+                        .entry(name.to_string_lossy().to_lowercase())
+                        .or_default()
+                        .push(name);
+                }
+            }
+            files
+        });
+        files
+            .get(&path.file_name()?.to_string_lossy().to_lowercase())
+            .map(Vec::as_slice)
     }
-    twin.filter(|t| t.is_file())
+
+    pub(super) fn renames(&mut self, path: &std::path::Path) -> bool {
+        let Some(names) = self.matching(path) else {
+            return false;
+        };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        names
+            .iter()
+            .map(|n| n.to_string_lossy())
+            .find(|n| *n != name)
+            .is_some_and(|old| {
+                one_regular_file(&path.with_file_name(old.as_ref()), path).unwrap_or(false)
+            })
+    }
+
+    /// Prefer the exact spelling even on case-sensitive disks. Legacy keys may name only a twin.
+    fn disk_spelling(&mut self, path: &std::path::Path) -> Option<PathBuf> {
+        let names = self.matching(path)?;
+        let name = path.file_name()?;
+        let entry = names
+            .iter()
+            .find(|n| *n == name)
+            .or_else(|| names.first())?;
+        let disk = path.with_file_name(entry);
+        disk.is_file().then_some(disk)
+    }
 }
 
 /// `ours` for `engine::dds::may_replace`: the bytes on disk are the ones whose hash is recorded (`last`).

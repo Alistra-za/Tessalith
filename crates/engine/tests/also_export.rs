@@ -3621,6 +3621,62 @@ fn a_first_vanilla_copy_never_replaces_a_late_file() {
     assert_eq!(s.copied, 1, "cup_n only");
 }
 
+/// The append fails after publication, past the manifest's preflight check.
+#[test]
+fn a_failed_append_removes_a_created_copy_and_keeps_a_replaced_one() {
+    for replaced in [false, true] {
+        let (_d, m, loc) = project(cup);
+        let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+        let van = loc.join("Mod Vanilla");
+        let copy = van.join(CUP_N);
+        assert_eq!(also(request(&m, &loc), &sp).0.unwrap().copied, 2);
+        let old = std::fs::read(&copy).unwrap();
+        if replaced {
+            change_cup_n_source(&m);
+        } else {
+            std::fs::remove_file(&copy).unwrap();
+        }
+        let path = Manifest::at(&van).path().to_owned();
+        let _hook = engine::publish::on_after_publish(&copy, move || {
+            std::fs::rename(&path, path.with_extension("saved")).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        });
+        let (s, ev) = also(request(&m, &loc), &sp);
+        let s = s.unwrap();
+        assert_eq!(
+            (s.copied, phase(&s, Phase::Vanilla).failed),
+            (0, 1),
+            "{s:#?}"
+        );
+        let key = format!("Mod Vanilla/{CUP_N}");
+        let errors: Vec<_> = ev
+            .iter()
+            .filter(|e| e.job.as_deref() == Some(&key))
+            .filter_map(|e| match &e.kind {
+                EventKind::FileFailed {
+                    stage: Stage::Write,
+                    error,
+                } => Some(error),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let error = errors[0];
+        assert!(error.starts_with("manifest: "), "{error}");
+        assert_eq!(
+            error.ends_with("; the new file is kept without a record"),
+            replaced,
+            "{error}"
+        );
+        if replaced {
+            let now = std::fs::read(&copy).unwrap();
+            assert!(now != old && now == std::fs::read(loc.join("Mod PBR").join(CUP_N)).unwrap());
+        } else {
+            assert!(!copy.exists());
+        }
+    }
+}
+
 /// Catches `any` applied to a destination that was absent: `overwrite` would replace the late file.
 #[test]
 fn a_late_file_is_kept_even_under_overwrite() {

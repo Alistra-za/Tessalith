@@ -1,11 +1,12 @@
 //! The set editor's "PGPatcher complex material" card (complex material design 2026-10-14 §5). Drawing only: every
 //! change is a model call made after drawing (one `sets_doc` edit, one undo step).
-use crate::model::cm_json::{card_warnings, first_value, shows_card, targets, CmKey, CmKind, KEYS};
+use crate::model::cm_json::{
+    card_targets, card_warnings, first_value, shows_card, CmKey, CmKind, KEYS,
+};
 use crate::model::labels::readable;
 use crate::model::sets::SetView;
 use crate::model::AppModel;
 use eframe::egui;
-use engine::sets::same_id;
 use serde_json::{json, Value as Json};
 
 pub const SECTION: &str = "PGPatcher complex material";
@@ -38,8 +39,7 @@ pub fn section(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
     egui::CollapsingHeader::new(SECTION)
         .id_salt(("cm-card", v.id.as_str()))
         .show(ui, |ui| {
-            // Ruling C5: the targets once per drawn card, shared by the paths and the warnings.
-            let ts = targets(m);
+            let ts = card_targets(m, &v.id);
             ui.add_enabled_ui(editable, |ui| {
                 let mut on = b.export;
                 if ui
@@ -49,7 +49,7 @@ pub fn section(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
                 {
                     acts.push(Act::Export(on));
                 }
-                for t in ts.iter().filter(|t| same_id(&t.set, &v.id)) {
+                for t in ts.iter() {
                     ui.weak(match t.rel.as_deref() {
                         Ok(r) => r.replace('/', "\\"),
                         Err(_) => format!("{}.json", t.name),

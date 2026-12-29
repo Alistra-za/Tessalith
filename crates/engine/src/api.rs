@@ -614,8 +614,7 @@ pub struct SkippedFile {
 }
 
 impl SkippedFile {
-    /// What the skip means for a consumer of events: `IN-DDS-SKIPPED` (and `DERIVE-DDS-SOURCE`, a set whose DDS sources are
-    /// not re-read, Note CN16), `PACK-CONFLICT`, `GEN-REPLACED` (Note CO), else `IN-DUPLICATE`.
+    /// Only a duplicate makes a plan skip unintentional for the batch exit code (Note I).
     pub fn kind(&self) -> SkipKind {
         match self.code {
             Some(Code::InDdsSkipped | Code::DeriveDdsSource) => SkipKind::DdsInput,
@@ -6001,6 +6000,7 @@ impl Engine {
                     kind,
                     code,
                     reason,
+                    check_passed: None,
                     not_written: None,
                 },
             );
@@ -6012,28 +6012,17 @@ impl Engine {
         let skips = plan.reported_skips();
         let earlier = plan.skipped.len() - skips.len();
         for s in &skips {
+            let kind = s.kind();
             skip(
                 &s.output,
                 s.set.as_deref(),
                 &s.path,
-                s.kind(),
+                kind,
                 s.code,
                 s.reason.clone(),
                 &mut summary,
             );
-            // IN-DUPLICATE is a conflict the user must resolve; IN-DDS-SKIPPED (Note I) and a pre-packed file
-            // replaced under `packing.prefer = raw` (Note M9) are deliberate, as is a PBR set left in DDS (Note CN16).
-            if matches!(
-                s.code,
-                Some(
-                    Code::InDdsSkipped
-                        | Code::PackConflict
-                        | Code::DeriveDdsSource
-                        | Code::DeriveNotConverted
-                        | Code::SkinWetGrey
-                        | Code::GenReplaced
-                )
-            ) {
+            if kind != SkipKind::Duplicate {
                 summary.skipped_intentional += 1;
             }
         }
@@ -6073,6 +6062,7 @@ impl Engine {
                     kind: SkipKind::PackedSource,
                     code: None,
                     reason: format!("filled into {}", slash(output)),
+                    check_passed: None,
                     not_written: None,
                 },
             );
@@ -6135,6 +6125,7 @@ impl Engine {
                         kind: SkipKind::PackedSource,
                         code: None,
                         reason: format!("{how} into {}", slash(&job.output)),
+                        check_passed: None,
                         not_written: None,
                     },
                 );
@@ -6151,6 +6142,7 @@ impl Engine {
                         kind,
                         code,
                         reason,
+                        check_passed: None,
                         not_written: None,
                     };
                     rep.emit_job(Some(&key(&job.output)), set, path, ended);
@@ -6335,6 +6327,7 @@ impl Engine {
                         kind: SkipKind::UpToDate,
                         code: None,
                         reason,
+                        check_passed: None,
                         not_written: None,
                     },
                 );
@@ -6642,6 +6635,7 @@ pub(crate) fn report_not_written(
         kind: SkipKind::UnknownExisting,
         code: Some(code),
         reason,
+        check_passed: None,
         not_written: Some(Box::new(nw.clone())),
     });
 }
@@ -6674,6 +6668,7 @@ fn check_one(
                 kind: SkipKind::UpToDate,
                 code: None,
                 reason: format!("up to date; {suffix}"),
+                check_passed: Some(report.summary.passed),
                 not_written: None,
             });
             let mut s = lock(state);

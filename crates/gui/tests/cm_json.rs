@@ -963,6 +963,10 @@ fn the_card_ticks_export_and_a_key_in_one_undo_step_each() {
     h.run();
     h.get_by_label(SECTION).click();
     h.run();
+    use sdc_gui::model::{hot_calls, Hot};
+    let before = hot_calls(Hot::CmTargets);
+    h.run_steps(2);
+    assert_eq!(hot_calls(Hot::CmTargets) - before, 0);
     assert!(h.query_all_by_label_contains(NOTE).next().is_some());
     assert!(h
         .query_all_by_label_contains("m\\iron_m.json")
@@ -970,6 +974,10 @@ fn the_card_ticks_export_and_a_key_in_one_undo_step_each() {
         .is_some());
     h.get_by_label(EXPORT).click();
     h.run();
+    assert!(
+        hot_calls(Hot::CmTargets) > before,
+        "an export tick changes clash checks"
+    );
     h.get_by_label("Glossiness").click();
     h.run();
     let m = h.state_mut();

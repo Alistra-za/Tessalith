@@ -284,7 +284,7 @@ type IndexedBsa = (vfs::bsa::Bsa, HashMap<String, usize>);
 /// Reads NIF bytes from disk or from a BSA; each archive is indexed once.
 #[derive(Default)]
 struct Reader {
-    bsas: RefCell<HashMap<PathBuf, Option<IndexedBsa>>>,
+    bsas: RefCell<HashMap<PathBuf, Result<IndexedBsa, vfs::VfsError>>>,
 }
 
 impl Reader {
@@ -294,7 +294,7 @@ impl Reader {
             Source::Bsa { archive, norm } => {
                 let mut map = self.bsas.borrow_mut();
                 let idx = map.entry(archive.clone()).or_insert_with(|| {
-                    vfs::bsa::Bsa::open(archive).ok().map(|b| {
+                    vfs::bsa::Bsa::open(archive).map(|b| {
                         let names = b
                             .entries
                             .iter()
@@ -304,9 +304,9 @@ impl Reader {
                         (b, names)
                     })
                 });
-                let Some((bsa, names)) = idx else {
-                    return Err(format!("{}: cannot open the archive", archive.display()));
-                };
+                let (bsa, names) = idx
+                    .as_ref()
+                    .map_err(|e| format!("{}: cannot open the archive: {e}", archive.display()))?;
                 let i = *names
                     .get(norm)
                     .ok_or_else(|| format!("{norm}: not in {}", archive.display()))?;
