@@ -1142,6 +1142,145 @@ fn a_failed_moved_map_silences_only_the_placed_packed_key() {
     assert_eq!(unmatched(&ev), ["a/foo_rmaos"]);
 }
 
+/// The hook runs after pass 1 has read the sources and before pass 2 can assemble them.
+fn check_lost_keys(req: BatchRequest, first: &Path, output: Option<&str>, expected: &[&str]) {
+    let (readable, ev) = plan_events(req.clone());
+    assert!(readable.failed.is_empty());
+    assert_eq!(unmatched(&ev), expected);
+    let job = packed(&readable).next();
+    assert_eq!(job.is_some(), output.is_some());
+    if let (Some(j), Some(name)) = (job, output) {
+        assert_eq!(j.input, first);
+        assert!(j.output.ends_with(name));
+    }
+    let original = std::fs::read(first).unwrap();
+    let mut differences = vec![];
+    for (pass, cancel) in [(1, false), (1, true), (2, false), (2, true)] {
+        if pass == 2 && output.is_none() {
+            continue;
+        }
+        let token = CancelToken::default();
+        let stop = token.clone();
+        let path = first.to_owned();
+        let lose = move || {
+            if cancel {
+                stop.cancel();
+            } else {
+                std::fs::write(&path, b"broken").unwrap();
+            }
+        };
+        let _hook = if pass == 1 {
+            lose();
+            None
+        } else {
+            Some(engine::publish::on_before_recipe(first, lose))
+        };
+        let sink = std::sync::Arc::new(VecSink::default());
+        let rep = Reporter::new(sink.clone(), "lost");
+        let p = Engine::new()
+            .unwrap()
+            .plan(req.clone(), &rep, &token)
+            .unwrap();
+        assert!(packed(&p).next().is_none());
+        if cancel {
+            assert!(token.is_cancelled());
+        } else {
+            assert!(p.failed.iter().any(|f| f.path == first));
+            std::fs::write(first, &original).unwrap();
+        }
+        assert!(p.unmatched_keys.is_empty());
+        let events = sink.take();
+        let recipe = events
+            .iter()
+            .find_map(|e| match &e.kind {
+                EventKind::SetResolved { recipes, .. } => recipes.first(),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(recipe.status, RecipeStatus::Failed);
+        assert_eq!(recipe.reason.as_deref() == Some("cancelled"), cancel);
+        let got = unmatched(&events);
+        if got != expected {
+            differences.push((pass, cancel, got));
+        }
+    }
+    assert!(
+        differences.is_empty(),
+        "expected {expected:?}, got (pass, cancel, keys) {differences:?}"
+    );
+}
+
+#[test]
+fn a_lost_recipe_keeps_the_read_recipe_extension_only_for_its_kind() {
+    let d = project(
+        &[("a/rock_ao.tga", 40), ("a/rock_roughness.png", 90)],
+        "[files.\"a/rock_roughness.png\"]\nhelper.fills = [\"rfaos.r\"]\n\
+         [files.\"a/rock_rfaos.tga\"]\npacking.recipe = \"rfaos\"\n\
+         [files.\"a/rock_rfaos.png\"]\nformat = \"bc7\"\n\
+         [files.\"a/rock_rmaos.tga\"]\npacking.recipe = \"auto\"\n",
+    );
+    check_lost_keys(
+        request(&d, Target::Cs, &[]),
+        &d.path().join("in/a/rock_roughness.png"),
+        Some("rock_rfaos.dds"),
+        &["a/rock_rmaos.tga"],
+    );
+}
+
+#[test]
+fn a_lost_recipe_keeps_the_skin_f_input() {
+    let d = project(
+        &[
+            ("body.png", 30),
+            ("body_roughness.png", 60),
+            ("body_f.png", 90),
+        ],
+        "[files.\"body.png\"]\nsubtype = \"skin_albedo\"\n\
+         [files.\"body_f.png\"]\nhelper.invert = true\n\
+         [files.\"body_f.tga\"]\nhelper.invert = true\n",
+    );
+    let mut req = request(&d, Target::Cs, &[]);
+    let rough = d.path().join("in/body_roughness.png");
+    check_lost_keys(req.clone(), &rough, Some("body_rmaos.dds"), &["body_f.tga"]);
+    req.set_shaders
+        .insert("body".into(), engine::shader::Shader::AdvancedSkin);
+    let (p, _) = plan_events(req.clone());
+    let skin = packed(&p).next().unwrap().pack.as_ref().unwrap();
+    assert!(skin.sources[1].path.ends_with("body_f.png"));
+    check_lost_keys(req.clone(), &rough, Some("body_rfaos.dds"), &["body_f.tga"]);
+    grey(&d.path().join("in"), "other.png", 40);
+    req.write_only = Some([engine::sets::set_key(&req.output_root, "other")].into());
+    check_lost_keys(req, &rough, Some("body_rfaos.dds"), &["body_f.tga"]);
+}
+
+#[test]
+fn a_lost_recipe_does_not_hide_a_key_when_prepacked_wins() {
+    let d = project(
+        &[("a/foo_roughness.png", 60), ("a/foo_rmaos.tga", 80)],
+        "[defaults]\npacking.prefer = \"prepacked\"\n[files.\"a/foo_rmaos.png\"]\nformat = \"bc7\"\n",
+    );
+    check_lost_keys(
+        request(&d, Target::Cs, &[]),
+        &d.path().join("in/a/foo_roughness.png"),
+        None,
+        &["a/foo_rmaos.png"],
+    );
+}
+
+#[test]
+fn a_lost_recipe_with_packing_off_does_not_hide_a_stale_output() {
+    let d = project(
+        &[("a/foo_roughness.png", 60)],
+        "[defaults]\npacking.enabled = false\n[files.\"a/foo_rmaos\"]\nformat = \"bc7\"\n",
+    );
+    check_lost_keys(
+        request(&d, Target::Cs, &[]),
+        &d.path().join("in/a/foo_roughness.png"),
+        None,
+        &["a/foo_rmaos"],
+    );
+}
+
 /// A cancelled plan's text names no unmatched key; its events still name the genuine one, and not the key of the packed
 /// file the cancel stopped.
 #[test]

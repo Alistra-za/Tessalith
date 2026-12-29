@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: Editing a normal map’s helper on disk marks the roughness or gloss map that bakes from it as changed too.
+- Fixed: After a failed or cancelled read, Problems keeps working `[files]` entries for packed maps and their sources and still flags stale keys when packing is off.
 - Fixed: Roughness and gloss bakes use the filled normal map even when a helper enlarges it. This fixes incorrect mips and false “size changed since planning” errors.
 - Fixed: When a moved or shared map can’t be read, Problems no longer suggests removing the packed output’s working [files] entry.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.

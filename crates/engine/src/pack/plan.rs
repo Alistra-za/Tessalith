@@ -17,6 +17,7 @@ use crate::events::{RecipeReport, RecipeStatus};
 use crate::group::{member_split, split_suffix_with, split_vocab, TextureSet, VocabRole};
 use crate::image::{Rgba32F, SourceInfo};
 use crate::manifest::slash;
+use crate::overrides::FileScopes;
 use crate::policy::{
     layered_profile_placeholder, resolve_decided, FileFacts, JobStatus, PackedName, ResolveCtx,
     ResolvedJob, SourceStamp, SubtypeDecision,
@@ -426,7 +427,7 @@ fn placed<'a>(
 }
 
 /// The virtual name in the folder policy reads, even when the recipe never reaches resolution.
-pub(crate) fn virtual_key(vin: &InputFile) -> PathBuf {
+fn virtual_key(vin: &InputFile) -> PathBuf {
     vin.path
         .with_file_name(vin.rel.file_name().unwrap_or_default())
 }
@@ -496,8 +497,8 @@ pub struct PackPlan {
     /// Generated AO maps skipped `GEN-REPLACED` because a pre-packed image's B holds AO (Note CO103); the caller
     /// drops them from their sets, as step 3b does its losers.
     pub gen_replaced: Vec<PathBuf>,
-    /// Virtual keys of recipes lost to failed or cancelled reads in either pass (Note PT8).
-    pub lost: Vec<PathBuf>,
+    /// Folded `[files]` keys per recipe lost to a failed or cancelled read, even when its list is empty (PT8).
+    pub lost: Vec<Vec<String>>,
     /// Note PT: the recipes that failed, were cancelled or were refused, for `Plan::unmade` and never an event. Pass 2 adds
     /// its own.
     pub failed_recipes: Vec<FailedRecipe>,
@@ -510,6 +511,58 @@ pub struct PackPlan {
     pub cs_kinds: BTreeMap<String, RecipeKind>,
     /// (set key, fuzz map) where packing would refuse a hand-set `rfaos.g` of that map.
     pub refused_green: BTreeSet<(String, PathBuf)>,
+}
+
+/// TE1: these keys match verbatim. Stripping another extension would truncate a dotted base.
+pub(crate) fn recipe_keys<'a>(
+    files: &'a FileScopes,
+    kind: RecipeKind,
+    entries: &'a [String],
+) -> impl Iterator<Item = &'a String> {
+    entries.iter().filter(move |key| {
+        let stem = key
+            .rsplit_once('.')
+            .filter(|(_, ext)| crate::discover::IMAGE_EXTS.contains(ext))
+            .map_or(key.as_str(), |(stem, _)| stem);
+        stem.rsplit_once('_')
+            .is_some_and(|(_, suffix)| suffix == kind.suffix())
+            && files.sets_recipe(key)
+    })
+}
+
+/// PT8: a source still counts when its set has no skip in this export. Only a recipe that would
+/// run with readable sources can also account for a virtual output and its recipe choice.
+fn lost_keys<'a>(
+    files: &FileScopes,
+    sources: impl Iterator<Item = &'a PathBuf>,
+    output: Option<(&InputFile, RecipeKind, &[String])>,
+) -> Vec<String> {
+    if files.overrides.is_empty() && files.allow.is_empty() {
+        return vec![];
+    }
+    let mut keys: Vec<_> = sources
+        .flat_map(|p| files.source_keys(p))
+        .map(String::from)
+        .collect();
+    if let Some((vin, kind, entries)) = output {
+        if let Some(forms) = files.forms_of(vin) {
+            let forms = forms.into_owned();
+            keys.push(forms.full);
+            keys.extend(forms.stem);
+        }
+        keys.extend(recipe_keys(files, kind, entries).cloned());
+    }
+    keys
+}
+
+impl Candidate {
+    pub(crate) fn lost_keys(&self, files: &FileScopes) -> Vec<String> {
+        lost_keys(
+            files,
+            self.job.sources.iter().map(|s| &s.path),
+            Some((&self.virtual_input, self.kind, &self.entries)),
+        )
+    }
 }
 
 /// One entry of [`PackPlan::skipped_targets`].
@@ -646,8 +699,8 @@ fn prepacked_member<'a>(
     ctx: &ResolveCtx,
     set: &TextureSet,
     files: &'a [InputFile],
-    jobs: &[ResolvedJob],
     kind: RecipeKind,
+    present: impl Fn(&PathBuf) -> bool,
 ) -> Option<&'a InputFile> {
     set.members.iter().map(|&i| &files[i]).find(|f| {
         let stem = f
@@ -661,7 +714,7 @@ fn prepacked_member<'a>(
                 .suffix
                 .as_deref()
                 == Some(kind.suffix())
-            && jobs.iter().any(|j| j.input == f.path)
+            && present(&f.path)
     })
 }
 
@@ -1807,7 +1860,9 @@ pub fn plan_packing(
             // Audit 2026-10-14 finding 4: an explicit packed path (GUI `OutputKey::Packed`) is set here, after
             // step 5's duplicate check ran on the files, so it is checked against every other output now. Two
             // jobs on one path would both write it (the last rename wins) and append two manifest records.
-            let pre = prepacked_member(ctx, set, files, jobs, recipe.kind);
+            let pre = prepacked_member(ctx, set, files, recipe.kind, |p| {
+                jobs.iter().any(|j| j.input == *p)
+            });
             if explicit && !no_set_sets.contains(&set.key) {
                 // The jobs of the recipe's own images are no rivals: a pre-packed image it reads (Note CO104) or
                 // replaces (Note M9).
@@ -1851,32 +1906,41 @@ pub fn plan_packing(
             }
             // DECISIONS Note M11: a source that failed to load fails the recipe. So does one whose Load was
             // cancelled: the report must not claim `default:` channels for sources that exist.
-            if let Some(bad) = sources.iter().find(|p| failed.contains(p)) {
+            let loss = sources
+                .iter()
+                .find(|p| failed.contains(p))
+                .map(|bad| format!("source {} could not be read", name(bad)))
+                .or_else(|| {
+                    sources
+                        .iter()
+                        .any(|p| is_cancelled(p))
+                        .then(|| CANCELLED.into())
+                });
+            if let Some(reason) = loss {
+                // A cancellation can also leave the preferred pre-packed member without a job.
+                let preferred = packing.prefer == PackPrefer::Prepacked
+                    && pre
+                        .or_else(|| {
+                            prepacked_member(ctx, set, files, recipe.kind, |p| {
+                                failed.contains(p) || is_cancelled(p)
+                            })
+                        })
+                        .is_some_and(|f| !sources.contains(&f.path));
+                let output = (packing.enabled && !preferred).then_some((
+                    &vin,
+                    recipe.kind,
+                    recipe_entries.as_slice(),
+                ));
+                out.lost.push(lost_keys(ctx.files, sources.iter(), output));
                 report.status = RecipeStatus::Failed;
-                let reason = format!("source {} could not be read", name(bad));
                 report.reason = Some(reason.clone());
                 reports.push(report);
-                out.lost.push(virtual_key(&vin));
                 consumed.extend(sources.iter().cloned());
                 out.failed_recipes.push(FailedRecipe {
                     set_key: set.key.clone(),
                     kind: recipe.kind,
                     sources,
                     unnamed: Some((vin.output, reason)),
-                });
-                continue;
-            }
-            if sources.iter().any(|p| is_cancelled(p)) {
-                report.status = RecipeStatus::Failed;
-                report.reason = Some("cancelled".into());
-                reports.push(report);
-                out.lost.push(virtual_key(&vin));
-                consumed.extend(sources.iter().cloned());
-                out.failed_recipes.push(FailedRecipe {
-                    set_key: set.key.clone(),
-                    kind: recipe.kind,
-                    sources,
-                    unnamed: Some((vin.output, CANCELLED.into())),
                 });
                 continue;
             }
