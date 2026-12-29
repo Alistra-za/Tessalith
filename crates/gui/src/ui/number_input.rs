@@ -35,7 +35,7 @@ pub(super) fn exact_text<T: egui::emath::Numeric>(
 
 /// A number box named `name`; true once its value settles and differs from a known value (always after a failed plan): a drag ended, or typed
 /// text was accepted by leaving the box (Enter, Tab or a click away; Esc keeps the old value). Typing "200" is one
-/// edit, not three (Note FN2). After failure we parse each keystroke locally so an invalid draft cannot step.
+/// edit, not three (Note FN2). Parse locally throughout focus so a plan change cannot hide an invalid draft.
 /// The in-progress value of a drag, or of arrow keys on the focused box, is held in egui memory, so a caller that
 /// rebuilds `value` from the model each frame still gets the final value on release or when the box is left. While
 /// `busy` (a re-plan is out) a settled value stays on show until the model hands it back (Backlog R2); `scope` (the
@@ -56,11 +56,7 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
     let edited = id.with("edited");
     // DragValue consumes Up/Down and discards even an invalid draft before the parser sees it.
     let draft = ui.data_mut(|d| d.remove_temp::<bool>(edited));
-    if !failed && draft == Some(false) {
-        // A good plan ends the failed-plan check, but a valid number still belongs to the gesture.
-        ui.data_mut(|d| d.remove::<(f64, bool)>(id));
-    }
-    if failed && draft == Some(false) && ui.memory(|m| m.has_focus(ui.next_auto_id())) {
+    if draft == Some(false) && ui.memory(|m| m.has_focus(ui.next_auto_id())) {
         ui.input_mut(|i| {
             i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
             i.count_and_consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
@@ -78,7 +74,7 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
                     parsed.set(Some(n.is_some()));
                     n
                 })
-                .update_while_editing(failed),
+                .update_while_editing(true),
         );
         let x = v.to_f64();
         r.widget_info(|| {
@@ -90,9 +86,6 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
         r
     });
     *value = shown;
-    if !failed {
-        return out.is_some();
-    }
     // A valid edit back to the landed value has no output from held. An untouched blur
     // also parses, so only a change during focus may arm that extra commit (VD4).
     if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -101,9 +94,10 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
     if r.drag_stopped() || r.lost_focus() || out.is_some() {
         if parsed.get().or(draft) == Some(false) {
             ui.data_mut(|d| d.remove::<(f64, bool)>(id));
+            *value = came_in;
             return false;
         }
-        return out.is_some() || r.drag_stopped() || draft.is_some();
+        return out.is_some() || (failed && (r.drag_stopped() || draft.is_some()));
     }
     if r.has_focus() {
         let edit = parsed
@@ -429,6 +423,60 @@ mod tests {
             edits,
             [vec![], vec![], vec![], vec![93], vec![], vec![94], vec![]]
         );
+    }
+
+    #[test]
+    fn invalid_text_after_step_discards_the_number_in_every_plan_state() {
+        use egui::{Event, Key, Modifiers};
+        use egui_kittest::kittest::Queryable as _;
+        let mut writes = vec![];
+        for (start, typing, end) in [
+            (false, false, false),
+            (true, false, false),
+            (true, true, true),
+            (false, true, true),
+            (false, false, true),
+            (true, true, false),
+        ] {
+            for empty in [false, true] {
+                let mut h = egui_kittest::Harness::builder()
+                    .with_context_setup(|ctx| {
+                        crate::fonts::install_system_fonts(ctx).expect("system fonts");
+                    })
+                    .build_ui_state(
+                        |ui, (failed, commits): &mut (bool, Vec<u8>)| {
+                            let mut v = 93;
+                            if settled_drag(ui, &mut v, *failed, 0..=255, "fill", false, "t") {
+                                commits.push(v);
+                            }
+                        },
+                        (start, vec![]),
+                    );
+                h.run();
+                h.get_by_role(Role::SpinButton).click();
+                h.run();
+                h.key_press(Key::ArrowUp);
+                h.run();
+                h.state_mut().0 = typing;
+                h.run();
+                h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+                h.run();
+                if empty {
+                    h.key_press(Key::Backspace);
+                } else {
+                    h.event(Event::Text("abc".into()));
+                }
+                h.run();
+                h.state_mut().0 = end;
+                h.run();
+                h.key_press(Key::Enter);
+                h.run_steps(4);
+                if !h.state().1.is_empty() {
+                    writes.push((start, typing, end, empty, h.state().1.clone()));
+                }
+            }
+        }
+        assert!(writes.is_empty(), "{writes:?}");
     }
 
     #[test]

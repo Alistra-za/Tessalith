@@ -790,8 +790,6 @@ pub struct Plan {
     /// derived diffuse on its albedo's path, a kept landscape `_p`). That job's event ends them, so `run` emits no
     /// `packed_source` for them.
     pub derive_own: BTreeSet<PathBuf>,
-    /// VH6: winning a conflict with a landscape copy allows creation only.
-    pub(crate) create_only: BTreeSet<PathBuf>,
     /// Note DY (review 4 I1): helpers an alpha fill consumed whose target has no job left (failed or cancelled while
     /// planning, or replaced): (helper, the output it filled, set key). `run` ends each with a `packed_source` skip.
     pub fill_ends: Vec<(PathBuf, PathBuf, String)>,
@@ -924,7 +922,6 @@ impl Plan {
             cancelled_to: vec![],
             shaders: BTreeMap::new(),
             derive_own: BTreeSet::new(),
-            create_only: BTreeSet::new(),
             fill_ends: vec![],
             helpers: vec![],
             no_set: BTreeSet::new(),
@@ -2125,7 +2122,6 @@ impl ClaimSpec {
 /// record, what was at its path, the ownership classification judged, whether any file present is ours (the mode is
 /// `overwrite`, or the scope is `Foreign`), and the hash the scope approved for it.
 struct ClaimInput<'a> {
-    create_only: bool,
     entry: Option<&'a ManifestEntry>,
     presence: Presence,
     ownership: Option<Ownership>,
@@ -5901,11 +5897,6 @@ impl Engine {
             cancelled,
             shaders: picks,
             derive_own,
-            create_only: p
-                .plain_winners
-                .values()
-                .map(|&i| files[i].output.clone())
-                .collect(),
             fill_ends,
             helpers,
             no_set: no_set.clone(),
@@ -6120,11 +6111,18 @@ impl Engine {
                 },
             );
         }
-        // A file a recipe packs (the kept landscape `_p`'s raw height, Note CN26) already ends with that event.
+        // The conflict skip ends a kept map even when the winner failed before it got a job (VH6).
+        // A file a recipe packs already ends with the pack event (CN26).
         let mut derive_read: BTreeSet<&Path> = plan
             .derive_own
             .iter()
             .map(PathBuf::as_path)
+            .chain(
+                plan.skipped
+                    .iter()
+                    .filter(|s| s.code == Some(Code::DerivePathConflict))
+                    .map(|s| s.path.as_path()),
+            )
             .chain(
                 plan.scoped_jobs()
                     .filter_map(|j| j.pack.as_ref())
@@ -6397,7 +6395,6 @@ impl Engine {
                     // Review r2 I2, FS-C14: a present output classification did not read is read once, at the start
                     // of its job on the pool (`run_one`), before its encode.
                     let input = ClaimInput {
-                        create_only: plan.create_only.contains(&job.output),
                         entry: record,
                         presence,
                         ownership,
@@ -6782,7 +6779,7 @@ fn run_one(
         .as_ref()
         .zip(run_call)
         .map(|(r, call)| r.enter_job(call, &key));
-    let mut spec = claim_spec(
+    let spec = claim_spec(
         input.entry,
         input.presence,
         input.ownership.clone(),
@@ -6790,7 +6787,6 @@ fn run_one(
         input.approved,
         || observe(&job.output),
     );
-    spec.no_clobber |= input.create_only;
     let recorded = input.entry.is_some();
     let emit = |kind: EventKind| rep.emit_job(Some(&key), set, path, kind);
     emit(EventKind::FileStarted);

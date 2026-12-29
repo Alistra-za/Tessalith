@@ -1244,6 +1244,34 @@ fn an_index_that_cannot_be_written_keeps_the_recovery_and_warns_again() {
 }
 
 #[cfg(windows)]
+#[test]
+fn save_retries_the_offered_recovery_after_a_lock() {
+    let mut left = vec![];
+    for locked in ["index", "recovery"] {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (mut m, file, rec) = crashed(d.path(), ORIGINAL, CRASHED);
+        let index = file.with_file_name("sdc.toml.recovery.index.json");
+        let held = std::fs::File::options()
+            .read(true)
+            .share_mode(0)
+            .open(if locked == "index" { &index } else { &rec })
+            .unwrap();
+        m.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), CRASHED);
+        drop(held);
+        assert_eq!(std::fs::read_to_string(&rec).unwrap(), CRASHED);
+        m.set_target(engine::config::Target::Vanilla);
+        m.save().unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), ORIGINAL);
+        if rec.try_exists().unwrap() || index.try_exists().unwrap() {
+            left.push(locked);
+        }
+    }
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[cfg(windows)]
 fn retry_rotation(locked: &str, share: u32) {
     use std::os::windows::fs::OpenOptionsExt;
     let d = tempfile::tempdir().unwrap();

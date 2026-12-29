@@ -1527,9 +1527,8 @@ pub struct AppModel {
     // named recovery, now older than the document, is not offered, and the load names it as kept; persist the hash
     // beside the document if users ask for it back.
     held_recovery: std::collections::BTreeMap<PathBuf, String>,
-    /// Note SH3: the recovery files the last load put before the user, as `(path, sha256)`: with those this process wrote, the only
-    /// ones a Save removes.
-    offered_recovery: std::collections::BTreeSet<(PathBuf, String)>,
+    /// Note SH3: only the recoveries shown by this load or written by this process may go on Save.
+    offered_recovery: crate::crash_log::Offered,
     /// VH8: a saved document's hash may retire a dated record but never authorizes deletion.
     recovery_release: std::collections::BTreeMap<PathBuf, String>,
     /// Bumped by `open_folder` and a new export: the drawer then forgets its cached file checks.
@@ -8488,7 +8487,10 @@ impl AppModel {
                 .found
                 .as_ref()
                 .map(|(_, r)| (r.chosen.clone(), r.chosen_sha256().to_string()));
-            self.offered_recovery.extend(chosen.clone());
+            if let Some(pair) = &chosen {
+                self.offered_recovery
+                    .insert(pair.clone(), engine::publish::entry_identity(&pair.0).ok());
+            }
             // Note SH3: after the loop, which restores at most one.
             let offered = chosen.as_ref().map(|(p, s)| (p.as_path(), s.as_str()));
             waits.extend(half.waits.clone());
@@ -8617,7 +8619,8 @@ impl AppModel {
         self.undo();
         for mut rec in files {
             // The toast still stands after a Save, which may have ended the right (Note SH3).
-            rec.candidates.retain(|c| self.offered_recovery.contains(c));
+            rec.candidates
+                .retain(|c| crate::crash_log::same_offer(&self.offered_recovery, c));
             for note in crate::crash_log::discard_recovery(&rec) {
                 self.messages.log(messages::Severity::Warning, note);
             }
@@ -10144,8 +10147,10 @@ impl AppModel {
     /// Test seam: as `apply_recovery` after it has put the recovery at `at` before the user.
     #[cfg(feature = "test-hooks")]
     pub fn offer_recovery(&mut self, at: &Path, sha256: &str) {
-        self.offered_recovery
-            .insert((at.to_path_buf(), sha256.to_string()));
+        self.offered_recovery.insert(
+            (at.to_path_buf(), sha256.to_string()),
+            engine::publish::entry_identity(at).ok(),
+        );
     }
 
     /// `crash_log::discard_on_save` for the document at `path`, with its notes logged.
@@ -10160,8 +10165,6 @@ impl AppModel {
         let (notes, retry) =
             crate::crash_log::discard_on_save(path, &self.offered_recovery, pending.as_ref());
         if let Some(sha) = retry {
-            self.offered_recovery
-                .remove(&(crate::crash_log::recovery_path(path), sha.clone()));
             self.recovery_release.insert(path.to_owned(), sha);
         }
         for note in notes {
@@ -10174,11 +10177,20 @@ impl AppModel {
     fn retire_gone_recoveries(&mut self, saved: Option<&Path>) {
         // The other document may still need its offer to recognize a rotation (TX2).
         let prefix = saved.map(crate::crash_log::recovery_path);
-        self.offered_recovery.retain(|(at, sha256)| {
-            prefix
+        self.offered_recovery.retain(|(at, sha256), id| {
+            if prefix
                 .as_ref()
                 .is_some_and(|p| !at.to_string_lossy().starts_with(&*p.to_string_lossy()))
-                || crate::crash_log::holds(at, sha256)
+            {
+                return true;
+            }
+            match crate::crash_log::check_text(at, sha256) {
+                Ok(true) => !id.is_some_and(|id| {
+                    engine::publish::entry_identity(at).is_ok_and(|now| now != id)
+                }),
+                Ok(false) => false,
+                Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+            }
         });
     }
 
@@ -10188,7 +10200,7 @@ impl AppModel {
         let prefix = crate::crash_log::recovery_path(doc);
         let prefix = prefix.to_string_lossy();
         self.offered_recovery
-            .retain(|(at, _)| !at.to_string_lossy().starts_with(&*prefix));
+            .retain(|(at, _), _| !at.to_string_lossy().starts_with(&*prefix));
         self.recovery_release.remove(doc);
         crate::crash_log::forget_written(doc);
     }

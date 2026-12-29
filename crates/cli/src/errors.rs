@@ -36,13 +36,16 @@ pub fn explain(message: &str) -> String {
         .join("\n")
 }
 
-fn field_hint(word: &str, subtype: bool) -> String {
+fn field_hint(word: &str, key: &str) -> String {
     if word.is_empty() {
         return String::new();
     }
+    let file = key.starts_with("file:");
+    let subtype = key.starts_with("subtype:");
     let choices = || {
         fields().filter(|&f| {
-            !subtype || (!matches!(f, "subtype" | "reencode") && !f.starts_with("helper."))
+            (file || !f.starts_with("helper."))
+                && (!subtype || !matches!(f, "subtype" | "reencode"))
         })
     };
     let completions: Vec<_> = choices()
@@ -61,8 +64,8 @@ fn hint(line: &str) -> String {
     let named = |open: &str, close: &str| Some(line.strip_suffix(close)?.rsplit_once(open)?.1);
 
     if let Some(x) = named("unknown field '", "'") {
-        if line.starts_with("--set '") {
-            field_hint(x, line.starts_with("--set 'subtype:"))
+        if let Some(set) = line.strip_prefix("--set '") {
+            field_hint(x, set)
         } else {
             did_you_mean(x, fields())
         }
@@ -80,9 +83,12 @@ fn hint(line: &str) -> String {
         let tail = field_tail(key);
         for (at, _) in tail.match_indices('.') {
             let word = &tail[at + 1..];
-            let hint = field_hint(word, false);
-            let group = word.split_once('.').is_some_and(|(head, _)| {
-                fields().any(|f| f.split_once('.').is_some_and(|(g, _)| g == head))
+            let hint = field_hint(word, key);
+            let group = word.rsplit_once('.').is_some_and(|(prefix, _)| {
+                fields().any(|f| {
+                    f.strip_prefix(prefix)
+                        .is_some_and(|tail| tail.starts_with('.'))
+                })
             });
             if group || !hint.is_empty() {
                 return hint;
