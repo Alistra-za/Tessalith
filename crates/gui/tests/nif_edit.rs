@@ -19002,6 +19002,8 @@ fn the_preview_keeps_160_px_with_review_open() {
             swaps: vec![],
         })
         .collect();
+    // The fixture's store has no plugin, so it reads as a scan that did not reach them; these uses say it did.
+    h.state_mut().meshes.plugins_unread = false;
     h.run_steps(2);
     h.get_by_label("Plugin overrides (8)").click();
     h.run_steps(2);
