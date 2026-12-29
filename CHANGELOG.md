@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.
 - Fixed: The Advanced skin card looks up just the selected set’s textures instead of searching every file each frame.
 - Fixed: After measuring the entries, PGPatcher JSON skips off-screen rows while you scroll through a large project.
 - Fixed: Editing a number in PGPatcher JSON takes less work when many sets have errors or warnings.
