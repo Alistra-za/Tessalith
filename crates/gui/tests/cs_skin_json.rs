@@ -966,6 +966,43 @@ fn renamed_outputs_opened_beneath_textures_keep_full_game_paths() {
     }
 }
 
+#[test]
+fn mapped_controls_in_a_shallower_folder() {
+    mapped_controls("a/b/c", "z");
+}
+
+#[test]
+fn mapped_controls_in_a_deeper_folder() {
+    mapped_controls("a", "x/y/z");
+}
+
+fn mapped_controls(src: &str, dest: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = skin_project(d.path(), &format!("textures/{src}"), &["body"]);
+    let id = id_of(&m, &format!("{src}/body"));
+    let controls = format!("textures/{dest}/other_rfaos.dds");
+    m.map_record(
+        &id,
+        sdc_gui::sets_doc::TxstMap {
+            plugin: "Example.esp".into(),
+            formid: "000800".into(),
+            edid: "Body".into(),
+            slots: [(6, controls.clone())].into(),
+            base: None,
+        },
+    )
+    .unwrap();
+    export_and_wait(&mut m);
+    let j = read_json(&out(&m, &format!("textures/{src}/body.csskin.json")));
+    assert!(out(&m, &controls).is_file(), "{}", notes(&m));
+    assert_eq!(j["textures"]["controls"], controls, "{}", notes(&m));
+    assert_eq!(j["textures"]["wet"], format!("textures/{src}/body_wet.dds"));
+    assert_eq!(
+        j["textures"]["detail"],
+        format!("textures/{src}/body_detail_n.dds")
+    );
+}
+
 /// Fix round 2: an input alias to another folder depth (`set_input_name`) moves the game path and the output, not the
 /// source; the JSON's paths follow the aliased name, deeper or shallower.
 #[test]

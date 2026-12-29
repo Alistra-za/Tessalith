@@ -11,6 +11,7 @@
 - Fixed: the helper panel no longer offers a fuzz map the green channel of `_rfaos` where packing would then refuse it.
 - Fixed: short and `Data/` paths in XPMF profiles keep PBR normals at BC7 by default and get the same preview and export checks as full paths.
 - Fixed: a `_cnr` map no longer switches on Multilayer over Foliage. Problems and the PGPatcher JSON editor flag the same conflicts as for Standard.
+- Fixed: Advanced Skin `.csskin.json` points to the exported controls map even when a texture set record moves it to a deeper or shallower folder.
 
 ## 3.7.0
 

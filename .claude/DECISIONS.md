@@ -4991,3 +4991,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 
 - **TH1 XPMF texture names.** Planning, preview and export match XPMF paths regardless of ASCII case, slash direction and optional `Data/`, `textures/` and `.dds`. The profile keeps the typed spelling. Recorded readers (SW3) use the rule of their own file, so a PGPatcher `slot7` still follows `slot_path_key`.
 - **TH2 Subsurface exclusions.** In addition to the Features tick (TA6), both Subsurface types exclude Hair and Multilayer in automatic choices, Problems and the PGPatcher JSON editor. An already enabled switch can still be turned off. For explicit conflicts the writer keeps its precedence of Hair, then Multilayer, then Subsurface.
+- **TH3 Advanced Skin paths.** The material names each map from its final path under the export folder (HQ1), starting at the first `textures` folder. A mapped `controls` texture can land at a different depth from its source.
