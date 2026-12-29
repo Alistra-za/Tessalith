@@ -239,11 +239,41 @@ impl History {
             .filter(|(_, key)| writes.iter().any(|w| w.key == **key))
             .map(|(at, key)| (at, key.clone()))
             .collect();
-        for (at, command) in self.undo.iter_mut().chain(&mut self.redo).enumerate() {
+        // Note TS9: only the states between the nearest renames can assume the same reader for a stem.
+        let stems: Vec<_> = writes.iter().filter(|w| w.uses_stem()).collect();
+        let renamed = |c: &Command| {
+            let names = |s: &Snapshot| {
+                crate::project::ProjectDoc::from_snapshot(&s.sdc_toml).map(|p| p.read_as_all())
+            };
+            !c.set_moves.is_empty()
+                || !c.set_left.is_empty()
+                || (c.before.sdc_toml != c.after.sdc_toml && names(&c.before) != names(&c.after))
+        };
+        let same_names = if stems.is_empty() {
+            0..=usize::MAX
+        } else {
+            let start = self.undo.iter().rposition(renamed).map_or(0, |at| at + 1);
+            let ahead = self
+                .redo
+                .iter()
+                .rev()
+                .position(renamed)
+                .unwrap_or(self.redo.len());
+            start..=self.undo.len() + ahead
+        };
+        for (at, command) in self
+            .undo
+            .iter_mut()
+            .chain(self.redo.iter_mut().rev())
+            .enumerate()
+        {
             let states = [(&mut command.before, at), (&mut command.after, at + 1)];
             let removed = states.map(|(state, step)| {
                 let absent = made.iter().filter(|(made, _)| *made >= step);
-                let absent: BTreeSet<String> = absent.map(|(_, key)| key.clone()).collect();
+                let mut absent: BTreeSet<String> = absent.map(|(_, key)| key.clone()).collect();
+                if !same_names.contains(&step) {
+                    absent.extend(stems.iter().map(|w| w.key.clone()));
+                }
                 // shortcut: with a cube among the textures this reads the document for each state that has such places;
                 // keep it by the state too if that is ever slow.
                 let skipped = crate::project::with_faces(&state.sdc_toml, &state.skipped, cubes);

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Undoing a rename and another edit together could give a packed texture the alpha setting of a loose file.
 - Fixed: The preset editor shows the inherited DDS colour tag when a later rule switches from HDR to BC7 without setting a tag.
 - Fixed: Dragging a set over another card no longer copies the whole list of set names on each frame.
 - Fixed: Opening a folder from Recent or the folder picker now takes in the text you’re typing, including in a popped-out window, before asking about unsaved edits.
