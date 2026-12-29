@@ -6812,3 +6812,58 @@ fn a_close_waits_a_little_for_the_open_folder_look() {
         drop(held);
     }
 }
+
+#[test]
+fn a_wanted_folder_yields_to_close_archives_and_the_palette() {
+    app_data();
+    for case in ["close", "archives", "palette"] {
+        let d = tempfile::tempdir().unwrap();
+        let other = support::mod_folder(&d.path().join("other"));
+        let mut h = app_harness::plain_harness(support::opened(&d.path().join("project")));
+        let root = h.state().model.root.clone();
+        match case {
+            "archives" => {
+                enter_archives(&mut h);
+                h.state_mut().archives.close_question = true;
+            }
+            "palette" => palette_search(&mut h, "rock"),
+            _ => close_event(&mut h),
+        }
+        let ctx = h.ctx.clone();
+        let model = &mut h.state_mut().model;
+        model.open_recent(&ctx, other.clone());
+        model.recent.wait_for_answers(1);
+        model.poll_recent();
+        h.run_steps(3);
+        assert_eq!(h.state().model.root, root, "{case}");
+        assert!(
+            h.state()
+                .model
+                .messages
+                .entries()
+                .any(|e| e.text.contains(&other.display().to_string())),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_wanted_folder_leaves_archives_replace_unanswered() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, archive) = asked_app(d.path());
+    let other = support::mod_folder(&d.path().join("other"));
+    let ctx = h.ctx.clone();
+    let m = &mut h.state_mut().model;
+    m.open_recent(&ctx, other.clone());
+    m.recent.wait_for_answers(1);
+    h.run_steps(4);
+    assert!(h.state().model.root.is_none());
+    assert!(archives_on(&h) && h.state().archives.asked());
+    assert!(h
+        .state()
+        .model
+        .messages
+        .entries()
+        .any(|e| e.text.contains(&other.display().to_string())));
+    assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
+}

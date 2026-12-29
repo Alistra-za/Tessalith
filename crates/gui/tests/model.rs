@@ -368,6 +368,37 @@ fn a_hand_edit_of_a_clean_project_is_reloaded_and_never_overwritten() {
 }
 
 #[test]
+fn a_normal_helper_edit_marks_the_baking_member_changed() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    let pbr = root.join("pbr");
+    let helper = pbr.join("iron_opacity.png");
+    colour(&helper, 90);
+    colour(&pbr.join("iron_rmaos.png"), 120);
+    image::RgbImage::from_pixel(16, 16, image::Rgb([128, 128, 255]))
+        .save(pbr.join("iron_n.png"))
+        .unwrap();
+    std::fs::write(
+        root.join("sdc.toml"),
+        "[files.\"pbr/iron_n.png\"]\nsubtype = \"normal\"\n\
+         [files.\"pbr/iron_rmaos.png\"]\nsubtype = \"rmaos\"\n\
+         [files.\"pbr/iron_opacity.png\"]\nhelper.fills = [\"n.a\"]\n",
+    )
+    .unwrap();
+    let mut m = opened_as_the_app(root, d.path().join("export"));
+    let member = "pbr/iron_rmaos.png";
+    let job = m.item(member).unwrap().job.as_ref().unwrap();
+    let fill = job.bake.as_ref().unwrap().fill.as_ref().unwrap();
+    assert_eq!(fill.source.path, helper);
+    assert_eq!(m.check_sources(), 0);
+    flat_png(&pbr, "iron_opacity.png", [75, 60, 40]);
+    let changed = m.check_sources();
+    assert!(m.item("pbr/iron_n.png").unwrap().changed_on_disk);
+    assert!(m.item(member).unwrap().changed_on_disk, "{changed} changed");
+    assert_eq!(changed, 3);
+}
+
+#[test]
 fn sets_list_their_members_and_unmatched_file_keys_are_reported() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
@@ -622,6 +653,33 @@ fn a_look_at_the_sources_from_before_a_plan_marks_nothing() {
         0,
         "the plan read the file after the look"
     );
+}
+
+#[test]
+fn a_focus_look_that_answers_before_the_plan_lands_still_marks_the_change() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready_project(d.path(), &["a"]);
+    m.hold_plan_results = true;
+    m.replan();
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while !m.holds_plan() {
+        assert!(std::time::Instant::now() < end, "no plan result");
+        m.poll();
+        std::thread::yield_now();
+    }
+    let path = &m.item("g/a.png").unwrap().input;
+    let mut bytes = std::fs::read(path).unwrap();
+    bytes.push(0);
+    std::fs::write(path, bytes).unwrap();
+    m.check_sources_on_focus(&eframe::egui::Context::default());
+    m.source_looks.settle();
+    m.poll();
+    m.release_held();
+    idle(&mut m);
+    m.source_looks.settle();
+    m.poll();
+    assert_eq!(m.changed_on_disk_count(), 1);
+    assert_eq!(m.source_looks.looks, 2);
 }
 
 /// Note ST1: a return while the last one's look is out is not lost: another look follows it.

@@ -77,6 +77,16 @@ pub fn command_line(req: &ShellRequest) -> OsString {
     }
 }
 
+/// Run on the worker. Explorer would launch a file in the folder's place (IY4).
+pub(super) fn open_folder(path: &Path) -> bool {
+    let folder = path.is_dir();
+    #[cfg(not(feature = "test-hooks"))]
+    if folder {
+        spawn(&ShellRequest::Open(path.to_owned()));
+    }
+    folder
+}
+
 /// Start Explorer for `req`, detached and never waited on (Explorer exits with 1 even when it worked). A failure to
 /// start is ignored: there is nothing the user could do with it.
 pub fn spawn(req: &ShellRequest) {
@@ -165,7 +175,7 @@ impl AppModel {
     }
 
     /// Open the export folder in Explorer; the reason when it cannot.
-    /// The kept answer only refuses: the path is looked at again on a thread, and `open_click_landed` queues Explorer.
+    /// The kept answer only refuses: the path is looked at again on a thread, before Explorer starts.
     pub fn open_export_folder(&mut self, ctx: &egui::Context) -> Result<(), String> {
         let asked = self
             .export_folder_with(|p| self.folder_looks.borrow_mut().last(p))

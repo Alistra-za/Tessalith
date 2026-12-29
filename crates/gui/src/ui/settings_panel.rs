@@ -1483,7 +1483,7 @@ fn guard_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Actio
             hint_label(ui, &provenance_text(&f.provenance));
         }
     };
-    if hint_and_reset(ui, f.edited, None, hint) {
+    if hint_and_reset(ui, f.edited, f.label, hint) {
         actions.push(Action::Clear(CHANNEL_GUARD));
     }
     ui.end_row();
@@ -1563,7 +1563,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
             hint_label(ui, &provenance_text(&f.provenance));
         }
     };
-    if hint_and_reset(ui, f.edited, reset_name(f.field), hint) {
+    if hint_and_reset(ui, f.edited, f.label, hint) {
         edit = Some(RowEdit::Clear);
     }
     ui.end_row();
@@ -1630,11 +1630,11 @@ fn hint_label(ui: &mut egui::Ui, text: &str) {
 }
 
 /// The last cell of a field row: ↺ (when `edited`) is laid out first on the right, the hint takes what is left
-/// (Note FI12, rule 3.3), so the reset never leaves the panel. Returns true when ↺ is clicked. `name` is `reset_name`'s.
+/// (Note FI12, rule 3.3), so the reset never leaves the panel. Returns true when ↺ is clicked.
 fn hint_and_reset(
     ui: &mut egui::Ui,
     edited: bool,
-    name: Option<&str>,
+    label: &str,
     hint: impl FnOnce(&mut egui::Ui),
 ) -> bool {
     // The panel's scroll bar (floating, thin in the centre: rule 3.2) senses its full width, which reaches over the
@@ -1651,7 +1651,7 @@ fn hint_and_reset(
             .truncate()
             .show(ui, hint, |ui| {
                 edited
-                    && reset_button(ui, name)
+                    && name_reset(ui.small_button("↺"), label)
                         .on_hover_text("Use the inherited value")
                         .clicked()
             })
@@ -1670,25 +1670,15 @@ fn least_col(ui: &egui::Ui, cx: &Ctx) -> f32 {
     }
 }
 
-/// What a screen reader calls a field's ↺ (rule 8.4), if it has a name of its own. A fixed text: every frame asks.
-// shortcut: these rows only; upgrade by naming every row's, with the tests that find a reset by "↺".
-pub(super) fn reset_name(field: &str) -> Option<&'static str> {
-    match field {
-        VARIANCE_BAKE => Some("Reset Variance bake"),
-        BAKE_LIMIT => Some("Reset Bake limit"),
-        f if f == GREEN_FIELD.0 => Some("Reset Green direction"),
-        "format" => Some("Reset Format"),
-        "subtype" => Some("Reset Texture type"),
-        _ => None,
-    }
-}
-
-/// A row's ↺, called `name` (`reset_name`).
-pub(super) fn reset_button(ui: &mut egui::Ui, name: Option<&str>) -> egui::Response {
-    let r = ui.small_button("↺");
-    if let Some(name) = name {
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, r.enabled(), name));
-    }
+/// Name a reset from the row it belongs to before adding its hover text (Note JL4).
+pub(super) fn name_reset(r: egui::Response, label: &str) -> egui::Response {
+    r.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            r.enabled(),
+            format_args!("Reset {label}"),
+        )
+    });
     r
 }
 
@@ -1731,15 +1721,13 @@ fn mipmaps_rows(ui: &mut egui::Ui, cx: &Ctx, views: &[FieldView], actions: &mut 
 /// The Mipmaps tick row and, outside the strip, the Levels row under it.
 fn mips_tick_and_levels(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Action>) {
     let mut on = mips_on(&f.value);
-    // Note HI1: "Mipmaps" in the label column, the tick in the control column, named for the tests and a screen reader.
+    let label = "Mipmaps";
     let help = Some(crate::model::fields::MIPMAPS_HELP);
-    let (_, ticked) = control_cell(ui, cx, "Mipmaps", help, |ui| {
+    let (_, ticked) = control_cell(ui, cx, label, help, |ui| {
         let live = cx.edit_off.is_none() && f.lock.is_none();
         let r = ui.add_enabled(live, egui::Checkbox::new(&mut on, ""));
         let on = on;
-        r.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::CheckBox, r.enabled(), on, "Mipmaps")
-        });
+        r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, r.enabled(), on, label));
         (None, r)
     });
     let ticked = match f.lock.or(cx.edit_off.as_deref()) {
@@ -1757,7 +1745,7 @@ fn mips_tick_and_levels(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mu
     let hint = |ui: &mut egui::Ui| {
         ui.label("");
     };
-    if hint_and_reset(ui, cx.compact && f.edited, None, hint) {
+    if hint_and_reset(ui, cx.compact && f.edited, label, hint) {
         actions.push(Action::Clear(f.field));
     }
     ui.end_row();
@@ -1840,7 +1828,7 @@ fn filter_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Acti
             hint_label(ui, &provenance_text(&f.provenance));
         }
     };
-    if hint_and_reset(ui, f.edited, None, hint) {
+    if hint_and_reset(ui, f.edited, f.label, hint) {
         actions.push(Action::Clear(f.field));
     }
     ui.end_row();

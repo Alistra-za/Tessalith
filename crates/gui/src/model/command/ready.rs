@@ -72,11 +72,7 @@ pub fn plan(
     };
     let mut out: Vec<PlannedFile> = seen.outputs.iter().map(output).collect();
     let (mut contents, entries) = contents(m, seen, &Foretold::new(m, seen), stopped)?;
-    let foreign = m.export_mode.as_ref().is_some_and(|mode| mode.foreign);
-    let approved = match foreign {
-        true => approvals(seen),
-        false => Approvals::new(),
-    };
+    let approved = approved_files(m, seen);
     let vanilla = m.also_runs().then(|| m.also_folders()[1].clone());
     let root = m.output_root();
     out.extend(seen.json.iter().filter_map(|f| {
@@ -94,6 +90,68 @@ pub fn plan(
         })
     }));
     Some((out, entries))
+}
+
+fn approved_files(m: &AppModel, seen: &Inspected) -> Approvals {
+    let foreign = m.export_mode.as_ref().is_some_and(|mode| mode.foreign);
+    match foreign {
+        true => approvals(seen),
+        false => Approvals::new(),
+    }
+}
+
+/// A finish that needs a record at a path the project cannot record (Note TS4).
+/// Unknown bytes can still mean a certain record: both replacing our file and finding it current record its hash.
+pub(super) fn unrecordable<'a>(
+    m: &AppModel,
+    seen: &'a Inspected,
+    blocked: impl Fn(&Path) -> bool,
+) -> Option<&'a Path> {
+    let run = Foretold::new(m, seen);
+    let (mut files, _) = contents(m, seen, &run, &|| m.command_cancelled())?;
+    let approved = approved_files(m, seen);
+    let uncertain: std::collections::HashSet<_> = seen
+        .outputs
+        .iter()
+        .filter(|o| matches!(o.state, OutputState::DecidedByRun(_)))
+        .map(|o| o.set.as_str())
+        .collect();
+    let mut hair = None;
+    seen.json.iter().filter(|f| blocked(&f.path)).find_map(|f| {
+        let (_, content) = files.remove(&(f.kind, f.path.clone()))?;
+        let settled = || {
+            f.set
+                .as_deref()
+                .map_or(uncertain.is_empty(), |set| !uncertain.contains(set))
+        };
+        let bytes_only = match content {
+            Content::New(_) => true,
+            Content::Run(_) if f.kind == FileKind::CsSkin => settled(),
+            // A manifest-only normal may require no correction. Only count JSON the hair writer expects.
+            Content::Run(_) if f.kind == FileKind::Hair && settled() => hair
+                .get_or_insert_with(|| {
+                    hair_json::prepare(m, true)
+                        .map(|p| {
+                            p.rows_due()
+                                .map(Path::to_owned)
+                                .collect::<std::collections::HashSet<_>>()
+                        })
+                        .unwrap_or_default()
+                })
+                .contains(&f.path),
+            _ => false,
+        };
+        let records = match state(f, content, &approved)? {
+            OutputState::WillWrite { .. } | OutputState::Current => true,
+            OutputState::DecidedByRun(_) if bytes_only => match f.state {
+                DiskState::New | DiskState::Ours => true,
+                DiskState::Edited => approved_for(&approved, &f.path).is_some(),
+                _ => false,
+            },
+            _ => false,
+        };
+        records.then_some(f.path.as_path())
+    })
 }
 
 fn without(set: &str, why: &str, failed: bool) -> EntryPreview {

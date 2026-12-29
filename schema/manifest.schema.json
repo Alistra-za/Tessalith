@@ -1137,7 +1137,7 @@
       "description": "One source file of a record: its path and SHA-256. A recipe built from several sources (`_rmaos`, `_p`) lists\nthem all so `if-changed` can re-encode when any of them changes.",
       "properties": {
         "bake": {
-          "description": "The `_n` a roughness member baked its variance from (DECISIONS R12): the SHA-256 of its decode settings and\nlevel shift (`BakeJob::identity_sha256`). Absent on every other source.",
+          "description": "The bake identity (`BakeJob::identity_sha256`) on the normal and any helper affecting its canvas or directions.",
           "type": [
             "string",
             "null"
@@ -1165,7 +1165,7 @@
           ]
         },
         "fill": {
-          "description": "Note DY: a helper that fills this output's alpha (`FillJob::identity`, `a:r`, `a:luma:inv`; a hair flow fills blue\nand alpha, `ba:rg`, Note PP), or a packed\nsource's explicit `helper.read` (`read:g`) and the channels it feeds (`ch:ba`, `pack::source_fill`), with the\ninverted ones when only some are (`ch:ra,inv:r`, Note HS3). Absent on every other source.",
+          "description": "Note DY: a helper filling this output's or its baked normal's alpha (`FillJob::identity`, `a:r`, `a:luma:inv`;\na hair flow fills blue and alpha, `ba:rg`, Note PP), or a packed\nsource's explicit `helper.read` (`read:g`) and the channels it feeds (`ch:ba`, `pack::source_fill`), with the\ninverted ones when only some are (`ch:ra,inv:r`, Note HS3). Absent on every other source.",
           "type": [
             "string",
             "null"

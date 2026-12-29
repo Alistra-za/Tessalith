@@ -575,6 +575,7 @@ fn files_append_at_end(text: &str) -> bool {
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static STATE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static SKIPPED_IDS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Comments are placed by the text written and parsed, the reference of the comparison test.
     static INDEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1015,6 +1016,8 @@ impl ProjectDoc {
 
     /// The document of an Undo state whose places that can't be used are `skipped`.
     pub(crate) fn from_state(text: &str, skipped: &SkipPaths) -> Option<Self> {
+        #[cfg(test)]
+        STATE_PARSES.set(STATE_PARSES.get() + 1);
         Some(Self {
             f: TomlFile {
                 doc: text.parse().ok()?,

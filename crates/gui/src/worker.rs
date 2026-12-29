@@ -780,7 +780,11 @@ pub fn start_scan(
     tx: Sender<WorkerMsg>,
     cancel: Arc<std::sync::atomic::AtomicBool>,
 ) {
-    spawn_guarded(tx, "scan", move |tx| {
+    let refused = |why| {
+        let error = modscan::ScanError::Io(std::io::Error::other(why));
+        WorkerMsg::Scanned(Err(modscan::ScanError::NotStarted(Box::new(error))))
+    };
+    spawn_or_send(tx, "scan", refused, move |tx| {
         let progress = |p: modscan::scan::Progress| {
             let _ = tx.send(WorkerMsg::ScanProgress {
                 done: p.done,

@@ -33,7 +33,6 @@ use nif::material::MaterialState;
 use nif::path::TexPath;
 use pgpsim::{Badge, SimInput, SimResult};
 use render3d::builtin::Builtin;
-use render3d::cs_settings::{defaults, preview_defines};
 use render3d::{Glint, ParsedNif, ProjectedLayer, ShapeId, Variant};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -290,7 +289,7 @@ pub struct Encoded {
     pub dds: Arc<Vec<u8>>,
     pub ms: f64,
     pub rdo_skipped: bool,
-    /// A two-channel normal with its blue rebuilt, under its own memory id (Note PB8).
+    /// A plain built-in shape may need blue supplied under its own memory id (Note TU1).
     pub rebuilt: Option<DdsCopy>,
 }
 
@@ -423,6 +422,7 @@ fn spawn_encode(
                     if holds_hair_flow(&source) {
                         dds = rebuild_blue(&dds)?;
                     }
+                    // A/B copies must also work on a shape picked while encodes are paused (TU1).
                     let rebuilt = lacks_blue(run.kind, &source)
                         .then(|| rebuild_blue(&dds))
                         .transpose()?;
@@ -674,8 +674,8 @@ fn holds_hair_flow(source: &Source) -> bool {
 }
 
 /// `dds` with every mip's blue made from red and green, uncompressed.
-// shortcut: rebuilt per texel before filtering, from 8-bit codes; the game rebuilds after. Remove when the pinned CS
-// shaders rebuild it (Notes GT, IP5).
+// shortcut: plain stand-ins and packed hair lack the shader flags to rebuild after filtering. Only these previews
+// approximate Z per texel. Revisit when built-ins use the set's shader or the renderer sets HairNormalFlow (TU1).
 fn rebuild_blue(dds: &[u8]) -> Result<Vec<u8>, String> {
     let f = read_dds(dds).map_err(|e| e.to_string())?;
     let mut levels = vec![];
@@ -703,46 +703,16 @@ fn rebuild_blue(dds: &[u8]) -> Result<Vec<u8>, String> {
 /// SLSF1 bit 12, Model_Space_Normals.
 const MODEL_SPACE_NORMALS: u32 = 1 << 12;
 
-/// The normal paths served with their blue rebuilt (Note PB8): at least one drawn shape reads the path as its normal,
-/// and the game rebuilds blue for every one that does. That is `(TRUE_PBR || CS_SKIN_SHADING) && !MODELSPACENORMALS`
-/// (Notes IP2, IR1), under a pick that does it (`rebuilds_z`); a built-in shape has no shader of its own, so the pick
-/// and the model-space flag decide.
-fn rebuilt_paths<'a>(
-    materials: impl IntoIterator<Item = &'a MaterialState>,
-    built_in: bool,
-    rebuilds_z: bool,
-    features_on: bool,
-) -> HashSet<String> {
-    if !rebuilds_z {
-        return HashSet::new();
-    }
-    let cs_skin = preview_defines(defaults(), features_on)
-        .iter()
-        .any(|d| d == "CS_SKIN");
-    let (mut rebuilt, mut stored) = (HashSet::new(), HashSet::new());
-    for m in materials.into_iter().filter(|m| m.drawn()) {
-        let Some(normal) = m.slots.get(1).filter(|t| !t.norm.is_empty()) else {
-            continue;
-        };
-        let rebuilds = m.slsf1 & MODEL_SPACE_NORMALS == 0
-            && (built_in || m.is_pbr() || (matches!(m.shader_type, 4 | 5) && cs_skin));
-        let paths = if rebuilds { &mut rebuilt } else { &mut stored };
-        paths.insert(normal.norm.clone());
-    }
-    rebuilt.retain(|p| !stored.contains(p));
-    rebuilt
-}
-
 /// The member each path is served from, the one choice for scene loads, the texture mirror and swaps. On a path served
 /// rebuilt, the member with a rebuilt copy: a second slot can name the normal's output and has only the stored one.
 /// Otherwise the later member with bytes on show, as in `memory_sources`.
 fn path_owners<'a>(
     members: &'a BTreeMap<SlotKind, Member>,
-    rebuilt: &HashSet<String>,
+    rebuilt: Option<&str>,
 ) -> HashMap<&'a str, &'a Member> {
     let rank = |m: &Member, p: &str| match m.state.shown() {
         None => 0,
-        Some(e) if e.rebuilt.is_some() && rebuilt.contains(p) => 2,
+        Some(e) if e.rebuilt.is_some() && rebuilt == Some(p) => 2,
         Some(_) => 1,
     };
     let mut out: HashMap<&str, &Member> = HashMap::new();
@@ -1850,10 +1820,8 @@ pub struct SetPreview {
     /// is showing. Rebuilt by every scene push, kept in line by [`SetPreview::sync_textures`] (P1-B A/B).
     tex_sent: HashMap<(String, PreviewMode), u64>,
     tex_active: HashMap<String, PreviewMode>,
-    /// The normal paths the pushed scene serves with their blue rebuilt (`rebuilt_paths`), and the features toggle
-    /// they were worked out for.
-    rebuilt: HashSet<String>,
-    rebuilt_features: bool,
+    /// Only a plain built-in can need the fallback for one normal path (Note TU1).
+    rebuilt: Option<String>,
     want_scene: bool,
     /// The panel was drawn on the last polled frame: a pending scene push only counts as work while it is on screen.
     visible: bool,
@@ -1949,8 +1917,7 @@ impl SetPreview {
             pushed_norms: HashSet::new(),
             tex_sent: HashMap::new(),
             tex_active: HashMap::new(),
-            rebuilt: HashSet::new(),
-            rebuilt_features: true,
+            rebuilt: None,
             want_scene: false,
             visible: false,
             querying: None,
@@ -2120,12 +2087,6 @@ impl SetPreview {
         }
         let paused = stopped || m.export.running.is_some();
         self.enc.pump(m.session.as_ref(), now, paused);
-        if self.v3.features_on != self.rebuilt_features {
-            self.rebuilt_features = self.v3.features_on;
-            if self.on_screen.is_some() && self.rebuilt_for(self.sent.values()) != self.rebuilt {
-                self.want_scene = true;
-            }
-        }
         if self.want_scene && self.enc.settled() && self.querying.is_none() {
             self.push_scene();
         }
@@ -2576,7 +2537,7 @@ impl SetPreview {
                 self.apply_xpmf_textures(&mut textures);
                 let same = self.on_screen == Some(Shown::Builtin(b));
                 self.on_screen = Some(Shown::Builtin(b));
-                self.rebuilt = self.rebuilt_for([&material]);
+                self.rebuilt = self.builtin_fallback(&material).map(str::to_owned);
                 self.serve_rebuilt(&mut textures);
                 self.next += 1;
                 self.v3.set_content(
@@ -2618,8 +2579,7 @@ impl SetPreview {
                 self.apply_xpmf_textures(&mut textures);
                 let same = self.on_screen == Some(Shown::Nif(c.load_copy_id));
                 self.on_screen = Some(Shown::Nif(c.load_copy_id));
-                self.rebuilt = self.rebuilt_for(rows.iter().map(|r| &r.material));
-                self.serve_rebuilt(&mut textures);
+                self.rebuilt = None;
                 self.next += 1;
                 self.v3.set_content(
                     Some(Content::Parsed {
@@ -2639,28 +2599,38 @@ impl SetPreview {
         self.reset_tex_mirror();
     }
 
-    /// `rebuilt_paths` of the shapes on screen.
-    fn rebuilt_for<'a>(
-        &self,
-        materials: impl IntoIterator<Item = &'a MaterialState>,
-    ) -> HashSet<String> {
-        rebuilt_paths(
-            materials,
-            matches!(self.on_screen, Some(Shown::Builtin(_))),
-            self.fp.as_ref().is_some_and(|f| f.rebuilds_z),
-            self.v3.features_on,
-        )
+    /// A built-in without a PBR patch uses type 0 even for Advanced Skin (no CS_SKIN_SHADING).
+    fn builtin_fallback<'a>(&self, m: &'a MaterialState) -> Option<&'a str> {
+        if !self.fp.as_ref()?.rebuilds_z
+            || m.is_pbr()
+            || m.shader_type != 0
+            || m.slsf1 & MODEL_SPACE_NORMALS != 0
+            || !m.drawn()
+        {
+            return None;
+        }
+        m.slots
+            .get(1)
+            .map(|t| t.norm.as_str())
+            .filter(|p| !p.is_empty())
     }
 
     /// Serves the rebuilt copies. After `apply_xpmf_textures`: the game does not rebuild a projected normal (Note IP1),
     /// so the layer keeps the stored one.
     fn serve_rebuilt(&self, textures: &mut HashMap<String, FileSource>) {
-        for (p, m) in path_owners(&self.enc.members, &self.rebuilt) {
-            if let (true, Some(e)) = (self.rebuilt.contains(p), m.state.shown()) {
-                let (id, bytes) = e.served(true);
-                let bytes = bytes.clone();
-                textures.insert(p.to_owned(), FileSource::Memory { id, bytes });
-            }
+        let Some(p) = self.rebuilt.as_deref() else {
+            return;
+        };
+        let owners = path_owners(&self.enc.members, Some(p));
+        if let Some(e) = owners.get(p).and_then(|m| m.state.shown()) {
+            let (id, bytes) = e.served(true);
+            textures.insert(
+                p.to_owned(),
+                FileSource::Memory {
+                    id,
+                    bytes: bytes.clone(),
+                },
+            );
         }
     }
 
@@ -2694,11 +2664,11 @@ impl SetPreview {
         self.tex_sent.clear();
         self.tex_active.clear();
         let mode = self.enc.mode();
-        for (p, m) in path_owners(&self.enc.members, &self.rebuilt) {
+        for (p, m) in path_owners(&self.enc.members, self.rebuilt.as_deref()) {
             // A path without bytes on show may still be loaded from the game's copy, under the same label.
             self.tex_active.insert(p.to_owned(), mode);
             if let Some(e) = m.state.shown() {
-                let (id, _) = e.served(self.rebuilt.contains(p));
+                let (id, _) = e.served(self.rebuilt.as_deref() == Some(p));
                 self.tex_sent.insert((p.to_owned(), mode), id);
             }
         }
@@ -2716,11 +2686,11 @@ impl SetPreview {
         let mode = self.enc.mode();
         let other = mode.other();
         let ab = self.enc.ab_active();
-        let owners = path_owners(&self.enc.members, &self.rebuilt);
+        let owners = path_owners(&self.enc.members, self.rebuilt.as_deref());
         let mut want: Vec<(String, PreviewMode, u64, &Arc<Vec<u8>>)> = vec![];
         let mut stale: Vec<(String, PreviewMode)> = vec![];
         for (&p, m) in &owners {
-            let rebuilt = self.rebuilt.contains(p);
+            let rebuilt = self.rebuilt.as_deref() == Some(p);
             if let EncState::Fresh(e) = &m.state {
                 let (id, dds) = e.served(rebuilt);
                 want.push((p.to_owned(), mode, id, dds));
@@ -2821,7 +2791,8 @@ impl SetPreview {
         };
         if !slot_norms(&rows.iter().map(|r| &r.material).collect::<Vec<_>>())
             .is_subset(&self.pushed_norms)
-            || self.rebuilt_for(rows.iter().map(|r| &r.material)) != self.rebuilt
+            || matches!(self.on_screen, Some(Shown::Builtin(_)))
+                && self.builtin_fallback(&rows[0].material) != self.rebuilt.as_deref()
         {
             self.want_scene = true;
             return;
@@ -3450,7 +3421,6 @@ mod tests {
     }
 
     const STORED: [u64; 2] = [10, 20];
-    const REBUILT: [u64; 2] = [11, 21];
 
     #[test]
     fn the_stored_normal_stays_where_the_shader_reads_blue() {
@@ -3466,57 +3436,40 @@ mod tests {
             m
         };
         let table = [
-            ("a PBR shape", true, vec![pbr()], REBUILT),
-            ("a model-space shape", true, vec![msn()], STORED),
-            (
-                "a regular set that borrows the normal",
-                false,
-                vec![pbr()],
-                STORED,
-            ),
-            ("no TruePBR flag", true, vec![shape(0, 0, 0)], STORED),
-            (
-                "a PBR and a model-space shape",
-                true,
-                vec![pbr(), msn()],
-                STORED,
-            ),
-            (
-                "a model-space and a PBR shape",
-                true,
-                vec![msn(), pbr()],
-                STORED,
-            ),
+            ("a PBR shape", true, vec![pbr()]),
+            ("a model-space shape", true, vec![msn()]),
+            ("a regular set that borrows the normal", false, vec![pbr()]),
+            ("no TruePBR flag", true, vec![shape(0, 0, 0)]),
+            ("a PBR and a model-space shape", true, vec![pbr(), msn()]),
+            ("a model-space and a PBR shape", true, vec![msn(), pbr()]),
             (
                 "the model-space shape is not drawn",
                 true,
                 vec![pbr(), hidden()],
-                REBUILT,
             ),
             (
                 "the model-space shape reads another normal",
                 true,
                 vec![pbr(), other()],
-                REBUILT,
             ),
         ];
         let wrong: Vec<_> = table
             .into_iter()
-            .filter_map(|(what, pick, materials, want)| {
+            .filter_map(|(what, pick, materials)| {
                 let got = served_in_both(&mut on_mesh(pick, materials));
-                (got != want).then_some((what, got))
+                (got != STORED).then_some((what, got))
             })
             .collect();
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
     #[test]
-    fn a_face_shape_rebuilds_only_with_skin_shading() {
-        for (shader_type, on) in [(4, REBUILT), (5, REBUILT), (6, STORED)] {
+    fn a_face_shape_gets_stored_normals_with_or_without_skin_shading() {
+        for shader_type in [4, 5, 6] {
             let mut s = on_mesh(true, vec![shape(shader_type, 0, 0)]);
             assert_eq!(
                 served_in_both(&mut s),
-                on,
+                STORED,
                 "type {shader_type}, features on"
             );
             s.v3.features_on = false;
@@ -3554,7 +3507,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_mesh_pick_or_toggle_changes_the_copy() {
+    fn a_new_mesh_pick_or_toggle_keeps_the_stored_normal() {
         let pbr = || vec![shape(0, 0, SLSF2_TRUE_PBR)];
         for (i, mode) in [PreviewMode::Encoded, PreviewMode::Source]
             .into_iter()
@@ -3564,7 +3517,7 @@ mod tests {
                 let mut s = on_mesh(true, materials);
                 s.set_mode(mode);
                 s.push_scene();
-                assert_eq!(served(&s), REBUILT[i], "{mode:?}");
+                assert_eq!(served(&s), STORED[i], "{mode:?}");
                 let cmds = load(&mut s);
                 (s, cmds)
             };
@@ -3585,10 +3538,9 @@ mod tests {
             s.v3.set_features(false);
             poll(&mut s);
             assert_eq!(served(&s), STORED[i], "features off, {mode:?}");
-            let _cmds = load(&mut s);
             s.v3.set_features(true);
             poll(&mut s);
-            assert_eq!(served(&s), REBUILT[i], "features on, {mode:?}");
+            assert_eq!(served(&s), STORED[i], "features on, {mode:?}");
             // On a PBR shape the toggle changes no copy, so it pushes nothing.
             let (mut s, _cmds) = start(pbr());
             let pushed = s.next;
@@ -3599,7 +3551,7 @@ mod tests {
     }
 
     /// Note IP1: the game does not rebuild a projected normal, so a profile naming the set's own normal gets the
-    /// stored copy beside the rebuilt one the shape reads.
+    /// same stored copy as the PBR shape.
     #[test]
     fn a_projected_normal_keeps_the_stored_copy() {
         let (_, canonical) = render3d::textures::PROJECTED
@@ -3621,7 +3573,7 @@ mod tests {
             textures.get(canonical),
             Some(FileSource::Memory { id: 10, .. })
         ));
-        assert_eq!(served(&s), 11);
+        assert_eq!(served(&s), 10);
     }
 
     /// A typed `slot4` that names the normal's own output: the Height member serves `N` too, has only stored copies
@@ -3674,51 +3626,45 @@ mod tests {
             .collect()
     }
 
-    /// The A/B flip on a loaded scene sends the other mode's rebuilt bytes; what the scene holds is not sent again. The
-    /// same with a second slot that names the normal's output (review 8-1).
+    /// The renderer must receive the other mode's stored bytes before the flip, and keep them while stale.
     #[test]
-    fn a_flip_on_a_loaded_scene_swaps_in_the_rebuilt_copy() {
-        for second_slot in [false, true] {
-            let mut s = on_mesh(true, vec![shape(0, 0, SLSF2_TRUE_PBR)]);
-            if second_slot {
-                add_height(&mut s);
-            }
-            assert_eq!(served(&s), REBUILT[0], "second slot: {second_slot}");
-            let cmds = load(&mut s);
-            assert!(s.sync_textures());
-            assert_eq!(sent(&cmds), [], "the scene holds these");
-            s.set_mode(PreviewMode::Source);
-            assert_eq!(
-                sent(&cmds),
-                [
-                    Sent::Bytes(vec![21], Variant::Source),
-                    Sent::Show(Variant::Source)
-                ],
-                "second slot: {second_slot}"
-            );
-            // The normal encodes again while the other slot's copy is done: the old picture stays.
-            let normal = s.enc.members.get_mut(&SlotKind::Normal).unwrap();
-            normal.state = EncState::Stale(normal.state.shown().cloned());
-            assert!(s.sync_textures());
-            assert_eq!(sent(&cmds), [], "nothing new to show");
-        }
-    }
-
-    /// Where the path is served as stored, the later slot wins it, as before.
-    #[test]
-    fn a_shared_path_served_as_stored_goes_to_the_later_slot() {
-        let mut s = on_mesh(true, vec![shape(0, MSN, SLSF2_TRUE_PBR)]);
-        add_height(&mut s);
-        assert_eq!(served(&s), 30);
+    fn a_flip_on_a_loaded_scene_swaps_in_the_stored_normal() {
+        let mut s = on_mesh(true, vec![shape(0, 0, SLSF2_TRUE_PBR)]);
+        assert_eq!(served(&s), STORED[0]);
         let cmds = load(&mut s);
         assert!(s.sync_textures());
+        assert_eq!(sent(&cmds), [], "the scene holds these");
         s.set_mode(PreviewMode::Source);
         assert_eq!(
             sent(&cmds),
             [
-                Sent::Bytes(vec![40], Variant::Source),
+                Sent::Bytes(vec![20], Variant::Source),
                 Sent::Show(Variant::Source)
             ]
         );
+        let normal = s.enc.members.get_mut(&SlotKind::Normal).unwrap();
+        normal.state = EncState::Stale(normal.state.shown().cloned());
+        assert!(s.sync_textures());
+        assert_eq!(sent(&cmds), [], "nothing new to show");
+    }
+
+    /// The later slot wins a shared path on both tangent-space and model-space shapes.
+    #[test]
+    fn a_shared_path_served_as_stored_goes_to_the_later_slot() {
+        for flags in [0, MSN] {
+            let mut s = on_mesh(true, vec![shape(0, flags, SLSF2_TRUE_PBR)]);
+            add_height(&mut s);
+            assert_eq!(served(&s), 30);
+            let cmds = load(&mut s);
+            assert!(s.sync_textures());
+            s.set_mode(PreviewMode::Source);
+            assert_eq!(
+                sent(&cmds),
+                [
+                    Sent::Bytes(vec![40], Variant::Source),
+                    Sent::Show(Variant::Source)
+                ]
+            );
+        }
     }
 }

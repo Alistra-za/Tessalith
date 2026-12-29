@@ -158,6 +158,17 @@
     "BakeJob": {
       "description": "How a roughness member bakes its set's `_n` (`ResolvedJob::bake`, spec §6.2). Set by `plan::plan_bakes`.",
       "properties": {
+        "fill": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FillJob"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The normal's helper, applied before preprocessing and any fit (Note TT2)."
+        },
         "fit": {
           "description": "The member's post-resize size when it does not pair with the `_n`; the lengths are fitted to it, and `shift` is 0.",
           "maxItems": 2,

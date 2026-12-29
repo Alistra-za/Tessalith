@@ -537,7 +537,7 @@ impl PlanView {
             .collect();
         helpers.append(&mut items);
         let mut items = helpers;
-        for s in &plan.skipped {
+        for s in plan.skipped.iter().chain(&plan.no_set_inputs) {
             let dds = s.code == Some(Code::InDdsSkipped);
             let kind = if dds { ItemKind::Dds } else { ItemKind::Image };
             items.push(TextureItem {

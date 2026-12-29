@@ -795,3 +795,78 @@ fn delete_set_is_disabled_on_a_read_only_project_file() {
     assert!(h.state().sets_doc.as_ref().unwrap().read_only());
     assert!(!h.state_mut().delete_set(&id), "the model refuses too");
 }
+
+#[test]
+fn a_failed_no_set_pack_keeps_its_inputs_for_unrelated_shares() {
+    use engine::shader::Shader;
+    use sdc_gui::model::sets::SlotCommand;
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+
+    for command in [SlotCommand::Clear, SlotCommand::FromSet] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = textures_fixture(
+            d.path(),
+            &["a.png", "b.png", "c.png", "c_n.png", "raw_roughness.png"],
+            "[files.\"c_n.png\"]\nsubtype = 'normal'\n[files.\"skin_f.png\"]\nresize = 'half'\n[files.\"missing.png\"]\nresize = 'half'\n",
+        );
+        ImageBuffer::from_pixel(32, 16, Luma([91u8]))
+            .save(d.path().join("textures/skin_f.png"))
+            .unwrap();
+        m.edit_docs("chain and hidden skin pack", None, true, |_, s| {
+            s.set_borrow("a", 2, Some("b"));
+            s.set_borrow("b", 2, Some("c"));
+            s.set_no_set("skin_f.png", true);
+            s.set_shader("skin_f", Some(Shader::AdvancedSkin));
+            s.add_share("skin_f", "raw_roughness.png");
+        });
+        idle(&mut m);
+        assert!(m.items.iter().any(|i| matches!(&i.status, ItemStatus::Error(codes) if codes.contains(&engine::codes::Code::PackSizeMismatch))));
+        let f = m
+            .item("skin_f.png")
+            .expect("the failed pack lost its fuzz input");
+        assert!(matches!(f.status, ItemStatus::Skipped(_)), "{:?}", f.status);
+        assert!(f.job.is_none() && !m.item_in_run(f));
+        assert_eq!(rows_at(&m, "skin_f.png"), 0);
+        assert!(!m
+            .write_only()
+            .unwrap()
+            .contains(f.set_key.as_ref().unwrap()));
+        use engine::events::{new_batch_id, EventKind, Reporter, VecSink};
+        let events = std::sync::Arc::new(VecSink::default());
+        let rep = Reporter::new(events.clone(), new_batch_id());
+        let plan = session()
+            .engine()
+            .plan(m.request().unwrap(), &rep, &Default::default())
+            .unwrap();
+        assert!(plan.no_set_inputs.iter().any(|s| s.path == f.input));
+        let events = events.take();
+        let unmatched: Vec<_> = events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EventKind::Warning(w) if w.code == engine::codes::Code::CfgFileUnmatched => {
+                    w.data["key"].as_str()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(unmatched, ["missing.png"]);
+        // Export skips also reserve their output paths for the old-name check.
+        assert!(!plan.skipped.iter().any(|s| s.path == f.input));
+        assert!(!plan
+            .not_run()
+            .iter()
+            .any(|u| u.input.as_ref() == Some(&f.input)));
+
+        m.hold_plan_results = true;
+        m.replan();
+        m.handle_held(WorkerMsg::Planned {
+            generation: m.generation(),
+            result: Err(PlanFailure {
+                message: "the plan failed".into(),
+                exit_code: 3,
+            }),
+        });
+        m.dialog = None;
+        m.set_slot_command("b", 2, command).unwrap();
+    }
+}

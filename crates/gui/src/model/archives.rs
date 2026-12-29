@@ -1932,7 +1932,7 @@ pub struct ArchivesModel {
     worker: Option<JoinHandle<()>>,
     cancel: Arc<AtomicBool>,
     /// Stop and close (or a close while stopping): the window closes once the job has ended.
-    close_after: bool,
+    pub(crate) close_after: bool,
     close_ready: bool,
     /// A recovery report cleared a Stop and close: `SdcApp::ui` shows Archives on Create once, from any view.
     show_create: bool,

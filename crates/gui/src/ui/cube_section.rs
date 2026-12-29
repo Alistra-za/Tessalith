@@ -215,10 +215,12 @@ impl Cx<'_> {
             None => ui.label(egui::RichText::new(provenance_text(&f.provenance)).small()),
         };
         if f.edited
-            && ui
-                .add_enabled(self.ro.is_none(), egui::Button::new("↺").small())
-                .on_hover_text("Use the inherited value")
-                .clicked()
+            && super::settings_panel::name_reset(
+                ui.add_enabled(self.ro.is_none(), egui::Button::new("↺").small()),
+                f.label,
+            )
+            .on_hover_text("Use the inherited value")
+            .clicked()
         {
             edit = Some(None);
         }
@@ -552,35 +554,24 @@ fn faces(
             );
         }
     }
-    let own = |field: &str| find(views, field).edited;
-    for (field, edited, value, reset) in [
-        (
-            "cubemap.face_rotate",
-            rot_edit,
-            json!(rot),
-            own("cubemap.face_rotate"),
-        ),
-        (
-            "cubemap.face_flip",
-            flip_edit,
-            json!(flip),
-            own("cubemap.face_flip"),
-        ),
+    for (field, edited, value) in [
+        ("cubemap.face_rotate", rot_edit, json!(rot)),
+        ("cubemap.face_flip", flip_edit, json!(flip)),
     ] {
+        let f = find(views, field);
         if edited {
             put(field, Some(Some(value)));
         }
         for e in cx.errors(field) {
             ui.colored_label(ui.visuals().error_fg_color, e);
         }
-        if reset
-            && ui
-                .add_enabled(
-                    !off,
-                    egui::Button::new(format!("↺ {}", find(views, field).label)).small(),
-                )
-                .on_hover_text("Use the inherited value")
-                .clicked()
+        if f.edited
+            && super::settings_panel::name_reset(
+                ui.add_enabled(!off, egui::Button::new(format!("↺ {}", f.label)).small()),
+                f.label,
+            )
+            .on_hover_text("Use the inherited value")
+            .clicked()
         {
             put(field, Some(None));
         }

@@ -399,16 +399,20 @@ fn a_second_also_export_of_baking_sets_writes_nothing() {
         let skin = m.join("textures/actors/skin");
         gradient(&skin.join("body.png"));
         bumpy(&skin.join("body_n.png"));
+        png(&skin.join("body_opacity.png"), 32, 32, [79, 18, 85, 255]);
         png(&skin.join("body_rfaos.png"), 16, 16, [90, 30, 200, 255]);
         let wall = m.join("textures/clutter");
         gradient(&wall.join("wall.png"));
         bumpy(&wall.join("wall_n.png"));
+        png(&wall.join("wall_opacity.png"), 32, 32, [84, 32, 60, 255]);
         png(&wall.join("wall_m.png"), 16, 16, [64, 204, 90, 255]);
     });
     let mut req = request(&m, &loc);
     req.on_existing = OnExisting::IfChanged;
     for s in [
         "file:**/body_n.png.subtype=normal",
+        "file:**/body_opacity.png.helper.fills=[\"n.a\"]",
+        "file:**/wall_opacity.png.helper.fills=[\"n.a\"]",
         "file:**/wall_m.png.subtype=complex_material",
         "file:**/wall_m.png.mips.variance_bake=true",
     ] {
@@ -434,6 +438,12 @@ fn a_second_also_export_of_baking_sets_writes_nothing() {
     ] {
         let r = record(folder, key);
         assert!(r.sources.iter().any(|s| s.bake.is_some()), "{key} bakes");
+        assert!(
+            r.sources
+                .iter()
+                .any(|s| s.bake.is_some() && s.path.ends_with("_opacity.png")),
+            "{key} needs its normal's helper"
+        );
     }
     let n = record(&van, "textures/actors/skin/body_n.dds");
     assert!(!n.raw["copied_from"].is_null(), "the _n is a copy");
@@ -2470,6 +2480,7 @@ fn same_identity_fails_when_any_compared_field_differs() {
                 j.bake = Some(engine::bake::BakeJob {
                     normal: j.input.clone(),
                     normal_profile: j.profile.clone(),
+                    fill: None,
                     shift: 0,
                     stamp: None,
                     fit: None,

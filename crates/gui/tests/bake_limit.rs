@@ -2226,3 +2226,21 @@ fn a_right_click_on_another_tile_writes_the_typed_limit_to_its_own_texture() {
     assert_eq!(own(h.state(), RFAOS), None, "not the clicked texture's");
     assert_eq!(own(h.state(), RMAOS), Some(json!(0.6)));
 }
+
+#[test]
+fn escape_discards_a_typed_bake_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(baked(d.path(), Some("0.4")));
+    let steps = h.state().history.undo.len();
+    click_box(&mut h);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Delete);
+    h.run();
+    h.get_by_role_and_label(Role::SpinButton, "Bake limit")
+        .type_text("0.16");
+    h.run();
+    h.key_press(Key::Escape);
+    land(&mut h);
+    assert_eq!(own(h.state(), RMAOS), Some(json!(0.4)));
+    assert_eq!(h.state().history.undo.len(), steps);
+}

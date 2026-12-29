@@ -373,11 +373,10 @@ fn the_alpha_dropdown_writes_the_policy_and_the_reset_button_takes_it_back() {
     );
     assert!(doc.allow("landscape/leaf.png").is_empty());
     assert!(h.query_by_label("Undecided").is_none());
-    // Each of the two edited fields offers a reset; the alpha one has no name of its own.
     h.get_by_label("Reset Texture type");
-    h.get_by_label("↺").hover();
+    h.get_by_label("Reset Alpha").hover();
     h.run();
-    h.get_by_label("↺").click();
+    h.get_by_label("Reset Alpha").click();
     h.run();
     settle(&mut h);
     let item = h.state().item("landscape/leaf.png").unwrap();
@@ -1782,7 +1781,7 @@ fn an_edited_mip_count_has_one_reset() {
     h.run();
     let c = sdc_gui::ui::centre_rect(&h.ctx).expect("the centre is drawn");
     let resets: Vec<_> = h
-        .query_all_by_label("↺")
+        .query_all_by_label("Reset Levels")
         .map(|n| n.rect())
         .filter(|r| c.contains(r.center()))
         .collect();

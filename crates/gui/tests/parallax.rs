@@ -149,6 +149,33 @@ fn the_settings_row_shows_only_for_complex_material_and_locks_without_source_alp
     );
 }
 
+#[test]
+fn parallax_resets_name_their_file_in_one_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = fixture(d.path());
+    m.set_field(BOLT_M, "subtype", json!(Subtype::ComplexMaterial));
+    idle(&mut m);
+    m.edit_docs("move", None, true, |_, s| {
+        s.remove_member("m/bolt", BOLT_M);
+        s.add_member("m/iron", BOLT_M);
+    });
+    idle(&mut m);
+    for key in [IRON_M, BOLT_M] {
+        m.set_field(key, "alpha.parallax", json!(false));
+        idle(&mut m);
+    }
+    let mut h = editor(m, "m/iron");
+    h.run();
+    assert_eq!(h.query_all_by_label("Enable parallax").count(), 2);
+    assert_eq!(h.query_all_by_label("Reset Enable parallax").count(), 0);
+    h.get_by_label("Reset iron_m.png Enable parallax");
+    h.get_by_label("Reset bolt_m.png Enable parallax").click();
+    settle(&mut h);
+    let doc = h.state().project.as_ref().unwrap();
+    assert_eq!(doc.file_value(BOLT_M, "alpha.parallax"), None);
+    assert_eq!(doc.file_value(IRON_M, "alpha.parallax"), Some(json!(false)));
+}
+
 /// Fix round 1: a box ticked by the texture's own entry on a source without alpha is locked; the reset next to it
 /// clears the entry.
 #[test]
@@ -164,7 +191,7 @@ fn a_locked_ticked_box_has_a_reset() {
     assert!(v.lock.is_some() && v.edited, "{v:?}");
     let mut h = editor(m, "m/bolt");
     h.run();
-    h.get_by_label("↺").click();
+    h.get_by_label("Reset bolt_m.png Enable parallax").click();
     settle(&mut h);
     let m = h.state_mut();
     assert_eq!(

@@ -392,7 +392,7 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
         }
         if pm.deletable() {
             // Trace #22: per preset, so picking another one never shows the question already asked.
-            let id = ui.make_persistent_id(("presets-delete-ask", pm.id()));
+            let id = delete_id(pm);
             // Spec C12: the question holds the file and its hash from when it opened; Delete removes only those bytes.
             let asking = ui.data(|d| d.get_temp::<(String, String)>(id));
             if let Some((file, seen)) = asking {
@@ -1493,6 +1493,21 @@ fn swizzle_row(
         });
         ui.end_row();
     });
+}
+
+fn delete_id(pm: &PresetsModel) -> egui::Id {
+    egui::Id::unique(("presets-delete-ask", pm.id()))
+}
+
+/// The main window cannot see a popped-out view's modal layer or its inline Delete question.
+pub(super) fn question_open(ctx: &egui::Context, m: &AppModel) -> bool {
+    m.presets_open
+        && ctx.data(|d| {
+            d.get_temp::<Act>(discard_id()).is_some()
+                || m.presets.as_ref().is_some_and(|pm| {
+                    pm.deletable() && d.get_temp::<(String, String)>(delete_id(pm)).is_some()
+                })
+        })
 }
 
 fn discard_id() -> egui::Id {

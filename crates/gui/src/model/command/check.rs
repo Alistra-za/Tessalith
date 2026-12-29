@@ -2,7 +2,7 @@
 //! Export, and what the window only finds out by the files an export leaves out.
 use super::super::items::{alpha_asked, Decision, ItemStatus};
 use super::super::pbr_export::{
-    broken_links, export_asks, export_blocks, ExportIssue, ON_SKIN_CARD,
+    broken_links, export_asks, export_blocks, ExportIssue, ON_SKIN_CARD, READER_FIX,
 };
 use super::super::review::{REVIEW_NOTHING, REVIEW_PLANNING};
 use super::super::sets::views;
@@ -323,10 +323,18 @@ fn general(text: impl Into<String>, fix: impl Into<String>) -> Issue {
 fn of_model(i: &ExportIssue) -> Issue {
     let sets = [Some(&i.set_id), i.other.as_ref()].into_iter().flatten();
     let text = i.text.strip_suffix(ON_SKIN_CARD).unwrap_or(&i.text);
+    let (text, fix) = if i.toml.is_empty() {
+        match text.strip_suffix(READER_FIX) {
+            Some(why) => (why.trim_end(), READER_FIX.to_owned()),
+            None => (text, String::new()),
+        }
+    } else {
+        (text, format!("In sdc-project.toml, {}", i.toml))
+    };
     Issue {
         sets: sets.filter(|s| !s.is_empty()).cloned().collect(),
         text: text.to_string(),
-        fix: format!("In sdc-project.toml, {}", i.toml),
+        fix,
     }
 }
 
@@ -464,26 +472,18 @@ fn unrecordable(m: &AppModel, seen: &Inspected) -> Option<Issue> {
     if !locked && !seen.json.iter().any(|f| unkeyed(&f.path)) {
         return None;
     }
-    let (planned, _) = ready::plan(m, seen, &|| m.command_cancelled())?;
-    // shortcut: a file the run decides about (PX38, CS skin and hair JSON of a texture it writes) is not counted, so a
-    // dry run can end with 0 where the run ends with 1. Count it once the plan can tell which of them are written.
-    let mut recorded = planned.iter().filter(|f| {
-        use OutputState::{Current, WillWrite};
-        f.kind != FileKind::Dds && matches!(f.state, WillWrite { .. } | Current)
-    });
+    let file = ready::unrecordable(m, seen, |path| locked || unkeyed(path))?;
     if locked {
-        recorded.next()?;
         let lock = lock.display();
         return Some(general(
             format!("{lock} is a folder, so no record of a JSON file can be written"),
             format!("Move or rename {lock}"),
         ));
     }
-    let file = recorded.find(|f| unkeyed(&f.output))?;
     Some(general(
         format!(
             "{} can't be recorded: its path holds a character that is not valid Unicode, or U+FFFD",
-            file.output.display()
+            file.display()
         ),
         format!("Rename the folder or file with that character, or choose another folder: {WHERE}"),
     ))

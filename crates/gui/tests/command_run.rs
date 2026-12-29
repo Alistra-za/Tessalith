@@ -101,6 +101,10 @@ fn listed(r: &ExportResult, states: &[FileState]) -> BTreeSet<PathBuf> {
 
 const NEW: &[FileState] = &[FileState::Written, FileState::Created];
 
+// A foreign edit that is still readable as JSON. A malformed recorded reader can stop
+// the command before it gets to the overwrite decision (TR1).
+const FOREIGN: &[u8] = br#"{"mine":true}"#;
+
 /// One PBR set with its PGPatcher JSON, a plain and a complex material set: nothing to answer.
 pub(crate) fn clean(d: &Path) -> PathBuf {
     saved(crate::also_export::project(d))
@@ -293,7 +297,7 @@ fn the_plan_is_what_the_run_does() {
             Copy | Hair => assert!(by_run(&changed), "{:?}: {changed:?}", c.kind),
             _ => assert_eq!(changed, REPLACED, "{:?}", c.kind),
         }
-        std::fs::write(&path, b"mine").unwrap();
+        std::fs::write(&path, FOREIGN).unwrap();
         let edited = own(&req);
         assert!(
             matches!(edited, OutputState::Kept(_)),
@@ -798,9 +802,13 @@ fn a_cancelled_dry_run_lists_nothing() {
 #[cfg(windows)]
 #[test]
 fn a_json_that_cannot_be_read_says_why() {
+    use engine::config::{ColorTag, Format};
     use std::os::windows::fs::OpenOptionsExt;
     let d = tempfile::tempdir().unwrap();
-    let root = clean(d.path());
+    // Reach the file operation even when the recorded JSON is locked (TR1).
+    let mut m = crate::also_export::project(d.path());
+    m.set_format("textures/pbr/arm/steel_n.png", Format::Bc7, ColorTag::Unorm);
+    let root = saved(m);
     let req = request(&root);
     run(&req);
     let json = dry(&req).planned;
@@ -1546,14 +1554,14 @@ fn overwrite_foreign_replaces_dds_json_and_copies() {
         })
     };
     let check = |root: &Path, path: &Path, replaced| {
-        std::fs::write(path, b"mine").unwrap();
+        std::fs::write(path, FOREIGN).unwrap();
         let of = |r: &ExportResult| r.files.iter().find(|f| f.path == path).unwrap().state;
         let r = run(root, false);
         assert_eq!((of(&r), r.exit_code), (FileState::Kept, 1), "{r:#?}");
-        assert_eq!(std::fs::read(path).unwrap(), b"mine");
+        assert_eq!(std::fs::read(path).unwrap(), FOREIGN);
         let r = run(root, true);
         assert_eq!(of(&r), replaced, "{r:#?}");
-        assert_ne!(std::fs::read(path).unwrap(), b"mine");
+        assert_ne!(std::fs::read(path).unwrap(), FOREIGN);
         // The rest is up to date and nobody's but Tessalith's.
         let r = run(root, false);
         assert_eq!(of(&r), FileState::Current, "{r:#?}");
@@ -2690,4 +2698,44 @@ fn a_dry_run_ends_as_the_run_does_in_every_small_project() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_blocked_record_fails_even_when_the_bytes_depend_on_the_run() {
+    use FileKind::{Copy, CsSkin, Hair};
+    let mut codes = vec![];
+    for c in CASES
+        .iter()
+        .filter(|c| matches!(c.kind, CsSkin | Hair | Copy))
+    {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = (c.open)(d.path());
+        if c.kind == Copy {
+            support::decide_all(&mut m);
+        }
+        idle_long(&mut m);
+        m.save().unwrap();
+        let root = m.root.clone().unwrap();
+        let req = ExportRequest {
+            accept_questions: true,
+            ..request(&root)
+        };
+        let lock = root.join("_sdc/generated.lock");
+        if c.kind == Copy {
+            let first = run(&req);
+            assert_eq!(first.exit_code, 0, "{first:#?}");
+            (c.change)(&mut m);
+            idle_long(&mut m);
+            std::fs::remove_file(&lock).unwrap();
+        }
+        let preview = dry(&req);
+        assert_eq!(preview.exit_code, 0, "{preview:#?}");
+        assert!(preview
+            .planned
+            .iter()
+            .any(|f| f.kind == c.kind && matches!(f.state, OutputState::DecidedByRun(_))));
+        std::fs::create_dir_all(&lock).unwrap();
+        codes.push((c.kind, dry(&req).exit_code, run(&req).exit_code));
+    }
+    assert_eq!(codes, [(CsSkin, 1, 1), (Hair, 1, 1), (Copy, 1, 1)]);
 }

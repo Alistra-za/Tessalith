@@ -1,7 +1,7 @@
 //! Item 9 (Task 12, DECISIONS AG96-AG97): the settings panel's "Used by N meshes" list. One read of the scan database
 //! per selected texture, on a worker thread and tagged with a generation, so a stale answer is dropped.
 use super::AppModel;
-use crate::worker::{spawn_guarded, WorkerMsg};
+use crate::worker::{spawn_guarded, spawn_or_send, WorkerMsg};
 use engine::config::AlphaPolicy;
 use engine::shader::{mesh_alpha_policy, MeshAlpha};
 use modscan::store::{Store, KIND_BSA};
@@ -458,7 +458,13 @@ impl AppModel {
             return;
         }
         let generation = st.generation;
-        spawn_guarded(self.tx.clone(), "original-textures", move |tx| {
+        let failed = key.clone();
+        let refused = move |why| WorkerMsg::OriginalTextures {
+            generation,
+            key: failed,
+            result: Err(why),
+        };
+        spawn_or_send(self.tx.clone(), "original-textures", refused, move |tx| {
             let result = slot_textures(&db, &key.0, key.1);
             let _ = tx.send(WorkerMsg::OriginalTextures {
                 generation,

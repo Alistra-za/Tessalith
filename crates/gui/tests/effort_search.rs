@@ -360,11 +360,11 @@ fn a_mixed_bc3_pair_shows_custom_and_a_pick_writes_both() {
     // ↺ on the Effort row (Format and DDS tag carry one too): it clears both fields in one step.
     let row = effort(&h);
     let reset = h
-        .query_all(by().label("↺"))
+        .query_all(by().label("Reset Effort"))
         .map(|n| n.rect())
         .find(|r| r.min.y <= row.center().y && row.center().y <= r.max.y)
         .expect("a reset on the Effort row");
-    h.query_all(by().label("↺"))
+    h.query_all(by().label("Reset Effort"))
         .find(|n| n.rect() == reset)
         .unwrap()
         .click();
@@ -615,11 +615,11 @@ fn a_bulk_bc3_reset_clears_both_fields_on_every_texture() {
     let mut h = harness(m);
     let row = effort(&h);
     let reset = h
-        .query_all(by().label("↺"))
+        .query_all(by().label("Reset Effort"))
         .map(|n| n.rect())
         .find(|r| r.min.y <= row.center().y && row.center().y <= r.max.y)
         .expect("a reset on the bulk Effort row");
-    h.query_all(by().label("↺"))
+    h.query_all(by().label("Reset Effort"))
         .find(|n| n.rect() == reset)
         .unwrap()
         .click();

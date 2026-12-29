@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
+- Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.
+- Fixed: When export changes a packed hair normal to an ordinary normal, it warns once if an unrecorded JSON still says `normal_flow` is true, even after a case change.
+- Fixed: After a case change, exporting one hair set clears its old packed flag even when another set has a hard link to its normal in the same folder.
+- Fixed: Review and export spend less time checking packed hair normals in a large export folder.
+- Fixed: Editing a normal map’s helper on disk marks the roughness or gloss map that bakes from it as changed too.
+- Fixed: After a failed or cancelled read, Problems no longer offers to remove working `[files]` entries of packed maps and their sources, moved and shared ones included. It still names stale ones when packing is off.
+- Fixed: Roughness and gloss bakes use the filled normal map even when a helper enlarges it. This fixes incorrect mips and false “size changed since planning” errors.
+- Fixed: When a rule switches HDR to BC7 without setting a DDS tag, the preset editor shows the inherited tag and lets you correct it.
+- Fixed: Dragging a set over other cards is smoother in projects with many sets.
+- Fixed: If a dialog or close request interrupts a folder switch, Messages names the folder that didn’t open.
+- Fixed: Opening a folder from Recent or the folder picker now takes in the text you’re typing, including in a popped-out window, before asking about unsaved edits.
+- Fixed: Copy settings skips BC7 weighting while the source still needs a successful plan.
+- Fixed: `sdc export --dry-run` flags a blocked record for new hair and CS skin JSON and for a borrowed copy whose source will be encoded again.
+- Fixed: If Windows cannot start a scan, texture filters keep working with the last settled scan.
+- Fixed: If Windows cannot start a texture lookup for one locked slot, other slots keep loading.
+- Fixed: After an Advanced Skin pack fails in No set, its fuzz map stays visible, its settings still match and you can clear a share in another set.
 - Fixed: a cut-off BSA is reported as a corrupt archive, and `sdc bsa list` and `extract` exit 2 for it instead of 3.
 - Fixed: Create refuses a read-only archive it would replace or remove before asking or moving anything, and `sdc bsa create --overwrite` now says `planned to replace or remove`, since a later step can still fail.
 - Fixed: when Create keeps an archive that isn't Tessalith's and unrecorded plugins of the matching name (`.esp`, `.esm` or `.esl`) lie beside it, the warning names them.
@@ -59,6 +76,17 @@
 - The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
 - A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.
 - Planning a large project does less work: after one edit, after Cancel, and with many opacity maps, unused raw maps or renamed sets.
+- If a recorded XPMF profile or PGPatcher JSON can't be read on the first check, Export names the file before a PBR normal can lose its blue channel. `sdc export` and `--json` give the same fix.
+- Fixed: Returning to the window while Tessalith plans keeps the Changed on disk marks for files edited after the plan read them.
+- Tessalith checks recorded XPMF profiles and PGPatcher JSON files when you return to the window, open **Review** or ask to export. A waiting **Overwrite** checks when it can start.
+- **Export set** and **Export group** honor **Export without review** when only the check of recorded files is pending.
+- Opening or reloading a project forgets the recorded XPMF and PGPatcher files of the one before. If their check fails, an open dialog stays in place and **Messages** reports the failure.
+- Fixed: Open export folder checks the folder again just before starting Explorer, even after the window has been minimized.
+- After an interrupted crash recovery write, Tessalith restores an edit whose partner is already saved, or else the last complete pair. Other edits that can still be restored are offered on a later open, and **Messages** names their files.
+- Fixed: When two outputs share a path set by a record mapping, `sdc export` points to the mapping that controls it.
+- Fixed: Old names stops checking JSON files and replacement textures when a newer check is waiting.
+- Fixed: The 3D preview filters BC5 and RG8 normals before rebuilding blue on TruePBR shapes (including built-ins) and Advanced Skin faces and bodies, even on shared maps.
+- Fixed: Screen readers name each reset button after its setting, both for one texture and for a selection.
 
 ## 3.7.0
 
