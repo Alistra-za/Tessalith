@@ -896,7 +896,7 @@ pub fn picker(
                         "No known paths under {pre}. In the box, Ctrl+Down on a folder lists the others; Ctrl+A then \
                          Ctrl+Down lists every path."
                     ));
-                } else if let Some(p) = path_picker::list(ui, ("input-name", &v.id), &under, false) {
+                } else if let Some(p) = path_picker::list(ui, ("input-name", &v.id), &under) {
                     match model.set_input_name(&v.id, &p) {
                         Ok(()) => {
                             ui.data_mut(|d| d.remove::<String>(err_id));
@@ -918,7 +918,7 @@ pub fn picker(
                 let two = 2.0 * ui.text_style_height(&egui::TextStyle::Body);
                 let line = (slot != 1).then(|| ui.allocate_space(egui::vec2(path_picker::WIDTH, two)).1);
                 let (picked, at) =
-                    path_picker::list_at(ui, ("input-name-slot", &v.id, slot, all), &list, false);
+                    path_picker::list_at(ui, ("input-name-slot", &v.id, slot, all), &list);
                 if let Some(rect) = line {
                     let says: Arc<str> = match &at {
                         Some((p, _)) => pick_says(ui, model, v, slot, p),

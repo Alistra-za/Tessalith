@@ -218,7 +218,7 @@ fn textures(ui: &mut egui::Ui, model: &AppModel, v: &SetView, m: &SlotMatch, act
         let list = path_picker::cached(ui, &format!("match-row-{}", m.n), key, || {
             input_name::match_textures(model, Some(m.n - 1))
         });
-        if let Some(p) = path_picker::list(ui, ("match-row", &v.id, m.n), &list, false) {
+        if let Some(p) = path_picker::list(ui, ("match-row", &v.id, m.n), &list) {
             let value = stored_set_match(m.n, &p.replace('/', "\\"), derived(v));
             acts.push(Act::Click(m.n, value));
             ui.close();

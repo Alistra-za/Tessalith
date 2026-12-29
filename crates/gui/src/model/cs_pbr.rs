@@ -664,6 +664,7 @@ pub struct CsPbrScan {
     /// Note RG6: `Supply` by canonical path, and whether the scan covers a game's own files.
     supply: RefCell<HashMap<String, Supply>>,
     whole_game: RefCell<Option<bool>>,
+    plugins_unread: RefCell<Option<bool>>,
     /// The database stamp the cached reads came from.
     stamp: RefCell<Stamp>,
     /// This frame's open database (dropped by `new_frame`, so the file is never held across frames).
@@ -867,7 +868,21 @@ impl CsPbrScan {
         *self.records.borrow_mut() = None;
         self.supply.borrow_mut().clear();
         *self.whole_game.borrow_mut() = None;
+        *self.plugins_unread.borrow_mut() = None;
         *self.store.borrow_mut() = None;
+    }
+
+    /// [`Store::plugins_unread`] of the scan; false when it can't be read.
+    fn plugins_unread(&self, db: Option<&Path>, now: Stamp) -> bool {
+        self.sync(now);
+        let known = *self.plugins_unread.borrow();
+        known.unwrap_or_else(|| {
+            let u = self
+                .with_store(db, |s| s.plugins_unread().map_err(|e| e.to_string()))
+                .unwrap_or(false);
+            *self.plugins_unread.borrow_mut() = Some(u);
+            u
+        })
     }
 
     fn supply(&self, db: Option<&Path>, now: Stamp, norm: &str) -> Supply {
@@ -904,6 +919,14 @@ impl AppModel {
             return Supply::Unknown;
         }
         (self.cs_pbr).supply(self.scan_db.as_deref(), self.scan_stamp, norm)
+    }
+
+    /// An absent record says nothing: the scan is unsettled, or did not read the plugins. Follows the database
+    /// stamp, so it sees another window's scan.
+    pub(crate) fn records_unknown(&self) -> bool {
+        // A scan that fails late empties the record winners (`Store::unload_plugins`).
+        self.scan_store_unsettled
+            || (self.cs_pbr).plugins_unread(self.scan_db.as_deref(), self.scan_stamp)
     }
 
     pub fn scan_records(&self) -> Result<Arc<ScanRecords>, String> {

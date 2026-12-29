@@ -278,6 +278,8 @@ mod packing_fills;
 mod parallax;
 #[path = "../partial_export.rs"]
 mod partial_export;
+#[path = "../path_picker.rs"]
+mod path_picker;
 #[path = "../pbr_bc5_pickers.rs"]
 mod pbr_bc5_pickers;
 #[path = "../pbr_export.rs"]

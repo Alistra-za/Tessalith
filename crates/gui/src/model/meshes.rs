@@ -633,6 +633,8 @@ pub struct MeshesModel {
     pub tex_users: Option<(String, Vec<TexUser>)>,
     /// Winning plugin records that use the shown mesh (esp spec §4.2).
     pub plugin_uses: Vec<MeshUse>,
+    /// The store's [`Store::plugins_unread`] as `plugin_uses` was read.
+    pub plugins_unread: bool,
     /// Note GO: each shape card's texture set pick (NIF block → TXST FormID); the slots are in the 3D view's spec.
     txst_picks: BTreeMap<u32, u32>,
     /// Database or scan errors; shown, never swallowed.
@@ -828,6 +830,7 @@ impl MeshesModel {
             banner: None,
             tex_users: None,
             plugin_uses: vec![],
+            plugins_unread: false,
             txst_picks: BTreeMap::new(),
             error: None,
             dialog: None,
@@ -2331,6 +2334,7 @@ impl MeshesModel {
             self.error = Some(db_err(e));
             vec![]
         });
+        self.plugins_unread = store.plugins_unread().unwrap_or(false);
         let spec = mesh.then(|| mesh_spec(store, copy, &s));
         let location = store.copy_location(copy).ok().flatten();
         self.shapes = s;

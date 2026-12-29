@@ -22,7 +22,12 @@ pub struct KnownPaths {
     pub supplies: BTreeMap<String, u16>,
     /// Every winning texture set record (TXST) with a path, ordered by EDID (Note HG): the picker's list.
     pub records: Vec<TxstRecord>,
+    /// The scan did not read the plugins ([`Store::plugins_unread`]): no record is known either way.
+    pub plugins_unread: bool,
 }
+
+/// Said where an empty record list would read as "no record".
+pub const PLUGINS_UNREAD: &str = "Records are not known: the latest scan did not read the plugins";
 
 /// A winning texture set record. Keyed by `plugin` + `formid` (Note HG): the plugin that defines it and its own FormID
 /// without the master digits, never the load-order one. `edid` is only a label.
@@ -102,6 +107,7 @@ pub fn read(db: &Path) -> Result<KnownPaths, String> {
     // Like `supplies`: the picker's list must not blank the other pickers when its query fails (final review K1).
     let records = read_records(&store).unwrap_or_default();
     Ok(KnownPaths {
+        plugins_unread: store.plugins_unread().unwrap_or(false),
         textures,
         mesh_dirs: dirs.into_iter().collect(),
         supplies,

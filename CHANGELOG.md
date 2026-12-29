@@ -24,6 +24,10 @@
 - Fixed: Advanced Skin `.csskin.json` points to the exported controls map even when a texture set record moves it to a deeper or shallower folder.
 - Fixed: **Old names** leaves out textures that XPMF profiles still use, even when the profile omits `.dds` or the project has no `textures` folder.
 - Fixed: when both Subsurface switches clash with Hair or Multilayer, the suggested TOML edit names both switches.
+- After a scan that was cancelled while it read the plugins, Tessalith no longer says that no texture set uses a texture, that no plugin record uses a mesh, that the target mod isn't in the scan, or, in the hint of **Tag as grass**, that no grass record names a texture. Scan again to get the records.
+- An open path list no longer filters every scanned path each frame.
+- The JSON editor's path picker lists the latest scan's paths, not sometimes the previous scan's.
+- The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
 
 ## 3.7.0
 
