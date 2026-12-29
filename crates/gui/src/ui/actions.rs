@@ -996,7 +996,10 @@ fn palette_actions(
                 // Note HJ1: absent, not greyed.
                 && (a.id != RENAME_OUTPUTS || (a.enabled)(model))
         })
-        .partition(|a| enabled(a, model, ctx))
+        // Not in `enabled`: Ctrl+M still runs while Messages is off, to say why on the status line.
+        .partition(|a| {
+            enabled(a, model, ctx) && (a.id != "messages" || messages_block(ctx, model).is_none())
+        })
 }
 
 /// Note RH2: the action of `off` that matches `query` better than `first`, the best result: its greyed row, with the
@@ -1036,6 +1039,7 @@ fn why_off(id: &str, model: &AppModel) -> String {
         "undo" => "nothing to undo".into(),
         "redo" => "nothing to redo".into(),
         "save" => "nothing to save".into(),
+        "messages" => "open a texture folder or edit a NIF in Meshes first".into(),
         "open-preview" if model.expanded.is_some() => "it is on".into(),
         "open-preview" => "select a texture first".into(),
         "open" => model.picker.off().unwrap_or_default().into(),
@@ -1060,7 +1064,6 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
         .iter()
         .map(|a| (a.id, a.label, keys_text(a.id)))
         .collect();
-    let messages_block = messages_block(ctx, model);
     let mut chosen = None;
     let k = super::dialogs::modal_keys(ctx, "palette", true, false, |ui| {
         ui.set_min_width(420.0);
@@ -1147,12 +1150,7 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
                     }
                     let text = format!("{}   {}", h.label, h.detail);
                     let selected = at == Some(i);
-                    let r = match (h.pick == Pick::Action("messages"), messages_block) {
-                        (true, Some(why)) => ui
-                            .add_enabled(false, egui::Button::selectable(selected, text))
-                            .on_disabled_hover_text(why),
-                        _ => ui.selectable_label(selected, text),
-                    };
+                    let r = ui.selectable_label(selected, text);
                     if selected && (up || down) {
                         r.scroll_to_me(None);
                     }
@@ -1162,10 +1160,7 @@ fn palette(ctx: &egui::Context, model: &mut AppModel) {
                 }
             });
         if enter && at.is_some() && !unseen {
-            chosen = chosen
-                .take()
-                .or_else(|| p.pick.clone())
-                .filter(|pick| *pick != Pick::Action("messages") || messages_block.is_none());
+            chosen = chosen.take().or_else(|| p.pick.clone());
         }
     });
     if k.cancel {

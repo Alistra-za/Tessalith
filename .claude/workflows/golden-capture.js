@@ -40,6 +40,7 @@ export const meta = {
 //                      LinearLighting brings PostProcessing with it: CS needs both.
 //                      shortcut: it proves that a feature is loaded, not that its own setting or another feature
 //                      leaves it on (Effects11, or General."Post Processing Mode" Vanilla, switches LinearLighting off); extend FEATURE_NEEDS when a capture is lost.
+//
 //   x_origin_expected  [x,y,z] of the plan cell's coc marker; steps refuses an origin more than 2 units away (unsettled player)
 //   groups[].x_disable_refs  cell refs (8 hex) disabled for that group only and enabled again after it (light owners
 //                      that would fill a big subject's 7 light slots); every group also disables nearby NPCs for the session

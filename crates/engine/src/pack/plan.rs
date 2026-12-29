@@ -1,7 +1,7 @@
 //! Plan-time wiring of channel packing (spec §6.4, plan M2.5, DECISIONS Note M). `Engine::plan` calls
 //! [`plan_packing`] once every file is resolved (pass 1: recipes, packing settings, conflicts, consumed and unused
 //! raw jobs), then assembles, analyses and resolves each [`Candidate`] with [`finish_recipe`] (pass 2).
-use super::assemble::{check_file_sizes, check_sizes, sizes, PackError};
+use super::assemble::{check_file_sizes, sizes, PackError, SizesFound};
 use super::{
     file_name as name, recipes_for_sel, recipes_for_with, resolve_channels, set_recipes,
     ChannelSource, PackJob, PackSource, RawInput, RecipeKind, Slot,
@@ -9,7 +9,9 @@ use super::{
 use crate::analyse::{analyse, Analysis};
 use crate::api::{BatchRequest, SkippedFile};
 use crate::codes::{Code, Warning};
-use crate::config::{GraySource, PackPrefer, PackRecipe, Profile, RawMap, Subtype, Target};
+use crate::config::{
+    GraySource, PackPrefer, PackRecipe, PackingSpec, Profile, RawMap, Subtype, Target,
+};
 use crate::discover::{InputFile, InputKind};
 use crate::events::{RecipeReport, RecipeStatus};
 use crate::group::{member_split, split_suffix_with, split_vocab, TextureSet, VocabRole};
@@ -30,39 +32,6 @@ use std::path::{Path, PathBuf};
 const CHANNELS: [&str; 4] = ["R", "G", "B", "A"];
 
 // `name` is `pack::file_name` (imported above), the file-name text used in every message of this module.
-
-/// The input of a job that writes (or will, once decided or acknowledged: not a raw input or an
-/// error), or of another recipe, that also writes `output` (case-insensitive, either separator). The jobs of `own` are
-/// no rivals: a pre-packed image this recipe reads (Note CO104) or replaces (Note M9). `outputs` holds every recipe's output (explicit or default), input and
-/// whether it writes, in planning order, collected before any recipe is planned, so a later recipe counts too
-/// (DECISIONS AF7); `me` is this recipe's index in it.
-fn other_output(
-    output: &Path,
-    jobs: &[ResolvedJob],
-    outputs: &[(PathBuf, PathBuf, bool)],
-    me: usize,
-    own: impl Fn(&Path) -> bool,
-    no_set_sets: &BTreeSet<String>,
-) -> Option<PathBuf> {
-    let fold = |p: &Path| slash(p).to_lowercase();
-    let want = fold(output);
-    jobs.iter()
-        .filter(|j| {
-            !matches!(
-                j.status,
-                JobStatus::PackingInput { .. } | JobStatus::Error { .. }
-            ) && !no_set_sets.contains(&j.set_key)
-        })
-        .find(|j| fold(&j.output) == want && !own(&j.input))
-        .map(|j| j.input.clone())
-        .or_else(|| {
-            outputs
-                .iter()
-                .enumerate()
-                .find(|(i, (o, _, writes))| *i != me && *writes && fold(o) == want)
-                .map(|(_, (_, input, _))| input.clone())
-        })
-}
 
 fn list(paths: &[PathBuf]) -> String {
     paths.iter().map(|p| name(p)).collect::<Vec<_>>().join(", ")
@@ -512,6 +481,8 @@ pub struct PackPlan {
     pub rfaos_inherited: BTreeSet<String>,
     /// Per set with a raw input, the packed map a hand-set fill would build: `_rmaos` or `_rfaos`.
     pub cs_kinds: BTreeMap<String, RecipeKind>,
+    /// (set key, fuzz map) where packing would refuse a hand-set `rfaos.g` of that map.
+    pub refused_green: BTreeSet<(String, PathBuf)>,
 }
 
 /// One entry of [`PackPlan::skipped_targets`].
@@ -1240,6 +1211,21 @@ pub(crate) fn has_fuzz_map(set: &TextureSet) -> bool {
     set.suffixes.contains(RawMap::Fuzz.id())
 }
 
+/// A recipe as [`plan_packing`] works it out, once.
+struct Prepared {
+    recipe: super::Recipe,
+    sources: Vec<PathBuf>,
+    vin: InputFile,
+    /// Its output is an explicit packed path.
+    explicit: bool,
+    packing: PackingSpec,
+    gray: GraySource,
+    /// The sources' header sizes, where the index of writers needed them.
+    sizes: Option<Result<SizesFound, PackError>>,
+    /// Its place in planning order.
+    me: usize,
+}
+
 /// Pass 1 over every set. `jobs` holds every resolved job of the batch and is changed in place: consumed raw jobs
 /// are removed, unused ones re-tagged `PACK-UNUSED-INPUT` (`IN-PACKING-INPUT` when their recipe is disabled), a
 /// pre-packed job gets `PACK-CONFLICT` or (with `packing.prefer = raw`) moves to `skipped`, and a recipe whose
@@ -1280,6 +1266,7 @@ pub fn plan_packing(
         skipped_targets: vec![],
         rfaos_inherited: BTreeSet::new(),
         cs_kinds: BTreeMap::new(),
+        refused_green: BTreeSet::new(),
     };
     let mut consumed: BTreeSet<PathBuf> = BTreeSet::new();
     let mut heads = vec![];
@@ -1499,6 +1486,22 @@ pub fn plan_packing(
             kind.filter(|k| matches!(k, RecipeKind::Rmaos | RecipeKind::Rfaos))
                 .map(|k| (set.key.clone(), k)),
         );
+        // A fuzz map given a hand fill no longer counts as the set's fuzz source, which can turn `auto` from `_rfaos`
+        // to `_rmaos`: its green is asked of the set as it would be with that fill.
+        let fuzz = raw.iter().filter(|r| r.role == RawMap::Fuzz);
+        for r in fuzz.filter(|_| ctx.target == Target::Cs) {
+            let mut with = sel.clone();
+            with.entry(r.path.clone()).or_default().fills =
+                Some(vec![crate::helper::FillTarget::Packed {
+                    suffix: RecipeKind::Rfaos.suffix(),
+                    channel: 1,
+                }]);
+            let (pick, _) = chosen_recipe(ctx, set, &named, &raw, &with, None);
+            let built = super::set_recipes(ctx.target, &raw, pick, false, &with, false).recipes;
+            if !built.iter().any(|x| x.kind == RecipeKind::Rfaos) {
+                out.refused_green.insert((set.key.clone(), r.path.clone()));
+            }
+        }
         // Note AZ: a vanilla set whose shader pick is complex material packs the complex `_m`.
         let complex = ctx
             .shaders
@@ -1553,54 +1556,97 @@ pub fn plan_packing(
         let recipe_note = (recipe_note, recipe_entries);
         heads.push((set, members, recipe_note, recipes, unused));
     }
-    // Every recipe's output (explicit or default) before any is planned: an explicit packed path is compared with
-    // recipes planned after it too (DECISIONS AF7). A recipe that writes nothing (a failed or cancelled source,
-    // packing off, sources of different aspect ratios) holds no path. The planning loop below walks `heads` in this same
-    // order, so a recipe's index here is its `me` there.
-    // Only an explicit packed path reads this list, so a plan with none skips the prepass.
-    let mut outputs: Vec<(PathBuf, PathBuf, bool)> = vec![];
-    for (set, members, _, recipes, _) in heads.iter().filter(|_| !packed_outputs.is_empty()) {
-        for recipe in recipes {
-            let sources: Vec<PathBuf> = recipe.sources().into_iter().map(|(p, _)| p).collect();
-            let mut vin = virtual_input(&members[&sources[0]].file, recipe.kind);
-            let key = (set.key.clone(), recipe.kind.suffix().to_string());
-            if let Some(p) = packed_outputs.get(&key) {
-                vin.output.clone_from(p);
-            }
-            let writes = !no_set_sets.contains(&set.key)
-                && !sources
-                    .iter()
-                    .any(|p| failed.contains(p) || cancelled.contains(p))
-                && pass1_profile(ctx, set, &vin, recipe.kind, &pa, &pinfo)
-                    .packing
-                    .enabled
-                && !matches!(check_sizes(&sources), Err(PackError::SizeMismatch(_)));
-            outputs.push((vin.output, sources[0].clone(), writes));
+    // Who writes each output, first match first: the jobs that write (or will, once decided or acknowledged: not a raw
+    // input or an error), then every recipe's output (explicit or default), with its index in planning order, collected
+    // before any recipe is planned, so a later recipe counts too (DECISIONS AF7). A recipe that writes nothing (a failed
+    // or cancelled source, packing off, sources of different aspect ratios) holds no path. Paths compare
+    // case-insensitively, with either separator. Only an explicit packed path reads the index, so a plan with none
+    // builds nothing and reads no header ahead of the planning loop.
+    let fold = |p: &Path| {
+        visit!(PackOutputs, 1);
+        slash(p).to_lowercase()
+    };
+    let mut writers: HashMap<String, Vec<(Option<usize>, PathBuf)>> = HashMap::new();
+    for j in jobs.iter().filter(|_| !packed_outputs.is_empty()) {
+        let writes = !matches!(
+            j.status,
+            JobStatus::PackingInput { .. } | JobStatus::Error { .. }
+        );
+        if writes && !no_set_sets.contains(&j.set_key) {
+            let by = writers.entry(fold(&j.output)).or_default();
+            by.push((None, j.input.clone()));
         }
     }
+    // Each recipe once, for the index and the planning loop alike.
+    let mut count = 0;
+    let heads: Vec<_> = heads
+        .into_iter()
+        .map(|(set, members, note, recipes, unused)| {
+            let recipes: Vec<Prepared> = recipes
+                .into_iter()
+                .map(|recipe| {
+                    let sources: Vec<PathBuf> =
+                        recipe.sources().into_iter().map(|(p, _)| p).collect();
+                    let mut vin = virtual_input(&members[&sources[0]].file, recipe.kind);
+                    let key = (set.key.clone(), recipe.kind.suffix().to_string());
+                    let explicit = packed_outputs.get(&key);
+                    if let Some(p) = explicit {
+                        vin.output.clone_from(p);
+                    }
+                    // Pass 1: the packed output's own profile decides `packing.*` (DECISIONS Note M6).
+                    let profile = pass1_profile(ctx, set, &vin, recipe.kind, &pa, &pinfo);
+                    let mut sizes = None;
+                    if !packed_outputs.is_empty()
+                        && !no_set_sets.contains(&set.key)
+                        && !sources
+                            .iter()
+                            .any(|p| failed.contains(p) || cancelled.contains(p))
+                        && profile.packing.enabled
+                    {
+                        let found = check_file_sizes(&sources);
+                        if !matches!(found, Err(PackError::SizeMismatch(_))) {
+                            let by = writers.entry(fold(&vin.output)).or_default();
+                            by.push((Some(count), sources[0].clone()));
+                        }
+                        sizes = Some(found);
+                    }
+                    count += 1;
+                    Prepared {
+                        me: count - 1,
+                        explicit: explicit.is_some(),
+                        packing: profile.packing,
+                        gray: profile.channels.grayscale_source,
+                        recipe,
+                        sources,
+                        vin,
+                        sizes,
+                    }
+                })
+                .collect();
+            (set, members, note, recipes, unused)
+        })
+        .collect();
+    // The inputs whose jobs a pre-packed image's recipe removed: they hold no path for the recipes planned after.
+    let mut replaced: BTreeSet<PathBuf> = BTreeSet::new();
     // The first image input of each path, built when a recipe first reads a source's explicit read.
     let images: OnceCell<HashMap<&Path, &InputFile>> = OnceCell::new();
-    let mut next = 0;
     for (set, members, (recipe_note, recipe_entries), recipes, unused) in heads {
         let mut unused: Vec<(PathBuf, String)> =
             unused.into_iter().map(|u| (u.path, u.reason)).collect();
         let mut reports = vec![];
-        for recipe in recipes {
-            let me = next;
-            next += 1;
-            let sources: Vec<PathBuf> = recipe.sources().into_iter().map(|(p, _)| p).collect();
-            let mut vin = virtual_input(&members[&sources[0]].file, recipe.kind);
-            let mut explicit = false;
-            if let Some(p) =
-                packed_outputs.get(&(set.key.clone(), recipe.kind.suffix().to_string()))
-            {
-                vin.output.clone_from(p);
-                explicit = true;
-            }
+        for prepared in recipes {
+            let Prepared {
+                recipe,
+                sources,
+                vin,
+                explicit,
+                packing,
+                gray,
+                sizes,
+                me,
+            } = prepared;
+            crate::publish::before_recipe(&sources[0]);
             let st = recipe.kind.subtype();
-            // Pass 1: the packed output's own profile decides `packing.*` (DECISIONS Note M6).
-            let profile = pass1_profile(ctx, set, &vin, recipe.kind, &pa, &pinfo);
-            let (packing, gray) = (profile.packing, profile.channels.grayscale_source);
             let (channels, defaulted) = resolve_channels(&recipe, &packing);
             let mut report = RecipeReport {
                 output: slash(&vin.output),
@@ -1621,16 +1667,23 @@ pub fn plan_packing(
             // jobs on one path would both write it (the last rename wins) and append two manifest records.
             let pre = prepacked_member(ctx, set, files, jobs, recipe.kind);
             if explicit && !no_set_sets.contains(&set.key) {
+                // The jobs of the recipe's own images are no rivals: a pre-packed image it reads (Note CO104) or
+                // replaces (Note M9).
                 let own = |input: &Path| {
                     sources.iter().any(|s| s == input) || pre.is_some_and(|f| f.path == input)
                 };
-                let none = no_set_sets;
-                if let Some(other) = other_output(&vin.output, jobs, &outputs, me, own, none) {
+                let other = writers.get(&fold(&vin.output)).and_then(|by| {
+                    by.iter().find(|(recipe, input)| match recipe {
+                        Some(i) => *i != me,
+                        None => !replaced.contains(input) && !own(input),
+                    })
+                });
+                if let Some((_, other)) = other {
                     report.status = RecipeStatus::Failed;
                     report.reason = Some(format!(
                         "output path {} is also written by {}",
                         name(&vin.output),
-                        name(&other)
+                        name(other)
                     ));
                     reports.push(report);
                     skipped.push(SkippedFile {
@@ -1641,7 +1694,7 @@ pub fn plan_packing(
                         reason: format!(
                             "two outputs map to one path ({} and {}); change the packed output path",
                             name(&vin.output),
-                            name(&other)
+                            name(other)
                         ),
                     });
                     consumed.extend(sources.iter().cloned());
@@ -1713,7 +1766,13 @@ pub fn plan_packing(
             }
             // Headers only. Checked before the conflict below so that a recipe which cannot be packed never
             // replaces the pre-packed file the user had (DECISIONS Note M9: never write neither).
-            let (mismatch, resized) = match check_file_sizes(&sources) {
+            // The index's sizes can be old by now. They are read again where that could cost a file: after a read that
+            // failed, and where the recipe can replace a pre-packed one (Note M9).
+            let sizes = match sizes {
+                Some(Ok(found)) if pre.is_none() => Ok(found),
+                _ => check_file_sizes(&sources),
+            };
+            let (mismatch, resized) = match sizes {
                 Err(PackError::SizeMismatch(found)) => (Some(found), None),
                 Ok((to, found)) => (None, resized_warning(&vin.output, &found, to)),
                 Err(_) => (None, None),
@@ -1726,6 +1785,9 @@ pub fn plan_packing(
                     kept = Some(format!("{} is kept", name(&own.path)));
                 } else {
                     jobs.retain(|j| j.input != own.path);
+                    if !packed_outputs.is_empty() {
+                        replaced.insert(own.path.clone());
+                    }
                 }
             } else if let Some(pre) = pre {
                 let pre_output = pre.output.clone();
@@ -1766,6 +1828,9 @@ pub fn plan_packing(
                     report.reason =
                         Some(format!("{} is replaced (packing.prefer = raw)", name(&pre)));
                     jobs.retain(|j| j.input != pre);
+                    if !packed_outputs.is_empty() {
+                        replaced.insert(pre.clone());
+                    }
                     skipped.push(SkippedFile {
                         path: pre.clone(),
                         output: pre_output,

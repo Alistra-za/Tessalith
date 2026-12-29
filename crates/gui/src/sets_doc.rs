@@ -3877,6 +3877,13 @@ impl SetsDoc {
         if self.read_only() || (v.is_none() && self.table(id).is_none()) {
             return;
         }
+        // A table under a Subsurface switch is not that switch: it is the user's and stays as written (Note TA7).
+        if key == "subsurface" || key == crate::pgp::settings::FOLIAGE_KEY {
+            let item = self.table(id).and_then(|t| t.get(key));
+            if item.is_some_and(|i| !i.is_none() && !plain(i)) {
+                return;
+            }
+        }
         let path = |d: &Self| Some(slot_path_key(d.table(id)?.get(key)?.as_str()?));
         let before = path(self);
         let t = self.table_mut(id);

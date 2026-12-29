@@ -16,18 +16,19 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Half the time of a test job is compiling and linking. Panics keep their file and line without debug info.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
 
 jobs:
-  check:
+  lint:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      # The encoder byte-identity tests pass on some runners and fail on others for the same tree; the CPU name tells
-      # the two kinds of runner apart.
-      - name: Runner CPU
-        run: (Get-CimInstance Win32_Processor).Name
       - run: python -I tools/doc-dupes.py
       - run: python -I tools/doc-lint.py
+      - run: python -I tools/index-lint.py --self-test
+      - run: python -I tools/index-lint.py
       - run: tools/doc-markers.ps1
       # Keep in step with tools/gate.ps1: every tools/*.tests.ps1 but regen-ispc.tests.ps1 (needs ISPC 1.32.0).
       - run: tools/release-notes.tests.ps1
@@ -44,9 +45,38 @@ jobs:
       - run: cargo clippy --workspace -- -D warnings
       # render3d and texcore alone, image loading off: other programs build them this way (Note HX6).
       - run: cargo check -p render3d
+
+  # Two halves of `cargo test --workspace`: the second leaves out what the first names, so a new crate is always tested.
+  # Both resolve the features the whole workspace gives their crates (the window and the CLI together, Note HT2; the
+  # NIF crates beside `engine`, which turns on serde_json's float_roundtrip).
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: window
+            crates: -p sdc-gui -p sdc
+          - part: rest
+            crates: --workspace --exclude sdc-gui --exclude sdc
+    name: test (${{ matrix.part }})
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The encoder byte-identity tests pass on some runners and fail on others for the same tree; the CPU name tells
+      # the two kinds of runner apart.
+      - name: Runner CPU
+        run: (Get-CimInstance Win32_Processor).Name
+      - name: Install toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.part }}
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/test/') }}
+      # render3d's dependency test asks cargo about the whole workspace offline, the window's packages included.
+      - run: cargo fetch --locked --target x86_64-pc-windows-msvc
       # No ISPC compiler is needed: the encoder objects are vendored (crates/encoders-sys/vendor).
       # Tests that need owner data are #[ignore]d or skip without SDC_BENCH_ROOT and similar variables.
       # The render3d and gui GPU tests use the WARP software adapter or skip when no adapter is found,
       # so no GPU is required.
       # --no-fail-fast: one failing test binary must not hide failures in the binaries after it.
-      - run: cargo test --workspace --no-fail-fast
+      - run: cargo test ${{ matrix.crates }} --no-fail-fast

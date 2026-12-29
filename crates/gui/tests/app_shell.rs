@@ -803,14 +803,19 @@ fn hidden_messages_shortcut_keeps_the_entry_unread() {
     h.get_by_label(MESSAGES_REASON);
 }
 
+/// Q158 (Note RH2): with no folder the row is off like any other: unlisted until typed for, then greyed with the reason.
 #[test]
 fn hidden_messages_palette_click_keeps_the_entry_unread() {
     let mut h = start_card_with_unread_message();
     h.key_press_modifiers(Modifiers::COMMAND, Key::K);
     h.run_steps(2);
+    assert!(
+        h.query_by_label_contains("Messages").is_none(),
+        "an off action is listed without being typed for"
+    );
     h.state_mut().model.nav.palette.as_mut().unwrap().query = "Messages".into();
     h.run_steps(2);
-    let row = "Messages   Ctrl+M";
+    let row = "Messages: open a texture folder or edit a NIF in Meshes first";
     h.get_by_label(row).click();
     h.run_steps(2);
     assert_eq!(
@@ -819,13 +824,6 @@ fn hidden_messages_palette_click_keeps_the_entry_unread() {
         "the palette read an unseen entry"
     );
     assert!(h.get_by_label(row).accesskit_node().is_disabled());
-    h.ctx.global_style_mut(|s| {
-        s.interaction.tooltip_delay = 0.0;
-        s.interaction.show_tooltips_only_when_still = false;
-    });
-    h.get_by_label(row).hover();
-    h.run_steps(4);
-    h.get_by_label(MESSAGES_REASON);
     h.key_press(Key::Enter);
     h.run_steps(2);
     let m = &h.state().model;

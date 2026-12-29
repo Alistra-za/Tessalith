@@ -48,8 +48,10 @@ exist_ok and every file is opened with mode "x". The DDS files of an attempt are
 may have moved them, EP-R5): only hashes.csv, _sdc/manifest.jsonl, meta.json, the report and the sampler.
 
 Clocks: the recorder's timeline and sampler.csv's t_ms share no zero. The CPU buckets assume both start
-together (shortcut: the offset is tens of ms; the unrecorded-CPU column is informational only, spec 4.2).
+together.
 """
+# shortcut: that offset is tens of ms, and the unrecorded-CPU column is informational only (spec 4.2); measure the
+# offset when a decision rests on that column.
 import argparse
 import contextlib
 import csv

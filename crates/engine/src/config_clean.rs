@@ -1724,6 +1724,34 @@ thread_local! {
 mod tests {
     use super::*;
 
+    /// A setting missing from one of the typed-out lists would be cleaned away as unknown.
+    #[test]
+    fn the_key_lists_name_every_field_of_their_types() {
+        fn fields<T: schemars::JsonSchema>() -> BTreeSet<String> {
+            let schema = serde_json::to_value(schemars::schema_for!(T)).unwrap();
+            schema["properties"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect()
+        }
+        let listed =
+            |keys: &[&str]| -> BTreeSet<String> { keys.iter().map(|k| k.to_string()).collect() };
+        assert_eq!(listed(&CONFIG_KEYS), fields::<ConfigFile>());
+        assert_eq!(listed(&PRESET_KEYS), fields::<PresetFile>());
+        assert_eq!(listed(&RULE_KEYS), fields::<Rule>());
+        assert_eq!(listed(&MATCH_KEYS), fields::<crate::presets::RuleMatch>());
+        assert_eq!(
+            listed(&EXPORT_KEYS),
+            fields::<crate::presets::ExportConfig>()
+        );
+        assert_eq!(
+            listed(&FOLDER_KEYS),
+            fields::<crate::presets::FolderNames>()
+        );
+    }
+
     /// Note RC7: the names are in serde's order, so a list reads as the named table does.
     #[test]
     fn a_list_names_every_mip_setting_in_order() {

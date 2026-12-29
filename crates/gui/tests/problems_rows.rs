@@ -459,6 +459,88 @@ fn a_feature_clash_offers_both_features_and_each_turns_off_only_its_own() {
     }
 }
 
+/// Note TA7: Subsurface is either key, so its clash button removes Foliage in the same step. With an `_s` the explicit
+/// off stays (AJ8).
+#[test]
+fn turn_off_subsurface_also_removes_foliage_in_one_step() {
+    for has_s in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        if has_s {
+            let dir = mod_folder(d.path()).join("landscape");
+            image::ImageBuffer::from_fn(64, 64, |_, _| image::Rgb([200u8, 100, 50]))
+                .save(dir.join("rock01_s.png"))
+                .unwrap();
+        }
+        let mut m = pbr_ready(d.path());
+        let (id, _) = rock_id(&m);
+        for key in ["subsurface", "subsurface_foliage", "hair"] {
+            m.set_json_value(&id, key, Some(serde_json::json!(true)));
+        }
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        let keys = |m: &AppModel| {
+            let views = sdc_gui::model::sets::views(m);
+            let v = views.iter().find(|v| v.id == id).unwrap();
+            ["subsurface", "subsurface_foliage"].map(|k| v.settings.get(k).cloned())
+        };
+        let mut h = harness(m);
+        h.run();
+        h.get_by_label("Turn off subsurface").click();
+        idle(&mut h);
+        let m = h.state_mut();
+        assert_eq!(keys(m), [Some(serde_json::json!(false)), None], "{has_s}");
+        assert_eq!(m.undo_label(), Some("Turn off subsurface"));
+        m.undo();
+        assert!(m.wait_idle(Duration::from_secs(60)));
+        assert_eq!(keys(m), [true, true].map(|v| Some(serde_json::json!(v))));
+    }
+}
+
+/// Note TA7: a hand-written table under the Foliage switch is not that switch, so turning Subsurface off keeps it.
+#[test]
+fn turn_off_subsurface_keeps_a_hand_written_table() {
+    const TABLE: &str = "subsurface_foliage = { tint = [0.2, 0.4, 0.1] }";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_ready(d.path());
+    let (id, _) = rock_id(&m);
+    for key in ["subsurface", "hair"] {
+        m.set_json_value(&id, key, Some(serde_json::json!(true)));
+    }
+    assert!(m.save().is_ok());
+    let file = m.root.clone().unwrap().join("sdc-project.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let hand = text.replacen(
+        "subsurface = true",
+        &format!("subsurface = true\n{TABLE}"),
+        1,
+    );
+    assert_ne!(hand, text);
+    std::fs::write(&file, hand).unwrap();
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let on = |m: &AppModel| {
+        let views = sdc_gui::model::sets::views(m);
+        let v = views.iter().find(|v| v.id == id).unwrap();
+        v.settings.get("subsurface").cloned()
+    };
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Turn off subsurface").click();
+    idle(&mut h);
+    let m = h.state_mut();
+    assert_eq!(on(m), Some(serde_json::json!(false)));
+    m.undo();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(on(m), Some(serde_json::json!(true)), "one step");
+    m.redo();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert!(m.save().is_ok());
+    m.reload_documents();
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    assert_eq!(on(m), Some(serde_json::json!(false)));
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(saved.contains(TABLE), "{saved}");
+}
+
 #[test]
 fn fix_path_on_a_key_less_set_opens_that_set_and_its_field() {
     use sdc_gui::model::pbr_export::export_blocks;

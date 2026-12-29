@@ -446,6 +446,9 @@ ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
 
   - **The feature.** `sdc-gui` has a `test-hooks` feature, off by default; it also turns on the `render3d`, `modscan` and `pgpsim` hooks (Note GJ2). Its own dev-dependency (`sdc-gui = { path = ".", features = ["test-hooks"] }`, the engine's pattern, Note K) turns it on for `cargo test` and `--all-targets`; `cargo build --release` never enables it (resolver 2). `#[doc(hidden)]` is not used in `crates/gui/src`.
 
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+  - **Subsurface and NiAlphaProperty stay listed.** Both hold their own switch: Subsurface's Off / Standard / Foliage selector and NiAlphaProperty's flag, threshold, create and delete boxes are inside the group, and the Features group has no tick for either, so hiding them would leave no way to turn them on. Neither expands into nothing while off (the selector and the boxes show). Subsurface follows the kept rule for its colour and opacity (open, "kept, not used"); NiAlphaProperty's keys are its own switches, so a stored key is always in use and the group reads "set". Hair has no group.
+
 ## Note HA — README encoder charts: NVTT back as a reference, GPU-decoder scoring (main team, 2026-11-04)
 
 ARCHIVED (wording before the edit; superseded in part by Note HA3, 2026-11-04)
@@ -810,6 +813,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
 
 ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW
+
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+- GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG, RT, RO, RS, RZ, SI, SM, SO, SR, SN
 
 ## Digest
 
@@ -1379,6 +1385,12 @@ ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
 
 - `extraction_matches_capture` prints, never asserts; `trace_values_match_unit_functions` counts a trace only where replay depth is within 2 D24 steps of SV_POSITION.z. The perf gate uses fresh frames; the GUI cannot see which permutation was drawn. [CJ13, CJ14, CJ20]
+
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+- A group header carries a value only where the state shows nowhere else (JR6): Coat, Emissive, Glint and Fuzz say no on/off (their tick shows the state when Features is open and the key is available); Subsurface says its mode (Off / Standard / Foliage) only while closed; NiAlphaProperty set/off, closed at start; an enabled but blocked feature's group reads `{state}, blocked by {feature}` in amber whether it is open or closed. Off-state title "PGPatcher JSON settings (not written)"; titles "Coat", "Subsurface", "CS PBR records". [CC8, CC10, CC11, CC22, CC13, JR6, LQ3]
+
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+- Subsurface mode selector with an auto mode that can be pinned. [AG101, AG102, AG110]
 
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
@@ -2650,6 +2662,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RI, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note RA11, 2026-12-25)
 - **JR5 Floors and card titles (E24).** An expanded texture's floor holds only while the Selection tab is in front (`ui::centre_floor`: `PREVIEW_MIN` 480 + the open settings' 280 + 16 = 776 px in a window 1280 px or wider, where the settings start open; 480 + the 24 px strip + 16 = 520 px below). Everything else, a set included, has the floor `CENTRE_MIN` (360, RI1), so the side columns keep their widths behind a centre tab, and Selection in front of a docked JSON editor keeps its floor (controller ruling, 2026-11-18, for the preview's floor). This supersedes in part (1.x) FC8's "from 1280 the centre's floor is `PREVIEW_MIN + SETTINGS_WIDTH + 16` (776)" and CE15's 520 px floor: both hold only while Selection is in front. The 3D settings window reads the front tab after the centre is drawn, so it never draws a frame over a tab (AG132). Card titles keep the set's unique tail (JR2): the middle forms are used only when they end with it, the last form is `…/<tail>` only when it shortens the id, otherwise the whole id, a title that does not fit beside the status pill takes its own line, and it wraps only when that last form does not fit on its own line either (HN6, HP7; controller ruling, 2026-11-18).
+
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+- **JR6 A feature's state shows once (C14).** The four feature groups with a Features tick (Coat, Emissive, Glint, Fuzz) carry no on/off word in their header: the tick shows the state when the Features group is expanded and the key is available. Grass filters unsupported keys and their groups. A group whose state shows only in a control inside its own body (Subsurface's mode selector, the XPMF card's checkbox) says that state in its header while the group is closed and nothing while it is open; "closed" is the real collapse state (`group::group_closed_value`), not the default. A feature that is on but blocked keeps its amber reason. Subsurface in Off mode has no blocked header. An active blocked header reads `{state}, blocked by {feature}`, open or closed (CC10). This narrows "a closed header is never silent" to headers whose state shows nowhere else (controller ruling, 2026-11-18). FM33's kept group follows it. This supersedes in part (1.x) CC8's header values (Subsurface "Off, Standard, Foliage"; Coat, Emissive, Parallax, Glint, Fuzz "on" or "off"), FB2's "A feature's state shows once, in its own group header ("on" / "off")" and AJ4's kept Coat group "reading "off"".
 
 ## Note HH — Sets share a helper (main team, 2026-11-09)
 

@@ -45,36 +45,19 @@ pub struct Assembled {
 #[cfg(feature = "test-hooks")]
 static SIZE_CHECKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Test hook (`test-hooks` feature only): how many source headers [`check_sizes`] has read in this process.
+/// Test hook (`test-hooks` feature only): how many source headers [`check_file_sizes`] has read in this process.
 #[cfg(feature = "test-hooks")]
 #[doc(hidden)]
 pub fn size_checks() -> u64 {
     SIZE_CHECKS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// The size the packed canvas has, from the file headers alone (read by content, MAX_DIM-checked, so the canvas is
-/// never sized by a file `load_image` would refuse): the largest source, when every source has one aspect ratio
-/// (Note FM30; the smaller ones are enlarged to it), else `SizeMismatch`.
-pub fn check_sizes(sources: &[PathBuf]) -> Result<(u32, u32), PackError> {
-    check_sizes_with(sources, |p| {
-        #[cfg(feature = "test-hooks")]
-        SIZE_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Ok(image_size(p)?)
-    })
-}
-
-/// [`check_sizes`] with each source's size supplied by `size` (headers for files, the image for memory).
-pub fn check_sizes_with(
-    sources: &[PathBuf],
-    size: impl FnMut(&Path) -> Result<(u32, u32), PackError>,
-) -> Result<(u32, u32), PackError> {
-    Ok(check_sizes_found(sources, size)?.0)
-}
-
 /// The common size and every source's own `(path, width, height)`.
-pub(crate) type SizesFound = ((u32, u32), Vec<(PathBuf, u32, u32)>);
+pub type SizesFound = ((u32, u32), Vec<(PathBuf, u32, u32)>);
 
-/// [`check_sizes_with`] and every source's own size, for the `PACK-SOURCE-RESIZED` notice.
+/// The size the packed canvas has, each source's size supplied by `size` (headers for files, the image for memory),
+/// and every source's own size for the `PACK-SOURCE-RESIZED` notice: the largest source, when every source has one
+/// aspect ratio (Note FM30; the smaller ones are enlarged to it), else `SizeMismatch`.
 pub(crate) fn check_sizes_found(
     sources: &[PathBuf],
     mut size: impl FnMut(&Path) -> Result<(u32, u32), PackError>,
@@ -103,9 +86,14 @@ pub(crate) fn canvas_source(found: &SizesFound) -> &Path {
         .map_or(Path::new(""), |f| f.0.as_path())
 }
 
-/// [`check_sizes_found`] with sizes read from the file headers.
-pub(crate) fn check_file_sizes(sources: &[PathBuf]) -> Result<SizesFound, PackError> {
-    check_sizes_found(sources, |p| Ok(image_size(p)?))
+/// [`check_sizes_found`] with sizes read from the file headers alone: read by content, and MAX_DIM-checked, so the
+/// canvas is never sized by a file `load_image` would refuse.
+pub fn check_file_sizes(sources: &[PathBuf]) -> Result<SizesFound, PackError> {
+    check_sizes_found(sources, |p| {
+        #[cfg(feature = "test-hooks")]
+        SIZE_CHECKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(image_size(p)?)
+    })
 }
 
 /// `src` brought to `to` (Note FM30): a smaller source of the same aspect ratio is enlarged by linear interpolation
@@ -237,7 +225,7 @@ pub(crate) fn assemble_into(
         // `CHAN-NOT-GRAY`.
         let multi = targets.iter().any(|t| t.2.is_some());
         let (src, si) = load(&s.path)?;
-        // `check_sizes` read the headers; a file replaced since then is caught here.
+        // `check_sizes_found` read the sizes; a file replaced since then is caught here.
         let src = fit_source(src, (w, h), false, canvas, &s.path)?;
         info.bit_depth = info.bit_depth.max(si.bit_depth);
         info.is_float |= si.is_float;

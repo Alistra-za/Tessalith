@@ -141,9 +141,9 @@ pub fn blur_roughness(amount: f64) -> f32 {
 
 /// A GGX lobe at roughness [`blur_roughness`], which keeps about the contrast of the Gaussian cone it
 /// replaced (Note NU6). `amount` 0, negative or NaN returns the input.
-pub fn blur(c: &Cube, amount: f64) -> Cube {
+pub fn blur(c: Cube, amount: f64) -> Cube {
     if amount.is_nan() || amount <= 0.0 {
-        return c.clone();
+        return c;
     }
     super::ggx::prefilter_cube(c, blur_roughness(amount))
 }
@@ -330,9 +330,9 @@ mod tests {
     #[test]
     fn blur_zero_and_nan_are_identity_and_blur_one_flattens() {
         let c = arrow_cube(32);
-        assert_eq!(blur(&c, 0.0), c);
-        assert_eq!(blur(&c, f64::NAN), c);
-        let b = blur(&c, 1.0);
+        assert_eq!(blur(c.clone(), 0.0), c);
+        assert_eq!(blur(c.clone(), f64::NAN), c);
+        let b = blur(c.clone(), 1.0);
         for f in 0..6 {
             let (before, after) = (face_std(&c.faces[f]), face_std(&b.faces[f]));
             eprintln!("face {f}: std ratio {}", after / before);
@@ -344,7 +344,7 @@ mod tests {
     fn a_constant_cube_stays_constant_under_blur() {
         let k = [0.25, 0.5, 0.75, 1.0];
         let c = cube_from(8, |_, _, _| k);
-        let b = blur(&c, 0.5);
+        let b = blur(c.clone(), 0.5);
         for face in &b.faces {
             for p in &face.px {
                 for ch in 0..4 {
@@ -363,7 +363,7 @@ mod tests {
             [v, 4.0 - v, v * 0.5, 0.25]
         });
         for amount in [1e-7, 1e-23, f64::MIN_POSITIVE] {
-            let b = blur(&c, amount);
+            let b = blur(c.clone(), amount);
             for (p, q) in b
                 .faces
                 .iter()
@@ -393,7 +393,7 @@ mod tests {
                 [0.0, 0.0, 0.0, 1.0]
             }
         });
-        let b = blur(&c, 0.0008 * 0.22 / 0.12);
+        let b = blur(c.clone(), 0.0008 * 0.22 / 0.12);
         let face = &b.faces[0];
         let mut worst = 0.0f32;
         for y in (0..n).step_by(97) {
@@ -418,7 +418,7 @@ mod tests {
                 [0.0, 0.0, 0.0, 1.0]
             }
         });
-        let (a, b) = (blur(&c, 0.63), blur(&c, 0.64));
+        let (a, b) = (blur(c.clone(), 0.63), blur(c.clone(), 0.64));
         let (pa, pb) = (a.faces[0].at(0, 0)[0], b.faces[0].at(0, 0)[0]);
         assert!((pa - pb).abs() < 0.05, "{pa} vs {pb}");
     }
@@ -435,7 +435,7 @@ mod tests {
                 [0.0, 0.0, 0.0, 1.0]
             }
         });
-        let b = blur(&c, 1e-12);
+        let b = blur(c.clone(), 1e-12);
         let face = &b.faces[0];
         for (x, y) in [(2, 2), (0, 2), (1, 1), (1, 3)] {
             assert_eq!(face.at(x, y)[0], 0.0, "({x}, {y})");
@@ -456,7 +456,7 @@ mod tests {
             }
         });
         let code = |amount: f64| {
-            (blur(&c, amount).faces[0].at(1, 1)[0].clamp(0.0, 1.0) * 255.0).round() as i32
+            (blur(c.clone(), amount).faces[0].at(1, 1)[0].clamp(0.0, 1.0) * 255.0).round() as i32
         };
         let (lo, hi, steps) = (3.6e-5, 2.2e-4, 4000);
         let mut prev = code(lo);
@@ -481,7 +481,7 @@ mod tests {
     fn blur_keeps_alpha_like_the_gaussian_did() {
         let a = 64.0 / 255.0;
         let c = cube_from(16, |_, _, _| [0.3, 0.6, 0.9, a]);
-        let b = blur(&c, 0.6);
+        let b = blur(c.clone(), 0.6);
         for p in b.faces.iter().flat_map(|f| &f.px) {
             assert!((p[3] - a).abs() < 1e-5, "{p:?}");
         }
@@ -524,7 +524,7 @@ mod tests {
         let std = |c: &Cube| c.faces.iter().map(face_std).sum::<f32>();
         for (style, size, amount, old) in OLD_CONTRAST {
             let c = lights(size);
-            let got = std(&blur(&c, amount)) / std(&c);
+            let got = std(&blur(c.clone(), amount)) / std(&c);
             eprintln!("{style}: {got:.4} against {old}");
             assert!(
                 (got - old).abs() < 0.12 * old,
@@ -542,7 +542,7 @@ mod tests {
     #[test]
     fn blur_is_the_ggx_prefilter_at_the_mapped_roughness() {
         let c = arrow_cube(32);
-        let want = super::super::ggx::prefilter_cube(&c, blur_roughness(0.35));
-        assert_eq!(blur(&c, 0.35), want);
+        let want = super::super::ggx::prefilter_cube(c.clone(), blur_roughness(0.35));
+        assert_eq!(blur(c.clone(), 0.35), want);
     }
 }

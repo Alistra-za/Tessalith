@@ -193,6 +193,7 @@ fn fills_and_reports_pin_first_match_order() {
         &f.jobs,
         &plan,
         &Default::default(),
+        &Default::default(),
     );
     let sp = |i: usize| f.files[i].path.clone();
     let rmaos = |channel| FillTarget::Packed {
@@ -369,6 +370,7 @@ fn reports_sort_by_file_name_and_keep_member_order_for_equal_names() {
         &files,
         &[],
         &plan,
+        &Default::default(),
         &Default::default(),
     );
     let order: Vec<String> = rep

@@ -208,25 +208,27 @@ fn click_title(h: &mut H, title: &str) {
     h.run();
 }
 
-/// Is the Subsurface selector (a combo reading `mode`) on screen?
+/// Is the Subsurface Type row (a combo reading `mode`) on screen?
 fn selector_shows(h: &H, mode: &str) -> bool {
     h.query_all_by_role(Role::ComboBox)
         .any(|n| n.value().as_deref() == Some(mode))
 }
 
-/// C14 and Task 5: the Subsurface selector is the one control showing the mode, so the header says the mode only while
-/// the group is really closed (the user's click counts, not the default), and never while the selector is on screen.
+/// C14 and Task 5: the Type row is the one control showing the mode, so the header says the mode only while the group is
+/// really closed (the user's click counts, not the default), and never while the row is on screen.
 #[test]
 fn the_subsurface_header_says_the_mode_only_while_closed() {
-    // Off: closed by default.
+    // Off with a stored colour (Note TA): the kept group has no type to say.
     let d = tempfile::tempdir().unwrap();
-    let (m, _) = rock_set(d.path());
+    let (mut m, id) = rock_set(d.path());
+    m.set_json_value(
+        &id,
+        "subsurface_color",
+        Some(serde_json::json!([0.5, 0.5, 0.5])),
+    );
     let mut h = harness(m, 1400.0);
     h.run();
-    assert_eq!(beside(&h, "Subsurface"), ["Off"], "closed at Off");
-    click_title(&mut h, "Subsurface");
-    assert!(beside(&h, "Subsurface").is_empty(), "opened by the user");
-    assert!(selector_shows(&h, "Off"), "the selector is on screen");
+    assert!(beside(&h, "Subsurface").is_empty(), "no on or off word");
 
     // On: open by default; the user closes it.
     let d = tempfile::tempdir().unwrap();

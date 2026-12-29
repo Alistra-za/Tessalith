@@ -236,8 +236,14 @@ fn sources_of_one_aspect_are_enlarged_to_the_largest() {
     let d = tempfile::tempdir().unwrap();
     let small = gray8(d.path(), "iron_rough.png", 2, |x, _| x as u8 * 255);
     let big = gray8(d.path(), "iron_ao.png", 4, |_, _| 51);
-    assert_eq!(check_sizes(&[small.clone(), big.clone()]).unwrap(), (4, 4));
-    assert_eq!(check_sizes(&[big.clone(), small.clone()]).unwrap(), (4, 4));
+    assert_eq!(
+        check_file_sizes(&[small.clone(), big.clone()]).unwrap().0,
+        (4, 4)
+    );
+    assert_eq!(
+        check_file_sizes(&[big.clone(), small.clone()]).unwrap().0,
+        (4, 4)
+    );
     let j = job(
         RecipeKind::Rmaos,
         [
@@ -265,7 +271,7 @@ fn sources_of_different_aspect_are_refused_with_every_size() {
     ImageBuffer::from_fn(64, 32, |_, _| Luma([10u8]))
         .save(&b)
         .unwrap();
-    let err = check_sizes(&[a.clone(), b.clone()]).unwrap_err();
+    let err = check_file_sizes(&[a.clone(), b.clone()]).unwrap_err();
     match &err {
         PackError::SizeMismatch(s) => {
             assert_eq!(s, &vec![(a.clone(), 64, 64), (b.clone(), 64, 32)])
@@ -279,7 +285,10 @@ fn sources_of_different_aspect_are_refused_with_every_size() {
             && text.contains("iron_ao.png 64x32"),
         "{text}"
     );
-    assert_eq!(check_sizes(std::slice::from_ref(&a)).unwrap(), (64, 64));
+    assert_eq!(
+        check_file_sizes(std::slice::from_ref(&a)).unwrap().0,
+        (64, 64)
+    );
     let j = job(
         RecipeKind::Rmaos,
         [
@@ -318,7 +327,7 @@ fn an_unreadable_source_is_a_load_error() {
 }
 
 /// Residual fix (re-review minor 1): the shared size is read by the decoder the file's content picks and is
-/// MAX_DIM-checked before the packed canvas is allocated. A 16385-wide PNG is refused by `check_sizes`, with its
+/// MAX_DIM-checked before the packed canvas is allocated. A 16385-wide PNG is refused by `check_file_sizes`, with its
 /// own extension and under a lying `.bmp` one, and `assemble` refuses it the same way.
 #[test]
 fn an_oversized_source_is_refused_before_the_canvas_is_allocated() {
@@ -327,7 +336,7 @@ fn an_oversized_source_is_refused_before_the_canvas_is_allocated() {
     ImageBuffer::from_fn(16385, 1, |_, _| Luma([0u8]))
         .save(&png)
         .unwrap();
-    let too_large = |r: Result<(u32, u32), PackError>| {
+    fn too_large<T>(r: Result<T, PackError>) -> bool {
         matches!(
             r,
             Err(PackError::Load(engine::load::LoadError::TooLarge {
@@ -335,11 +344,11 @@ fn an_oversized_source_is_refused_before_the_canvas_is_allocated() {
                 ..
             }))
         )
-    };
-    assert!(too_large(check_sizes(std::slice::from_ref(&png))));
+    }
+    assert!(too_large(check_file_sizes(std::slice::from_ref(&png))));
     let lying = d.path().join("wide_rough.bmp");
     std::fs::rename(&png, &lying).unwrap();
-    assert!(too_large(check_sizes(std::slice::from_ref(&lying))));
+    assert!(too_large(check_file_sizes(std::slice::from_ref(&lying))));
     let j = job(
         RecipeKind::Rmaos,
         [

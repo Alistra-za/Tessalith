@@ -425,14 +425,9 @@ impl Listing {
     /// The outputs `plan` names and does not make.
     fn not_ready(&mut self, phase: Phase, plan: &Plan) {
         let req = &plan.request;
-        // As `run` filters them: an entry with no set is a fact of the whole project.
-        let in_run = |set: Option<&String>| {
-            let only = req.write_only.as_ref();
-            only.is_none_or(|only| set.is_none_or(|s| only.contains(s)))
-        };
         for s in &plan.skipped {
             // The other kinds are inputs no output was due from.
-            if s.kind() != SkipKind::Duplicate || !in_run(s.set.as_ref()) {
+            if s.kind() != SkipKind::Duplicate || !plan.lists(s.set.as_ref()) {
                 continue;
             }
             let cube = plan.lost_cubes.get(&s.path).filter(|_| duplicate(s));
@@ -449,7 +444,7 @@ impl Listing {
             };
             self.row(phase, req, s.set.as_deref(), (&s.path, output), state);
         }
-        for f in plan.failed.iter().filter(|f| in_run(f.set.as_ref())) {
+        for f in plan.failed.iter().filter(|f| plan.lists(f.set.as_ref())) {
             let state = OutputState::NotMade {
                 code: None,
                 reason: failure(f),

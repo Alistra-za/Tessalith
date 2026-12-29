@@ -299,7 +299,7 @@ pub fn grass_view(s: &mut Settings) {
     s.retain(|k, _| !super::schema::grass_ignores(k));
 }
 
-/// The TruePBR card's Subsurface selector (owner, 2026-10-14; DECISIONS AG101): `subsurface` is Standard,
+/// The TruePBR card's Subsurface mode, a Features tick and a Type row (DECISIONS AG101, Note TA): `subsurface` is Standard,
 /// `subsurface_foliage` is Foliage, and both stored is a conflict that is shown, never rewritten.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubMode {

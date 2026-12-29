@@ -378,9 +378,11 @@ fn two_unreadable_folders_are_an_entry_each() {
     }
     let (_, skipped) = r.unwrap();
     assert_eq!(skipped.len(), 2, "{skipped:#?}");
-    for (s, l) in skipped.iter().zip(&locked) {
+    // Folders are listed in the file system's order.
+    for l in &locked {
         let want = format!("{}: ", l.display());
-        assert!(s.starts_with(&want), "{skipped:#?}");
+        let found = skipped.iter().filter(|s| s.starts_with(&want)).count();
+        assert_eq!(found, 1, "{want}{skipped:#?}");
     }
 }
 
