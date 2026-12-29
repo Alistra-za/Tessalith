@@ -206,10 +206,7 @@ struct Switch {
 
 impl AppModel {
     fn recipe_pair(&self, key: &str, base: &str) -> [RowTables<'static>; 2] {
-        let base = self
-            .item(key)
-            .and_then(|i| i.recipe_names.as_ref())
-            .map_or(base, |n| n.entry_base.as_str());
+        let base = self.item(key).and_then(|i| i.recipe_base()).unwrap_or(base);
         ["rfaos", "rmaos"].map(|s| self.packed_tables(&format!("{base}_{s}")))
     }
 

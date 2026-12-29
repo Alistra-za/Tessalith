@@ -7452,7 +7452,12 @@ fn a_type_pick_never_lends_the_receiving_slots_borrow() {
         view(&set_views(&m), ROCK).slots.get(&SlotKind::Height),
         Some(SlotFill::Borrowed { .. })
     ));
-    m.set_field("landscape/rock01_normal.png", "subtype", json!("height"));
+    crate::packed_tables::fast_only(&mut m, |m| {
+        m.set_field("landscape/rock01_normal.png", "subtype", json!("height"));
+    });
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+    m.hold_plan_results = false;
+    m.replan();
     idle(&mut m);
     assert_eq!(borrow_of(&m, "landscape/leaf", 2).as_deref(), Some(ROCK));
     assert_eq!(borrow_of(&m, "landscape/leaf", 4), None);

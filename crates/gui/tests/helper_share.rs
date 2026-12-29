@@ -1804,24 +1804,37 @@ fn a_recipe_switch_follows_the_name_to_another_folder() {
 #[test]
 fn a_switch_uses_the_joined_helpers_name() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = support::flat_fixture(d.path(), &["x.png","x_ao.png","x_mask.png"],
+    let mut m = support::flat_fixture(
+        d.path(),
+        &["x.png", "x_ao.png", "x_mask.png"],
         "[files.\"x_mask.png\"]\nhelper.role = \"roughness\"\n[files.x_rmaos]\npacking.fill.specular = 40\n");
-    switch_and_replay(&mut m, "x_rmaos", "x_rfaos", "x_rfaos");
+    switch_and_replay(&mut m, "x_rmaos", "x_rfaos", "x_rfaos", false);
+    m.undo();
+    idle(&mut m);
+    switch_and_replay(&mut m, "x_rmaos", "x_rfaos", "x_rfaos", true);
 }
 
 #[test]
 fn a_switch_probes_hand_channels_as_written() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = support::textures_fixture(d.path(), &[AO,"b/rock_roughness.png"],
+    let mut m = support::textures_fixture(
+        d.path(),
+        &[AO, "b/rock_roughness.png"],
         "[files.\"b/rock_roughness.png\"]\nhelper.fills = [\"rfaos.r\"]\n[files.\"b/rock_rmaos\"]\npacking.fill.specular = 40\n");
     m.edit_docs("move", None, true, |_, s| {
         s.add_member(A, "b/rock_roughness.png")
     });
     idle(&mut m);
-    switch_and_replay(&mut m, "b/rock_rmaos", "b/rock_rfaos", "a/rock_rfaos");
+    switch_and_replay(
+        &mut m,
+        "b/rock_rmaos",
+        "b/rock_rfaos",
+        "a/rock_rfaos",
+        false,
+    );
 }
 
-fn switch_and_replay(m: &mut AppModel, old: &str, new: &str, entry: &str) {
+fn switch_and_replay(m: &mut AppModel, old: &str, new: &str, entry: &str, follow: bool) {
     use engine::config::PackRecipe;
     let docs = |m: &AppModel| {
         (
@@ -1844,10 +1857,27 @@ fn switch_and_replay(m: &mut AppModel, old: &str, new: &str, entry: &str) {
     };
     check(m, old);
     let before = docs(m);
-    assert_eq!(m.set_packing_recipe(old, PackRecipe::Rfaos), None);
+    if follow {
+        m.set_field("x.png", "subtype", serde_json::json!("skin_albedo"));
+    } else {
+        assert_eq!(m.set_packing_recipe(old, PackRecipe::Rfaos), None);
+    }
     idle(m);
     check(m, new);
-    assert!(m.project.as_ref().unwrap().has_file_key(entry));
+    assert_eq!(
+        m.project
+            .as_ref()
+            .unwrap()
+            .file_value(entry, "packing.recipe"),
+        Some(serde_json::json!("rfaos"))
+    );
+    assert_eq!(
+        m.project
+            .as_ref()
+            .unwrap()
+            .file_value(new, "packing.fill.specular"),
+        Some(serde_json::json!(40))
+    );
     assert_eq!(m.explicit_recipe(new), PackRecipe::Rfaos);
     let after = docs(m);
     m.undo();

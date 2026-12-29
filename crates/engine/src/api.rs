@@ -748,7 +748,7 @@ pub struct Plan {
     /// The sets whose `_rfaos` output keeps `packing.recipe = rfaos` once no `[files]` entry says it: a preset,
     /// config or rule gives it.
     pub rfaos_inherited: BTreeSet<String>,
-    recipe_names: BTreeMap<String, pack::plan::RecipeNames>,
+    recipe_names: BTreeMap<String, Arc<pack::plan::RecipeNames>>,
     /// Note LY: refusals an earlier step of the same phase already made (the Also export's Vanilla copies), listed in
     /// this run's `not_written` and `batch_done`. Their counts (`skipped`) stay with the step that made them, so the
     /// run's own `skipped` leaves them out. `plan` leaves it empty.
@@ -825,14 +825,14 @@ impl Checked {
 impl Plan {
     /// Project keys of the recipe entry and each possible output for a CS packing job.
     /// Absent when the set has no recipe lookup, including pre-packed inputs (CO109).
-    pub fn recipe_names(&self, job: &ResolvedJob) -> Option<&pack::plan::RecipeNames> {
+    pub fn recipe_names(&self, job: &ResolvedJob) -> Option<Arc<pack::plan::RecipeNames>> {
         if !matches!(
             job.pack.as_ref()?.kind,
             pack::RecipeKind::Rmaos | pack::RecipeKind::Rfaos
         ) {
             return None;
         }
-        self.recipe_names.get(&job.set_key)
+        self.recipe_names.get(&job.set_key).cloned()
     }
 
     /// Tests: a plan of `jobs` alone.

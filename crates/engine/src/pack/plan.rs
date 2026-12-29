@@ -461,6 +461,12 @@ pub struct Candidate {
     entries: Vec<String>,
 }
 
+/// The folder on disk and the base of the name the file is read under (PY7).
+pub(crate) fn project_base(rel: &str, file: &InputFile) -> String {
+    let dir = &rel[..rel.rfind('/').map_or(0, |i| i + 1)];
+    format!("{dir}{}", source_base(&file.rel))
+}
+
 /// Extensionless project keys for a CS recipe switch. The recipe is read at either suffix
 /// of the probe base. Each output takes its own first source's name.
 #[derive(Debug, Clone)]
@@ -477,7 +483,7 @@ struct RecipeRead {
 }
 
 pub struct PackPlan {
-    pub(crate) recipe_names: BTreeMap<String, RecipeNames>,
+    pub(crate) recipe_names: BTreeMap<String, std::sync::Arc<RecipeNames>>,
     pub candidates: Vec<Candidate>,
     /// Recipe reports per set key, for `set_resolved`.
     pub reports: BTreeMap<String, Vec<RecipeReport>>,
@@ -908,12 +914,23 @@ fn pass1_profile(
         .unwrap_or_else(|_| ctx.registry.base_profile(ctx.target, kind.subtype()))
 }
 
+fn first_source(recipe: &super::Recipe) -> &Path {
+    recipe
+        .channels
+        .iter()
+        .find_map(|c| match c {
+            super::ChannelNeed::Source { path, .. } => Some(path.as_path()),
+            _ => None,
+        })
+        .expect("a recipe always has a source")
+}
+
 /// The set's `packing.recipe` (cs only; DECISIONS Note R-fills-1) and a notice for the packed job when the
 /// setting could not be followed as written. The packed output's `[files]` key carries its suffix, which is what
 /// the recipe decides, so both candidate keys (`<base>_rfaos`, `<base>_rmaos`) are read: an explicit non-auto
 /// value on either wins; if they disagree the `_rfaos` key wins and the notice names both. A project, preset or
 /// `--set` value applies to both keys alike. `rfaos` on a set with only a metallic map cannot build `_rfaos`
-/// (no metallic channel) falls back to Auto with a notice.
+/// (no metallic channel) and falls back to Auto with a notice.
 fn chosen_recipe(
     ctx: &ResolveCtx,
     set: &TextureSet,
@@ -942,51 +959,35 @@ fn chosen_recipe(
     else {
         return (PackRecipe::Auto, None);
     };
-    let source = |r: &super::Recipe| {
-        r.channels
-            .iter()
-            .find_map(|c| match c {
-                super::ChannelNeed::Source { path, .. } => Some(path.clone()),
-                _ => None,
-            })
-            .expect("a recipe always has a source")
+    let path = first_source(&base);
+    let first = member(path);
+    let names = |root: &Path| {
+        let name =
+            |f: &InputFile| crate::overrides::project_rel(root, f).map(|rel| project_base(&rel, f));
+        let entry_base = name(&first)?;
+        // Hand fills translate between recipes for outputs. The lookup above uses their written targets (PY2).
+        let output = |pick, kind: RecipeKind| {
+            let recipe = (raw.len() > 1).then(|| probe(pick, false)).flatten();
+            let other = recipe
+                .as_ref()
+                .filter(|r| r.kind == kind)
+                .map(first_source)
+                .filter(|&p| p != path)
+                .and_then(|p| name(&member(p)));
+            format!(
+                "{}_{}",
+                other.as_deref().unwrap_or(&entry_base),
+                kind.suffix()
+            )
+        };
+        Some(RecipeNames {
+            rmaos: output(PackRecipe::Rmaos, RecipeKind::Rmaos),
+            rfaos: output(PackRecipe::Rfaos, RecipeKind::Rfaos),
+            entry_base,
+        })
     };
-    let path = source(&base);
-    let first = member(&path);
     let entries = read.map(|read| {
-        // Only the real packing pass needs switch names. Hand fills translate between recipes
-        // for outputs, while the lookup above must see their written targets (PY2).
-        if let Some(root) = ctx.files.root.as_deref() {
-            let name = |f: &InputFile| {
-                let vin = virtual_input(f, RecipeKind::Rmaos);
-                let rel = crate::overrides::project_rel(root, &vin)?;
-                rel.rsplit_once('.')?
-                    .0
-                    .strip_suffix("_rmaos")
-                    .map(str::to_owned)
-            };
-            if let Some(entry_base) = name(&first) {
-                let output = |pick, kind: RecipeKind| {
-                    let other = (raw.len() > 1)
-                        .then(|| probe(pick, false))
-                        .flatten()
-                        .filter(|r| r.kind == kind)
-                        .map(|r| source(&r))
-                        .filter(|p| *p != path)
-                        .and_then(|p| name(&member(&p)));
-                    format!(
-                        "{}_{}",
-                        other.as_deref().unwrap_or(&entry_base),
-                        kind.suffix()
-                    )
-                };
-                read.names = Some(RecipeNames {
-                    rmaos: output(PackRecipe::Rmaos, RecipeKind::Rmaos),
-                    rfaos: output(PackRecipe::Rfaos, RecipeKind::Rfaos),
-                    entry_base,
-                });
-            }
-        }
+        read.names = ctx.files.root.as_deref().and_then(names);
         &mut read.entries
     });
     let (on_rfaos, on_rmaos) = written_recipes(ctx, set, &first, entries);
@@ -1533,7 +1534,8 @@ pub fn plan_packing(
             Some(&mut read),
         );
         if let Some(names) = read.names {
-            out.recipe_names.insert(set.key.clone(), names);
+            out.recipe_names
+                .insert(set.key.clone(), std::sync::Arc::new(names));
         }
         // Note DY: AO is a channel of both, so it asks which one a fill would build and changes neither.
         let mut probe = raw.clone();

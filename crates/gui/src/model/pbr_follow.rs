@@ -204,8 +204,9 @@ impl AppModel {
         let Some(p) = &self.project else {
             return false;
         };
-        let base = (packed.strip_suffix("_rmaos"))
-            .or_else(|| packed.strip_suffix("_rfaos"))
+        let base = self
+            .item(packed)
+            .and_then(TextureItem::recipe_base)
             .unwrap_or(packed)
             .to_lowercase();
         let none = BTreeMap::new();
@@ -222,9 +223,7 @@ impl AppModel {
     /// The landed recipe values of the packed outputs a partial plan replaces, from that plan's own request.
     pub(super) fn land_recipes_of(&mut self, items: &[TextureItem], recipes: &Recipes) {
         for i in items {
-            let Some(base) =
-                (i.key.strip_suffix("_rmaos")).or_else(|| i.key.strip_suffix("_rfaos"))
-            else {
+            let Some(base) = i.recipe_base() else {
                 continue;
             };
             for s in ["rfaos", "rmaos"] {

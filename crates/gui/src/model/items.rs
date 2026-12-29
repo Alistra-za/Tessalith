@@ -112,6 +112,14 @@ pub struct TextureItem {
 }
 
 impl TextureItem {
+    pub(super) fn recipe_base(&self) -> Option<&str> {
+        self.recipe_names
+            .as_ref()
+            .map(|n| n.entry_base.as_str())
+            .or_else(|| self.key.strip_suffix("_rmaos"))
+            .or_else(|| self.key.strip_suffix("_rfaos"))
+    }
+
     /// An item with no job, set, thumbnail, analysis, stamp or helper report, and nothing decided or warned.
     pub(super) fn inert(
         key: String,
@@ -484,7 +492,7 @@ impl PlanView {
                     .and_then(|_| session.cache().analysis_of(&job.input, job.source?))
                     .map(std::sync::Arc::new),
                 source: session.cache().source_info(job),
-                recipe_names: plan.recipe_names(job).cloned().map(std::sync::Arc::new),
+                recipe_names: plan.recipe_names(job),
                 waiting: job.waits_for_type() && !plan.no_set.contains(&job.input),
                 job: Some(job.clone()),
                 ..TextureItem::inert(key, job.input.clone(), name, kind, status)
