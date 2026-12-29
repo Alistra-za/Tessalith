@@ -399,6 +399,16 @@ impl FileScopes {
         self.keys = Some(ix);
     }
 
+    /// Both key forms of an indexed source, under its real name even when it has an input alias.
+    pub(crate) fn source_keys(&self, path: &Path) -> impl Iterator<Item = &str> {
+        self.forms
+            .as_deref()
+            .and_then(|index| index.get(path))
+            .and_then(|(_, forms)| forms.as_ref())
+            .into_iter()
+            .flat_map(forms_iter)
+    }
+
     /// The match forms of `input`'s project-relative path when the layer is active: from `index` when it saw this
     /// path under this name, else worked out now (a packed output's virtual name, a file planned later).
     pub fn forms_of(&self, input: &InputFile) -> Option<std::borrow::Cow<'_, KeyForms>> {

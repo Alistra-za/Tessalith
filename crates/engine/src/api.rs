@@ -1204,7 +1204,7 @@ fn bytes_at(path: &Path, (w, h): (u32, u32)) -> u64 {
 
 /// [`estimated_bytes`] of each of `paths` when all are brought to their common size (Note FM30): a smaller source is
 /// held enlarged, so it counts at the common size. Equal sizes give [`estimated_bytes`] unchanged.
-fn grown_bytes<'a>(paths: impl Iterator<Item = &'a Path>) -> Vec<u64> {
+pub(crate) fn grown_bytes<'a>(paths: impl Iterator<Item = &'a Path>) -> Vec<u64> {
     let each: Vec<(&Path, Option<(u32, u32)>)> = paths.map(|p| (p, input_dims(p))).collect();
     let dims: Vec<_> = each.iter().filter_map(|e| e.1).collect();
     let grown = match crate::pack::common_size(&dims) {
@@ -4701,12 +4701,7 @@ impl Engine {
                     &output,
                     "cancelled".into(),
                 );
-                packed.lost.extend(
-                    c.job
-                        .sources
-                        .iter()
-                        .map(|s| (c.set_key.clone(), c.kind, s.path.clone())),
-                );
+                packed.lost.push(c.lost_keys(ctx.files));
                 packed.failed_recipes.push(FailedRecipe {
                     set_key: c.set_key.clone(),
                     kind: c.kind,
@@ -4731,12 +4726,7 @@ impl Engine {
                         &output,
                         error.clone(),
                     );
-                    packed.lost.extend(
-                        c.job
-                            .sources
-                            .iter()
-                            .map(|s| (c.set_key.clone(), c.kind, s.path.clone())),
-                    );
+                    packed.lost.push(c.lost_keys(ctx.files));
                     packed.failed_recipes.push(FailedRecipe {
                         set_key: c.set_key.clone(),
                         kind: c.kind,
@@ -5504,32 +5494,19 @@ impl Engine {
             rels.extend(cancelled.iter().filter_map(|p| rel_of_path(p)));
         }
         // Every form a key can match, so each key is one lookup (DECISIONS AV3).
-        let forms = |rels: Vec<String>| -> std::collections::HashSet<String> {
-            rels.iter()
-                .flat_map(|r| {
-                    let KeyForms { full, stem } = KeyForms::of(r);
-                    std::iter::once(full).chain(stem)
-                })
-                .collect()
-        };
-        let mut matched = forms(rels);
-        // TE1. These keys were read verbatim. Passing them through KeyForms would truncate a dotted base.
+        let mut matched: std::collections::HashSet<String> = rels
+            .iter()
+            .flat_map(|r| {
+                let KeyForms { full, stem } = KeyForms::of(r);
+                std::iter::once(full).chain(stem)
+            })
+            .collect();
+        let lost_recipe = !packed.lost.is_empty();
         if !keys.is_empty() {
+            matched.extend(packed.lost.into_iter().flatten());
             for j in &jobs {
                 let Some(pk) = &j.pack else { continue };
-                for key in &j.entries {
-                    let stem = key
-                        .rsplit_once('.')
-                        .filter(|(_, ext)| crate::discover::IMAGE_EXTS.contains(ext))
-                        .map_or(key.as_str(), |(stem, _)| stem);
-                    if stem
-                        .rsplit_once('_')
-                        .is_some_and(|(_, suffix)| suffix == pk.kind.suffix())
-                        && file_scopes.sets_recipe(key)
-                    {
-                        matched.insert(key.clone());
-                    }
-                }
+                matched.extend(pack::plan::recipe_keys(ctx.files, pk.kind, &j.entries).cloned());
             }
         }
         let mut unmatched_keys: Vec<String> = (keys.into_iter())
@@ -5567,25 +5544,8 @@ impl Engine {
                 .collect();
             unmatched_keys.retain(|k| !names.contains(&k.to_lowercase()));
         }
-        // The events still name a genuine key then (Note PT8). Not the one of an output a lost source stopped: that
-        // name is right.
-        let lost_names = if unmatched_keys.is_empty() || packed.lost.is_empty() {
-            Default::default()
-        } else {
-            let mut kinds: HashMap<&Path, Vec<_>> = HashMap::new();
-            for (_, kind, p) in &packed.lost {
-                kinds.entry(p).or_default().push(*kind);
-            }
-            let names = files.iter().flat_map(|f| {
-                let kinds = kinds.get(f.path.as_path()).into_iter().flatten();
-                kinds.filter_map(|&k| {
-                    let name = pack::plan::virtual_input(f, k).rel;
-                    rel_of_path(&f.path.with_file_name(name.file_name()?))
-                })
-            });
-            forms(names.collect())
-        };
-        for key in (unmatched_keys.iter()).filter(|k| !lost_names.contains(&k.to_lowercase())) {
+        // PT8: the events still name genuine unmatched keys when the text stays silent.
+        for key in &unmatched_keys {
             rep.emit(
                 None,
                 None,
@@ -5595,7 +5555,7 @@ impl Engine {
                 ),
             );
         }
-        if unsure || !packed.lost.is_empty() {
+        if unsure || lost_recipe {
             unmatched_keys.clear();
         }
         // Lines for stderr, never events, so the event stream stays as it is.
@@ -8178,6 +8138,7 @@ mod tests {
             j.bake = bakes.then(|| crate::bake::BakeJob {
                 normal: d.path().join("missing_n.png"),
                 normal_profile: j.profile.clone(),
+                fill: None,
                 shift: 0,
                 stamp: None,
                 fit: Some((8, 8)),

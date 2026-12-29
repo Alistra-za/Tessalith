@@ -312,8 +312,7 @@ pub struct SourceRef {
     /// The source is stored inverted (a gloss map in a roughness channel).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub invert: bool,
-    /// The `_n` a roughness member baked its variance from (DECISIONS R12): the SHA-256 of its decode settings and
-    /// level shift (`BakeJob::identity_sha256`). Absent on every other source.
+    /// The bake identity (`BakeJob::identity_sha256`) on the normal and any helper affecting its canvas or directions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bake: Option<String>,
     /// Track A (DECISIONS Note CN12): a derived job's source, with the job's `DeriveJob::identity_sha256`. Absent on
@@ -326,8 +325,8 @@ pub struct SourceRef {
     /// The face (`posx` .. `negz`) a six-file cube's source fills (DECISIONS DS8). Absent on every other source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cube_face: Option<String>,
-    /// Note DY: a helper that fills this output's alpha (`FillJob::identity`, `a:r`, `a:luma:inv`; a hair flow fills blue
-    /// and alpha, `ba:rg`, Note PP), or a packed
+    /// Note DY: a helper filling this output's or its baked normal's alpha (`FillJob::identity`, `a:r`, `a:luma:inv`;
+    /// a hair flow fills blue and alpha, `ba:rg`, Note PP), or a packed
     /// source's explicit `helper.read` (`read:g`) and the channels it feeds (`ch:ba`, `pack::source_fill`), with the
     /// inverted ones when only some are (`ch:ra,inv:r`, Note HS3). Absent on every other source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -356,8 +355,8 @@ impl SourceRef {
 }
 
 /// Every recorded source of `job`, in record order: the pack sources, a derived job's sources, a six-file cube's
-/// faces, the baked `_n`, then the helper that fills the alpha. `process_file` records this list and `if-changed`
-/// compares against it (`api::sources_unchanged`), so the two never drift. Empty for an ordinary file; the error is
+/// faces, the baked `_n` and its contributing helper, then the output's own helper. `process_file` records this list
+/// and `if-changed` compares against it (`api::sources_unchanged`), so the two never drift. Empty for an ordinary file; the error is
 /// `"<path>: <error>"` for the first source that cannot be hashed, or whose bake identity cannot be read.
 /// `input_sha256` is the SHA-256 of `job.input`, which most recipes list again and which is not read a second time.
 pub(crate) fn recorded_sources(
@@ -409,12 +408,21 @@ pub(crate) fn recorded_sources(
             ..of(&s.path)?
         });
     }
-    // DECISIONS R12: the baked `_n`, with the identity of its decode settings.
     if let Some(b) = &job.bake {
+        let (id, fill) = b.identity_and_fill()?;
+        // Both references must be excluded from the pack's channel roles (Note TT2).
+        let helper = fill.map(|f| (f, id.clone()));
         sources.push(SourceRef {
-            bake: Some(b.identity_sha256()?),
+            bake: Some(id),
             ..of(&b.normal)?
         });
+        if let Some((f, id)) = helper {
+            sources.push(SourceRef {
+                bake: Some(id),
+                fill: Some(f.identity()),
+                ..of(&f.source.path)?
+            });
+        }
     }
     // Note DY: the helper that fills the alpha, with its read and invert, so `if-changed` re-encodes on either.
     if let Some(f) = &job.fill {

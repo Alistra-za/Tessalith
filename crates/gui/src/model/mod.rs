@@ -1446,8 +1446,7 @@ fn planned_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<So
     job_sources(item).chain(others)
 }
 
-/// Every file `item`'s job reads: its pack's sources or its input, the helper its alpha is filled from, a cube's faces and
-/// the normal it bakes from.
+/// Every file the job reads, including the helpers of both the item and its bake normal.
 fn job_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<SourceStamp>)> {
     item.job.iter().flat_map(|job| {
         let pack = job.pack.iter().flat_map(|pk| &pk.sources);
@@ -1456,10 +1455,11 @@ fn job_sources(item: &TextureItem) -> impl Iterator<Item = (&Path, Option<Source
             .is_none()
             .then_some((job.input.as_path(), job.source));
         let faces = job.cube.iter().flat_map(|c| &c.sources);
+        let fills = job.fill.iter().chain(job.bake.iter().flat_map(|b| &b.fill));
         input
             .into_iter()
             .chain(
-                pack.chain(job.fill.iter().map(|f| &f.source))
+                pack.chain(fills.map(|f| &f.source))
                     .map(|s| (s.path.as_path(), s.stamp)),
             )
             .chain(faces.map(|s| (s.path.as_path(), s.stamp)))
