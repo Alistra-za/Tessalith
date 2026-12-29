@@ -791,6 +791,7 @@ pub struct Plan {
     /// The sets whose `_rfaos` output keeps `packing.recipe = rfaos` once no `[files]` entry says it: a preset,
     /// config or rule gives it.
     pub rfaos_inherited: BTreeSet<String>,
+    recipe_names: BTreeMap<String, Arc<pack::plan::RecipeNames>>,
     /// Note LY: refusals an earlier step of the same phase already made (the Also export's Vanilla copies), listed in
     /// this run's `not_written` and `batch_done`. Their counts (`skipped`) stay with the step that made them, so the
     /// run's own `skipped` leaves them out. `plan` leaves it empty.
@@ -865,6 +866,18 @@ impl Checked {
 }
 
 impl Plan {
+    /// Project keys of the recipe entry and each possible output for a CS packing job.
+    /// Absent when the set has no recipe lookup, including pre-packed inputs (CO109).
+    pub fn recipe_names(&self, job: &ResolvedJob) -> Option<Arc<pack::plan::RecipeNames>> {
+        if !matches!(
+            job.pack.as_ref()?.kind,
+            pack::RecipeKind::Rmaos | pack::RecipeKind::Rfaos
+        ) {
+            return None;
+        }
+        self.recipe_names.get(&job.set_key).cloned()
+    }
+
     /// Tests: a plan of `jobs` alone.
     #[doc(hidden)]
     pub fn of_jobs(
@@ -894,6 +907,7 @@ impl Plan {
             no_set: BTreeSet::new(),
             no_set_sets: BTreeSet::new(),
             rfaos_inherited: BTreeSet::new(),
+            recipe_names: BTreeMap::new(),
             carried_not_written: vec![],
             kept_twins: KeptTwins::default(),
             notices: vec![],
@@ -5475,7 +5489,26 @@ impl Engine {
                 })
                 .collect()
         };
-        let matched = forms(rels);
+        let mut matched = forms(rels);
+        // TE1. These keys were read verbatim. Passing them through KeyForms would truncate a dotted base.
+        if !keys.is_empty() {
+            for j in &jobs {
+                let Some(pk) = &j.pack else { continue };
+                for key in &j.entries {
+                    let stem = key
+                        .rsplit_once('.')
+                        .filter(|(_, ext)| crate::discover::IMAGE_EXTS.contains(ext))
+                        .map_or(key.as_str(), |(stem, _)| stem);
+                    if stem
+                        .rsplit_once('_')
+                        .is_some_and(|(_, suffix)| suffix == pk.kind.suffix())
+                        && file_scopes.sets_recipe(key)
+                    {
+                        matched.insert(key.clone());
+                    }
+                }
+            }
+        }
         let mut unmatched_keys: Vec<String> = (keys.into_iter())
             .filter(|key| !matched.contains(&key.to_lowercase()))
             .cloned()
@@ -5787,6 +5820,7 @@ impl Engine {
             no_set,
             no_set_sets,
             rfaos_inherited: packed.rfaos_inherited,
+            recipe_names: packed.recipe_names,
             carried_not_written: Vec::new(),
             kept_twins: KeptTwins::default(),
             notices,

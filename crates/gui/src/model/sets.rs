@@ -91,6 +91,12 @@ impl SlotKind {
     pub fn game_slot(self) -> Option<u8> {
         self.slot_number().filter(|&n| n <= LAST_GAME_SLOT)
     }
+    fn shared_skin_map(self) -> bool {
+        matches!(
+            self,
+            Self::Normal | Self::SkinSk | Self::SkinWet | Self::SkinDetail
+        )
+    }
     /// One card: the same kind, or two kinds of one PGPatcher slot (3 or 7, Note AO).
     pub fn shares_card(self, o: SlotKind) -> bool {
         self == o
@@ -1304,12 +1310,7 @@ pub fn shared_cells(v: &SetView, cells: Vec<SlotCell>) -> Vec<SlotCell> {
     }
     cells
         .into_iter()
-        .filter(|c| {
-            matches!(
-                c.kind,
-                SlotKind::Normal | SlotKind::SkinSk | SlotKind::SkinWet | SlotKind::SkinDetail
-            )
-        })
+        .filter(|c| c.kind.shared_skin_map())
         .collect()
 }
 
@@ -1421,19 +1422,13 @@ pub fn link_only_rows<'a>(
 /// is the engine's rule (`group::mark_shared_skin`: `_n`, `_sk`, `_wet`, `_detail_n`), so a set the engine
 /// unmarked after a hand edit (a `_p`, a diffuse, an `_rfaos`) is not shared here either. A lone `_rfaos` is not shared.
 fn is_shared(v: &SetView, aliases: &BTreeMap<String, String>) -> bool {
-    let allowed = |k: &SlotKind| {
-        matches!(
-            k,
-            SlotKind::Normal | SlotKind::SkinSk | SlotKind::SkinWet | SlotKind::SkinDetail
-        )
-    };
     v.shader
         .as_ref()
         .is_some_and(|p| p.shader == Shader::AdvancedSkin)
         && !v.members.is_empty()
         && v.slots
             .iter()
-            .all(|(k, f)| allowed(k) || !f.is_filled())
+            .all(|(k, f)| k.shared_skin_map() || !f.is_filled())
         // Every member is one of those maps. One in a slot is decided by the slot; one in no slot (a kept DDS has no
         // job, so no slot) by its name, as the engine reads it (`member_split`, so a joined `x_wet` counts).
         && v.members.iter().all(|m| {
@@ -1443,7 +1438,7 @@ fn is_shared(v: &SetView, aliases: &BTreeMap<String, String>) -> bool {
                 .find(|(_, f)| f.item() == Some(m.as_str()))
                 .map(|(k, _)| k);
             match slot {
-                Some(k) => allowed(k),
+                Some(k) => k.shared_skin_map(),
                 None => kept_member_is_shared_map(m, aliases),
             }
         })
@@ -1827,7 +1822,7 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     }
     fill_from_records(m, &mut views, &entries, &own_slots);
     for v in &mut views {
-        finish_view(m, v);
+        finish_view(m, v, None);
     }
     let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
     let shorts = short_names(&ids);
@@ -2468,15 +2463,13 @@ pub(super) fn with_proposed(
     then
 }
 
-/// PBR, derived match, prefix.
-fn finish_view(m: &AppModel, v: &mut SetView) {
+/// A projected Share can supply a diffuse whose type pick hasn't landed yet (TE3).
+fn finish_view(m: &AppModel, v: &mut SetView, diffuse_pick: Option<Subtype>) {
     let diffuse = match v.slots.get(&SlotKind::Diffuse) {
         Some(SlotFill::Own { item: k } | SlotFill::Borrowed { item: k, .. }) => m.item(k),
         _ => None,
     };
-    let st = diffuse
-        .and_then(|i| i.job.as_ref())
-        .map(|j| j.profile.subtype);
+    let st = diffuse_pick.or_else(|| diffuse?.job.as_ref().map(|j| j.profile.subtype));
     // AG90: everything that reads `pbr` is PGPatcher JSON.
     v.pbr = st == Some(Subtype::PbrAlbedo);
     v.skin = st == Some(Subtype::SkinAlbedo);
@@ -2631,7 +2624,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         if let Some(e) = entry_of(&entries, &v.id) {
             entry_view(m, &by_key, &mut v, e, &own, &lender_borrow, &mut lent);
         }
-        finish_view(m, &mut v);
+        finish_view(m, &mut v, None);
         v.short.clone_from(&old.short);
         rebuilt.push(v);
     }
@@ -3268,11 +3261,7 @@ pub fn borrowed_normals(m: &AppModel) -> (BTreeMap<String, String>, BTreeMap<Str
     (owners, inputs)
 }
 
-/// The entries whose settings count: the first of each id, which the cards show and the edits write (`entry_of`).
-pub(super) fn first_entries(entries: &[SetEntry]) -> impl Iterator<Item = &SetEntry> {
-    let mut seen = HashSet::new();
-    entries.iter().filter(move |e| seen.insert(fold_id(&e.id)))
-}
+pub(super) use crate::sets_doc::first_entries;
 
 /// Entry id → the saved shader choice (M6, `BatchRequest::set_shaders`).
 pub fn set_shaders(m: &AppModel) -> BTreeMap<String, Shader> {
@@ -3595,14 +3584,37 @@ fn leaves_locked_slot(v: &SetView, item: &str) -> Result<(), String> {
     lock_refusal(v, slot)
 }
 
+/// A type pick knows the incoming kind before the plan can supply the new file (TE3).
+fn share_slot_allowed(target: &SetView, kind: SlotKind) -> Result<(), String> {
+    if target.shared && !kind.shared_skin_map() {
+        return Err(format!(
+            "{} is a shared skin set and has no {} slot",
+            target.id,
+            kind.label()
+        ));
+    }
+    if matches!(kind, SlotKind::SkinWet | SlotKind::SkinDetail) && !(target.skin || target.shared) {
+        return Err(format!(
+            "{} is not an Advanced skin set; only those use a wet or detail map",
+            target.id
+        ));
+    }
+    if let Some(why) = target.slots.keys().find_map(|&k| slot_conflict(&[k], kind)) {
+        return Err(why);
+    }
+    lock_refusal(target, Some(kind))
+}
+
 /// Why an edit that reads the plan is off when the last plan failed and none runs.
 pub const PLAN_AGAIN: &str = "The plan must run again first.";
+const CHAIN_WAIT: &str =
+    "Another set shares this slot through yours. Undo the last change or fix the planning error, then try again.";
 /// Why an edit that reads the plan is off while a plan or a scan-database read is out.
 const STILL_PLANNING: &str = "Tessalith is still planning. Try again in a moment.";
 
 /// Whether a slot command was refused with `why` only because the plan was not there yet (Note RG4).
 pub fn is_plan_wait(why: &str) -> bool {
-    [STILL_PLANNING, PLAN_AGAIN].contains(&why)
+    [STILL_PLANNING, PLAN_AGAIN, CHAIN_WAIT].contains(&why)
 }
 
 /// Note RG4: why a slot takes no file of the project.
@@ -3625,6 +3637,38 @@ pub(crate) struct LostShares {
     pub keys: Vec<String>,
     /// How many (set, slot) pairs go empty.
     pub slots: usize,
+}
+
+/// Note TE3: a share that follows its file to another slot number.
+pub(super) struct SlotFollow {
+    pub lender: String,
+    pub from: u8,
+    pub to: u8,
+    pub sets: Vec<String>,
+}
+
+pub(super) struct ShareSnapshot {
+    entries: Arc<Vec<SetEntry>>,
+    first: HashMap<String, usize>,
+    shares: Vec<SharedNow>,
+}
+
+fn share_entries(entries: &[SetEntry]) -> HashMap<String, usize> {
+    let mut first = HashMap::with_capacity(entries.len());
+    for (i, e) in entries.iter().enumerate() {
+        first.entry(fold_id(&e.id)).or_insert(i);
+    }
+    first
+}
+
+/// Note TE4: a share line that read a file.
+pub(super) struct SharedNow {
+    set: String,
+    slot: u8,
+    line: String,
+    item: String,
+    input: PathBuf,
+    name: String,
 }
 
 /// Note JN5 (B2-6, B2-7): a shared file that leaves its set for the first set sharing it that can take it.
@@ -4074,7 +4118,7 @@ impl AppModel {
         }
         // Note HG: a record fill is turned off; there is no borrow line to drop.
         let fill = v.filled.contains_key(&n);
-        let to = if fill { None } else { self.passed_on(&v, n) };
+        let to = if fill { None } else { self.passed_on(&v, n)? };
         let id = v.id;
         self.edit_docs(
             &format!("Clear slot {n} of {id}"),
@@ -4143,17 +4187,233 @@ impl AppModel {
     /// slot 3 or 7, a helper or packing source with no slot, or a slot with no number (Projected noise, Detail normal).
     /// `None` too when the set's own borrow line for slot `n` resolves: the set lends that file, not its own (NS15).
     /// Reads the last plan, so the edit asks `share_wait` first.
-    // shortcut: a share follows its file only through the GUI edits that call this (Move, New set, Fill from names,
-    // Share, Delete set, Remove from set: Notes JN2-JN5). These leave it stale with no toast (JN6):
-    // - a type change that moves the file to another slot number, or makes it a helper;
-    // - a packed output whose raw maps move to another set (the pack follows them; its sharing sets stay put);
-    // - files renamed on disk outside the GUI;
-    // - a lent file deleted on disk.
-    // Upgrade when a user loses a share that way: re-point the sharing sets when the plan sees the file move.
     pub(crate) fn lent_slot(&self, item: &str) -> Option<(String, u8)> {
         self.first_own(item)
             .filter(|(v, n)| !v.borrows_slot(*n))
             .map(|(v, n)| (v.id, n))
+    }
+
+    /// TE2. A packed item can disappear while its source is still on disk. A target that lends
+    /// another set's pack cannot take over the shares, so name the sets that will lose theirs.
+    fn move_shares(
+        &self,
+        item: &str,
+        target: Option<&SetView>,
+    ) -> (Vec<(String, u8)>, Option<String>) {
+        let mut lent: Vec<_> = self.lent_slot(item).into_iter().collect();
+        let Some(v) = self.set_of_item(item) else {
+            return (lent, None);
+        };
+        let mut blocked = vec![];
+        for p in v.members.iter().filter(|p| self.last_raw_map_of(item, p)) {
+            let Some((lender, n)) = self.lent_slot(p) else {
+                continue;
+            };
+            // A direct borrower becomes the owner. Retargeting drops its line, but a
+            // chain back to the lender would turn into a cycle.
+            if target.is_some_and(|v| {
+                v.borrows_slot(n)
+                    && !self
+                        .borrow_line(&v.id, n)
+                        .is_some_and(|src| same_id(&src, &lender))
+            }) {
+                blocked.push(p.clone());
+            } else {
+                lent.push((lender, n));
+            }
+        }
+        let message = if blocked.is_empty() {
+            None
+        } else {
+            let lost = self.sets_sharing(&blocked, &blocked, &v.id);
+            lost_share_text(&lost, &list_ids(&lost.files))
+        };
+        (lent, message)
+    }
+
+    /// Note TE3: where the sharing sets of `item` go when the type `new` gives it another slot number: the lender, the
+    /// old and the new number, and the sets that can take the new one. `None` when the place is not certain.
+    pub(super) fn slot_follow(&self, item: &str, new: Option<Subtype>) -> Option<SlotFollow> {
+        let kind = slot_kind(new?)?;
+        let to = kind.slot_number()?;
+        let entries = self.sets_doc.as_ref()?.entries();
+        // A bulk change asks for every file it types: nothing is built where no set shares, and the views are the
+        // batch's own, not one build per file.
+        if entries.iter().all(|e| e.borrow.is_empty()) {
+            return None;
+        }
+        self.landed_wait().ok()?;
+        let index = self.view_index();
+        let lv = index.of_member(item)?;
+        let own = own_fills(self, &lv.members);
+        let from = own
+            .iter()
+            .find(|(_, f)| matches!(f, SlotFill::Own { item: i } if i == item))
+            .and_then(|(k, _)| k.slot_number())?;
+        // As `lent_slot`: the set's first file of that number, unless its own line lends another (NS15).
+        if own_in_slot(&own, from)?.1 != item || lv.borrows_slot(from) {
+            return None;
+        }
+        let in_pick = |k: &String| {
+            self.batch_once
+                .as_ref()
+                .is_some_and(|b| b.type_picks.contains(k))
+        };
+        let slot = |k: &String| {
+            self.item(k)
+                .and_then(slot_of)
+                .and_then(SlotKind::slot_number)
+        };
+        if to == from
+            || lv.borrows_slot(to)
+            || lv
+                .members
+                .iter()
+                .any(|k| k != item && (in_pick(k) || slot(k).is_some_and(|n| n == from || n == to)))
+        {
+            return None;
+        }
+        let lender = lv.id.clone();
+        let candidates: HashMap<_, _> = first_entries(&entries)
+            .filter(|e| !same_id(&e.id, &lender) && !e.borrow.contains_key(&to))
+            .filter(|e| e.borrow.get(&from).is_some_and(|x| same_id(x, &lender)))
+            .map(|e| (fold_id(&e.id), &e.id))
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let sets: Vec<String> = index
+            .views
+            .iter()
+            .filter_map(|v| {
+                let id = candidates.get(&fold_id(&v.id))?;
+                if v.locks.contains(&from) || v.members.iter().any(in_pick) || !takes_files(v) {
+                    return None;
+                }
+                share_slot_allowed(v, kind).ok()?;
+                matches!(
+                    self.borrow_destination(v, kind, item, &lender, new),
+                    Ok(SlotShown::Empty)
+                )
+                .then(|| (*id).clone())
+            })
+            .collect();
+        (!sets.is_empty()).then_some(SlotFollow {
+            lender,
+            from,
+            to,
+            sets,
+        })
+    }
+
+    /// Exercise both sides of a landing against an unchanged plan for the allocation counter.
+    #[cfg(feature = "test-hooks")]
+    pub fn check_landed_shares(&mut self) -> usize {
+        let before = self.shares_now();
+        let count = before.as_ref().map_or(0, |b| b.shares.len());
+        self.note_vanished_shares(before);
+        count
+    }
+
+    /// Note TE4: the explicit shares that read a file now, for `note_vanished_shares` once a plan has landed.
+    pub(super) fn shares_now(&self) -> Option<ShareSnapshot> {
+        let entries = self.sets_doc.as_ref()?.entries();
+        if entries.iter().all(|e| e.borrow.is_empty()) {
+            return None;
+        }
+        let first = share_entries(&entries);
+        let mut shares = vec![];
+        for v in views(self).iter() {
+            let id = fold_id(&v.id);
+            let Some(&i) = first.get(&id) else { continue };
+            let e = &entries[i];
+            for (k, f) in &v.slots {
+                let (SlotFill::Borrowed { item, .. }, Some(n)) = (f, k.slot_number()) else {
+                    continue;
+                };
+                let (Some(line), Some(i)) = (e.borrow.get(&n), self.item(item)) else {
+                    continue;
+                };
+                shares.push(SharedNow {
+                    set: id.clone(),
+                    slot: n,
+                    line: line.clone(),
+                    item: item.clone(),
+                    input: i.input.clone(),
+                    name: i.name.clone(),
+                });
+            }
+        }
+        Some(ShareSnapshot {
+            entries,
+            first,
+            shares,
+        })
+    }
+
+    /// Note TE4: names the sets whose share of `before` the landed plan left empty while their line stayed: the file is
+    /// gone from disk, or has another slot or none. A file that can't be asked about is not called gone.
+    // shortcut: there is no loss message for a file removed between sessions. Only an external change while
+    // closed can miss the comparison. The line stays and its card shows a red ? when visible. Problems lists
+    // the missing share only for sets in the run. Persist share evidence if a user misses such a loss.
+    pub(super) fn note_vanished_shares(&mut self, before: Option<ShareSnapshot>) {
+        let (Some(before), Some(doc)) = (before, &self.sets_doc) else {
+            self.uncertain_shares.clear();
+            return;
+        };
+        if before.shares.is_empty() && self.uncertain_shares.is_empty() {
+            return;
+        }
+        let entries = doc.entries();
+        let first = if Arc::ptr_eq(&before.entries, &entries) {
+            before.first
+        } else {
+            share_entries(&entries)
+        };
+        let views = views(self);
+        let mut cards = HashMap::with_capacity(views.len());
+        for v in views.iter() {
+            cards.entry(fold_id(&v.id)).or_insert(v);
+        }
+        let mut lost = LostShares::default();
+        let mut named = HashSet::new();
+        let pending = std::mem::take(&mut self.uncertain_shares);
+        for s in before.shares.into_iter().chain(pending) {
+            let line = first
+                .get(&s.set)
+                .and_then(|&i| entries[i].borrow.get(&s.slot));
+            let Some(v) = cards.get(&s.set) else { continue };
+            if line != Some(&s.line)
+                || v.slots
+                    .iter()
+                    .any(|(k, f)| k.slot_number() == Some(s.slot) && f.is_filled())
+            {
+                continue;
+            }
+            let vanished = match self.item(&s.item) {
+                Some(i) if i.unreadable => None,
+                Some(i) => Some(slot_of(i).and_then(SlotKind::slot_number) != Some(s.slot)),
+                None => s.input.try_exists().ok().map(|exists| !exists),
+            };
+            match vanished {
+                None => {
+                    self.uncertain_shares.push(s);
+                    continue;
+                }
+                Some(false) => continue,
+                Some(true) => {}
+            }
+            if named.insert(&v.id) {
+                lost.sets.push(v.id.clone());
+            }
+            lost.files.push(s.name);
+            lost.slots += 1;
+        }
+        lost.files.sort();
+        lost.files.dedup();
+        if let Some(text) = lost_share_text(&lost, &list_ids(&lost.files)) {
+            self.messages.notify(super::messages::Severity::Info, text);
+        }
     }
 
     /// Note PB9: why an edit that decides from the last plan waits: a full plan or a scan-database read is out, or the
@@ -4417,39 +4677,63 @@ impl AppModel {
     /// Note JN4 (B2-12): the set that set `v`'s share line for slot `n` names, when `v` has no file of its own in
     /// slot number `n`: the sets sharing that slot from `v` read the file through that line, so dropping it passes
     /// them on there. `None` when `v` owns a file in that slot number or has no such line.
-    fn passed_on(&self, v: &SetView, n: u8) -> Option<String> {
-        let owns = if self.plan_failed {
-            self.owns_by_documents(v, n)
-        } else {
-            self.own_slot_numbers(v).contains(&n)
-        };
-        (!owns).then(|| self.borrow_line(&v.id, n)).flatten()
+    fn passed_on(&self, v: &SetView, n: u8) -> Result<Option<String>, String> {
+        if self.plan_failed {
+            let entries = self.sets_doc.as_ref().ok_or(CHAIN_WAIT)?.entries();
+            if !first_entries(&entries).any(|e| {
+                !same_id(&e.id, &v.id) && e.borrow.get(&n).is_some_and(|id| same_id(id, &v.id))
+            }) {
+                return Ok(None);
+            }
+            self.check_chain_plan()?;
+        }
+        Ok((!self.own_slot_numbers(v).contains(&n))
+            .then(|| self.borrow_line(&v.id, n))
+            .flatten())
     }
 
-    /// `own_slot_numbers` after a failed plan: `line_wait` lets a Clear through then, and the sets of the last plan can be
-    /// older than the documents. The files of that plan are grouped again, as the documents now name and place them.
-    // shortcut: a file whose type changed since that plan counts with its old slot; upgrade if a plan that fails after a
-    // type change turns up.
-    fn owns_by_documents(&self, v: &SetView, n: u8) -> bool {
-        let Ok(now) = self.regrouped(self.project.as_ref(), self.sets_doc.as_ref(), &[]) else {
-            return self.own_slot_numbers(v).contains(&n);
-        };
-        let set = now.sets.iter().find(|(id, _)| same_id(id, &v.id));
-        let grouped: HashSet<&str> = set
-            .into_iter()
-            .flat_map(|(_, s)| s.members.iter().map(|&i| now.files[i].as_str()))
-            .collect();
-        (self.items.iter())
-            .filter(|i| slot_of(i).and_then(SlotKind::slot_number) == Some(n))
-            .any(|i| {
-                // A packed output is in no grouping (a kept DDS has no slot).
-                if i.kind == ItemKind::Packed {
-                    v.members.contains(&i.key)
-                } else {
-                    grouped.contains(i.key.as_str())
-                }
-            })
+    pub(super) fn document_signatures(&self) -> [u64; 2] {
+        [
+            self.project.as_ref().map_or(0, |p| p.text_sig()),
+            self.sets_doc.as_ref().map_or(0, SetsDoc::text_sig),
+        ]
     }
+
+    /// TJ4: only the same documents and inputs can use the landed plan's ownership.
+    fn check_chain_plan(&self) -> Result<(), String> {
+        let mut req = self.request().ok_or(CHAIN_WAIT)?;
+        req.plan_only = true;
+        if self.landed_sig != Some(req.sig_without_files())
+            || self.landed_docs != Some(self.document_signatures())
+        {
+            return Err(CHAIN_WAIT.into());
+        }
+        let found = self
+            .session
+            .as_ref()
+            .ok_or(CHAIN_WAIT)?
+            .engine()
+            .find_inputs(&req)
+            .map_err(|_| CHAIN_WAIT)?;
+        let mut files = HashSet::new();
+        for item in &self.items {
+            if item.kind != ItemKind::Packed {
+                files.insert(item.input.as_path());
+            }
+            files.extend(super::planned_sources(item).map(|(path, _)| path));
+        }
+        if !found.unreadable().is_empty()
+            || files.len() != found.files.len()
+            || found
+                .files
+                .iter()
+                .any(|f| !files.contains(f.path.as_path()))
+        {
+            return Err(CHAIN_WAIT.into());
+        }
+        Ok(())
+    }
+
     /// The set that set `id`'s own share line for slot `n` names.
     fn borrow_line(&self, id: &str, n: u8) -> Option<String> {
         entry_of(&self.sets_doc.as_ref()?.entries(), id)?
@@ -4670,10 +4954,7 @@ impl AppModel {
         let Some((it, kind, owner)) = source.filter(|(_, _, owner)| same_id(owner, from)) else {
             return Ok(BorrowOutcome::Refused(SHARED_SOURCE_CHANGED.into()));
         };
-        if let Some(why) = self.borrow_command_refusal(&target, kind, item, &owner) {
-            return Err(why);
-        }
-        let shown = slot_shown(&target, kind);
+        let shown = self.borrow_destination(&target, kind, item, &owner, None)?;
         if confirmed
             .is_some_and(|(approved, existing)| approved != kind || !existing.matches(&shown))
         {
@@ -4689,9 +4970,6 @@ impl AppModel {
         {
             self.status_line = format!("{set} already shares {name} from {owner}.");
             return Ok(BorrowOutcome::Joined);
-        }
-        if let Some(why) = slot_conflict(&target.slots.keys().copied().collect::<Vec<_>>(), kind) {
-            return Ok(BorrowOutcome::Refused(why));
         }
         let raw = match self.occupant(&target, Some(kind), None) {
             Ok(raw) => raw,
@@ -4716,16 +4994,22 @@ impl AppModel {
         )
     }
 
-    /// Note JW4: the membership edit can turn on an otherwise dormant slot command, e.g. by lending an albedo.
-    fn borrow_command_refusal(
+    /// Note JW4: even an empty card can have a link or clear that lending an albedo would activate.
+    fn borrow_destination<'a>(
         &self,
-        target: &SetView,
+        target: &'a SetView,
         kind: SlotKind,
         item: &str,
         from: &str,
-    ) -> Option<String> {
-        let n = kind.game_slot()?;
-        let path = slot_string(&target.settings, n)?;
+        pick: Option<Subtype>,
+    ) -> Result<SlotShown<'a>, String> {
+        let shown = slot_shown(target, kind);
+        let Some(n) = kind.game_slot() else {
+            return Ok(shown);
+        };
+        let Some(path) = slot_string(&target.settings, n) else {
+            return Ok(shown);
+        };
         let reason = |v: &SetView| {
             let row = v.linked.get(&n).and_then(|l| l.row).unwrap_or(kind);
             let slot = v.slot_text(row);
@@ -4737,7 +5021,7 @@ impl AppModel {
             }
         };
         if super::pbr_export::writes_entry(self, target) {
-            return Some(reason(target));
+            return Err(reason(target));
         }
         let mut result = target.clone();
         if let Some(SlotFill::Own { item }) = result.slots.insert(
@@ -4749,19 +5033,26 @@ impl AppModel {
         ) {
             result.members.retain(|key| key != &item);
         }
-        finish_view(self, &mut result);
+        finish_view(
+            self,
+            &mut result,
+            pick.filter(|_| kind == SlotKind::Diffuse),
+        );
         if !super::pbr_export::writes_entry(self, &result) {
-            return None;
+            return Ok(shown);
         }
-        if path.is_empty() {
-            return Some(reason(&result));
+        // Only a manual drop needs the projected link's row for its refusal text.
+        if path.is_empty() || pick.is_some() {
+            return Err(reason(&result));
         }
         // Resolve the projected link against every lender's outputs, in normal display order.
         let mut all = set_views(self);
-        let i = all.iter().position(|v| same_id(&v.id, &target.id))?;
+        let Some(i) = all.iter().position(|v| same_id(&v.id, &target.id)) else {
+            return Ok(shown);
+        };
         all[i] = result;
         link_slots(self, &mut all);
-        Some(reason(&all[i]))
+        Err(reason(&all[i]))
     }
 
     /// Note JW6: why the dialog cannot offer this answer. A choice that would ask Replace is usable.
@@ -4958,17 +5249,10 @@ impl AppModel {
         if let Some(why) = choice.slot_refusal(self.item(item).map(|i| i.kind), slot) {
             return Err(why.into());
         }
+        if let (DropChoice::Share, Some(kind)) = (choice, slot) {
+            share_slot_allowed(target, kind)?;
+        }
         match choice {
-            // Final review M4: only a skin set shows (and can clear) cards 9 and 10, and only its JSON reads them.
-            DropChoice::Share
-                if matches!(slot, Some(SlotKind::SkinWet | SlotKind::SkinDetail))
-                    && !(target.skin || target.shared) =>
-            {
-                Err(format!(
-                    "{} is not an Advanced skin set; only those use a wet or detail map",
-                    target.id
-                ))
-            }
             DropChoice::Share if self.set_of_item(item).is_none() => {
                 Err("the texture is in no set".into())
             }
@@ -5015,17 +5299,18 @@ impl AppModel {
                 } else {
                     "Move into"
                 };
-                let lent = self.lent_slot(item);
+                let (lent, lost) = self.move_shares(item, Some(target));
                 self.edit_docs(&format!("{label} {id}"), None, true, move |_, s| {
                     clear_slot(s, &id, slot, &existing);
                     s.add_member(&id, &it);
                     // Note JN2 (B2-1): the sets sharing the moved file's slot follow it, in this step (as HF4/HS13 do
                     // for a rename).
-                    if let Some((l, n)) = &lent {
+                    for (l, n) in &lent {
                         s.retarget_slot_borrows(l, *n, &id);
                     }
                 });
                 self.note_kept(kept);
+                self.note_kept(lost);
                 Ok(())
             }
             DropChoice::Share => {
@@ -5100,13 +5385,13 @@ impl AppModel {
             n += 1;
         }
         let (i, it) = (id.clone(), item.to_string());
-        let lent = self.lent_slot(item);
+        let (lent, _) = self.move_shares(item, None);
         self.edit_docs(&format!("New set {id}"), None, true, move |_, s| {
             s.create_set(&i);
             s.add_member(&i, &it);
             // Note JN2 (B2-1): the sets sharing the moved file's slot follow it, in this step (as HF4/HS13 do for a
             // rename).
-            if let Some((l, n)) = &lent {
+            for (l, n) in &lent {
                 s.retarget_slot_borrows(l, *n, &i);
             }
         });
@@ -5393,22 +5678,20 @@ impl AppModel {
                 .and_then(|e| e.renamed_from.as_deref())
                 .is_some_and(|f| same_id(f, &new_id))
         });
-        if !own_original && self.taken_ids().contains(&fold_id(&new_id)) {
+        let folded = fold_id(&new_id);
+        if !own_original && self.taken_ids().contains(&folded) {
             return Err(format!("a set {new_id} already exists"));
         }
-        // Note HS11: the engine still makes a file's automatic set, card or not (deleted, or emptied by a move), when
-        // it applies the rename, so it refuses the rename and the set's entry is left naming no files. A created set's
-        // rename is not sent to the engine as a Rename. A file's id follows its input name (`[inputs] read_as`).
-        // shortcut: the id is predicted with `base_of` (no preset aliases, no `_detail` join); upgrade to
-        // `engine::group::group_sets_with` over the file list if it mis-predicts.
+        // HS11: Rename precedes moves and deletions. Even an emptied automatic set can block it.
+        // A created set sends no Rename, and the engine's automatic ids are already folded.
         if !own_original
             && !v.created
-            && self.items.iter().any(|i| {
-                let read = self
-                    .read_as_of(&i.key)
-                    .map_or_else(|| i.key.clone(), |a| a.replace('\\', "/"));
-                i.kind != ItemKind::Packed && same_id(&auto_id(&read), &new_id)
-            })
+            && self
+                .grouped()
+                .ok_or(PLAN_AGAIN)?
+                .auto
+                .iter()
+                .any(|(id, _)| *id == folded)
         {
             return Err(format!(
                 "{new_id} is still the automatic set of a file; pick another name"
@@ -6563,7 +6846,7 @@ impl AppModel {
                 );
                 return Ok(());
             }
-            let to = self.passed_on(&v, slot);
+            let to = self.passed_on(&v, slot)?;
             let id = v.id;
             self.edit_docs(
                 &format!("Clear slot {slot} of {id}"),

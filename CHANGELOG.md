@@ -10,6 +10,13 @@
 - Fixed: When two sets derive the same file, the failure belongs to the refused set in the export results and `--json`. If both paths are taken, the Files tab, Markdown report and `--verbose` show the set and recipe.
 - Fixed: When a nested `textures` folder changes where other files export, the project warns once and names the missing prefix.
 - Fixed: `sdc convert` refuses incompatible game path prefixes before writing any files, including when you mix files and folders.
+- Fixed: after a plan fails, clearing a slot another set shares through yours waits for a successful plan if the project settings or input list changed or couldn't be checked.
+- Fixed: adding a target to an automatically packed fuzz map keeps the green channel of `_rfaos`. Undo restores the automatic recipe and targets.
+- Fixed: picking a channel source or switching Re-encode on or off leaves a shared `[files]` entry intact when two files differ only by extension.
+- Fixed: renaming a set warns you when a preset suffix or a landscape detail map still reserves the name of an emptied set.
+- Fixed: a set sharing a texture now follows it when a type change moves it to another slot, or when its packed file's maps move to another set. Where it can't follow, or the file is renamed or deleted on disk, a message names the sets that lost it.
+- Fixed: saving an input rename brought back by crash recovery now asks about both project files when another window changed `sdc-project.toml`, so a set's settings don't stay under the old name.
+- Fixed: in a set without a diffuse whose maps lie in different folders, a switch of the packing recipe now keeps the recipe and the fill values.
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
 - Fixed: the result of **Pack…** gives archive sizes as **Create** and `sdc pack` do (1.5 GiB, not 1536.0 MiB).
 - Fixed: the Ctrl+K palette no longer lists a **Messages** row that does nothing while the Messages tab is unavailable.

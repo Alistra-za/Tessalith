@@ -1060,6 +1060,41 @@ fn rename_refuses_the_name_of_a_deleted_automatic_set() {
 }
 
 #[test]
+fn rename_respects_hidden_automatic_sets_from_aliases_and_details() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &[
+            "stone.png",
+            "rock_nrml.png",
+            "landscape/sand_detail.png",
+            "landscape/clay_detailnorm.png",
+        ],
+        "",
+    );
+    let presets = tempfile::tempdir().unwrap();
+    std::fs::write(
+        presets.path().join("mine.toml"),
+        "schema_version = 1\nid = 'mine'\nversion = '1.0.0'\nbase = 'cs-quality'\n[suffix_aliases]\nnrml = 'n'\n",
+    )
+    .unwrap();
+    m.user_presets = Some(presets.path().to_path_buf());
+    m.replan();
+    idle(&mut m);
+    for id in ["rock", "landscape/sand", "landscape/clay"] {
+        assert!(m.delete_set(id), "{id}");
+        idle(&mut m);
+        assert!(!set_views(&m).iter().any(|s| s.id == id));
+        assert_eq!(
+            m.rename_set("stone", id),
+            Err(format!(
+                "{id} is still the automatic set of a file; pick another name"
+            ))
+        );
+    }
+}
+
+#[test]
 fn rename_refuses_the_name_of_an_automatic_set_emptied_by_a_move() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
@@ -3937,27 +3972,29 @@ fn a_share_that_would_start_a_chain_waits_for_the_plan() {
     );
 }
 
-/// Note NS15: a plan that failed leaves nothing to wait for. Taking a file out of the chain is still refused, but Clear
-/// goes ahead: it is how the user breaks the chain.
+/// A different type can still occupy the same slot.
 #[test]
-fn a_clear_on_a_borrow_chain_goes_ahead_after_a_failed_plan() {
-    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+fn clear_waits_after_a_failed_plan_changes_the_type_within_a_slot() {
     let d = tempfile::tempdir().unwrap();
     let mut m = displaced_normal_chain(d.path());
     let normal = key_of(&m, "rock01_normal.png");
     m.hold_plan_results = true;
-    m.edit_docs("t", None, true, |p, _| {
+    m.edit_docs("normal", None, true, |p, _| {
         p.set_file_value(&normal, "subtype", &json!("normal"))
     });
-    m.handle_held(WorkerMsg::Planned {
-        generation: m.generation(),
-        result: Err(PlanFailure {
-            message: "the plan failed".into(),
-            exit_code: 3,
-        }),
-    });
-    m.dialog = None;
-    assert!(!m.full_plan_pending(), "premise: no plan is out");
+    fail_the_plan(&mut m);
+    chain_waits(&mut m, ROCK, 2, SlotCommand::Clear);
+}
+
+/// Note NS15: with unchanged documents and inputs the landed plan still answers for the chain.
+#[test]
+fn a_clear_on_a_borrow_chain_goes_ahead_after_a_failed_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    m.hold_plan_results = true;
+    m.replan();
+    fail_the_plan(&mut m);
     assert_eq!(
         m.choice_refused(&normal, "landscape/odd", DropChoice::Move)
             .as_deref(),
@@ -6485,6 +6522,84 @@ fn a_record_of_a_later_entry_of_a_doubled_id_is_not_used() {
     }
 }
 
+#[test]
+fn clear_waits_after_a_failed_retype_in_a_borrow_chain() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    m.hold_plan_results = true;
+    m.replan();
+    fail_the_plan(&mut m);
+    m.set_field(&normal, "subtype", json!("height"));
+    fail_the_plan(&mut m);
+    assert_eq!(
+        m.project
+            .as_ref()
+            .unwrap()
+            .effective_value(&normal, "subtype"),
+        Some(json!("height"))
+    );
+    assert_eq!(
+        m.set_slot_command("landscape/rock01", 2, SlotCommand::Clear),
+        Err(CHAIN_WAIT.into())
+    );
+    assert_eq!(
+        borrow_of(&m, "landscape/rock01", 2).as_deref(),
+        Some("landscape/rock02")
+    );
+}
+
+#[test]
+fn clear_waits_after_undo_removed_a_copy_and_the_plan_failed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["a.png", "b.png", "c.png", "c_n.png"],
+        "[files.\"c_n.png\"]\nsubtype = 'normal'\n",
+    );
+    m.edit_docs("chain", None, true, |_, s| {
+        s.set_borrow("a", 2, Some("b"));
+        s.set_borrow("b", 2, Some("c"));
+    });
+    idle(&mut m);
+    assert_eq!(
+        duplicate_normal(&mut m, "c_n.png", "b"),
+        own_fill("b_n.png")
+    );
+    m.hold_plan_results = true;
+    m.undo();
+    fail_the_plan(&mut m);
+    assert!(!d.path().join("textures/b_n.png").try_exists().unwrap());
+    assert_eq!(borrow_of(&m, "b", 2).as_deref(), Some("c"));
+    assert_eq!(
+        m.set_slot_command("b", 2, SlotCommand::Clear),
+        Err(CHAIN_WAIT.into())
+    );
+    assert_eq!(borrow_of(&m, "b", 2).as_deref(), Some("c"));
+}
+
+#[test]
+fn clear_waits_after_a_failed_plan_with_a_new_normal() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    m.remove_member("landscape/rock01", &normal).unwrap();
+    idle(&mut m);
+    let src = &m.item(&normal).unwrap().input;
+    std::fs::copy(src, src.with_file_name("rock01_n.png")).unwrap();
+    m.hold_plan_results = true;
+    m.replan();
+    fail_the_plan(&mut m);
+    assert_eq!(
+        m.set_slot_command("landscape/rock01", 2, SlotCommand::FromSet),
+        Err(CHAIN_WAIT.into())
+    );
+    assert_eq!(
+        borrow_of(&m, "landscape/leaf", 2).as_deref(),
+        Some("landscape/rock01")
+    );
+}
+
 /// The plan of the last edit fails.
 fn fail_the_plan(m: &mut sdc_gui::model::AppModel) {
     use sdc_gui::worker::{PlanFailure, WorkerMsg};
@@ -6499,9 +6614,7 @@ fn fail_the_plan(m: &mut sdc_gui::model::AppModel) {
     assert!(!m.full_plan_pending(), "premise: no plan is out");
 }
 
-/// Note JN4 (B2-12): after a failed plan the documents say which files rock01 has, not the plan before it. Its normal
-/// has gone to odd, to no set, or come back from odd: a Clear of rock01's line then passes leaf on only while rock01 has
-/// no normal of its own to lend.
+/// TJ4: after Move, Remove or Undo the borrower waits until the new membership lands.
 #[test]
 fn a_clear_after_a_failed_plan_passes_a_borrower_on_to_a_set_that_has_the_file() {
     type Edit = fn(&mut sdc_gui::model::AppModel, &str);
@@ -6530,6 +6643,7 @@ fn a_clear_after_a_failed_plan_passes_a_borrower_on_to_a_set_that_has_the_file()
         m.hold_plan_results = true;
         then(&mut m, &normal);
         fail_the_plan(&mut m);
+        wait_and_replan(&mut m, "landscape/rock01", SlotCommand::Clear);
         m.set_slot_command("landscape/rock01", 2, SlotCommand::Clear)
             .unwrap();
         assert_eq!(borrow_of(&m, "landscape/rock01", 2), None);
@@ -6549,8 +6663,7 @@ fn a_clear_after_a_failed_plan_passes_a_borrower_on_to_a_set_that_has_the_file()
     }
 }
 
-/// Note JN4 (B2-12): which files rock01 has after a failed plan goes by the names the files are read as and by the saved
-/// renames, not by the names on disk.
+/// A saved alias alone does not require a new plan. An unplanned Undo does.
 #[test]
 fn a_clear_after_a_failed_plan_reads_the_files_as_the_plan_does() {
     let odd_and_back = |m: &mut sdc_gui::model::AppModel, normal: &str| {
@@ -6609,6 +6722,9 @@ fn a_clear_after_a_failed_plan_reads_the_files_as_the_plan_does() {
                 m.replan();
             }
             fail_the_plan(&mut m);
+            if back {
+                wait_and_replan(&mut m, "a/rock01", cmd.clone());
+            }
             m.set_slot_command("a/rock01", 2, cmd.clone()).unwrap();
             assert_eq!(borrow_of(&m, "a/rock01", 2), None);
             let leaf = borrow_of(&m, "a/leaf", 2);
@@ -6656,6 +6772,19 @@ fn a_clear_of_a_wet_share_after_a_failed_plan_reads_the_files_as_the_plan_does()
             m.replan();
         }
         fail_the_plan(&mut m);
+        if back {
+            assert_eq!(
+                m.clear_slot_borrow("textures/x/b", 9),
+                Err(CHAIN_WAIT.into())
+            );
+            assert_eq!(
+                borrow_of(&m, "textures/x/b", 9).as_deref(),
+                Some("textures/x/a")
+            );
+            m.hold_plan_results = false;
+            m.replan();
+            idle(&mut m);
+        }
         m.clear_slot_borrow("textures/x/b", 9).unwrap();
         let leaf = borrow_of(&m, "textures/x/c", 9);
         assert_eq!(leaf.as_deref(), Some(lender), "{file}");
@@ -6885,6 +7014,7 @@ fn a_clear_after_a_failed_plan_reads_a_changed_input_name() {
         m.hold_plan_results = true;
         m.edit_docs("name", None, true, |p, _| p.set_read_as("a/x_n.png", after));
         fail_the_plan(&mut m);
+        wait_and_replan(&mut m, "a/rock01", SlotCommand::Clear);
         m.set_slot_command("a/rock01", 2, SlotCommand::Clear)
             .unwrap();
         let leaf = borrow_of(&m, "a/leaf", 2);
@@ -6915,6 +7045,7 @@ fn a_clear_after_a_failed_plan_reads_a_shortened_input_name() {
         p.set_read_as("rock01_n.png", None)
     });
     fail_the_plan(&mut m);
+    wait_and_replan(&mut m, "a/rock01", SlotCommand::Clear);
     m.set_slot_command("a/rock01", 2, SlotCommand::Clear)
         .unwrap();
     assert_eq!(borrow_of(&m, "a/leaf", 2).as_deref(), Some("a/rock02"));
@@ -6973,6 +7104,7 @@ fn a_clear_after_a_failed_plan_compares_the_names_below_the_project() {
             p.set_read_as(file, Some(&alias(then)))
         });
         fail_the_plan(&mut m);
+        wait_and_replan(&mut m, "textures/a/rock01", SlotCommand::Clear);
         m.set_slot_command("textures/a/rock01", 2, SlotCommand::Clear)
             .unwrap();
         let leaf = borrow_of(&m, "textures/a/leaf", 2);
@@ -7045,6 +7177,7 @@ fn clear_alias_then_borrow(mut m: sdc_gui::model::AppModel, file: &str, lender: 
         m.status_line
     );
     fail_the_plan(&mut m);
+    wait_and_replan(&mut m, "textures/a/rock01", SlotCommand::Clear);
     m.set_slot_command("textures/a/rock01", 2, SlotCommand::Clear)
         .unwrap();
     let leaf = borrow_of(&m, "textures/a/leaf", 2);
@@ -7058,4 +7191,756 @@ fn clear_alias_then_borrow(mut m: sdc_gui::model::AppModel, file: &str, lender: 
         matches!(lent, Some(SlotFill::Borrowed { from, .. }) if from == lender),
         "{lent:?}"
     );
+}
+
+/// `pbr_opened` with `leaf` sharing rock01's normal (slot 2) and `odd` its packed `_rmaos` (slot 6).
+fn leaf_and_odd_share(d: &std::path::Path) -> sdc_gui::model::AppModel {
+    let mut m = pbr_opened(d);
+    idle(&mut m);
+    m.edit_docs("t", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, Some("landscape/rock01"));
+        s.set_borrow("landscape/odd", 6, Some("landscape/rock01"));
+    });
+    idle(&mut m);
+    m
+}
+
+/// The Messages lines that say a share was lost.
+fn lost_lines(m: &sdc_gui::model::AppModel) -> Vec<String> {
+    (m.messages.entries())
+        .filter(|e| e.text.contains(" shared "))
+        .map(|e| e.text.clone())
+        .collect()
+}
+
+const LEAF_LOST: &str = "landscape/leaf shared rock01_normal.png; that slot is empty now.";
+
+fn replay_follow(m: &mut sdc_gui::model::AppModel, before: &str, project: &str) {
+    let after = m.sets_doc.as_ref().unwrap().text();
+    let picked = m.project.as_ref().unwrap().text();
+    undo_restores(m, before);
+    assert_eq!(m.project.as_ref().unwrap().text(), project);
+    m.redo();
+    idle(m);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), after);
+    assert_eq!(m.project.as_ref().unwrap().text(), picked);
+}
+
+/// Note TE3: a type change that gives a lent file another slot number takes its sharing sets along, in one step.
+#[test]
+fn a_type_change_takes_the_share_to_the_new_slot() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    let project = m.project.as_ref().unwrap().text();
+    let before = one_step(&mut m, None, |m| {
+        m.set_field(&normal, "subtype", serde_json::json!("height"));
+    });
+    assert_eq!(borrow_of(&m, "landscape/leaf", 2), None);
+    assert_eq!(
+        borrow_of(&m, "landscape/leaf", 4).as_deref(),
+        Some("landscape/rock01")
+    );
+    assert_eq!(
+        view(&set_views(&m), "landscape/leaf")
+            .slots
+            .get(&SlotKind::Height),
+        Some(&SlotFill::Borrowed {
+            from: "landscape/rock01".into(),
+            item: normal
+        })
+    );
+    assert_eq!(lost_lines(&m), Vec::<String>::new());
+    replay_follow(&mut m, &before, &project);
+}
+
+/// Note TE4: where the share can't follow (the borrower's slot is locked), or the file fills no slot any more, the line
+/// stays and a message names the set.
+#[test]
+fn a_type_change_the_share_cannot_follow_names_the_set() {
+    for locked in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = leaf_and_odd_share(d.path());
+        let normal = key_of(&m, "rock01_normal.png");
+        if locked {
+            m.edit_docs("t", None, true, |_, s| {
+                s.set_lock("landscape/leaf", 2, true)
+            });
+            idle(&mut m);
+            m.set_field(&normal, "subtype", serde_json::json!("height"));
+        } else {
+            m.set_helper_role(
+                &normal,
+                Some(engine::helper::HelperRole::Raw(engine::config::RawMap::Ao)),
+            );
+        }
+        idle(&mut m);
+        assert_eq!(lost_lines(&m), [LEAF_LOST], "locked {locked}");
+        assert_eq!(
+            borrow_of(&m, "landscape/leaf", 2).as_deref(),
+            Some("landscape/rock01")
+        );
+    }
+}
+
+/// Note TE2: the packed output follows its raw maps to another set, and with the last of them so do its sharing sets.
+#[test]
+fn moving_the_last_raw_map_of_a_lent_pack_takes_the_share_along() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    for (name, lender) in [
+        ("rock01_roughness.png", "landscape/rock01"),
+        ("rock01_ao.png", "landscape/leaf"),
+    ] {
+        let raw = key_of(&m, name);
+        let project = m.project.as_ref().unwrap().text();
+        let before = one_step(&mut m, None, |m| {
+            assert_eq!(
+                m.drop_choice(&raw, "landscape/leaf", DropChoice::Move),
+                DropOutcome::Joined
+            );
+        });
+        assert_eq!(
+            borrow_of(&m, "landscape/odd", 6).as_deref(),
+            Some(lender),
+            "{name}"
+        );
+        replay_follow(&mut m, &before, &project);
+    }
+    assert!(matches!(
+        view(&set_views(&m), "landscape/odd").slots.get(&SlotKind::Rmaos),
+        Some(SlotFill::Borrowed { from, .. }) if from == "landscape/leaf"
+    ));
+}
+
+/// Note TE4: a lent file deleted or renamed outside the app. Nothing is guessed: the message names the set.
+#[test]
+fn a_lent_file_gone_from_disk_names_the_sets_that_shared_it() {
+    for renamed in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = leaf_and_odd_share(d.path());
+        let normal = key_of(&m, "rock01_normal.png");
+        let at = m.item(&normal).unwrap().input.clone();
+        if renamed {
+            std::fs::rename(&at, at.with_file_name("old_bump.png")).unwrap();
+        } else {
+            std::fs::remove_file(&at).unwrap();
+        }
+        m.replan();
+        idle(&mut m);
+        assert_eq!(lost_lines(&m), [LEAF_LOST], "renamed {renamed}");
+        m.replan();
+        idle(&mut m);
+        assert_eq!(lost_lines(&m), [LEAF_LOST], "said once, renamed {renamed}");
+    }
+}
+
+#[test]
+fn duplicate_lenders_type() {
+    check_duplicate("type");
+}
+
+#[test]
+fn duplicate_lenders_move() {
+    check_duplicate("move");
+}
+
+#[test]
+fn duplicate_lenders_new() {
+    check_duplicate("new");
+}
+
+fn check_duplicate(action: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    idle(&mut m);
+    m.save().unwrap();
+    let path = d.path().join("textures/sdc-project.toml");
+    let mut text = std::fs::read_to_string(&path).unwrap_or_default();
+    text.push_str(
+        r#"
+[[sets]]
+id = "landscape/leaf"
+borrow.slot2 = "landscape/wall"
+borrow.slot4 = "landscape/cliff"
+borrow.slot6 = "landscape/bush"
+[[sets]]
+id = "landscape/LEAF"
+borrow.slot02 = "landscape/rock01"
+borrow.slot06 = "landscape/rock01"
+"#,
+    );
+    std::fs::write(path, text).unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    let lines = |m: &sdc_gui::model::AppModel| {
+        m.sets_doc
+            .as_ref()
+            .unwrap()
+            .entries()
+            .iter()
+            .filter(|e| e.id.eq_ignore_ascii_case("landscape/leaf"))
+            .map(|e| e.borrow.clone())
+            .collect::<Vec<_>>()
+    };
+    let before = lines(&m);
+    assert_eq!(before.len(), 2);
+    if action == "type" {
+        m.set_field(&key_of(&m, "rock01_normal.png"), "subtype", json!("height"));
+    } else {
+        for name in ["rock01_roughness.png", "rock01_ao.png"] {
+            let raw = key_of(&m, name);
+            if action == "new" {
+                m.drop_new_set(&raw).unwrap();
+            } else {
+                assert_eq!(
+                    m.drop_choice(&raw, "landscape/odd", DropChoice::Move),
+                    DropOutcome::Joined
+                );
+            }
+            idle(&mut m);
+        }
+    }
+    idle(&mut m);
+    m.save().unwrap();
+    m.reload_documents();
+    idle(&mut m);
+    assert_eq!(lines(&m), before, "{action}");
+}
+
+#[test]
+fn an_unreadable_share_waits_for_evidence() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    let at = m.item(&normal).unwrap().input.clone();
+    std::fs::write(&at, b"broken").unwrap();
+    for _ in 0..2 {
+        m.replan();
+        idle(&mut m);
+        assert!(m.item(&normal).unwrap().unreadable);
+        assert!(lost_lines(&m).is_empty(), "{:?}", lost_lines(&m));
+    }
+    std::fs::remove_file(at).unwrap();
+    m.replan();
+    idle(&mut m);
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+}
+
+#[test]
+fn an_excluded_missing_share_marks_its_card_alone() {
+    use sdc_gui::model::{bottom::problems, set_groups::GroupTarget};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    m.move_to_group(&["landscape/leaf".into()], GroupTarget::New("out".into()))
+        .unwrap();
+    idle(&mut m);
+    m.set_group_excluded("out", true).unwrap();
+    idle(&mut m);
+    m.save().unwrap();
+    let root = m.root.clone().unwrap();
+    std::fs::remove_file(root.join("landscape/rock01_normal.png")).unwrap();
+    let mut again = sdc_gui::model::AppModel::new(m.settings.clone(), None, session());
+    again.open_folder(root);
+    idle(&mut again);
+    let all = set_views(&again);
+    let leaf = view(&all, "landscape/leaf");
+    assert!(!again.in_run(&leaf.key));
+    assert!(leaf
+        .missing
+        .iter()
+        .any(|x| matches!(x, Missing::Borrow { slot: 2, .. })));
+    assert!(
+        !problems(&again)
+            .iter()
+            .any(|p| p.text.contains("slot2 from landscape/rock01")),
+        "an excluded set should have no Problems row"
+    );
+}
+
+#[test]
+fn a_type_pick_never_lends_the_receiving_slots_borrow() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    m.set_field("landscape/odd.png", "subtype", json!("height"));
+    idle(&mut m);
+    m.edit_docs("share", None, true, |_, s| {
+        s.set_borrow(ROCK, 4, Some("landscape/odd"))
+    });
+    idle(&mut m);
+    assert!(matches!(
+        view(&set_views(&m), ROCK).slots.get(&SlotKind::Height),
+        Some(SlotFill::Borrowed { .. })
+    ));
+    m.set_field("landscape/rock01_normal.png", "subtype", json!("height"));
+    idle(&mut m);
+    assert_eq!(borrow_of(&m, "landscape/leaf", 2).as_deref(), Some(ROCK));
+    assert_eq!(borrow_of(&m, "landscape/leaf", 4), None);
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+}
+
+#[test]
+fn a_raw_move_never_lends_the_receiving_slots_borrow() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), true, false);
+    m.edit_docs("share", None, true, |_, s| {
+        s.set_borrow("landscape/odd", 6, Some(ROCK));
+        s.set_borrow("landscape/leaf", 6, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    for name in ["rock01_roughness.png", "rock01_ao.png"] {
+        let raw = key_of(&m, name);
+        assert_eq!(
+            m.drop_choice(&raw, "landscape/leaf", DropChoice::Move),
+            DropOutcome::Joined
+        );
+        idle(&mut m);
+    }
+    assert_eq!(borrow_of(&m, "landscape/odd", 6).as_deref(), Some(ROCK));
+    assert_eq!(
+        borrow_of(&m, "landscape/leaf", 6).as_deref(),
+        Some("landscape/rock02")
+    );
+    assert!(
+        lost_lines(&m).iter().any(|l| l.contains("landscape/odd")),
+        "{:?}",
+        lost_lines(&m)
+    );
+}
+
+#[test]
+fn a_bulk_pick_cannot_merge_two_shares_into_one_height() {
+    use sdc_gui::model::bulk::BulkOp;
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("textures/landscape")).unwrap();
+    write_auto_png(d.path(), "landscape/rock01_g.png");
+    let mut m = leaf_and_odd_share(d.path());
+    let keys = [
+        "landscape/rock01_normal.png".to_string(),
+        "landscape/rock01_g.png".to_string(),
+    ];
+    m.set_field(&keys[1], "subtype", json!("glow"));
+    idle(&mut m);
+    m.edit_docs("share", None, true, |_, s| {
+        s.set_borrow("landscape/odd", 3, Some(ROCK))
+    });
+    idle(&mut m);
+    assert_eq!(
+        slot_of(m.item(&keys[1]).unwrap()).unwrap().slot_number(),
+        Some(3)
+    );
+    m.apply_bulk_edit(&keys, "subtype", BulkOp::Set(json!("height")));
+    idle(&mut m);
+    for k in &keys {
+        assert_eq!(slot_of(m.item(k).unwrap()), Some(SlotKind::Height));
+    }
+    let lines = lost_lines(&m);
+    for (id, n) in [("landscape/leaf", 2), ("landscape/odd", 3)] {
+        assert_eq!(borrow_of(&m, id, n).as_deref(), Some(ROCK));
+        assert_eq!(borrow_of(&m, id, 4), None);
+        assert!(lines.iter().any(|l| l.contains(id)), "{lines:?}");
+    }
+    // A second write in another set leaves the lender with one Height.
+    m.undo();
+    idle(&mut m);
+    m.apply_bulk_edit(
+        &[keys[0].clone(), "landscape/odd.png".into()],
+        "subtype",
+        BulkOp::Set(json!("height")),
+    );
+    idle(&mut m);
+    assert_eq!(borrow_of(&m, "landscape/leaf", 4).as_deref(), Some(ROCK));
+}
+
+/// A CS PBR subtype edit needs a full plan. Use a Vanilla normal to check the notification before that plan lands.
+#[test]
+fn a_partial_landing_reports_the_lost_share_once() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    m.set_target(engine::config::Target::Vanilla);
+    idle(&mut m);
+    let normal = "landscape/rock01_normal.png";
+    m.edit_docs("share", None, true, |p, s| {
+        p.set_file_value(normal, "subtype", &json!("normal"));
+        s.set_borrow("landscape/leaf", 2, Some(ROCK));
+        s.set_borrow("landscape/leaf", 4, Some("landscape/odd"));
+    });
+    idle(&mut m);
+    crate::packed_tables::fast_only(&mut m, |m| m.set_field(normal, "subtype", json!("height")));
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+    m.hold_plan_results = false;
+    m.replan();
+    idle(&mut m);
+    assert_eq!(lost_lines(&m), [LEAF_LOST]);
+}
+
+#[test]
+fn moving_a_pack_into_its_direct_borrower_keeps_the_other_shares() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    m.edit_docs("share", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 6, Some("landscape/ROCK01"))
+    });
+    idle(&mut m);
+    for name in ["rock01_roughness.png", "rock01_ao.png"] {
+        let raw = key_of(&m, name);
+        let project = m.project.as_ref().unwrap().text();
+        let before = one_step(&mut m, None, |m| {
+            assert_eq!(
+                m.drop_choice(&raw, "landscape/leaf", DropChoice::Move),
+                DropOutcome::Joined
+            );
+        });
+        replay_follow(&mut m, &before, &project);
+    }
+    assert_eq!(lost_lines(&m), Vec::<String>::new());
+    assert_eq!(borrow_of(&m, "landscape/leaf", 6), None);
+    assert_eq!(
+        borrow_of(&m, "landscape/odd", 6).as_deref(),
+        Some("landscape/leaf")
+    );
+    assert!(matches!(
+        view(&set_views(&m), "landscape/odd").slots.get(&SlotKind::Rmaos),
+        Some(SlotFill::Borrowed { from, .. }) if from == "landscape/leaf"
+    ));
+}
+
+#[test]
+fn type_follow_skips_hidden_skin_slots() {
+    for (ty, slot) in [("skin_wet", 9), ("skin_detail", 10)] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = leaf_and_odd_share(d.path());
+        let views = set_views(&m);
+        let leaf = view(&views, "landscape/leaf");
+        assert!(!leaf.skin && !leaf.shared);
+        check_skipped_follow(&mut m, ty, slot);
+    }
+}
+
+#[test]
+fn type_follow_keeps_a_record_fill() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let other = "landscape/odd.png";
+    m.set_field(other, "subtype", json!("height"));
+    idle(&mut m);
+    let written = format!("textures/{}", m.item(other).unwrap().job_key);
+    let map = sdc_gui::sets_doc::TxstMap {
+        plugin: "a.esp".into(),
+        formid: "1".into(),
+        edid: "L".into(),
+        slots: std::collections::BTreeMap::from([(4, written)]),
+        base: None,
+    };
+    m.edit_docs("record", None, true, |_, s| {
+        s.set_txst("landscape/leaf", Some(&map))
+    });
+    idle(&mut m);
+    let filled = |m: &sdc_gui::model::AppModel| {
+        view(&set_views(m), "landscape/leaf")
+            .filled
+            .contains_key(&4)
+    };
+    assert!(filled(&m));
+    check_skipped_follow(&mut m, "height", 4);
+    assert!(filled(&m));
+}
+
+#[test]
+fn type_follow_keeps_an_external_record_texture() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let path = "textures/vanilla/stone_p.dds";
+    let map = sdc_gui::sets_doc::TxstMap {
+        plugin: "a.esp".into(),
+        formid: "1".into(),
+        edid: "L".into(),
+        slots: std::collections::BTreeMap::from([(4, path.into())]),
+        base: None,
+    };
+    m.edit_docs("record", None, true, |_, s| {
+        s.set_txst("landscape/leaf", Some(&map))
+    });
+    idle(&mut m);
+    let check_record = |m: &sdc_gui::model::AppModel| {
+        let views = set_views(m);
+        assert!(matches!(
+            slot_shown(view(&views, "landscape/leaf"), SlotKind::Height),
+            SlotShown::Record { path: p } if p == path
+        ));
+    };
+    check_record(&m);
+    check_skipped_follow(&mut m, "height", 4);
+    check_record(&m);
+}
+
+fn check_height_command(command: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    let id = "landscape/leaf";
+    m.set_field("landscape/leaf.png", "subtype", json!("pbr_albedo"));
+    idle(&mut m);
+    m.set_json_value(id, "slot4", Some(json!(command)));
+    idle(&mut m);
+    let views = set_views(&m);
+    let leaf = view(&views, id);
+    assert_eq!(leaf.settings["slot4"], json!(command));
+    assert_eq!(leaf.linked.contains_key(&4), !command.is_empty());
+    check_skipped_follow(&mut m, "height", 4);
+    assert_eq!(view(&set_views(&m), id).settings["slot4"], json!(command));
+}
+
+#[test]
+fn type_follow_respects_a_link() {
+    check_height_command(r"textures\other\brick_p.dds");
+}
+
+#[test]
+fn type_follow_respects_a_clear() {
+    check_height_command("");
+}
+
+#[test]
+fn type_follow_respects_a_clear_activated_by_the_new_albedo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["a_n.png", "b_p.png"],
+        "[files.'a_n.png']\nsubtype = 'normal'\n[files.'b_p.png']\nsubtype = 'height'\n",
+    );
+    m.edit_docs("share", None, true, |_, s| {
+        s.set_borrow("b", 2, Some("a"));
+        s.set_value("b", "slot1", Some(json!("")));
+    });
+    idle(&mut m);
+    let views = set_views(&m);
+    let b = view(&views, "b");
+    assert!(!b.json);
+    assert_eq!(b.settings["slot1"], json!(""));
+    assert_eq!(slot_shown(b, SlotKind::Diffuse), SlotShown::Empty);
+    m.set_field("a_n.png", "subtype", json!("pbr_albedo"));
+    idle(&mut m);
+    assert_eq!(borrow_of(&m, "b", 1), None);
+    assert_eq!(borrow_of(&m, "b", 2).as_deref(), Some("a"));
+    assert_eq!(
+        lost_lines(&m),
+        ["b shared a_n.png; that slot is empty now."]
+    );
+}
+
+#[test]
+fn type_follow_preserves_shared_skin_cards() {
+    use crate::txst_map::{project, X};
+
+    let d = tempfile::tempdir().unwrap();
+    let normal = "textures/s/head_n.png";
+    let mut m = project(
+        d.path(),
+        &[
+            "textures/s/x_sk.png",
+            "textures/s/x_wet.png",
+            normal,
+            "textures/s/head.png",
+        ],
+    );
+    m.edit_docs("share", None, true, |p, s| {
+        p.set_file_value(normal, "subtype", &json!("normal"));
+        s.set_borrow(X, 2, Some("textures/s/head"));
+    });
+    idle(&mut m);
+    let check_cards = |m: &sdc_gui::model::AppModel| {
+        let views = set_views(m);
+        let face = view(&views, X);
+        assert!(
+            face.shared && !face.skin,
+            "{:?} {:?}",
+            face.shader,
+            face.slots
+        );
+        assert!(editor_cells(face)
+            .iter()
+            .any(|c| c.kind == SlotKind::SkinWet));
+    };
+    check_cards(&m);
+    assert!(
+        matches!(view(&set_views(&m), X).slots.get(&SlotKind::Normal),
+        Some(SlotFill::Borrowed { item, .. }) if item == normal)
+    );
+    let project = m.project.as_ref().unwrap().text();
+    let before = one_step(&mut m, None, |m| {
+        m.set_field(normal, "subtype", json!("height"));
+    });
+    assert_eq!(borrow_of(&m, X, 4), None);
+    assert_eq!(borrow_of(&m, X, 2).as_deref(), Some("textures/s/head"));
+    assert_eq!(
+        lost_lines(&m),
+        ["textures/s/x shared head_n.png; that slot is empty now."]
+    );
+    check_cards(&m);
+    replay_follow(&mut m, &before, &project);
+}
+
+#[test]
+fn a_manual_share_cannot_hide_shared_skin_cards() {
+    use crate::txst_map::{project, X};
+
+    let d = tempfile::tempdir().unwrap();
+    let height = "textures/s/rock_p.png";
+    let mut m = project(
+        d.path(),
+        &[
+            "textures/s/x_sk.png",
+            "textures/s/x_wet.png",
+            height,
+            "textures/s/rock.png",
+        ],
+    );
+    m.set_field(height, "subtype", json!("height"));
+    idle(&mut m);
+    assert!(view(&set_views(&m), X).shared);
+    assert_eq!(slot_of(m.item(height).unwrap()), Some(SlotKind::Height));
+    let outcome = m.drop_borrow(height, "textures/s/rock", X).unwrap();
+    assert!(
+        matches!(&outcome, BorrowOutcome::Refused(why) if why.contains("shared skin")),
+        "{outcome:?}"
+    );
+    assert_eq!(borrow_of(&m, X, 4), None);
+}
+
+fn check_skipped_follow(m: &mut sdc_gui::model::AppModel, ty: &str, slot: u8) {
+    let project = m.project.as_ref().unwrap().text();
+    let before = one_step(m, None, |m| {
+        m.set_field("landscape/rock01_normal.png", "subtype", json!(ty));
+    });
+    assert_eq!(borrow_of(m, "landscape/leaf", slot), None, "{ty}");
+    assert_eq!(borrow_of(m, "landscape/leaf", 2).as_deref(), Some(ROCK));
+    assert_eq!(lost_lines(m), [LEAF_LOST]);
+    replay_follow(m, &before, &project);
+}
+
+fn wait_and_replan(m: &mut sdc_gui::model::AppModel, id: &str, cmd: SlotCommand) {
+    chain_waits(m, id, 2, cmd);
+    m.hold_plan_results = false;
+    m.replan();
+    idle(m);
+}
+
+const CHAIN_WAIT: &str =
+    "Another set shares this slot through yours. Undo the last change or fix the planning error, then try again.";
+
+fn chain_waits(m: &mut sdc_gui::model::AppModel, id: &str, slot: u8, cmd: SlotCommand) {
+    let before = m.sets_doc.as_ref().unwrap().text();
+    assert_eq!(m.set_slot_command(id, slot, cmd), Err(CHAIN_WAIT.into()));
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+}
+
+#[test]
+fn clear_waits_after_a_failed_plan_loses_a_pack() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), true, false);
+    m.edit_docs("chain", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 6, Some(ROCK));
+        s.set_borrow(ROCK, 6, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    m.remove_member(ROCK, "landscape/rock01_roughness.png")
+        .unwrap();
+    idle(&mut m);
+    assert!(view(&set_views(&m), ROCK)
+        .members
+        .iter()
+        .any(|k| k.ends_with("_rmaos")));
+    m.hold_plan_results = true;
+    m.remove_member(ROCK, "landscape/rock01_ao.png").unwrap();
+    fail_the_plan(&mut m);
+    chain_waits(&mut m, ROCK, 6, SlotCommand::Clear);
+}
+
+#[test]
+fn clear_waits_after_a_failed_plan_changes_a_helper_role() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    m.edit_docs("normal", None, true, |p, _| {
+        p.set_file_value(&normal, "subtype", &json!("normal"))
+    });
+    idle(&mut m);
+    m.hold_plan_results = true;
+    m.edit_docs("helper", None, true, |p, _| {
+        p.set_file_value(&normal, "helper.role", &json!("ao"))
+    });
+    fail_the_plan(&mut m);
+    chain_waits(&mut m, ROCK, 2, SlotCommand::FromSet);
+}
+
+#[test]
+fn clear_waits_after_a_failed_plan_stops_reencoding() {
+    let d = tempfile::tempdir().unwrap();
+    bc1_dds(&d.path().join("textures/b_n.dds"));
+    let mut m = textures_fixture(d.path(), &["a.png", "b.png", "c.png", "c_n.png"],
+        "[files.'b_n.dds']\nreencode = true\nsubtype = 'normal'\n[files.'c_n.png']\nsubtype = 'normal'\n");
+    m.edit_docs("chain", None, true, |_, s| {
+        s.set_borrow("a", 2, Some("b"));
+        s.set_borrow("b", 2, Some("c"));
+    });
+    idle(&mut m);
+    assert!(m.reencode_on("b_n.dds"));
+    m.hold_plan_results = true;
+    m.set_reencode(&["b_n.dds".into()], false);
+    assert!(!m.reencode_on("b_n.dds"));
+    fail_the_plan(&mut m);
+    chain_waits(&mut m, "b", 2, SlotCommand::Clear);
+}
+
+#[test]
+fn clear_after_a_failed_plan_counts_all_cube_faces() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let sky = d.path().join("textures/sky");
+    std::fs::create_dir_all(&sky).unwrap();
+    m.edit_docs("cube", None, true, |p, _| {
+        for f in ["px", "nx", "py", "ny", "pz", "nz"] {
+            let name = format!("env_{f}.png");
+            image::RgbImage::from_pixel(16, 16, image::Rgb([5, 6, 7]))
+                .save(sky.join(&name))
+                .unwrap();
+            p.set_file_value(&format!("sky/{name}"), "subtype", &json!("cubemap"));
+        }
+    });
+    idle(&mut m);
+    assert!(m.items.iter().any(|i| i.name.ends_with("(6 faces)")));
+    m.hold_plan_results = true;
+    m.replan();
+    fail_the_plan(&mut m);
+    m.set_slot_command(ROCK, 2, SlotCommand::Clear).unwrap();
+    assert_eq!(borrow_of(&m, ROCK, 2), None);
+    assert_eq!(borrow_of(&m, "landscape/leaf", 2).as_deref(), Some(ROCK));
+}
+
+#[test]
+fn rename_rechecks_automatic_sets_after_a_shader_only_edit() {
+    use engine::shader::Shader;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["rock.png", "skin_n.png", "skin_wet.png", "sand.png"],
+        "",
+    );
+    m.set_shader("skin", Some(Shader::AdvancedSkin));
+    idle(&mut m);
+    assert!(m.delete_set("sand"));
+    idle(&mut m);
+    assert_eq!(m.set_of_item_probe("skin_wet.png").unwrap().id, "skin");
+    let reserved = |id: &str| {
+        Err(format!(
+            "{id} is still the automatic set of a file; pick another name"
+        ))
+    };
+    assert_eq!(m.rename_set("rock", "sand"), reserved("sand"));
+    let rev = m.project.as_ref().unwrap().rev();
+    m.hold_plan_results = true;
+    // A direct sets edit isolates the shader from automatic writes to the normal's type.
+    m.edit_docs("shader", None, true, |_, s| s.set_shader("skin", None));
+    assert_eq!(m.project.as_ref().unwrap().rev(), rev);
+    assert_eq!(m.rename_set("rock", "skin_wet"), reserved("skin_wet"));
 }

@@ -19,11 +19,20 @@ use crate::sets_doc::{SetEntry, SetsDoc};
 use engine::discover::is_input_ext;
 use engine::group::TextureSet;
 use engine::sets::{fold_id, same_id, set_id, set_key};
-use engine::skeleton::Regrouped;
+use engine::skeleton::{Regrouped, Skeleton};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
-use std::sync::Arc;
+use std::rc::Rc;
+use std::sync::{Arc, Weak};
+
+/// The session can replace its skeleton before the GUI lands the plan. Record-derived
+/// shaders also depend on the current views, including the sets document.
+pub(super) struct Grouped {
+    skeleton: Weak<Skeleton>,
+    views: super::ViewKey,
+    result: Rc<Regrouped>,
+}
 
 /// Why nothing of a set is edited while its new id waits for the plan (`AppModel::renaming`).
 const RENAMING: &str = "Tessalith is still renaming this set. One moment.";
@@ -936,6 +945,41 @@ impl AppModel {
     ) -> Result<Regrouped, String> {
         let skeleton = self.session.as_ref().and_then(|s| s.skeleton());
         let skeleton = skeleton.ok_or("the textures are not planned yet")?;
+        self.regroup_on(&skeleton, p, d, moves)
+    }
+
+    pub(super) fn grouped(&self) -> Option<Rc<Regrouped>> {
+        let project = self.project.as_ref()?;
+        let skeleton = self.session.as_ref()?.skeleton()?;
+        {
+            let mut cache = self.own_cache.borrow_mut();
+            cache.sync(self.items_rev(), project.rev());
+            if let Some(g) = &cache.grouped {
+                if g.skeleton.ptr_eq(&Arc::downgrade(&skeleton)) && self.view_key_matches(&g.views)
+                {
+                    return Some(g.result.clone());
+                }
+            }
+        }
+        let now = self
+            .regroup_on(&skeleton, Some(project), self.sets_doc.as_ref(), &[])
+            .ok()?;
+        let result = Rc::new(now);
+        self.own_cache.borrow_mut().grouped = Some(Grouped {
+            skeleton: Arc::downgrade(&skeleton),
+            views: self.view_key(),
+            result: result.clone(),
+        });
+        Some(result)
+    }
+
+    fn regroup_on(
+        &self,
+        skeleton: &Skeleton,
+        p: Option<&ProjectDoc>,
+        d: Option<&SetsDoc>,
+        moves: &[(String, String)],
+    ) -> Result<Regrouped, String> {
         let new_id = |id: String| {
             let to = moves.iter().find(|(from, _)| same_id(from, &id));
             to.map_or(id, |(_, to)| to.clone())

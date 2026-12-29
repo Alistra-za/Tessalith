@@ -3742,6 +3742,20 @@ ARCHIVED (wording before the edit; superseded in part by Note RS4, 2026-12-26)
 
 ## Note JN — A borrow follows its texture (owner addition B2; main team, 2026-11-17)
 
+ARCHIVED (wording before the edit; superseded in part by Note TE, 2026-12-28)
+- **JN6 Not done and known limits.**
+  - B2-4 (store borrows by file) is not chosen: it is a format change, and a recipe change renames a packed key (`_rmaos` ↔ `_rfaos`) while set and slot stay.
+  - `shortcut:` these leave the share stale with no count, and the card's **?** says so. Upgrade if a user loses a share that way:
+    - a type change that moves the file to another slot or makes it a helper;
+    - a packed output whose raw maps move;
+    - files renamed on disk outside the GUI;
+    - a lent file deleted on disk: after the next plan the lender no longer has it, each sharing set's slot shows the red **?** ("(it has none)") with **Remove from set** and a Problems row, and no toast names the sets.
+  - A packed output whose raw maps are not members of its set keeps lending until the set's card goes; its sharing sets then go empty with no toast. No fixture reaches this today: a pack whose raw maps are moved to another set follows them (final fix wave probe).
+  - **Remove from set** on a share line that fills nothing (`remove_missing`) passes nothing on, unlike B2-12 (JN4): the sets sharing through that line showed nothing before and show nothing after.
+  - A written cycle (m6): a Share into a slot can point a set X at the new source S while S's own hand-edited line for that slot still names X. Only a hand edit makes a set own a file and share the same slot. The view-time walk stops on the cycle: S lends its own file, X fills from S, and S's card shows "(it has none)" for its line. Not cleared automatically.
+  - A set that shares a slot from itself is reported, not cleared: JN1.
+  - A lender with two files of one kind in a slot cannot be tested (their outputs collide).
+
 ARCHIVED (wording before the edit; superseded in part by Note NS, 2026-12-15)
   - `entry_view` follows a lender's own `borrow.slotN` to the set that owns the file. A `seen` guard starts at the borrower's own id, so a cycle and a self-borrow fill nothing. A cycle reads "(it has none)". A self-borrow (a hand edit only) keeps the set's own file, and its card line reads "(this set itself)" (`Missing::Borrow.itself`; t1).
 
@@ -4585,3 +4599,30 @@ ARCHIVED (wording before the edit, superseded in part by Note TI, 2026-12-28)
 - **TI1 One conversion root.** `sdc convert` refuses input folders whose effective prefixes differ after ASCII case folding. One output root cannot preserve both paths.
 - **TI2 Nested textures folders.** HQ8 keeps the paths. A plan warns once on the project when a nested `textures` folder suppresses the prefix and a discovered input has no `textures` component below its root.
 - **TI6 Float albedos (owner).** In 3.8.0, Vanilla and CM diffuse recipes and the diffuse half of a grass stack take sRGB values. Convert linear albedo RGB before enlargement and tag only that source role `albedo:linear-to-srgb` in the derived identity, so `if-changed` replaces the affected outputs without moving any encode mark. Alpha, normals and scalar sources keep their existing treatment. This supersedes the float albedo part of CN24.
+
+## Note TJ — Set edits and automatic choices (builder, 2026-12-28)
+
+ARCHIVED (wording before the edit, superseded in part by Note TJ, 2026-12-28)
+- **NS15 A lender lends the file its own entry names (reverses JN1's "Own-first"; amends JN2, JN4, JS2, JS7, JW4, LB4).** `sets::lent_file` follows the lender's own `borrow.slotN` line, set by set. A lender's own file is lent only when it has no line there, or the line leads to no file (a set that is gone, a loop, sets with no file in that slot). `SlotFill::Borrowed.from` is the set whose file is read. Why: the borrower's entry and its lender's entry named two files for one shared slot.
+  - **A displaced own file** (its set's line leads to another file) is lent to nobody. Moving it, taking it out or handing it over rewrites no share. Sharing it is refused, "{set} lends the file it borrows for slot {n}, not its own {file}", except into the set its line names, since that Share drops the line (JN3). Deleting its set passes the sets that share the slot on to the set its line names. Clearing the line makes the set lend its own file again.
+  - **Edits that can rewrite a share line wait for the plan** (PB9), on a chain or not. After a failed plan **Clear**, **From this set** and removing a dead share line go ahead, so a bad share can always be cleared.
+  - **A project that already holds a chain through a set with its own file** changes on its next export with no line rewritten: PGPatcher slot strings and skin and XPMF references can name the other file, a Vanilla copy can get new bytes at its path, the file that is read can move to the prefix of its first PBR user (also one left out of the export), and roughness can bake from another normal. Opening the project moves no automatic `alpha.policy = "data"` from the displaced normal to the one that is read; JS7 acts on the user's edits only. The displaced file is still exported, and superseded DDS files stay on disk. No arm moves: the engine's bytes for given inputs are the same.
+
+ARCHIVED (wording before the edit, superseded in part by Note TJ, 2026-12-28)
+  - **Edits that can rewrite a share line wait for the plan** (PB9), on a chain or not. After a failed plan removing a dead share line still works. **Clear** and **From this set** can also drop a line unless passing a chain on needs a fresh plan (TJ4).
+- **TJ4 Clear after a failed plan (NS15, JN4).** Only a chain needs a decision about passing the slot on. Check the input list again and regroup with the current documents. If discovery is incomplete, the files differ, grouping fails or a changed member’s slot is uncertain, wait for a successful plan before changing the lines.
+
+## Note TE — What follows a file or a name that moves (2026-12-28)
+
+ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)
+- **TE1 A recipe is stored where the engine reads it (amends PY7's consequences for the GUI).** In a set without a diffuse a packed file is named after its recipe's first source, so the two recipes can have two names. The GUI reads, writes and clears `packing.recipe` under the name of the recipe the set builds with none written (`chosen_recipe`), and carries the fills to the new output's own name. The engine counts a `[files]` entry it read for the kind it builds as naming a file.
+- **TE2 The sharing sets follow a packed output with its raw maps (amends JN2).** When the drop dialog's Move or a new set takes the last raw map a set packs, the sets sharing that packed slot from it share it from the target set, in the same undo step. While the set keeps another raw map of the pack, they stay.
+- **TE3 A type pick takes the share to the new slot number (amends JN6).** A sharing set moves from `borrow.slot<old>` to `borrow.slot<new>`, in the pick's undo step, when it has no file and no share line in the new number and locks neither. Nothing moves when the lender has another file in the old or the new number, while a plan is pending or failed, or for a type reset.
+- **TE4 What can't follow is named.** When a plan lands and a shared slot is empty although its line stayed, because the file is gone from disk or has another slot or none now, one Info message names the sets and the files. The line stays (HE3). A file that can't be asked about is not called gone, and a renamed file is never matched to its new name.
+
+ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)
+- **TE2 The sharing sets follow a packed output with its raw maps (amends JN2).** Move and New set take the sharing sets along with the last raw map of a lent pack in one Undo step. The lines stay if the source keeps another raw map or the target already borrows that slot. A Move that leaves shares empty names those sets (TE4). Only the first entry of each folded id decides and receives these edits and those in TE3.
+- **TE3 A type pick takes the share to the new slot number (amends JN6).** An explicit pick moves a share in the same Undo step only when the borrower owns and borrows nothing in the destination and locks neither slot. The lender must lend its own file, leave no other file in the old slot and have just that file in the new slot without borrowing there. Count all files taking the type in a bulk pick together. Nothing follows a reset or a pick while a plan is pending or failed.
+
+ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)
+- **TE3 A type pick takes the share to the new slot number (amends JN6).** An explicit pick moves a share in the same Undo step only when the borrower can use the destination (slots 9 and 10 require a skin or shared set), has no file, share line or record fill there and locks neither slot. The lender must lend its own file, leave no other file in the old slot and have just that file in the new slot without borrowing there. Count all files taking the type in a bulk pick together. Nothing follows a reset or a pick while a plan is pending or failed.

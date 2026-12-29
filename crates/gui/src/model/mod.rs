@@ -1283,6 +1283,8 @@ struct BatchOnce {
     views: std::cell::RefCell<Option<Arc<pbr_follow::ViewIndex>>>,
     /// The recorded PBR members whose file is gone have left `auto_pbr`.
     gone_dropped: bool,
+    /// Members taking the same explicit type in this batch. The landed slots still hold their old types.
+    type_picks: HashSet<String>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -1934,6 +1936,8 @@ pub struct AppModel {
     last_inputs: Option<EngineInputs>,
     /// Membership edits applied to the sets on screen. A newer request can still be in flight.
     landed_membership: Vec<engine::sets::SetEdit>,
+    /// Last resolved shares whose source could not be read on the latest landing (TE4).
+    uncertain_shares: Vec<sets::SharedNow>,
     /// Automatic re-plans in a row because the inputs changed; bounded so a bug can never loop.
     auto_replans: u8,
     /// A cleanup waiting for the plan that shows its new defaults (the note is written then).
@@ -1991,6 +1995,9 @@ pub struct AppModel {
     plan_sig: (u64, u64),
     /// The request signature of the last landed full plan: a partial is sent only while the request still has it.
     landed_sig: Option<u64>,
+    /// TJ4 also needs [files] and edits to the sets document outside the plan request.
+    plan_docs: [u64; 2],
+    landed_docs: Option<[u64; 2]>,
     /// Tests: `Partial` and `Planned` messages are parked (`take_held`) instead of handled, so a test can deliver
     /// them in the order it wants.
     #[cfg(feature = "test-hooks")]
@@ -2364,6 +2371,7 @@ impl AppModel {
             hold_cache: Default::default(),
             last_inputs: None,
             landed_membership: Vec::new(),
+            uncertain_shares: vec![],
             auto_replans: 0,
             type_pending: None,
             type_base: None,
@@ -2392,6 +2400,8 @@ impl AppModel {
             plan_files: Default::default(),
             plan_sig: (0, 0),
             landed_sig: None,
+            plan_docs: [0; 2],
+            landed_docs: None,
             #[cfg(feature = "test-hooks")]
             hold_plan_results: false,
             #[cfg(feature = "test-hooks")]
@@ -2477,6 +2487,7 @@ impl AppModel {
         self.dirty_keys.clear();
         self.plan_files.clear();
         self.landed_sig = None;
+        self.landed_docs = None;
         self.partial_pending = false;
         // Another folder's item keys can be the same strings: its list must not show here.
         self.used_by.current = None;
@@ -2547,6 +2558,7 @@ impl AppModel {
         self.sets_root = None;
         self.also_written = None;
         self.unmatched_keys.clear();
+        self.uncertain_shares.clear();
         self.ignored_keys.clear();
         self.plan_skipped = Default::default();
         self.unreadable.clear();
@@ -3256,6 +3268,7 @@ impl AppModel {
         self.plan_files = files;
         let sig = req.sig_without_files();
         self.plan_sig = (self.edit_seq, sig);
+        self.plan_docs = self.document_signatures();
         if !files_edit || self.landed_sig != Some(sig) || self.dirty_keys.is_empty() {
             return;
         }
@@ -3319,8 +3332,11 @@ impl AppModel {
                     && !shared
                 {
                     self.applied_seq = seq;
+                    self.landed_docs = (seq == self.plan_sig.0).then_some(self.plan_docs);
                     self.land_recipes_of(&view.items, &view.recipes);
+                    let shared = self.shares_now();
                     self.apply_partial(view, &scope, &new);
+                    self.note_vanished_shares(shared);
                 }
             }
             _ => {}
@@ -3699,10 +3715,13 @@ impl AppModel {
                     Ok(view) => {
                         self.preview.resume_encodes();
                         self.landed_sig = Some(self.plan_sig.1);
+                        self.landed_docs = Some(self.plan_docs);
                         if let Some(inputs) = &self.last_inputs {
                             self.landed_membership.clone_from(&inputs.set_edits);
                         }
-                        self.apply_plan(view)
+                        let shared = self.shares_now();
+                        self.apply_plan(view);
+                        self.note_vanished_shares(shared);
                     }
                     Err(f) => self.plan_failed(f),
                 }
@@ -5181,6 +5200,7 @@ impl AppModel {
             landed: Default::default(),
             views: Default::default(),
             gone_dropped: false,
+            type_picks: HashSet::new(),
         });
         if let Some(p) = self.project.as_mut() {
             p.hold();
@@ -9429,13 +9449,14 @@ impl AppModel {
     /// Whether another program has put into `sdc-project.toml` what names a set by an id that an unsaved rename takes from
     /// it, also where the new id has an entry and what is there couldn't follow. The rename itself changed nothing in `s`
     /// then, since the set had nothing there. An error says why the file can't be read: then nobody knows.
-    // shortcut: a rename that is no Undo step any more (a crash restore, or one kept over a reload of the sets alone) isn't
-    // seen; find its sets from the two `[inputs]` tables if that ever loses settings.
     fn old_ids_on_disk(&self, s: &crate::sets_doc::SetsDoc) -> Result<bool, SaveError> {
         let Some(root) = self.root.as_ref().filter(|_| s.changed_on_disk()) else {
             return Ok(false);
         };
-        let ids = self.ids_renamed_since_save();
+        let Some(ids) = self.ids_renamed_since_save() else {
+            // Recovery may have restored aliases before this session has a plan to compare.
+            return Ok(true);
+        };
         if ids.is_empty() {
             return Ok(false);
         }
@@ -9450,21 +9471,22 @@ impl AppModel {
         Ok(disk.text() != was)
     }
 
-    /// The ids of the sets that have another one now than under the names `sdc.toml` was saved with; none where no step
-    /// leads there.
-    fn ids_renamed_since_save(&self) -> Vec<String> {
+    /// The ids of the sets that have another one now than under the names `sdc.toml` was saved with.
+    fn ids_renamed_since_save(&self) -> Option<Vec<String>> {
         use engine::sets::fold_id;
         let names = |text: &str| ProjectDoc::from_snapshot(text).map(|p| p.read_as_all());
-        let Some(saved) = self.project.as_ref().map(|p| names(p.saved_text())) else {
-            return vec![];
-        };
+        let project = self.project.as_ref()?;
+        let saved = names(project.saved_text())?;
+        if saved == project.read_as_all() {
+            return Some(vec![]);
+        }
         // Newest first: each step's state on the far side, and its moves towards the present.
         type Moves = crate::sets_doc::SetMoves;
         let since = |steps: &mut dyn Iterator<Item = (&history::Snapshot, (Moves, Moves))>| {
             let mut moves = vec![];
             for (state, m) in steps {
                 moves.push(m);
-                if names(&state.sdc_toml) == saved {
+                if names(&state.sdc_toml).as_ref() == Some(&saved) {
                     return Some(moves);
                 }
             }
@@ -9507,7 +9529,33 @@ impl AppModel {
             saved_as.extend(step);
         }
         saved_as.retain(|now, was| *now != fold_id(was));
-        saved_as.into_values().chain(left).collect()
+        // Also by the names alone: a restored rename's step carries no moves, and a reload drops the steps.
+        let mut ids: Vec<String> = saved_as.into_values().chain(left).collect();
+        ids.extend(self.ids_renamed_by_inputs()?);
+        ids.sort_unstable();
+        ids.dedup();
+        Some(ids)
+    }
+
+    /// Note TE5. A split or merge can displace a saved id even when one part still uses it.
+    fn ids_renamed_by_inputs(&self) -> Option<Vec<String>> {
+        let saved = ProjectDoc::from_snapshot(self.project.as_ref()?.saved_text())?;
+        let group = |p| self.regrouped(p, self.sets_doc.as_ref(), &[]).ok();
+        let was = group(Some(&saved))?;
+        let now = group(self.project.as_ref())?;
+        let now: HashMap<&[usize], &str> = (now.auto.iter())
+            .map(|(id, set)| (set.members.as_slice(), id.as_str()))
+            .collect();
+        Some(
+            was.auto
+                .iter()
+                .filter(|(id, set)| {
+                    now.get(set.members.as_slice())
+                        .is_none_or(|to| !engine::sets::same_id(to, id))
+                })
+                .map(|(id, _)| id.clone())
+                .collect(),
+        )
     }
 
     /// What keeps a save of such a rename from writing both files, asked before it writes one (Note PZ9).
@@ -9579,7 +9627,13 @@ impl AppModel {
             self.discard_saved_recovery(&path);
             wrote = true;
         }
-        if let Some(s) = self.sets_doc.as_mut().filter(|s| s.needs_save()) {
+        // TE5: Overwrite both files also replaces the other window's settings under
+        // the old name when the rename had no local settings to move.
+        if let Some(s) = self
+            .sets_doc
+            .as_mut()
+            .filter(|s| s.needs_save() || (overwrite && !s.read_only()))
+        {
             if let Err(e) = s.save(overwrite) {
                 if let Some(p) = self.project.as_mut() {
                     p.type_alpha_edit = type_alpha;

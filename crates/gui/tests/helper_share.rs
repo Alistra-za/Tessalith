@@ -513,6 +513,82 @@ fn a_deleted_shared_file_clears_with_info() {
 }
 
 #[test]
+fn channel_pick_leaves_the_shared_stem_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["x_roughness.png", "x_ao.png", "x_ao.tga"],
+        "[files.x_ao]\nhelper.invert = true\n",
+    );
+    let source = |m: &AppModel, name: &str| {
+        let ch = &m
+            .item("x_rmaos")
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .pack
+            .as_ref()
+            .unwrap()
+            .channels[2];
+        assert!(
+            matches!(ch, ChannelSource::Source { path, .. } if path.ends_with(name)),
+            "{ch:?}"
+        );
+    };
+    source(&m, "x_ao.png");
+    m.set_channel_helper("x_rmaos", 2, Some("x_ao.tga"));
+    idle(&mut m);
+    let p = m.project.as_ref().unwrap();
+    assert_eq!(p.file_value("x_ao", "helper.fills"), None, "{}", p.text());
+    source(&m, "x_ao.tga");
+}
+
+#[test]
+fn adding_a_target_keeps_the_automatic_fuzz_green() {
+    use engine::helper::FillTarget;
+    let d = tempfile::tempdir().unwrap();
+    let mask = "x_mask.png";
+    let mut m = textures_fixture(
+        d.path(),
+        &["x.png", "x_roughness.png", mask],
+        "[files.\"x_mask.png\"]\nhelper.role = 'fuzz'\n",
+    );
+    let before = m.project.as_ref().unwrap().text();
+    let target = |channel| FillTarget::Packed {
+        suffix: "rfaos",
+        channel,
+    };
+    let h = m.item(mask).unwrap().helper.as_ref().unwrap();
+    let mut fills = m.current_fills(mask, h);
+    assert_eq!(fills, [target(1)]);
+    assert!(h.options.contains(&target(2)));
+    fills.push(target(2));
+    m.set_helper_fills(mask, Some(fills));
+    idle(&mut m);
+    let h = m.item(mask).unwrap().helper.as_ref().unwrap();
+    assert!(h.skipped_targets.is_empty(), "{:?}", h.skipped_targets);
+    let pack = m
+        .item("x_rfaos")
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .pack
+        .as_ref()
+        .unwrap();
+    for ch in &pack.channels[1..=2] {
+        assert!(
+            matches!(ch, ChannelSource::Source { path, .. } if path.ends_with(mask)),
+            "{ch:?}"
+        );
+    }
+    m.undo();
+    idle(&mut m);
+    assert_eq!(m.project.as_ref().unwrap().text(), before);
+}
+
+#[test]
 fn the_picker_offers_a_shared_helper() {
     let d = tempfile::tempdir().unwrap();
     let mut m = ab(d.path());
@@ -1662,4 +1738,154 @@ fn a_refused_key_is_one_problem_with_both_files() {
             assert!(!h.fills.is_empty(), "{h:?}");
         }
     }
+}
+
+/// The recipe, the fill and the recipe controls of the set `a/rock` after each switch.
+fn assert_packs(m: &AppModel, recipe: engine::config::PackRecipe, what: &str) {
+    use engine::config::PackRecipe;
+    let set = view(m, A).key;
+    let jobs = m.items.iter().filter(|i| i.set_key.as_ref() == Some(&set));
+    let (key, pack) = jobs
+        .filter_map(|i| Some((i.key.clone(), i.job.as_ref()?.pack.as_ref()?)))
+        .next()
+        .unwrap_or_else(|| panic!("{what}: nothing packed"));
+    let suffix = if recipe == PackRecipe::Rfaos {
+        "rfaos"
+    } else {
+        "rmaos"
+    };
+    assert_eq!(pack.kind.suffix(), suffix, "{what}");
+    let r = &pack.channels[0];
+    assert!(
+        matches!(r, ChannelSource::Fill { code: 100, .. }),
+        "{what}: {r:?}"
+    );
+    assert_eq!(m.explicit_recipe(&key), recipe, "{what}: {key}");
+    assert!(m.recipe_written(&key), "{what}: {key}");
+    assert_eq!(m.unmatched_keys, Vec::<String>::new(), "{what}");
+}
+
+/// A set without a diffuse: `_rmaos` starts at the metallic moved in from `b`, `_rfaos` at its own AO in `a`, so the two
+/// outputs have other names. The recipe and the fill have to reach the engine under each.
+#[test]
+fn a_recipe_switch_follows_the_name_to_another_folder() {
+    use engine::config::PackRecipe;
+    let d = tempfile::tempdir().unwrap();
+    let files = ["a/rock_ao.png", "b/rock_metallic.png"];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    m.edit_docs("t", None, true, |_, s| {
+        s.add_member(A, "b/rock_metallic");
+    });
+    idle(&mut m);
+    let card = |m: &AppModel| {
+        let set = view(m, A).key;
+        let jobs = m.items.iter().filter(|i| i.set_key.as_ref() == Some(&set));
+        let mut packed = jobs.filter(|i| i.job.as_ref().is_some_and(|j| j.pack.is_some()));
+        packed.next().expect("a packed output").key.clone()
+    };
+    assert_eq!(card(&m), "b/rock_rmaos", "premise");
+    m.set_pack_fill("b/rock_rmaos", RawMap::Roughness, Some(100));
+    idle(&mut m);
+    for (i, recipe) in [PackRecipe::Rfaos, PackRecipe::Rmaos, PackRecipe::Rfaos]
+        .into_iter()
+        .enumerate()
+    {
+        let key = card(&m);
+        assert_eq!(m.set_packing_recipe(&key, recipe), None, "{i}");
+        idle(&mut m);
+        assert_packs(&m, recipe, &format!("switch {i}"));
+    }
+    m.clear_packing_recipe(&card(&m));
+    idle(&mut m);
+    assert!(!m.recipe_written(&card(&m)));
+    assert_eq!(card(&m), "b/rock_rmaos");
+}
+
+#[test]
+fn a_switch_uses_the_joined_helpers_name() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::flat_fixture(
+        d.path(),
+        &["x.png", "x_ao.png", "x_mask.png"],
+        "[files.\"x_mask.png\"]\nhelper.role = \"roughness\"\n[files.x_rmaos]\npacking.fill.specular = 40\n");
+    switch_and_replay(&mut m, "x_rmaos", "x_rfaos", "x_rfaos", false);
+    m.undo();
+    idle(&mut m);
+    switch_and_replay(&mut m, "x_rmaos", "x_rfaos", "x_rfaos", true);
+}
+
+#[test]
+fn a_switch_probes_hand_channels_as_written() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::textures_fixture(
+        d.path(),
+        &[AO, "b/rock_roughness.png"],
+        "[files.\"b/rock_roughness.png\"]\nhelper.fills = [\"rfaos.r\"]\n[files.\"b/rock_rmaos\"]\npacking.fill.specular = 40\n");
+    m.edit_docs("move", None, true, |_, s| {
+        s.add_member(A, "b/rock_roughness.png")
+    });
+    idle(&mut m);
+    switch_and_replay(
+        &mut m,
+        "b/rock_rmaos",
+        "b/rock_rfaos",
+        "a/rock_rfaos",
+        false,
+    );
+}
+
+fn switch_and_replay(m: &mut AppModel, old: &str, new: &str, entry: &str, follow: bool) {
+    use engine::config::PackRecipe;
+    let docs = |m: &AppModel| {
+        (
+            m.project.as_ref().unwrap().text(),
+            m.sets_doc.as_ref().unwrap().text(),
+        )
+    };
+    let check = |m: &AppModel, key: &str| {
+        let job = m
+            .item(key)
+            .and_then(|i| i.job.as_ref())
+            .unwrap_or_else(|| panic!("{key} missing in {:?}", docs(m)));
+        assert_eq!(
+            job.pack.as_ref().unwrap().channels[3],
+            ChannelSource::Fill {
+                role: RawMap::Specular,
+                code: 40
+            }
+        );
+    };
+    check(m, old);
+    let before = docs(m);
+    if follow {
+        m.set_field("x.png", "subtype", serde_json::json!("skin_albedo"));
+    } else {
+        assert_eq!(m.set_packing_recipe(old, PackRecipe::Rfaos), None);
+    }
+    idle(m);
+    check(m, new);
+    assert_eq!(
+        m.project
+            .as_ref()
+            .unwrap()
+            .file_value(entry, "packing.recipe"),
+        Some(serde_json::json!("rfaos"))
+    );
+    assert_eq!(
+        m.project
+            .as_ref()
+            .unwrap()
+            .file_value(new, "packing.fill.specular"),
+        Some(serde_json::json!(40))
+    );
+    assert_eq!(m.explicit_recipe(new), PackRecipe::Rfaos);
+    let after = docs(m);
+    m.undo();
+    idle(m);
+    assert_eq!(docs(m), before);
+    check(m, old);
+    m.redo();
+    idle(m);
+    assert_eq!(docs(m), after);
+    check(m, new);
 }

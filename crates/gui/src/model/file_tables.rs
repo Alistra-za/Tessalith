@@ -277,6 +277,7 @@ pub(super) struct OwnCache {
     pub sources: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
     /// `AppModel::named_files`.
     pub named: std::cell::OnceCell<HashMap<String, Vec<String>>>,
+    pub grouped: Option<super::input_name::Grouped>,
     /// `AppModel::read_names`, at the `sdc.toml` revision too.
     pub read_names: std::cell::OnceCell<HashMap<String, String>>,
 }
@@ -288,6 +289,7 @@ impl OwnCache {
         } else if self.rev.1 != doc {
             self.rows.clear();
             self.read_names.take();
+            self.grouped = None;
         }
         self.rev = (items, doc);
     }
@@ -389,15 +391,13 @@ impl FileTables {
 /// Where the rows of one texture read, write and reset, as the document stood when it was asked for.
 pub(crate) enum RowTables<'a> {
     /// The tables `ProjectDoc::own_tables` finds by the key, where no item of the plan has it.
-    // shortcut: nothing tells whether such a table names another texture too; upgrade the callers that build it from an
-    // item's key to `AppModel::row_tables`.
     Key(Cow<'a, str>),
     Own(FileTables),
 }
 
 impl RowTables<'_> {
     /// The texture's own tables, in the order the engine applies them.
-    fn own(&self, doc: &ProjectDoc) -> Cow<'_, [String]> {
+    pub(super) fn own(&self, doc: &ProjectDoc) -> Cow<'_, [String]> {
         match self {
             RowTables::Key(k) => doc.own_tables(k).into(),
             RowTables::Own(FileTables { loose: Some(l), .. }) => l.own(doc).into(),
@@ -417,7 +417,7 @@ impl RowTables<'_> {
     }
 
     /// `deciding` for the field `f`, or `None` where every row of the texture writes one table (`FileTables::write`).
-    fn decide(&self, doc: &ProjectDoc, f: &str) -> Option<Result<String, Off>> {
+    pub(super) fn decide(&self, doc: &ProjectDoc, f: &str) -> Option<Result<String, Off>> {
         match self {
             RowTables::Key(k) => Some(deciding(doc, k, f, false)),
             RowTables::Own(t) => t.loose(f).map(|l| l.decide(doc, f)),
@@ -695,9 +695,6 @@ impl AppModel {
     /// The tables of the packed output `key`, planned or not, found by its name alone: its first source, whose extension
     /// the engine puts behind the name, is known only once it is planned (Note PU11). So a table counts without an
     /// extension or with that of any image, and an edit writes the one without, which the engine applies for each.
-    // shortcut: in a set without a diffuse (Note PY7), a first source moved in from another folder also moves the name
-    // there, so a recipe switch writes a name the engine doesn't read; upgrade by taking the name from the first source of
-    // the new recipe in `recipe_pair`.
     pub(super) fn packed_tables(&self, key: &str) -> RowTables<'static> {
         let Some(doc) = &self.project else {
             return RowTables::Own(FileTables::default());

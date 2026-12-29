@@ -1969,6 +1969,11 @@ fn a_recipe_is_found_under_the_name_the_engine_reads_it_by() {
     let more = recipe + &fills;
     let mut m = open(d.path(), &more);
     assert_eq!(shown(&m), [false, true], "premise: the .png recipe decides");
+    assert!(
+        !m.unmatched_keys.contains(&format!("{rfaos}.png")),
+        "{:?}",
+        m.unmatched_keys
+    );
     let fill = |m: &AppModel, k: &str| planned(m, k, "packing.fill.roughness");
     assert_eq!(fill(&m, rfaos), json!(40), "premise: the .tga fill");
     assert_eq!(m.explicit_recipe(rfaos), PackRecipe::Rfaos);

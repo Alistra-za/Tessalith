@@ -278,6 +278,17 @@ impl FileScopes {
         hits.into_iter().map(|i| &self.overrides[i]).collect()
     }
 
+    /// Whether a folded key from a packed job's entries sets the recipe.
+    pub(crate) fn sets_recipe(&self, key: &str) -> bool {
+        self.fresh_keys()
+            .and_then(|ix| ix.overrides.get(key))
+            .is_some_and(|indices| {
+                indices
+                    .iter()
+                    .any(|&i| self.overrides[i].field == RECIPE_FIELD)
+            })
+    }
+
     /// Note PY7: the keys, lower-cased, of the entries a packed output with the virtual name `input` reads: with `recipe`
     /// those that set `packing.recipe`, which has a lookup of its own (`written_recipes`), else those that set any other
     /// field of its profile or accept a code. A selector is read on an input file only.

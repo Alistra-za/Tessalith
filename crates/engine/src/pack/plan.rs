@@ -461,7 +461,29 @@ pub struct Candidate {
     entries: Vec<String>,
 }
 
+/// The folder on disk and the base of the name the file is read under (PY7).
+pub(crate) fn project_base(rel: &str, file: &InputFile) -> String {
+    let dir = &rel[..rel.rfind('/').map_or(0, |i| i + 1)];
+    format!("{dir}{}", source_base(&file.rel))
+}
+
+/// Extensionless project keys for a CS recipe switch. The recipe is read at either suffix
+/// of the probe base. Each output takes its own first source's name.
+#[derive(Debug, Clone)]
+pub struct RecipeNames {
+    pub entry_base: String,
+    pub rmaos: String,
+    pub rfaos: String,
+}
+
+#[derive(Default)]
+struct RecipeRead {
+    entries: Vec<String>,
+    names: Option<RecipeNames>,
+}
+
 pub struct PackPlan {
+    pub(crate) recipe_names: BTreeMap<String, std::sync::Arc<RecipeNames>>,
     pub candidates: Vec<Candidate>,
     /// Recipe reports per set key, for `set_resolved`.
     pub reports: BTreeMap<String, Vec<RecipeReport>>,
@@ -892,19 +914,30 @@ fn pass1_profile(
         .unwrap_or_else(|_| ctx.registry.base_profile(ctx.target, kind.subtype()))
 }
 
+fn first_source(recipe: &super::Recipe) -> &Path {
+    recipe
+        .channels
+        .iter()
+        .find_map(|c| match c {
+            super::ChannelNeed::Source { path, .. } => Some(path.as_path()),
+            _ => None,
+        })
+        .expect("a recipe always has a source")
+}
+
 /// The set's `packing.recipe` (cs only; DECISIONS Note R-fills-1) and a notice for the packed job when the
 /// setting could not be followed as written. The packed output's `[files]` key carries its suffix, which is what
 /// the recipe decides, so both candidate keys (`<base>_rfaos`, `<base>_rmaos`) are read: an explicit non-auto
 /// value on either wins; if they disagree the `_rfaos` key wins and the notice names both. A project, preset or
 /// `--set` value applies to both keys alike. `rfaos` on a set with only a metallic map cannot build `_rfaos`
-/// (no metallic channel): it falls back to `auto` with a notice. `entries` as [`written_recipes`].
+/// (no metallic channel) and falls back to Auto with a notice.
 fn chosen_recipe(
     ctx: &ResolveCtx,
     set: &TextureSet,
     member: &dyn Fn(&Path) -> InputFile,
     raw: &[RawInput],
     sel: &BTreeMap<PathBuf, crate::helper::HelperSel>,
-    entries: Option<&mut Vec<String>>,
+    read: Option<&mut RecipeRead>,
 ) -> (PackRecipe, Option<(Code, String)>) {
     // CO109: a pre-packed image keeps its own layout (`_rmaos` or `_rfaos`), whatever `packing.recipe` says.
     if ctx.target != Target::Cs || raw.iter().any(|r| r.role == RawMap::Rmaos) {
@@ -914,16 +947,49 @@ fn chosen_recipe(
     // `rfaos.a`), so those are probed after `auto`. Without hand-set fills they add nothing: their triggers are a
     // subset of `auto`'s. Note PY2: they go by each target's name as written, because their first source says under which
     // key the recipe is read.
-    let probes = [PackRecipe::Auto, PackRecipe::Rfaos, PackRecipe::Rmaos].map(|p| {
-        set_recipes(ctx.target, raw, p, false, sel, true)
+    let probe = |pick, as_written| {
+        set_recipes(ctx.target, raw, pick, false, sel, as_written)
             .recipes
             .into_iter()
             .find(|r| matches!(r.kind, RecipeKind::Rfaos | RecipeKind::Rmaos))
-    });
-    let Some(base) = probes.iter().flatten().next() else {
+    };
+    let Some(base) = [PackRecipe::Auto, PackRecipe::Rfaos, PackRecipe::Rmaos]
+        .into_iter()
+        .find_map(|p| probe(p, true))
+    else {
         return (PackRecipe::Auto, None);
     };
-    let first = member(&base.sources()[0].0);
+    let path = first_source(&base);
+    let first = member(path);
+    let names = |root: &Path| {
+        let name =
+            |f: &InputFile| crate::overrides::project_rel(root, f).map(|rel| project_base(&rel, f));
+        let entry_base = name(&first)?;
+        // Hand fills translate between recipes for outputs. The lookup above uses their written targets (PY2).
+        let output = |pick, kind: RecipeKind| {
+            let recipe = (raw.len() > 1).then(|| probe(pick, false)).flatten();
+            let other = recipe
+                .as_ref()
+                .filter(|r| r.kind == kind)
+                .map(first_source)
+                .filter(|&p| p != path)
+                .and_then(|p| name(&member(p)));
+            format!(
+                "{}_{}",
+                other.as_deref().unwrap_or(&entry_base),
+                kind.suffix()
+            )
+        };
+        Some(RecipeNames {
+            rmaos: output(PackRecipe::Rmaos, RecipeKind::Rmaos),
+            rfaos: output(PackRecipe::Rfaos, RecipeKind::Rfaos),
+            entry_base,
+        })
+    };
+    let entries = read.map(|read| {
+        read.names = ctx.files.root.as_deref().and_then(names);
+        &mut read.entries
+    });
     let (on_rfaos, on_rmaos) = written_recipes(ctx, set, &first, entries);
     // Note DV1: a set whose chosen shader is Advanced Skin packs `_rfaos` unless a recipe is written; the user wrote
     // none, so a set that cannot build it keeps `auto` without a notice. Final review M2: a hand-set fill of it, under
@@ -1295,6 +1361,7 @@ pub fn plan_packing(
 ) -> PackPlan {
     let (pa, pinfo) = placeholder();
     let mut out = PackPlan {
+        recipe_names: BTreeMap::new(),
         candidates: vec![],
         reports: BTreeMap::new(),
         gen_replaced: vec![],
@@ -1491,15 +1558,19 @@ pub fn plan_packing(
         if raw.is_empty() {
             continue;
         }
-        let mut recipe_entries = vec![];
+        let mut read = RecipeRead::default();
         let (choice, recipe_note) = chosen_recipe(
             ctx,
             set,
             &|p| members[p].file.clone().into_owned(),
             &raw,
             &sel,
-            Some(&mut recipe_entries),
+            Some(&mut read),
         );
+        if let Some(names) = read.names {
+            out.recipe_names
+                .insert(set.key.clone(), std::sync::Arc::new(names));
+        }
         // Note DY: AO is a channel of both, so it asks which one a fill would build and changes neither.
         let mut probe = raw.clone();
         probe.push(RawInput {
@@ -1587,7 +1658,7 @@ pub fn plan_packing(
                 out.rfaos_inherited.insert(set.key.clone());
             }
         }
-        let recipe_note = (recipe_note, recipe_entries);
+        let recipe_note = (recipe_note, read.entries);
         heads.push((set, members, recipe_note, recipes, unused));
     }
     // Who writes each output, first match first: the jobs that write (or will, once decided or acknowledged: not a raw

@@ -15,27 +15,33 @@ thread_local! {
 }
 
 /// Where Stop has to write false for the DDS `k`: nowhere, unless an entry that isn't its own turns the re-encoding on.
-fn stop_table(p: &ProjectDoc, k: &str) -> Result<Option<String>, Off> {
-    let own = p.own_tables(k);
+fn stop_table(p: &ProjectDoc, k: &str, tables: &RowTables<'_>) -> Result<Option<String>, Off> {
+    let own = tables.own(p);
     let mut others = p.matching_file_keys(k);
     others.retain(|t| !own.contains(t));
     others.sort_unstable();
     if p.last_value(others.iter(), REENCODE_FIELD) != Some(json!(true)) {
         return Ok(None);
     }
-    deciding(p, k, REENCODE_FIELD, true).map(Some)
+    match tables {
+        RowTables::Key(_) => deciding(p, k, REENCODE_FIELD, true),
+        RowTables::Own(_) => tables.decide(p, REENCODE_FIELD).ok_or(Off::NoName)?,
+    }
+    .map(Some)
 }
 
 /// Turns the re-encoding of the DDS `k` on or off in the entry that decides it. The caller has asked `why` or `stop_table`.
-fn switch_reencode(p: &mut ProjectDoc, k: &str, on: bool) {
+fn switch_reencode(p: &mut ProjectDoc, k: &str, tables: &RowTables<'_>, on: bool) {
     if on {
         if !is_on(p, k) {
-            RowTables::Key(k.into()).set(p, REENCODE_FIELD, &json!(true));
+            tables.set(p, REENCODE_FIELD, &json!(true));
         }
         return;
     }
-    let Ok(table) = stop_table(p, k) else { return };
-    let mut own = p.own_tables(k);
+    let Ok(table) = stop_table(p, k, tables) else {
+        return;
+    };
+    let mut own = tables.own(p).into_owned();
     own.retain(|t| {
         Some(t) != table.as_ref() && p.exact_value(t, REENCODE_FIELD) == Some(json!(true))
     });
@@ -69,37 +75,45 @@ impl AppModel {
             self.status_line = why;
             return;
         }
-        let off = |k: &String| {
-            if on {
-                return self.row_off(k, REENCODE_FIELD);
-            }
-            let why = stop_table(self.project.as_ref()?, k).err()?;
-            Some(why.to_string())
+        let Some(p) = self.project.as_ref().filter(|p| !p.read_only()) else {
+            return;
         };
-        let blocked = keys.iter().find_map(|k| Some((k, off(k)?)));
-        let keys: Vec<String> = keys.iter().filter(|k| off(k).is_none()).cloned().collect();
+        let mut blocked = None;
+        let mut edits = Vec::new();
+        for k in keys {
+            let tables = self.row_tables(k, REENCODE_FIELD);
+            let why = if on {
+                tables.why(p, REENCODE_FIELD)
+            } else {
+                stop_table(p, k, &tables).err()
+            };
+            if let Some(why) = why {
+                blocked.get_or_insert((k, why.to_string()));
+            } else {
+                edits.push((k, tables));
+            }
+        }
         if let Some((k, why)) = blocked {
             self.refuse(k, REENCODE_FIELD, &why);
-            if keys.is_empty() {
+            if edits.is_empty() {
                 return;
             }
         }
-        let n = keys.len();
+        let n = edits.len();
         let s = if n == 1 { "" } else { "s" };
         let label = if on {
             format!("Re-encode {n} DDS file{s}")
         } else {
             format!("Stop re-encoding {n} DDS file{s}")
         };
-        if self.project.as_ref().is_none_or(|p| p.read_only()) {
-            return;
-        }
         // The settled plan's FC1 recording (the new jobs' sub-types) joins this step, as a Format reset's follow
         // does: one Undo takes back the re-encode and what it caused.
         let merge = format!("reencode-{}", self.history.pushes);
         let pushes = self.history.pushes;
         self.edit_docs(&label, Some(merge.clone()), true, |p, _| {
-            keys.iter().for_each(|k| switch_reencode(p, k, on))
+            for (k, tables) in edits {
+                switch_reencode(p, k, &tables, on);
+            }
         });
         self.reencode_follow = (on && self.history.pushes != pushes).then_some(merge);
     }
