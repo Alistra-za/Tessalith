@@ -973,6 +973,31 @@ fn a_click_refused_by_a_newer_answer_says_why() {
     assert!(m.messages.entries().any(|e| e.text == why), "{why}");
 }
 
+#[test]
+fn a_folder_replaced_after_the_click_look_never_reaches_explorer() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let mut m = fresh(d.path());
+    m.set_export_folder(out.clone());
+    idle(&mut m);
+    let ctx = eframe::egui::Context::default();
+    m.export_folder_state(&ctx);
+    m.folder_looks.borrow_mut().settle();
+    m.open_export_folder(&ctx).unwrap();
+    m.folder_looks.borrow_mut().settle();
+    std::fs::remove_dir(&out).unwrap();
+    std::fs::write(&out, "file").unwrap();
+    m.poll();
+    m.folder_looks.borrow_mut().settle();
+    m.poll();
+    assert!(m.take_shell().is_empty(), "the first answer is stale");
+    assert!(m
+        .messages
+        .entries()
+        .any(|e| e.text.contains("not a folder any more")));
+}
+
 /// Note ST1: a second click while the first one's look is out starts none.
 #[test]
 fn a_second_click_on_open_export_folder_waits_for_the_first() {

@@ -44,6 +44,7 @@
 - Fixed: If Tessalith has never been able to read a recorded XPMF profile or PGPatcher JSON, Export names the file before a PBR normal can lose its blue channel.
 - Fixed: Returning to the window while Tessalith plans keeps the Changed on disk marks for files edited after the plan read them.
 - Fixed: Tessalith checks recorded XPMF profiles and PGPatcher JSON files for edits when you return to the window, open Review or ask to export.
+- Fixed: Open export folder checks the folder again just before starting Explorer, even after the window has been minimized.
 
 ## 3.7.0
 

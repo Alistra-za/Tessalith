@@ -5052,3 +5052,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **TR1 A recorded reader whose first read failed holds a CS export only if the run would write a BC5 or RG8 PBR normal.** A missing file has no readers. A locked file keeps its last successful answer, including an empty answer, until it can be read again (SG5, SW3).
 - **TR2 A focus check answered during planning gets one more look at the landed sources.** Only the same folder gets that check (ST1).
 - **TR3 Returning to the window, opening Review and asking to export each check recorded readers on a worker in the GUI.** A click waits for the check. If the resulting plan changes, Review needs a new press (NW8). Only a fresh request starts a check, so delivery of a waiting click starts no cycle.
+- **TR4 The worker that opens the export folder checks that it is still a directory immediately before starting Explorer.** A stale answer alone cannot launch a file (ST1, IY4).

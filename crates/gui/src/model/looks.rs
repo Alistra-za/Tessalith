@@ -6,7 +6,9 @@
 //! steps of a test harness; a look a test has set stays unjoined.
 //! Nothing that decides what is written reads these answers.
 use super::messages::Severity;
-use super::shell::{ShellRequest, STAT_TTL};
+#[cfg(feature = "test-hooks")]
+use super::shell::ShellRequest;
+use super::shell::{self, STAT_TTL};
 use super::{planned_sources, AppModel, SourceStamp};
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
@@ -41,6 +43,12 @@ fn wait_unless(test_look: bool, look: std::thread::JoinHandle<()>) {
     }
 }
 
+enum Click {
+    Checked(egui::Context),
+    Opened,
+    Refused,
+}
+
 /// The export folder as drawing reads it.
 pub struct FolderLooks {
     kept: HashMap<PathBuf, Kept>,
@@ -50,8 +58,8 @@ pub struct FolderLooks {
     generation: u32,
     /// The paths a click waits on: one look each at most.
     clicks_out: HashSet<PathBuf>,
-    click_tx: Sender<(PathBuf, Option<FileType>)>,
-    click_rx: Receiver<(PathBuf, Option<FileType>)>,
+    click_tx: Sender<(PathBuf, Click)>,
+    click_rx: Receiver<(PathBuf, Click)>,
     look: FolderLook,
     /// Tests: a test set the look, so no frame waits for it.
     #[cfg(feature = "test-hooks")]
@@ -162,7 +170,11 @@ impl FolderLooks {
         let started = std::thread::Builder::new()
             .name("folder look".into())
             .spawn(move || {
-                let answer = look(&path);
+                let answer = if look(&path).is_some_and(|kind| kind.is_dir()) {
+                    Click::Checked(ctx.clone())
+                } else {
+                    Click::Refused
+                };
                 let _ = tx.send((path, answer));
                 ctx.request_repaint();
             });
@@ -173,10 +185,26 @@ impl FolderLooks {
         Ok(())
     }
 
-    fn click_answer(&mut self) -> Option<(PathBuf, Option<FileType>)> {
-        let answer = self.click_rx.try_recv().ok()?;
-        self.clicks_out.remove(&answer.0);
-        Some(answer)
+    /// The window may have been minimized since the answer. Only the worker that starts Explorer
+    /// can check the path immediately before the start (TR4).
+    fn open_checked(&mut self, ctx: egui::Context, path: PathBuf) -> std::io::Result<()> {
+        let tx = self.click_tx.clone();
+        let started = std::thread::Builder::new()
+            .name("open folder".into())
+            .spawn(move || {
+                let answer = if shell::open_folder(&path) {
+                    Click::Opened
+                } else {
+                    Click::Refused
+                };
+                let _ = tx.send((path, answer));
+                ctx.request_repaint();
+            })?;
+        #[cfg(feature = "test-hooks")]
+        wait_unless(false, started);
+        #[cfg(not(feature = "test-hooks"))]
+        drop(started);
+        Ok(())
     }
 
     /// The new look wakes the window when its answer differs from `last`.
@@ -450,21 +478,34 @@ impl AppModel {
         }
     }
 
-    /// Explorer opens the export folder a click asked for once it is confirmed to be one: it would launch a file
-    /// (Note IY4).
     pub(super) fn open_click_landed(&mut self) {
-        while let Some((p, found)) = self.folder_looks.get_mut().click_answer() {
-            if self.export_folder_chosen().as_ref() != Some(&p) {
-                continue;
+        while let Ok((p, answer)) = self.folder_looks.get_mut().click_rx.try_recv() {
+            let current = self.export_folder_chosen().as_ref() == Some(&p);
+            let looks = self.folder_looks.get_mut();
+            if current {
+                match answer {
+                    Click::Checked(ctx) => match looks.open_checked(ctx, p.clone()) {
+                        Ok(()) => continue,
+                        Err(e) => self.messages.notify(
+                            Severity::Warning,
+                            format!("Could not open {}. {e}", p.display()),
+                        ),
+                    },
+                    Click::Opened => {
+                        #[cfg(feature = "test-hooks")]
+                        self.shell.push(ShellRequest::Open(p.clone()));
+                    }
+                    Click::Refused => {
+                        let why = format!(
+                            "{} is not a folder any more, so it was not opened.",
+                            p.display()
+                        );
+                        self.messages.notify(Severity::Warning, why);
+                    }
+                }
+                looks.stale();
             }
-            self.folder_looks.get_mut().stale();
-            if found.is_some_and(|k| k.is_dir()) {
-                self.shell.push(ShellRequest::Open(p));
-            } else {
-                let p = p.display();
-                let why = format!("{p} is not a folder any more, so it was not opened.");
-                self.messages.notify(Severity::Warning, why);
-            }
+            looks.clicks_out.remove(&p);
         }
     }
 }
