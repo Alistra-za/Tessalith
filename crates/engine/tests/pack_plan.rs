@@ -296,6 +296,29 @@ fn a_prepacked_file_wins_by_default() {
     assert_eq!(recipes(&ev)[0].status, RecipeStatus::Conflict);
 }
 
+#[test]
+fn disabled_roughness_warning_precedes_the_prepacked_parallax_conflict() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "s_p.png", 16, |x, _| x as u8);
+    put(d.path(), "s_height.png", 16, |_, y| y as u8);
+    std::fs::write(
+        d.path().join("in/sdc.toml"),
+        r#"[files."textures/a/s_p.png"]
+helper.role = "roughness"
+[files."textures/a/s_rmaos"]
+packing.enabled = false
+[files."textures/a/s_p"]
+packing.prefer = "prepacked"
+"#,
+    )
+    .unwrap();
+    let (p, _) = plan(d.path(), Target::Cs, &[]);
+    assert_eq!(
+        codes(job(&p, "s_p.png")),
+        [Code::InPackingInput, Code::PackConflict]
+    );
+}
+
 /// DECISIONS Note M9: with `packing.prefer = raw` the pre-packed file is an intentional skip.
 #[test]
 fn prefer_raw_replaces_the_prepacked_file() {

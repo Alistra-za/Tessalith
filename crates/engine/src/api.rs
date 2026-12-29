@@ -2854,6 +2854,10 @@ pub(crate) struct Prepared {
     /// Final membership, before the predicted packing suffixes. Sorted by key: `set_by_key` and the joins search it,
     /// so every producer (grouping, set edits, scope filters) must keep that order.
     pub(crate) sets: Arc<Vec<TextureSet>>,
+    // A skeleton patch changes suffixes, never set keys, shader choices or file identities (Note TN).
+    explicit: Arc<BTreeMap<String, Shader>>,
+    stale_shaders: Arc<Vec<String>>,
+    no_set: Arc<BTreeSet<PathBuf>>,
     pub(crate) file_scopes: FileScopes,
     pub(crate) hand: Arc<Vec<Option<crate::helper::HelperRole>>>,
     pub(crate) typed: Arc<BTreeSet<usize>>,
@@ -2903,6 +2907,7 @@ pub(crate) struct Grouping {
     pub(crate) joined: Vec<TextureSet>,
     pub(crate) sets: Vec<TextureSet>,
     pub(crate) explicit: BTreeMap<String, Shader>,
+    stale_shaders: Vec<String>,
     pub(crate) stale: Vec<crate::sets::StaleEdit>,
 }
 
@@ -3038,7 +3043,7 @@ pub(crate) fn group_files(
     // A touched set's suffixes were rebuilt from its members' names.
     drop_typed_roles(&mut sets, files, &typed);
     // Note HG2: decided on the edited sets, so a created or renamed set is shared by the same rule.
-    let (explicit, _) = explicit_shaders(req, &sets);
+    let (explicit, stale_shaders) = explicit_shaders(req, &sets);
     if target == Target::Cs {
         crate::group::mark_shared_skin(&mut sets, files, registry.alias_table(), &explicit);
     }
@@ -3057,6 +3062,7 @@ pub(crate) fn group_files(
         joined,
         sets,
         explicit,
+        stale_shaders,
         stale,
         file_scopes,
     })
@@ -3709,6 +3715,7 @@ impl Engine {
             joined,
             mut sets,
             explicit,
+            stale_shaders,
             stale,
         } = group_files(
             &GroupInputs {
@@ -3854,6 +3861,9 @@ impl Engine {
             joined: Arc::new(joined),
             made: Arc::new(made),
             sets: Arc::new(sets),
+            explicit: Arc::new(explicit),
+            stale_shaders: Arc::new(stale_shaders),
+            no_set: Arc::new(no_set),
             file_scopes,
             hand: Arc::new(hand),
             typed: Arc::new(typed),
@@ -3903,8 +3913,7 @@ impl Engine {
             file_scopes,
         );
 
-        // On every set, so a choice for a set outside the scope is not taken for stale.
-        let (explicit, stale_shaders) = explicit_shaders(req, &p.sets);
+        let explicit = &p.explicit;
         for set in &mut sets {
             let complex = explicit.get(&set.key) == Some(&Shader::ComplexMaterial);
             let skin_fuzz = skin_fuzz(&ctx, set, files);
@@ -4218,7 +4227,7 @@ impl Engine {
             }
         }
         // 6a. Explicit shader choices: the GUI map, then `--set set:<id>.shader` (the command line wins).
-        for id in stale_shaders.iter().filter(|_| scope.is_none()) {
+        for id in p.stale_shaders.iter().filter(|_| scope.is_none()) {
             rep.emit(
                 None,
                 None,
@@ -4551,7 +4560,7 @@ impl Engine {
         let mut fills =
             crate::helper::plan::plan_fills(&ctx, &sets, files, &mut jobs, &alpha_facts);
         // Note HF9: a no-set file writes nothing, so it neither claims nor loses a path.
-        let no_set = crate::sets::no_set_paths(files, file_scopes.root.as_deref(), &req.set_edits);
+        let no_set = p.no_set.as_ref();
         // Note HH4: by set, so another set's recipe whose first source is a shared no-set helper still writes.
         let all_no_set = |sets: &[TextureSet]| -> BTreeSet<String> {
             (sets.iter())
@@ -4742,18 +4751,27 @@ impl Engine {
         // policy, format, coverage and cutout all see the filled image. It runs before the derive step, so a target
         // a derive replaces loses its fill with it (Ruling 15). The filled analysis is cached in memory by both files'
         // stamps and the fill (Note FM31), so a re-plan of unchanged files loads nothing here.
+        let mut plain = HashMap::new();
+        if !fills.candidates.is_empty() {
+            for (i, j) in jobs.iter().enumerate() {
+                visit!(FillLookups, 1);
+                if j.pack.is_none() && j.derive.is_none() && j.cube.is_none() {
+                    plain.entry(j.input.as_path()).or_insert(i);
+                }
+            }
+        }
         let fill_items: Vec<_> = fills
             .candidates
             .iter()
             .filter_map(|c| {
-                let ji = jobs.iter().position(|j| {
-                    j.input == c.target
-                        && j.pack.is_none()
-                        && j.derive.is_none()
-                        && j.cube.is_none()
-                })?;
+                visit!(FillLookups, 1);
+                let &ji = plain.get(c.target.as_path())?;
                 let set = set_by_key(&sets, &c.set_key)?;
-                let f = files.iter().find(|f| f.path == c.target)?;
+                // A fill targets a member, never a share. Discovery keeps one file per path (Note BQ1).
+                let f = set.members.iter().map(|&i| &files[i]).find(|f| {
+                    visit!(FillLookups, 1);
+                    f.path == c.target
+                })?;
                 Some((c, ji, set, f))
             })
             .collect();
@@ -5832,7 +5850,7 @@ impl Engine {
             derive_own,
             fill_ends,
             helpers,
-            no_set,
+            no_set: no_set.clone(),
             no_set_sets,
             rfaos_inherited: packed.rfaos_inherited,
             recipe_names: packed.recipe_names,
@@ -6899,19 +6917,30 @@ pub(crate) fn pre_edit_shaders(
 ) -> BTreeMap<String, Shader> {
     let (mut out, _) = explicit_shaders(req, sets);
     let root = &req.output_root;
+    let renames: Vec<_> = req
+        .set_edits
+        .iter()
+        .filter_map(|edit| match edit {
+            crate::sets::SetEdit::Rename { from, to } => Some((
+                crate::sets::set_key(root, from),
+                crate::sets::set_key(root, to),
+            )),
+            _ => None,
+        })
+        .collect();
+    if renames.is_empty() {
+        return out;
+    }
     for s in sets {
-        let mut after = s.key.clone();
-        for e in &req.set_edits {
-            if let crate::sets::SetEdit::Rename { from, to } = e {
-                let to = crate::sets::set_key(root, to);
-                if after == crate::sets::set_key(root, from) && !sets.iter().any(|t| t.key == to) {
-                    after = to;
-                }
+        let mut after = &s.key;
+        for (from, to) in &renames {
+            if after == from && !sets.iter().any(|t| &t.key == to) {
+                after = to;
             }
         }
-        if after != s.key {
+        if after != &s.key {
             let renamed = TextureSet {
-                key: after,
+                key: after.clone(),
                 members: vec![],
                 suffixes: BTreeSet::new(),
                 shared_skin: false,

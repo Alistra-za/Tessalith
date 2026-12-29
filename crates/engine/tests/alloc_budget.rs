@@ -1151,6 +1151,20 @@ fn one_set_edit_in_a_large_project_costs_its_set_alone() {
     };
     let none = calls(vec![], "");
     let edit = calls(vec![one], "");
+    let renames = |n| {
+        (0..n)
+            .map(|i| engine::sets::SetEdit::Rename {
+                from: format!("a/s{i:03}"),
+                to: format!("a/r{i:03}"),
+            })
+            .collect()
+    };
+    let first = calls(renames(1), "");
+    let rename = calls(renames(10), "");
+    let extra = rename.saturating_sub(first);
+    eprintln!("ten renames vs one: {rename} - {first}, {extra} extra calls");
+    // 1649 extra calls for nine more renames, plus the usual 10% margin rounded up.
+    assert!(extra <= 1900, "{extra} extra calls for ten renames");
     let per_file = edit.saturating_sub(none) / (2 * SETS as u64);
     eprintln!("one set edit: {none} -> {edit}, {per_file} calls a file");
     assert!(
@@ -1165,4 +1179,73 @@ fn one_set_edit_in_a_large_project_costs_its_set_alone() {
         per_file <= RECIPE_ENTRY_CALLS_PER_FILE,
         "{per_file} calls a file, budget {RECIPE_ENTRY_CALLS_PER_FILE}"
     );
+}
+
+#[test]
+fn merging_one_cube_only_folds_unrelated_outputs_once() {
+    let _x = exclusive();
+    let (_fx, session, req) = planned();
+    let plan = session
+        .plan(req, &reporter(), &CancelToken::default())
+        .unwrap();
+    let plain = plan
+        .jobs
+        .iter()
+        .find(|j| j.profile.subtype == Subtype::Diffuse)
+        .unwrap();
+    let face = plan
+        .jobs
+        .iter()
+        .find(|j| j.profile.subtype == Subtype::Cubemap)
+        .unwrap();
+    let measure = |n: usize| {
+        let mut jobs = vec![];
+        for tag in ["nx", "px", "py", "ny", "pz", "nz"] {
+            let mut j = face.clone();
+            j.input = format!("env_{tag}.png").into();
+            j.output = format!("env_{tag}.dds").into();
+            j.cube = None;
+            jobs.push(j);
+        }
+        for i in 0..n {
+            let mut j = plain.clone();
+            j.input = format!("i{i:05}.png").into();
+            j.output = format!("i{i:05}.dds").into();
+            jobs.push(j);
+        }
+        let mut skipped = vec![];
+        let (_, calls, _) = counted_here(|| {
+            engine::cube::plan::plan_cubes(&Default::default(), &mut jobs, &mut skipped, None)
+        });
+        assert!(skipped.is_empty());
+        assert_eq!(jobs.len(), n + 1);
+        assert_eq!(jobs[0].cube.as_ref().unwrap().sources.len(), 6);
+        calls
+    };
+    let base = measure(0);
+    let small = measure(4997) - base;
+    let large = measure(9994) - base;
+    eprintln!("extra allocations with 4997 and 9994 unrelated jobs: {small}, {large}");
+    // Two allocations per fold, plus the usual 10% margin.
+    assert!(small <= 11_000 && large <= 22_000);
+}
+
+#[test]
+fn checking_face_tags_does_not_copy_stems() {
+    let _x = exclusive();
+    let mut counts = vec![];
+    for n in [5000, 10000] {
+        let stems: Vec<_> = (0..n)
+            .map(|i| format!("é{i}{}", if i % 2 == 0 { "_pOsX" } else { "_roughness" }))
+            .collect();
+        let (hits, calls, _) = counted_here(|| {
+            stems
+                .iter()
+                .filter(|s| engine::cube::plan::face_tag(s).is_some())
+                .count()
+        });
+        assert_eq!(hits, n / 2);
+        counts.push(calls);
+    }
+    assert_eq!(counts, [0, 0]);
 }

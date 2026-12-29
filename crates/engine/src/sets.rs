@@ -267,6 +267,7 @@ pub(crate) fn no_set_paths(
     if !edits.iter().any(|e| matches!(e, SetEdit::NoSet { .. })) {
         return BTreeSet::new();
     }
+    visit!(NoSetFiles, files.len());
     let index = KeyIndex::new(root, files);
     edits
         .iter()

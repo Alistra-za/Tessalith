@@ -608,29 +608,31 @@ fn placeholder() -> (Analysis, SourceInfo) {
     (analyse(&Rgba32F::new(4, 4, [0.5; 4]), &info), info)
 }
 
-/// Replaces a waiting raw job's packing-input warning (`policy::packing_input_job` gives it exactly one).
-fn retag(jobs: &mut [ResolvedJob], path: &Path, code: Code, message: String) {
-    if let Some(j) = jobs
-        .iter_mut()
-        .find(|j| j.input == path && matches!(j.status, JobStatus::PackingInput { .. }))
-    {
-        let data = j
-            .warnings
-            .first()
-            .map(|w| w.data.clone())
-            .unwrap_or_default();
-        j.warnings = vec![Warning::new(code, message).with_data(data)];
-    }
-}
+// Recipe decisions can remove jobs. Keep the last replacement per path until the first
+// surviving packing input, preserving the data from its original warning.
+#[derive(Default)]
+struct Retags(HashMap<PathBuf, Warning>);
 
-/// [`retag`] as PACK-UNUSED-INPUT, `<file>: <reason>; not converted`.
-fn retag_unused(jobs: &mut [ResolvedJob], path: &Path, reason: &str) {
-    retag(
-        jobs,
-        path,
-        Code::PackUnusedInput,
-        format!("{}: {reason}; not converted", name(path)),
-    );
+impl Retags {
+    fn unused(&mut self, path: PathBuf, reason: &str) {
+        let message = format!("{}: {reason}; not converted", name(&path));
+        self.0
+            .insert(path, Warning::new(Code::PackUnusedInput, message));
+    }
+
+    fn apply(&mut self, job: &mut ResolvedJob) {
+        if self.0.is_empty() || !matches!(job.status, JobStatus::PackingInput { .. }) {
+            return;
+        }
+        visit!(RetagJobs, 1);
+        if let Some(mut warning) = self.0.remove(&job.input) {
+            if let Some(first) = job.warnings.first_mut() {
+                warning.data = first.data.take();
+            }
+            job.warnings.clear();
+            job.warnings.push(warning);
+        }
+    }
 }
 
 /// A planned non-raw member that already provides `kind`'s output (spec §6.4 "Pre-packed conflict", DECISIONS
@@ -1377,6 +1379,12 @@ pub fn plan_packing(
     output_root: &Path,
     no_set_sets: &BTreeSet<String>,
 ) -> PackPlan {
+    visit!(CancelledPaths, cancelled.len());
+    let cancelled: std::collections::HashSet<_> = cancelled.iter().map(PathBuf::as_path).collect();
+    let is_cancelled = |path: &Path| {
+        visit!(CancelledPaths, 1);
+        cancelled.contains(path)
+    };
     let (pa, pinfo) = placeholder();
     let mut out = PackPlan {
         recipe_names: BTreeMap::new(),
@@ -1450,9 +1458,8 @@ pub fn plan_packing(
                 raw_role(f).or_else(|| {
                     // A failed or cancelled file has no job, so a skin `_f` is recognised by the same test as policy.
                     // shortcut: a rule-named sub-type needs the analysis a failed file lacks, so it is not seen here.
-                    ((failed.contains(&f.path) || cancelled.contains(&f.path))
-                        && is_skin_f(ctx, set, f))
-                    .then_some(RawMap::Fuzz)
+                    ((failed.contains(&f.path) || is_cancelled(&f.path)) && is_skin_f(ctx, set, f))
+                        .then_some(RawMap::Fuzz)
                 })
             };
             let role = match image.then(|| waiting.get(&f.path).copied()).flatten() {
@@ -1497,7 +1504,7 @@ pub fn plan_packing(
                             None if failed.contains(&fm.path) => {
                                 format!("{n}, the set's _f, failed to load")
                             }
-                            None if cancelled.contains(&fm.path) => {
+                            None if is_cancelled(&fm.path) => {
                                 format!("{n}, the set's _f, was cancelled")
                             }
                             None => format!("{n}, the set's _f, is skipped"),
@@ -1521,7 +1528,7 @@ pub fn plan_packing(
                 // can also have conversion jobs (F10).
                 let own_job = !waiting.contains_key(&f.path)
                     && !failed.contains(&f.path)
-                    && !cancelled.contains(&f.path);
+                    && !is_cancelled(&f.path);
                 if own_job && set.shares.contains(&i) {
                     if let Some(lender) = sets.iter().find(|s| s.members.contains(&i)) {
                         let shader = ctx
@@ -1540,10 +1547,7 @@ pub fn plan_packing(
                     }
                 }
             }
-            if waiting.contains_key(&f.path)
-                || failed.contains(&f.path)
-                || cancelled.contains(&f.path)
-            {
+            if waiting.contains_key(&f.path) || failed.contains(&f.path) || is_cancelled(&f.path) {
                 raw.push(RawInput {
                     path: f.path.clone(),
                     role,
@@ -1732,7 +1736,7 @@ pub fn plan_packing(
                         && !no_set_sets.contains(&set.key)
                         && !sources
                             .iter()
-                            .any(|p| failed.contains(p) || cancelled.contains(p))
+                            .any(|p| failed.contains(p) || is_cancelled(p))
                         && profile.packing.enabled
                     {
                         let found = check_file_sizes(&sources);
@@ -1762,6 +1766,7 @@ pub fn plan_packing(
     let mut replaced: BTreeSet<PathBuf> = BTreeSet::new();
     // The first image input of each path, built when a recipe first reads a source's explicit read.
     let images: OnceCell<HashMap<&Path, &InputFile>> = OnceCell::new();
+    let mut retags = Retags::default();
     for (set, members, (recipe_note, recipe_entries), recipes, unused) in heads {
         let mut unused: Vec<(PathBuf, String)> =
             unused.into_iter().map(|u| (u.path, u.reason)).collect();
@@ -1860,7 +1865,7 @@ pub fn plan_packing(
                 });
                 continue;
             }
-            if sources.iter().any(|p| cancelled.contains(p)) {
+            if sources.iter().any(|p| is_cancelled(p)) {
                 report.status = RecipeStatus::Failed;
                 report.reason = Some("cancelled".into());
                 reports.push(report);
@@ -1882,17 +1887,15 @@ pub fn plan_packing(
                 report.status = RecipeStatus::Disabled;
                 report.reason = Some("packing.enabled = false".into());
                 reports.push(report);
-                for p in &sources {
-                    retag(
-                        jobs,
-                        p,
-                        Code::InPackingInput,
-                        format!(
-                            "{}: packing is off for {} (packing.enabled = false); a raw map is not converted on its own",
-                            name(p),
-                            name(&vin.output)
-                        ),
+                for p in sources {
+                    let message = format!(
+                        "{}: packing is off for {} (packing.enabled = false); a raw map is not converted on its own",
+                        name(&p),
+                        name(&vin.output)
                     );
+                    retags
+                        .0
+                        .insert(p, Warning::new(Code::InPackingInput, message));
                 }
                 continue;
             }
@@ -1932,6 +1935,8 @@ pub fn plan_packing(
                     ));
                     reports.push(report);
                     if let Some(j) = jobs.iter_mut().find(|j| j.input == pre) {
+                        // A conflict appends after any earlier replacement on this same job.
+                        retags.apply(j);
                         j.warnings.push(Warning::new(
                             Code::PackConflict,
                             format!(
@@ -2063,7 +2068,7 @@ pub fn plan_packing(
             }
             let reason = fills.not_used.get(&p).cloned().unwrap_or(reason);
             if !failed.contains(&p) {
-                retag_unused(jobs, &p, &reason);
+                retags.unused(p, &reason);
             }
         }
         out.reports.insert(set.key.clone(), reports);
@@ -2106,20 +2111,21 @@ pub fn plan_packing(
                 .collect::<Vec<_>>()
                 .join(", and ")
         };
-        retag_unused(jobs, &p, &reason);
+        retags.unused(p, &reason);
     }
     // Fuzz-4: a fuzz map beside the set's own `_f` under PBR is listed unused, unless another set takes it as a source.
     // Last on purpose: when a shared fuzz map is also in `unread`, its own set's `_f` is the reason that holds for the
     // file's own job, so this retag replaces the one above.
     for (p, reason) in f_wins {
         if !in_raw.contains(&p) {
-            retag_unused(jobs, &p, &reason);
+            retags.unused(p, &reason);
         }
     }
     // Note DY: a helper an alpha fill uses is consumed too, whatever packing did with it.
     consumed.extend(fills.used.iter().cloned());
     // DECISIONS Note M8: the recipe job stands for the raw jobs it consumed.
-    jobs.retain(|j| {
+    jobs.retain_mut(|j| {
+        retags.apply(j);
         !(consumed.contains(&j.input) && matches!(j.status, JobStatus::PackingInput { .. }))
     });
     out
