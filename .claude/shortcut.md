@@ -136,7 +136,6 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | 545dfacd | crates/gui/src/model/mod.rs | A document with no target is judged by the landed target until its plan lands. | It lasts only until the plan lands, which then sets the target. | A refused or misplaced type is reported there. |
 | b5b5c606 | crates/gui/src/model/mod.rs | A write made after the re-check and before the move is replaced, as Windows cannot replace only if unchanged. | Windows has no replace-if-unchanged operation. | not stated |
 | 527055e9 | crates/gui/src/model/mod.rs | An input-name or Also opt-out change alongside any sets change can trigger the joint save question even without a rename. | not stated | The question for both files appears too often. |
-| c9aba79f | crates/gui/src/model/mod.rs | A rename that is no longer an Undo step, after a crash restore, is not seen. | not stated | The rename ever loses settings. |
 | 2858f3e6 | crates/gui/src/model/nav.rs | A linear scan runs per path for the 3D panels and listed texture paths. | It runs only when the list or the items change. | A list grows. |
 | beffbadd | crates/gui/src/model/normal_follow.rs | Automatic-normal list keys do not follow input renames. The renamed file appears user-authored until the list is updated. | not stated | The failure to rename list keys matters. |
 | 69d4d917 | crates/gui/src/model/old_names.rs | Two names that differ only in a sigma share one key, so one of them has no row. | not stated | That is ever reported. |

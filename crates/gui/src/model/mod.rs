@@ -9425,8 +9425,6 @@ impl AppModel {
     /// Whether another program has put into `sdc-project.toml` what names a set by an id that an unsaved rename takes from
     /// it, also where the new id has an entry and what is there couldn't follow. The rename itself changed nothing in `s`
     /// then, since the set had nothing there. An error says why the file can't be read: then nobody knows.
-    // shortcut: a rename that is no Undo step any more (a crash restore, or one kept over a reload of the sets alone) isn't
-    // seen; find its sets from the two `[inputs]` tables if that ever loses settings.
     fn old_ids_on_disk(&self, s: &crate::sets_doc::SetsDoc) -> Result<bool, SaveError> {
         let Some(root) = self.root.as_ref().filter(|_| s.changed_on_disk()) else {
             return Ok(false);
@@ -9446,8 +9444,7 @@ impl AppModel {
         Ok(disk.text() != was)
     }
 
-    /// The ids of the sets that have another one now than under the names `sdc.toml` was saved with; none where no step
-    /// leads there.
+    /// The ids of the sets that have another one now than under the names `sdc.toml` was saved with.
     fn ids_renamed_since_save(&self) -> Vec<String> {
         use engine::sets::fold_id;
         let names = |text: &str| ProjectDoc::from_snapshot(text).map(|p| p.read_as_all());
@@ -9503,7 +9500,35 @@ impl AppModel {
             saved_as.extend(step);
         }
         saved_as.retain(|now, was| *now != fold_id(was));
-        saved_as.into_values().chain(left).collect()
+        // Also by the names alone: a restored rename's step carries no moves, and a reload drops the steps.
+        let mut ids: Vec<String> = saved_as.into_values().chain(left).collect();
+        ids.extend(self.ids_renamed_by_inputs());
+        ids.sort_unstable();
+        ids.dedup();
+        ids
+    }
+
+    /// The saved ids of the automatic sets whose files, all of them and no other, are under another id with the input
+    /// names there are now. A set that was split or merged matches none.
+    fn ids_renamed_by_inputs(&self) -> Vec<String> {
+        let saved = (self.project.as_ref()).and_then(|p| ProjectDoc::from_snapshot(p.saved_text()));
+        let Some(saved) = saved else {
+            return vec![];
+        };
+        let group = |p| self.regrouped(p, self.sets_doc.as_ref(), &[]);
+        let (Ok(was), Ok(now)) = (group(Some(&saved)), group(self.project.as_ref())) else {
+            return vec![];
+        };
+        let now: HashMap<&[usize], &str> = (now.auto.iter())
+            .map(|(id, set)| (set.members.as_slice(), id.as_str()))
+            .collect();
+        (was.auto.iter())
+            .filter(|(id, set)| {
+                let to = now.get(set.members.as_slice());
+                to.is_some_and(|to| !engine::sets::same_id(to, id))
+            })
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// What keeps a save of such a rename from writing both files, asked before it writes one (Note PZ9).
