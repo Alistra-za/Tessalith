@@ -5442,9 +5442,9 @@ impl Engine {
         };
         let baking = {
             let by_set = crate::bake::plan::jobs_by_set(&jobs);
-            let mut baking = crate::bake::plan::plan_bakes_in(&bake_cx, &mut jobs, &by_set);
+            let mut baking = crate::bake::plan::plan_bakes(&bake_cx, &mut jobs, &by_set);
             // Note CL40: the complex `_m` gloss bake, any target.
-            baking.extend(crate::bake::plan::plan_gloss_bakes_in(
+            baking.extend(crate::bake::plan::plan_gloss_bakes(
                 &bake_cx, &mut jobs, &by_set,
             ));
             baking
@@ -5454,8 +5454,8 @@ impl Engine {
                 j.shader = picks.get(&j.set_key).cloned();
             }
             let by_set = crate::bake::plan::jobs_by_set(all);
-            crate::bake::plan::plan_bakes_in(&bake_cx, all, &by_set);
-            crate::bake::plan::plan_gloss_bakes_in(&bake_cx, all, &by_set);
+            crate::bake::plan::plan_bakes(&bake_cx, all, &by_set);
+            crate::bake::plan::plan_gloss_bakes(&bake_cx, all, &by_set);
         }
         let peak_admitted_bytes = budget.peak.load(Ordering::Relaxed);
         // DECISIONS N2, Note PT8: a [files] key that names nothing planned is reported once (it stays in the file).
