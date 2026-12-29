@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixed: Ctrl+Z and Ctrl+Y on **Restore crash edits** include the export folder, **Export without review** and target mod. Later choices stay in place.
+- Fixed: After a successful repair, **Not written** clears a records entry that waited only for the removal of an old path spelling.
+- Fixed: During export, Reload asks you to try again when the export ends. A change to `sdc.toml` detected on returning to the window is checked again then.
+- Fixed: If another crash moved restored edits to a dated file, Save keeps and names that file. Reopening won’t restore those edits over the save.
+- Fixed: A crash recovery with the same final comment as `sdc.toml` no longer triggers an unsaved edits warning when the saved file lacks a final line break.
 - Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
 - Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.
 - Fixed: When export changes a packed hair normal to an ordinary normal, it warns once if an unrecorded JSON still says `normal_flow` is true, even after a case change.
@@ -22,6 +27,14 @@
 - Fixed: a cut-off BSA is reported as a corrupt archive, and `sdc bsa list` and `extract` exit 2 for it instead of 3.
 - Fixed: Create refuses a read-only archive it would replace or remove before asking or moving anything, and `sdc bsa create --overwrite` now says `planned to replace or remove`, since a later step can still fail.
 - Fixed: when Create keeps an archive that isn't Tessalith's and unrecorded plugins of the matching name (`.esp`, `.esm` or `.esl`) lie beside it, the warning names them.
+- Fixed: After a plan fails, you can try again in the set editor by picking a setting, even the value still on screen.
+- Fixed: If **Fix path** can no longer find the set after an edit, it names the missing set and leaves the selection alone.
+- Fixed: **Files** labels **Also** outputs. Clicking one follows its source, including any face of a cubemap. A helper opens **Helpers**. A failed packed texture that a helper belongs to opens its own set.
+- Fixed: **Also** files and main export files with the same name have separate warnings, marks and counts. Set your marks on **Also** files again.
+- Fixed: When the scan says the plugins haven’t been read, **Problems**, **CS PBR records** and **PBR Landscape** no longer say that no texture set uses the texture.
+- Fixed: When this window reads new scan results from another window, automatic picks and the **Tag as grass** hint update even after a stopped scan. If the read fails, **Problems** keeps the warning.
+- Fixed: Leaving Skin albedo or choosing Auto after Advanced Skin keeps an RFAOS recipe you picked yourself.
+- Fixed: When Skin albedo needs a fuzz map to switch recipes, the fills follow after planning. A later edit gives the switch its own Undo step.
 - The 3D view and `sdc nif render` draw skin with the detail map of your installed Community Shaders, where the `.csskin.json` names none. Without one they draw no detail, as before. Scan your mods again to pick it up.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.

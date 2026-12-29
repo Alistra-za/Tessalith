@@ -42,7 +42,7 @@ pub struct Command {
     pub type_alpha: bool,
     /// Automatic listing removals unique to the before or after snapshot, respectively.
     pub normal_prunes: [BTreeMap<String, String>; 2],
-    /// Note NF4: the follow-ups this step queued for its settled plan, kept so a Redo queues them again.
+    /// Note NF4: the follow-ups this step queued for its settled plan, Redo can queue pins and Format resets again.
     pub follow: Vec<Follow>,
     /// Note NS12: what the round of an Encoding follows type step of its own judged; its Undo holds the fix
     /// off for exactly these. Empty for every other step.
@@ -61,6 +61,8 @@ pub struct Command {
 /// step's write left inherited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Follow {
+    /// Only a settled plan can tell whether an inferred fuzz map changed the output.
+    Recipe(Box<super::pack_fills::PendingRecipe>),
     /// A Format reset on texture `key`: its own `encoder.bc1_weights` goes when the inherited format is not BC1 or BC3.
     FormatReset { key: String },
     /// Note NC5 (P1): a project preset switch's note of every colour texture's landed (key, format, tag) at the click.
@@ -85,6 +87,7 @@ impl Follow {
     /// The keys of the textures the follow-up can write to.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         let (one, pairs) = match self {
+            Follow::Recipe(r) => (Some(&r.key), &[][..]),
             Follow::FormatReset { key } => (Some(key), &[][..]),
             Follow::PresetPin { pairs, .. } => (None, &pairs[..]),
         };
@@ -114,6 +117,8 @@ impl Command {
 
 #[derive(Debug, Default)]
 pub struct History {
+    /// TX5: the id of the sets restore and the preferences still following it.
+    pub(super) crash_step: Option<(u64, crate::sets_doc::CrashPreferences)>,
     pub undo: Vec<Command>,
     pub redo: Vec<Command>,
     /// Note FC3: every `push` counts here, merges included: a row that offers `Undo` remembers the count its step
@@ -295,6 +300,7 @@ impl History {
     }
 
     pub fn clear(&mut self) {
+        self.crash_step = None;
         self.undo.clear();
         self.redo.clear();
         self.retype_untouched.clear();
@@ -310,6 +316,7 @@ impl History {
             std::mem::take(&mut self.undo),
             std::mem::take(&mut self.redo),
         );
+        let crash_step = self.crash_step.take();
         self.clear();
         let mut steps = undo.iter().chain(&redo);
         if steps.any(|c| c.before.sdc_toml != c.after.sdc_toml) {
@@ -321,6 +328,7 @@ impl History {
                 state.skipped.clone_from(skipped);
             }
         }
+        self.crash_step = crash_step;
         (self.undo, self.redo) = (undo, redo);
     }
     /// `clear` for a reload of `sdc-project.toml` alone (Note PB6): the preset switch in force is in `sdc.toml`, which

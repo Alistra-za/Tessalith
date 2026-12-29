@@ -381,7 +381,7 @@ fn an_also_file_row_reveals_its_file_instead_of_selecting() {
         .on_event(ev(Warning::new(Code::DeriveNotConverted, "no scan")));
     m.invalidate_views();
     let rows = problems(&m);
-    assert!(rows.iter().any(|p| p.at == At::File(key.into())));
+    assert!(rows.iter().any(|p| p.at == At::AlsoFile(key.into())));
     assert!(!rows
         .iter()
         .any(|p| p.code == Some(Code::DeriveNotConverted)));
@@ -1622,7 +1622,9 @@ fn an_also_file_click_in_problems_reveals_the_file() {
     m.take_shell();
     let sel = m.selection.clone();
     let mut h = ui_harness(m, 1600.0);
-    press(&mut h, |h| h.get_by_label(key));
+    press(&mut h, |h| {
+        h.get_by_label("Also: Mod Vanilla/textures/arm/steel.dds")
+    });
     let file = d.path().join("out/Mod Vanilla/textures/arm/steel.dds");
     assert_eq!(h.state_mut().take_shell(), [ShellRequest::Reveal(file)]);
     assert_eq!(h.state().selection, sel, "nothing selected");

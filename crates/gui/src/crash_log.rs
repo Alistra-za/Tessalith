@@ -776,10 +776,13 @@ impl Indexed {
     }
 }
 
+fn digits(b: &[u8]) -> bool {
+    !b.is_empty() && b.iter().all(u8::is_ascii_digit)
+}
+
 /// Whether `name` is one of Tessalith's recovery names for the document whose recovery is named `rec`: `rec` itself,
 /// `rec.new-<digits>`, or `rec.<8 digits>T<6 digits>-<digits>`.
 fn is_recovery_name(rec: &str, name: &str) -> bool {
-    let digits = |b: &[u8]| !b.is_empty() && b.iter().all(u8::is_ascii_digit);
     let Some(rest) = name.strip_prefix(rec) else {
         return false;
     };
@@ -792,6 +795,10 @@ fn is_recovery_name(rec: &str, name: &str) -> bool {
     if let Some(n) = rest.strip_prefix("new-") {
         return digits(n.as_bytes());
     }
+    is_dated(rest)
+}
+
+fn is_dated(rest: &str) -> bool {
     let b = rest.as_bytes();
     b.len() > 16
         && digits(&b[..8])
@@ -1020,14 +1027,13 @@ pub fn set_aside(
     if index.index.entries.is_empty() {
         return vec![];
     }
-    let read = std::fs::read(file).ok();
-    let doc = read.as_deref().map(engine::publish::sha256_hex);
+    let read = std::fs::read_to_string(file).ok();
     // A recovery holds the editor's text, which the file may spell with other line ends, a byte order mark or no last
     // line end. From the same read, and only for a candidate that needs it.
     let text = std::cell::OnceCell::new();
     let editor = || {
         let parse = || {
-            let doc = std::str::from_utf8(read.as_deref()?).ok()?;
+            let doc = read.as_deref()?;
             Some(doc.parse::<toml_edit::DocumentMut>().ok()?.to_string())
         };
         text.get_or_init(parse).as_deref()
@@ -1047,9 +1053,8 @@ pub fn set_aside(
         // Another window may have rotated the offered file away since: then this is the copy to keep.
         let copy = shared && offered.is_some_and(|(p, s)| holds(p, s));
         if !copy
-            && doc.as_deref() != Some(c.sha256.as_str())
-            && !holds_text(&c.bytes, [read.as_deref(), editor().map(str::as_bytes)])
-            && !std::str::from_utf8(&c.bytes).is_ok_and(nothing)
+            && !std::str::from_utf8(&c.bytes)
+                .is_ok_and(|t| holds_text(t, read.as_deref(), editor()) || nothing(t))
         {
             if !seen.iter().any(|s| s.eligible && s.sha256 == c.sha256) {
                 index.record(Op::Drop(c.sha256));
@@ -1095,31 +1100,61 @@ pub fn holds(at: &Path, sha256: &str) -> bool {
         && std::fs::read(at).is_ok_and(|b| engine::publish::sha256_hex(&b) == sha256)
 }
 
-/// What [`discard_on_save`] removes (Note SH3): the recoveries `offered` to the user, each by its path and hash, and
-/// those this process wrote. Never by age, and never because the index lists it.
-fn saved_candidates(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> Vec<(PathBuf, String)> {
-    Indexed::load(file).map_or_else(Vec::new, |i| {
-        candidates(file, &i.index)
-            .0
-            .into_iter()
-            .map(|c| (c.path, c.sha256))
-            .filter(|c| offered.contains(c) || written_here(file, &c.0, &c.1))
-            .collect()
-    })
+#[derive(Default)]
+struct SavedCandidates {
+    remove: Vec<(PathBuf, String)>,
+    rotated: Vec<(PathBuf, String)>,
+}
+
+/// Only an exact offer or a write here grants removal (SH3). A later crash rotates
+/// the plain name to a dated one. The record follows the hash, the right to delete does not.
+fn saved_candidates(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> SavedCandidates {
+    let mut saved = SavedCandidates::default();
+    let Some(index) = Indexed::load(file) else {
+        return saved;
+    };
+    let (all, unread) = candidates(file, &index.index);
+    let rec = recovery_path(file);
+    let moved = offered.iter().find(|(p, sha)| {
+        *p == rec && !unread.contains(p) && !all.iter().any(|c| c.path == *p && c.sha256 == *sha)
+    });
+    for c in all {
+        let pair = (c.path, c.sha256);
+        if offered.contains(&pair) || written_here(file, &pair.0, &pair.1) {
+            saved.remove.push(pair);
+        } else if moved.is_some_and(|(_, sha)| *sha == pair.1)
+            && pair
+                .0
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(is_dated)
+        {
+            saved.rotated.push(pair);
+        }
+    }
+    saved
 }
 
 /// A saved document's recovery files that the user has seen are stale: [`discard_recovery`] each.
 pub fn discard_on_save(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> Vec<String> {
     let found = saved_candidates(file, offered);
-    if found.is_empty() {
-        return vec![];
+    let mut notes = vec![];
+    for (path, sha) in found.rotated {
+        release(file, &sha, &mut notes);
+        notes.push(format!(
+            "The restored edits moved to {}. Tessalith kept that file.",
+            path.display()
+        ));
     }
-    discard(file, &found)
+    if !found.remove.is_empty() {
+        notes.extend(discard(file, &found.remove));
+    }
+    notes
 }
 
 /// Whether [`discard_on_save`] has anything to remove for `file` (Review lists the document then, FS-C95).
 pub fn removed_on_save(file: &Path, offered: &BTreeSet<(PathBuf, String)>) -> bool {
-    !saved_candidates(file, offered).is_empty()
+    !saved_candidates(file, offered).remove.is_empty()
 }
 fn discard(file: &Path, found: &[(PathBuf, String)]) -> Vec<String> {
     use engine::publish::Removed;
@@ -1228,29 +1263,21 @@ impl RecoveryFound {
 /// [`RecoveryFound::kind`] of a recovery's `text`.
 pub fn kind_of(file: &Path, text: &str, doc_text: Option<&str>) -> Recovery {
     let on_disk = std::fs::read_to_string(file).ok();
-    let norm = lf(text);
-    let held = [on_disk.as_deref(), doc_text];
-    if held.into_iter().flatten().any(|t| lf(t) == norm) {
+    if holds_text(text, on_disk.as_deref(), doc_text) {
         Recovery::Empty
     } else {
         Recovery::Pending(text.to_string())
     }
 }
 
-/// Whether `bytes` are one of `texts`, line endings aside (SH3).
-fn holds_text(bytes: &[u8], texts: [Option<&[u8]>; 2]) -> bool {
-    let lf = |b: &[u8]| std::str::from_utf8(b).ok().map(lf);
-    lf(bytes).is_some_and(|own| {
-        texts
-            .into_iter()
-            .flatten()
-            .any(|t| lf(t).as_ref() == Some(&own))
-    })
-}
-
-/// Line endings as `\n`, so a CRLF copy of the same text compares equal.
-fn lf(s: &str) -> String {
-    s.replace("\r\n", "\n")
+/// Save follows a nonempty file's line endings even after a final comment (TX1).
+fn holds_text(text: &str, disk: Option<&str>, editor: Option<&str>) -> bool {
+    let lf = text.replace("\r\n", "\n");
+    [disk, editor]
+        .into_iter()
+        .flatten()
+        .any(|t| t.replace("\r\n", "\n") == lf)
+        || disk.is_some_and(|t| !t.is_empty() && crate::model::presets::written_like(t, text) == t)
 }
 
 /// Note LY: discovery. `file`'s recovery files that are in its index, at Tessalith's names and newer than the

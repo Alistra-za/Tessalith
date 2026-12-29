@@ -352,6 +352,7 @@ fn landscape(d: &std::path::Path, statics: &[&str]) -> AppModel {
     m.cs_pbr.facts.borrow_mut().insert(
         key,
         Ok(SetFacts {
+            plugins_unread: false,
             txst_edids: vec![],
             statics: statics.iter().map(|s| s.to_string()).collect(),
         }),
@@ -491,6 +492,7 @@ fn scan_reads_are_cached_until_the_database_file_changes() {
     assert!(m.scan_facts(&key).is_err());
     assert!(m.scan_records().is_err());
     let sentinel = SetFacts {
+        plugins_unread: false,
         txst_edids: vec!["Cached".into()],
         statics: vec![],
     };
@@ -573,6 +575,7 @@ fn export_blocks_follow_a_rescan_both_ways() {
     let key = set_key(&rock(&m)).unwrap();
     let used = || {
         Ok(SetFacts {
+            plugins_unread: false,
             txst_edids: vec![],
             statics: vec!["meshes/landscape/rocks/rock01.nif".into()],
         })
@@ -798,6 +801,7 @@ fn the_cards_edid_buttons_write_the_block() {
     m.cs_pbr.facts.borrow_mut().insert(
         set_key(&rock(&m)).unwrap(),
         Ok(SetFacts {
+            plugins_unread: false,
             txst_edids: vec!["ScanRock".to_string()],
             statics: vec![],
         }),
@@ -884,6 +888,7 @@ fn a_scan_suggestion_is_off_where_edids_takes_no_list() {
     m.cs_pbr.facts.borrow_mut().insert(
         set_key(&rock(&m)).unwrap(),
         Ok(SetFacts {
+            plugins_unread: false,
             txst_edids: vec!["ScanRock".to_string()],
             statics: vec![],
         }),

@@ -153,6 +153,7 @@ fn the_pgpatcher_box_stores_statics_and_drives_the_badge() {
     h.state().cs_pbr.facts.borrow_mut().insert(
         key,
         Ok(SetFacts {
+            plugins_unread: false,
             txst_edids: vec![],
             statics: vec![],
         }),

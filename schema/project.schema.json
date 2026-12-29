@@ -99,6 +99,14 @@
           "readOnly": true,
           "type": "array"
         },
+        "auto_recipe": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        },
         "auto_skin": {
           "additionalProperties": {
             "enum": [

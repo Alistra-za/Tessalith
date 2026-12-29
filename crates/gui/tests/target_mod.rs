@@ -1500,6 +1500,7 @@ fn rock_with_scan(dir: &Path, statics: &[&str], txst_edids: &[&str]) -> AppModel
     m.cs_pbr.facts.borrow_mut().insert(
         set_key(&v).unwrap(),
         Ok(SetFacts {
+            plugins_unread: false,
             txst_edids: txst_edids.iter().map(|s| s.to_string()).collect(),
             statics: statics.iter().map(|s| s.to_string()).collect(),
         }),
@@ -2260,6 +2261,132 @@ fn a_dead_draft_folder_does_not_stop_a_texture_export() {
     assert!(pgp_json_path(&m).is_file(), "{}", said(&m));
 }
 
+#[test]
+fn a_reload_from_a_save_dialog_during_export_says_to_save_again() {
+    use sdc_gui::model::DocKind;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = with_a_target(d.path());
+    m.export.running = Some(Default::default());
+    for which in [Some(DocKind::Project), Some(DocKind::SdcToml), None] {
+        if let Some(doc) = which {
+            m.resolve_external_change(doc, false);
+        } else {
+            m.resolve_rename_conflict(false);
+        }
+        assert_eq!(m.status_line, "Wait for the export to end, then save again");
+        assert_eq!(
+            m.messages.entries().next_back().unwrap().text,
+            m.status_line
+        );
+    }
+}
+
+#[test]
+fn clearing_a_read_only_flag_updates_problems_even_when_reload_waits() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = with_a_target(d.path());
+    m.save().unwrap();
+    let file = m.project.as_ref().unwrap().path().to_owned();
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&file, permissions).unwrap();
+    m.refresh_banner();
+    assert!(!m.unsaved() && m.read_only_flags.contains(&file));
+    m.export.running = Some(Default::default());
+    m.clear_read_only_flag(&file).unwrap();
+    assert!(!std::fs::metadata(&file).unwrap().permissions().readonly());
+    assert!(!m.read_only_flags.contains(&file));
+}
+
+#[test]
+fn a_reload_during_export_keeps_the_export_folder() {
+    reload_during_export(Some(sdc_gui::model::DocKind::Project));
+}
+
+#[test]
+fn a_reload_during_export_keeps_the_settings() {
+    reload_during_export(Some(sdc_gui::model::DocKind::SdcToml));
+}
+
+#[test]
+fn a_reload_during_export_on_focus_keeps_the_settings() {
+    reload_during_export(None);
+}
+
+fn reload_during_export(how: Option<sdc_gui::model::DocKind>) {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = with_a_target(d.path());
+    export_through(&mut m);
+    assert!(m.export.running.is_some(), "{}", said(&m));
+    let path = pgp_json_path(&m);
+    let folder = m.export_folder_chosen().unwrap();
+    let config = m.project.as_ref().unwrap().text();
+    let settings = m.project.as_ref().unwrap().path().to_path_buf();
+    let project = project_file(&m);
+    let from_disk = std::fs::read_to_string(&project).unwrap();
+    let changed = from_disk
+        .replace("export'", "elsewhere'")
+        .replace("export\"", "elsewhere\"");
+    assert_ne!(from_disk, changed, "{from_disk}");
+    std::fs::write(&project, &changed).unwrap();
+    std::fs::write(&settings, "target = \"vanilla\"\n# saved elsewhere\n").unwrap();
+    if let Some(which) = how {
+        m.resolve_external_change(which, false);
+    } else {
+        m.check_sources();
+    }
+    assert_eq!(m.export_folder_chosen(), Some(folder));
+    assert_eq!(m.project.as_ref().unwrap().text(), config);
+    idle(&mut m);
+    if how.is_none() {
+        assert!(m
+            .project
+            .as_ref()
+            .unwrap()
+            .text()
+            .contains("saved elsewhere"));
+    }
+    assert!(path.is_file(), "{}", said(&m));
+    assert_eq!(std::fs::read_to_string(&project).unwrap(), changed);
+    assert!(!d.path().join("elsewhere").exists());
+}
+
+#[test]
+fn a_reload_cannot_restore_a_new_target_during_export() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, target) = with_a_target(d.path());
+    export_through(&mut m);
+    assert!(m.export.running.is_some(), "{}", said(&m));
+    let file = project_file(&m);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let edit = text.replace("mods/target", "mods/other");
+    assert_ne!(edit, text);
+    let (rec, _) = sdc_gui::crash_log::write_recovery_one(&file, &edit).unwrap();
+    // Even a hash record written by the finisher must be older for the retry to offer this edit.
+    std::fs::File::options()
+        .write(true)
+        .open(&rec)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    m.reload_documents();
+    assert_eq!(m.sets_doc.as_ref().unwrap().target_mod(), Some(target));
+    assert_eq!(m.status_line, "Reload after the export ends");
+    assert_eq!(
+        m.messages.entries().next_back().unwrap().text,
+        m.status_line
+    );
+    idle(&mut m);
+    assert!(pgp_json_path(&m).is_file(), "{}", said(&m));
+    assert_eq!(std::fs::read_to_string(rec).unwrap(), edit);
+    m.reload_documents();
+    idle(&mut m);
+    assert_eq!(
+        m.sets_doc.as_ref().unwrap().target_mod(),
+        Some(d.path().join("mods/other"))
+    );
+}
+
 /// Note SJ: the export's guard holds the target of its start, so nothing changes the target while it runs.
 #[test]
 fn the_target_mod_cannot_change_while_an_export_runs() {
@@ -2290,7 +2417,7 @@ fn the_target_mod_cannot_change_while_an_export_runs() {
     m.reload_documents();
     assert_eq!(
         (now(&m), m.status_line.as_str()),
-        (Some(target.clone()), NO)
+        (Some(target.clone()), "Reload after the export ends")
     );
     m.resolve_external_change(sdc_gui::model::DocKind::Project, false);
     assert_eq!(now(&m), Some(target), "after the changed-on-disk dialog");
@@ -2633,4 +2760,72 @@ fn the_mapping_dialog_of_a_cancelled_plugin_pass_does_not_say_the_mod_is_absent(
     let h = open_dialog(m, &id, 1280.0);
     h.get_by_label(sdc_gui::model::known_paths::PLUGINS_UNREAD);
     assert!(h.query_by_label(RECORDS_NOT_IN_SCAN).is_none());
+}
+
+#[test]
+fn a_stopped_window_recovers_after_another_windows_scan() {
+    let inst = esm_instance();
+    let db = cancelled_plugin_scan(inst.path());
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window_on(d.path(), &db);
+    m.scan_started();
+    m.scan_finished(false, false);
+    m.poll();
+    assert!(m.scan_store_unsettled);
+    run_scan(
+        inst.path(),
+        &std::sync::atomic::AtomicBool::new(false),
+        &|_| {},
+    );
+    m.poll();
+    assert!(!m.scan_store_unsettled);
+    assert!(unread_rows(&m).is_empty());
+    idle(&mut m);
+}
+
+#[test]
+fn a_failed_scan_look_keeps_the_warning_and_retries_at_the_next_checkpoint() {
+    let inst = esm_instance();
+    let db = cancelled_plugin_scan(inst.path());
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window_on(d.path(), &db);
+    assert_eq!(unread_rows(&m).len(), 1);
+    let original = inst.path().join("saved.db");
+    std::fs::rename(&db, &original).unwrap();
+    std::fs::write(&db, b"not a database").unwrap();
+    m.poll();
+    assert_eq!(unread_rows(&m).len(), 1);
+    std::fs::remove_file(&db).unwrap();
+    std::fs::rename(original, &db).unwrap();
+    run_scan(
+        inst.path(),
+        &std::sync::atomic::AtomicBool::new(false),
+        &|_| {},
+    );
+    m.poll();
+    assert!(unread_rows(&m).is_empty());
+    idle(&mut m);
+}
+
+#[test]
+fn a_plugin_unload_in_the_wal_cannot_prove_no_texture_set_uses_a_diffuse() {
+    let inst = esm_instance();
+    run_scan(
+        inst.path(),
+        &std::sync::atomic::AtomicBool::new(false),
+        &|_| {},
+    );
+    let db = inst.path().join("scan.db");
+    let mut writer = modscan::store::Store::open(&db).unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_on(d.path(), &db);
+    assert!(unread_rows(&m).is_empty());
+    m.cs_pbr.facts.borrow_mut().clear();
+    let stamp = || std::fs::metadata(&db).unwrap().modified().unwrap();
+    let before = stamp();
+    writer.unload_plugins().unwrap();
+    assert!(writer.plugins_unread().unwrap());
+    assert_eq!(stamp(), before);
+    m.evidence_rev += 1;
+    assert!(!says_no_texture_set(m, "unloaded in the WAL"));
 }

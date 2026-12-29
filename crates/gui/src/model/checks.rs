@@ -409,8 +409,14 @@ pub fn summary_text(n: usize, textures: usize, sets: usize) -> String {
 pub fn checks_summary(m: &AppModel) -> Option<String> {
     use super::bottom::{counts_as_check, problems, At};
     use std::collections::HashSet;
-    let exported: HashSet<&str> = m.export.rows.iter().map(|r| r.job_key.as_str()).collect();
-    let all = exported.is_empty();
+    let exported: HashSet<&str> = m
+        .export
+        .rows
+        .iter()
+        .filter(|r| !r.also)
+        .map(|r| r.job_key.as_str())
+        .collect();
+    let all = m.export.rows.is_empty();
     // Final review M7: one map, not a scan of the items per File row (reversed, so the first item wins, as `find` did).
     let item_of: HashMap<&str, &str> = m
         .items
@@ -434,14 +440,16 @@ pub fn checks_summary(m: &AppModel) -> Option<String> {
     for p in problems(m).iter().filter(warning) {
         match &p.at {
             At::Texture(k) if wrote(k) => {
-                textures.insert(k.clone());
+                textures.insert((false, k.clone()));
             }
             At::File(j) => {
-                textures.insert(
-                    item_of
-                        .get(j.as_str())
-                        .map_or_else(|| j.clone(), |k| k.to_string()),
-                );
+                textures.insert((
+                    false,
+                    item_of.get(j.as_str()).copied().unwrap_or(j).to_string(),
+                ));
+            }
+            At::AlsoFile(j) => {
+                textures.insert((true, j.clone()));
             }
             At::Set { key, .. }
                 if views

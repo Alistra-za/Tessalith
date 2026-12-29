@@ -59,14 +59,35 @@ pub(crate) fn recipes_written(req: &engine::api::BatchRequest) -> Recipes {
 }
 
 /// The recipe a type change to (`new`) or from (`was`) Skin albedo takes the set's `packed` output to, when it has to move.
-fn follow_to(packed: &str, inherited: bool, was: bool, new: bool) -> Option<PackRecipe> {
+fn follow_to(
+    m: &AppModel,
+    item: &str,
+    inherited: bool,
+    was: bool,
+    new: bool,
+) -> Option<PackRecipe> {
+    if was == new {
+        return None;
+    }
+    let mark = m.recipe_mark(item)?;
+    let sets = m.sets_doc.as_ref()?;
+    if !sets.recipe_editable(&mark) {
+        return None;
+    }
     let (from, recipe) = match (was, new) {
         (false, true) => ("_rmaos", PackRecipe::Rfaos),
         // An inherited `rfaos` is read before anything written on `_rmaos`: there is nothing to switch.
-        (true, false) if !inherited => ("_rfaos", PackRecipe::Rmaos),
+        (true, false)
+            if !inherited
+                && sets.auto_recipe_has(&mark)
+                && crate::sets_doc::recipe_still_set(m.project.as_ref()?, &mark)
+                && m.explicit_recipe(item) == PackRecipe::Rfaos =>
+        {
+            ("_rfaos", PackRecipe::Rmaos)
+        }
         _ => return None,
     };
-    packed.ends_with(from).then_some(recipe)
+    item.ends_with(from).then_some(recipe)
 }
 
 /// The PBR counterpart of an inferred member sub-type; `None` leaves the member alone (`height` stays `height`, and
@@ -149,11 +170,11 @@ impl AppModel {
 
     fn edit_subtype_step(&mut self, label: &str, key: &str, new: Option<Subtype>) {
         // Owner 2026-10-27 (Note DQ): a diffuse made Advanced skin takes its set's packed `_rmaos` to `_rfaos`, and one
-        // taken off it goes back, in the same step (`set_packing_recipe` keeps the recipe when the other cannot be built).
+        // taken off it goes back only if that switch is still ours (TV3), in the same step (`set_packing_recipe` keeps the recipe when the other cannot be built).
         if let Some((packed, recipe)) = self.packed_recipe_follow(key, new, &|| self.view_index()) {
             self.batch_edit(label, |m| {
                 m.edit_subtype_alone(label, key, new);
-                m.write_packing_recipe(&packed, recipe);
+                m.write_packing_recipe(&packed, recipe, Some(key));
             });
             return;
         }
@@ -191,7 +212,7 @@ impl AppModel {
             };
             return Some(why.into());
         }
-        let recipe = follow_to(&packed, inherited, was, skin(new))?;
+        let recipe = follow_to(self, &packed, inherited, was, skin(new))?;
         self.recipe_off(&packed, recipe)
     }
 
@@ -251,11 +272,15 @@ impl AppModel {
             return None;
         }
         let (packed, inherited) = self.lead_packed(key, index)?;
-        follow_to(&packed, inherited, was, new).map(|recipe| (packed, recipe))
+        follow_to(self, &packed, inherited, was, new).map(|recipe| (packed, recipe))
     }
     /// The RMAOS-slot output of the set whose own Diffuse-slot member `key` is, unless a pre-packed image is among its
     /// sources: that keeps its own layout, and the engine reads no recipe then (CO109).
-    fn lead_packed(&self, key: &str, index: &dyn Fn() -> Arc<ViewIndex>) -> Option<(String, bool)> {
+    pub(super) fn lead_packed(
+        &self,
+        key: &str,
+        index: &dyn Fn() -> Arc<ViewIndex>,
+    ) -> Option<(String, bool)> {
         let index = index();
         let leads = |v: &&SetView| {
             #[cfg(feature = "test-hooks")]

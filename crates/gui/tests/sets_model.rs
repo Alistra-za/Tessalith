@@ -6601,7 +6601,7 @@ fn clear_waits_after_a_failed_plan_with_a_new_normal() {
 }
 
 /// The plan of the last edit fails.
-fn fail_the_plan(m: &mut sdc_gui::model::AppModel) {
+pub(crate) fn fail_the_plan(m: &mut sdc_gui::model::AppModel) {
     use sdc_gui::worker::{PlanFailure, WorkerMsg};
     m.handle_held(WorkerMsg::Planned {
         generation: m.generation(),

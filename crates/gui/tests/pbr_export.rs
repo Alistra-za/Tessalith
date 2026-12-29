@@ -1390,10 +1390,10 @@ fn a_project_file_changed_during_the_export_asks_about_it() {
     );
 }
 
-/// Note PV: an export that ends after `sdc.toml` broke records its hash beside the project and leaves
-/// `sdc-project.toml` alone until the next Save. Catches the record's own save, which asks nothing.
+/// Note TX3: an `sdc.toml` that breaks during an export is read once the export ends, so the records of what was
+/// written land first. Catches a read in between, which would leave the project without them (Note PV).
 #[test]
-fn a_hash_recorded_beside_a_broken_sdc_toml_waits_for_the_next_save() {
+fn an_sdc_toml_that_breaks_during_an_export_is_read_after_its_records() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());
     m.save().unwrap();
@@ -1401,29 +1401,27 @@ fn a_hash_recorded_beside_a_broken_sdc_toml_waits_for_the_next_save() {
     assert!(m.export.running.is_some(), "premise");
     let sets = m.sets_doc.as_ref().unwrap().path().to_path_buf();
     let toml = sets.with_file_name("sdc.toml");
-    let [good, before] = [&toml, &sets].map(|p| std::fs::read_to_string(p).unwrap());
+    let good = std::fs::read_to_string(&toml).unwrap();
     std::fs::write(&toml, "schema_version = 9\n").unwrap();
     m.check_sources();
-    assert!(m.project.as_ref().unwrap().read_only(), "premise");
+    assert!(!m.project.as_ref().unwrap().read_only());
     assert!(m.wait_idle(Duration::from_secs(120)));
+    assert!(m.project.as_ref().unwrap().read_only());
     assert!(pgp_json_path(&m).is_file(), "premise: the export went on");
-    assert_eq!(std::fs::read_to_string(&sets).unwrap(), before);
     assert_eq!(m.dialog, None);
-    let note = "hash recorded; written with the next Save";
-    assert!(
-        m.export.notes.iter().any(|n| n == note),
-        "{:?}",
-        m.export.notes
-    );
+    let recorded = std::fs::read_to_string(&sets).unwrap();
+    assert!(recorded.contains("pgp_json_sha256"), "{recorded}");
     let side = std::fs::read_to_string(m.sets_doc.as_ref().unwrap().sidecar_path()).unwrap();
     assert!(side.contains("pgp_json_sha256"), "{side}");
+    assert_eq!(
+        std::fs::read_to_string(&toml).unwrap(),
+        "schema_version = 9\n"
+    );
 
     std::fs::write(&toml, good).unwrap();
     m.check_sources();
     assert!(m.wait_idle(Duration::from_secs(60)));
-    m.save().unwrap();
-    let after = std::fs::read_to_string(&sets).unwrap();
-    assert!(after.contains("pgp_json_sha256"), "{after}");
+    assert!(!m.project.as_ref().unwrap().read_only());
 }
 
 /// Trace-debug 2026-10-16 #43: renaming the PGPatcher JSON leaves the old file with a note (PGPatcher still reads

@@ -606,6 +606,18 @@ fn restore_keeping_json_sha_back_to_the_saved_text_is_clean() {
     assert!(s.is_dirty());
 }
 
+/// Undo over a folder picked and an export made since puts both back in the order they were saved in.
+#[test]
+fn a_kept_folder_goes_back_before_the_kept_records() {
+    let (_d, mut s) = doc(Some("[project]\njson_name = \"one\"\n"));
+    let step = s.text();
+    s.set_export_folder(std::path::Path::new("C:/out"));
+    s.set_last_json_sha256("aa").unwrap();
+    s.save(false).unwrap();
+    s.restore_keeping_json_sha(&step);
+    assert!(!s.is_dirty(), "{}", s.text());
+}
+
 fn map(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
     v.as_object().unwrap().clone()
 }

@@ -345,6 +345,8 @@ fn the_original_textures_are_read_off_the_ui_thread_and_again_after_a_scan() {
     let db = dbdir.path().join("scan2.db");
     db_with_set(&db, &tex, "textures/landscape/rock01_n.dds");
     m.scan_db = Some(db);
+    // The frame sees the other database before it draws the control that asks.
+    m.poll();
     assert_eq!(m.original_textures(SET, 2), Some(None), "not read yet");
     m.ask_original_textures(SET, 2);
     assert!(m.used_by_pending(), "frames keep coming while it reads");

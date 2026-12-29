@@ -1115,8 +1115,8 @@ pub(crate) struct ViewCache {
     pub excluded_sets: Option<Arc<std::collections::HashSet<String>>>,
     pub blocks: Option<Arc<Vec<pbr_export::ExportIssue>>>,
     pub hits: Option<Arc<Vec<sections::DeleteHit>>>,
-    /// Keyed by `ProblemsKey` inside the view_key cell (K9).
-    pub problems: Option<(ProblemsKey, Arc<Vec<bottom::Problem>>)>,
+    /// Only the grass hint needs the pending flag. File counts still use `ProblemsKey` alone.
+    pub problems: Option<(ProblemsKey, bool, Arc<Vec<bottom::Problem>>)>,
     /// Note RG7: `AppModel::slot_link_rows` of one set (by id) and game slot, and what else than the view key they read.
     slot_link_rows: Option<(String, u8, bulk::LinkRowsKey, Arc<bulk::LinkRows>)>,
     /// Note RG6: `slot_paths::path_hints` and what they look for, under the same key.
@@ -1273,6 +1273,8 @@ pub struct RowOwn {
     /// Why a size pick is off (`out_size::size_write`).
     pub size_off: Option<&'static str>,
     pub alpha: bool,
+    /// After a failed plan the switch must toggle the document's pick even if the job still shows its opposite.
+    pub parallax_pick: Option<bool>,
     /// The rows below are answered for a packed output alone.
     pub format_off: Option<&'static str>,
     /// Why an acknowledgement has no table to go to.
@@ -1403,6 +1405,7 @@ struct BatchOnce {
     views: std::cell::RefCell<Option<Arc<pbr_follow::ViewIndex>>>,
     /// The recorded PBR members whose file is gone have left `auto_pbr`.
     gone_dropped: bool,
+    recipe_writable: std::cell::OnceCell<bool>,
     /// Members taking the same explicit type in this batch. The landed slots still hold their old types.
     type_picks: HashSet<String>,
 }
@@ -1497,8 +1500,6 @@ pub struct AppModel {
     /// Note FB5: the restore step on the undo stack (its depth and the `history.pushes` it left, which identify it)
     /// and the recoveries it restored, for the toast's Undo.
     crash_restore: Option<(usize, u64, Vec<crate::crash_log::RecoveryFound>)>,
-    /// Note SY5: `sdc-project.toml` as read and what it kept right after the restore, when it was restored too.
-    crash_read: Option<(String, crate::sets_doc::Kept)>,
     /// Note NP2: a read-only document → the hash of the recovery its banner named. Only `refresh_banner` records it,
     /// from the discovery that draws the line, so a later crash's file moves the hold with the banner. Once the
     /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer). An
@@ -1537,8 +1538,8 @@ pub struct AppModel {
     /// The 3D previews' shader cache (`viewport3d::default_cache_dir()`), set by `main`; `None` in tests so no test
     /// compiles into or prunes the real cache.
     pub shader_cache: Option<PathBuf>,
-    /// Trace-debug wave 2 #6: a Meshes scan is running, or the last one was cancelled or failed, so the store has every
-    /// origin disabled and reads empty; the mesh evidence and "Used by meshes" keep what they have. Set by the app.
+    /// A running or stopped scan can leave origins disabled. Keep mesh evidence and "Used by meshes"
+    /// until the next readable scan (TW1).
     pub scan_store_unsettled: bool,
     /// What `scan_store_unsettled` was when the running scan started (Note CW2: an error raised before `begin_scan` restores it).
     unsettled_before_scan: bool,
@@ -2104,6 +2105,8 @@ pub struct AppModel {
     planning: Option<CancelToken>,
     /// See `drop_edits_to_close`.
     plan_if_kept: bool,
+    /// A focus check saw another window's save during an export. Recheck after the last writer (TX3).
+    hand_edit_waiting: bool,
     /// Ruling 3b-F21: the last full plan failed, or `sdc.toml` can't be used, so the items are still the plan before it;
     /// set by `no_plan_lands`, cleared when the next plan starts. A From another set pick waits (`pick_waits`).
     plan_failed: bool,
@@ -2217,7 +2220,6 @@ impl AppModel {
             settings_error: None,
             recovery_key: None,
             crash_restore: None,
-            crash_read: None,
             held_recovery: Default::default(),
             offered_recovery: Default::default(),
             drawer_epoch: 0,
@@ -2527,6 +2529,7 @@ impl AppModel {
             generation: 0,
             planning: None,
             plan_if_kept: false,
+            hand_edit_waiting: false,
             plan_failed: false,
             plan_exit_code: None,
             edit_seq: 0,
@@ -2576,6 +2579,7 @@ impl AppModel {
     /// and the user may have removed that folder since (Note RJ6).
     fn open_folder_listed(&mut self, root: PathBuf, list: bool) {
         self.cancel_opens("another folder opened");
+        self.hand_edit_waiting = false;
         self.recent.opened(&root);
         self.drop_queued_overwrite(dropped::FOLDER);
         self.next_step_pending = true;
@@ -2718,6 +2722,7 @@ impl AppModel {
             self.export = export::ExportModel::default();
         }
         self.apply_recovery();
+        self.prune_recipe_marks();
         let cut = self.root.as_deref().filter(|_| !self.saves_nothing());
         if let Some(said) = cut.and_then(crate::crash_log::take_cut) {
             self.messages.notify(messages::Severity::Warning, said);
@@ -2859,6 +2864,9 @@ impl AppModel {
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
+        if let Some((_, prefs)) = &mut self.history.crash_step {
+            prefs.review = None;
+        }
         if d.export_without_review() == on {
             return;
         }
@@ -2942,9 +2950,7 @@ impl AppModel {
     pub fn refresh_mesh_votes(&mut self, after_plan: bool) {
         let keys = self.mesh_vote_keys();
         let edge_keys = self.recordable_edge_keys();
-        // A scan-finished refresh must not drop the continuation of a pending post-plan read.
         if !after_plan {
-            // A finished scan (or another database): the "Used by meshes" list reads again.
             self.used_by_scan_changed();
         }
         // Note FL6: a post-plan read of the inputs (mesh keys, database, stamp) the last landed read had would return
@@ -2959,12 +2965,13 @@ impl AppModel {
         let same =
             after_plan && self.votes_pending.is_none() && self.votes_read.as_ref() == Some(&inputs);
         self.votes_inputs = Some(inputs);
+        // A scan-finished refresh must not drop the continuation of a pending post-plan read.
         let after_plan = after_plan || self.votes_pending.is_some_and(|(_, a)| a);
         self.hold_on_pending();
         self.votes_gen += 1;
         let generation = self.votes_gen;
         self.votes_pending = Some((generation, after_plan));
-        // Wave 2 #6: the store reads empty while a scan runs or after one was cancelled; keep what we have.
+        // The store can read empty while origins are disabled.
         if self.scan_store_unsettled || same {
             if !same {
                 self.votes_inputs = None;
@@ -2980,7 +2987,11 @@ impl AppModel {
             };
             return self.votes_landed(generation, Ok(kept));
         }
-        let Some(db) = self.scan_db.clone().filter(|d| d.is_file()) else {
+        let Some(db) = self
+            .scan_db
+            .clone()
+            .filter(|d| !matches!(d.try_exists(), Ok(false)))
+        else {
             return self.votes_landed(generation, Ok(Default::default()));
         };
         let refused = move |e| WorkerMsg::MeshVotes {
@@ -3030,12 +3041,15 @@ impl AppModel {
             !completed
         };
         if completed {
-            self.cs_pbr.read_again();
             self.scans_finished += 1;
+            self.scan_stamp = cs_pbr::stamp(self.scan_db.as_deref(), self.scans_finished);
+            self.cs_pbr.scan_ended(self.scan_stamp, true);
             self.refresh_mesh_votes(false);
             self.refresh_known_paths();
             self.refresh_target_mod();
-        } else if !self.scan_store_unsettled {
+        } else if self.scan_store_unsettled {
+            self.cs_pbr.scan_ended(self.scan_stamp, false);
+        } else {
             // A cancelled or paused scan left the database intact: the reads its start dropped are made again. An
             // unsettled store keeps what is known as it is until the next settled scan reads it (NW10).
             if self.known_reread {
@@ -3133,6 +3147,10 @@ impl AppModel {
         // Note OR1: the answer must be about the store this evidence came from, which may not move the stamp.
         self.cs_pbr.forget_unread();
         let inputs = self.votes_inputs.take();
+        // Keeping the previous values while a scan runs does not repair a failed read.
+        if inputs.is_some() {
+            self.cs_pbr.votes_failed = result.is_err();
+        }
         self.votes_read = result.is_ok().then_some(inputs).flatten();
         let changed = match result {
             Ok(e) => {
@@ -3375,6 +3393,8 @@ impl AppModel {
 
     /// Whatever waited for the plan that failed or was given up goes with it.
     fn no_plan_lands(&mut self) {
+        self.follow
+            .retain(|(f, _)| !matches!(f, history::Follow::Recipe(_)));
         self.next_step_pending = false;
         self.drop_waiting_export();
         self.plan_failed = true;
@@ -3549,6 +3569,7 @@ impl AppModel {
         let Some((previous, recent, mut history, selection, on_disk)) = self.opening.take() else {
             return;
         };
+        self.hand_edit_waiting = false;
         // AG93: Recent is as it was before the open, so a cancelled folder new to it is not listed.
         self.settings.recent = recent;
         self.save_settings();
@@ -3646,11 +3667,11 @@ impl AppModel {
             || self.profile_look.is_some()
     }
 
-    /// The work `busy()` and `edit_busy()` share besides the plan: an export, an Overwrite the next poll starts (Note
-    /// RD), the preview.
+    /// The NIF result can land after the frame's poll. Work waiting on it needs another frame.
     fn non_plan_busy(&self) -> bool {
-        let overwrite_due = self.export.queued.is_some() && !self.export.in_flight();
-        self.export.running.is_some() || overwrite_due || self.preview.working()
+        let poll_due =
+            (self.export.queued.is_some() || self.hand_edit_waiting) && !self.export.in_flight();
+        self.export.running.is_some() || poll_due || self.preview.working()
     }
 
     /// Note FL: a full plan runs behind a partial of the current edit, which the items show.
@@ -3665,6 +3686,11 @@ impl AppModel {
         self.partial_pending
             || (self.planning.is_some() && !self.partial_shown())
             || self.votes_pending.is_some()
+    }
+
+    /// The editor still shows the previous plan after a failure.
+    pub(crate) fn last_plan_failed(&self) -> bool {
+        self.plan_failed
     }
 
     /// Note NF4: texture `key`'s landed plan is behind its documents. A follow-up is still queued for it (FC8: the
@@ -3767,6 +3793,13 @@ impl AppModel {
         // Note FI1: the tile cache keys on the revision. Set views read no tile images.
         if thumbs_landed {
             self.rows_changed();
+        }
+        if self.hand_edit_waiting && !self.export.in_flight() {
+            self.hand_edit_waiting = false;
+            if self.take_hand_edit() {
+                self.replan_hand_edit();
+                changed = true;
+            }
         }
         self.start_queued_overwrite();
         // Note HF10: a queued scoped export that was dropped or cancelled above takes its scope with it.
@@ -5368,6 +5401,7 @@ impl AppModel {
             landed: Default::default(),
             views: Default::default(),
             gone_dropped: false,
+            recipe_writable: Default::default(),
             type_picks: HashSet::new(),
         });
         if let Some(p) = self.project.as_mut() {
@@ -5558,8 +5592,15 @@ impl AppModel {
             .as_ref()
             .is_some_and(|p| (!self.unsaved() || !p.needs_save()) && p.changed_on_disk());
         if hand_edited {
+            if self.export.in_flight() {
+                self.hand_edit_waiting = true;
+                self.export.approvals.clear();
+                self.drop_queued_overwrite(dropped::PLAN);
+                return false;
+            }
             let was_unusable = self.toml_unusable();
             self.reread_toml();
+            self.prune_recipe_marks();
             match &self.project {
                 Some(p) if was_unusable => self.history.clear_onto(&p.text(), &p.skip_paths()),
                 _ => self.history.clear(),
@@ -6066,15 +6107,20 @@ impl AppModel {
         changes: &crate::sets_doc::SideChanges,
     ) {
         use crate::sets_doc::SideWrite;
-        if !matches!(side, Ok(SideWrite::Written | SideWrite::Unchanged)) {
+        // Empty changes return Unchanged without reading the sidecar.
+        if changes.is_empty() || !matches!(side, Ok(SideWrite::Written | SideWrite::Unchanged)) {
             return;
         }
+        let Some(doc) = self.sets_doc.as_ref() else {
+            return;
+        };
         self.export.list_changed();
         self.export
             .not_written
             .retain_mut(|row| match &mut row.kind {
                 export::RowKind::Sidecar { pending } => {
                     pending.forget(changes);
+                    pending.settle_removals(doc);
                     !pending.is_empty()
                 }
                 _ => true,
@@ -6377,6 +6423,46 @@ impl AppModel {
                 self.say_overwrite_dropped(files, dropped::CANCELLED);
             }
         }
+    }
+
+    /// An Also output has no primary job. Prefer a texture over the helper that fed it (TW4).
+    pub(crate) fn select_source(&mut self, path: &Path) -> bool {
+        let Some(item) = self
+            .items
+            .iter()
+            .filter(|i| i.input == path || planned_sources(i).any(|(p, _)| p == path))
+            .min_by_key(|i| {
+                (
+                    i.kind == ItemKind::Helper,
+                    i.input != path,
+                    i.kind == ItemKind::Packed,
+                )
+            })
+        else {
+            return false;
+        };
+        // NW5: when the helper owns the recipe's very key, only the recipe's set can show its failure.
+        if let Some(set) = item.set_key.as_ref().filter(|set| {
+            self.item(&item.key)
+                .is_some_and(|i| i.set_key.as_ref() != Some(*set))
+                && sets::views(self).iter().any(|v| v.key == **set)
+        }) {
+            let set = set.clone();
+            self.select_set(&set);
+        } else {
+            let key = item.key.clone();
+            self.select_linked_item(&key);
+        }
+        true
+    }
+
+    /// A restore must leave Helpers collapsed. Only a click through to a helper opens it (FB12).
+    pub(crate) fn select_linked_item(&mut self, key: &str) {
+        if self.item(key).is_some_and(|i| i.kind == ItemKind::Helper) {
+            self.filter.hide_helpers = false;
+            self.nav.reveal_item = Some(key.to_owned());
+        }
+        self.select_item(key);
     }
 
     /// Select the texture whose output is `job_key`. False when no item has that output.
@@ -7689,8 +7775,7 @@ impl AppModel {
 
     /// What the settled plan completes. Note NF4: a Format reset whose inherited format is not BC1 or BC3 drops the own
     /// `encoder.bc1_weights`. Note NC5: a preset switch's pins are written where the new preset gave a source BC6H it
-    /// cannot take (`preset_pin_line`). Each step's follow-ups are one snapshot folded into that step (`follow_step`), a
-    /// bulk or Copy edit's and the automatic cleanup's included. True when any wrote (a re-plan follows).
+    /// cannot take (`preset_pin_line`). Each step's follow-ups share a snapshot. True when any wrote (a re-plan follows).
     fn run_follow_ups(&mut self) -> bool {
         // Ruling R-T5b: a pin is written only while the Redo stack is empty, so no step's snapshot ever needs it. With
         // Redo entries the pins wait in `held_pins` (the file stays Blocked with its reason); once the stack is empty
@@ -7724,9 +7809,8 @@ impl AppModel {
         wrote
     }
 
-    /// One step's follow-ups (`follow`), written as one snapshot. While that step is still the top one (`key` is its
-    /// merge key) they fold into it, as the encoding cleanup folds (no push, so a Redo stack behind it stays); after
-    /// another edit they are a step of their own. True when anything changed.
+    /// A delayed recipe may join only the newest step, with no Redo branch (TV2).
+    /// Its fills come from the live document and can include edits made since that step.
     fn follow_step<'a>(
         &mut self,
         key: &str,
@@ -7745,9 +7829,18 @@ impl AppModel {
         };
         let mut label = None;
         let mut pins: Vec<PinLine> = vec![];
+        let mut recipe_notes = vec![];
+        let mut recipe = false;
         self.begin_batch();
         for f in follow {
             match f {
+                history::Follow::Recipe(pending) => {
+                    if let Some(switch) = self.landed_recipe(pending) {
+                        self.edit_docs("Packing recipe", None, false, |p, s| switch.finish(p, s));
+                        recipe = true;
+                        recipe_notes.extend(switch.note());
+                    }
+                }
                 history::Follow::FormatReset { key: k } => {
                     let left = profile_of(self, k)
                         .is_some_and(|p| fields::field_hidden(&p, fields::BC1_WEIGHTING))
@@ -7787,6 +7880,7 @@ impl AppModel {
         self.end_writes(&[]);
         self.release_batch();
         let after = Self::snapshot_of(self.project.as_ref(), self.sets_doc.as_ref());
+        let can_join = !recipe || self.history.redo.is_empty();
         let wrote = match self.history.undo.last_mut() {
             _ if after == before => {
                 // `touch` marked the documents dirty for an equal write (as `record_step` undoes it).
@@ -7798,16 +7892,29 @@ impl AppModel {
                 }
                 false
             }
-            Some(last) if last.merge.as_deref() == Some(key) && last.after == before => {
+            Some(last)
+                if can_join && last.merge.as_deref() == Some(key) && last.after == before =>
+            {
                 last.after = after;
                 true
             }
+            _ if recipe => self
+                .record_step("Packing recipe", None, before, dirty, previous_type_alpha)
+                .is_some(),
             _ => {
                 let label = label.unwrap_or_else(|| field_step_label("Reset", "format"));
                 self.record_step(&label, Some(key.into()), before, dirty, previous_type_alpha)
                     .is_some()
             }
         };
+        if wrote && recipe {
+            let id = self.history.undo.last().expect("recorded step").id;
+            if self.dropped_fills_step != id {
+                self.dropped_fills.clear();
+                self.dropped_fills_step = id;
+            }
+            self.dropped_fills.extend(recipe_notes);
+        }
         if wrote && !pins.is_empty() {
             // Note FC3: the rows offer Undo while the step the pins landed in is the top one.
             let line = match pins.as_slice() {
@@ -7920,7 +8027,10 @@ impl AppModel {
         // Note FC8 ledger minor: a follow-up queued for the plan of the step undone no longer applies (a Redo queues the
         // redone step's own again, `redo`). Note NC5: a switch's unsettled pins stay while its step does (`requeue_pins`).
         let pins = self.take_pins();
-        self.follow.clear();
+        // A later step's Undo leaves the type edit pending. Undo of the type edit cancels it even across Redo.
+        self.follow.retain(|(f, _)| {
+            matches!(f, history::Follow::Recipe(_)) && (redo || !command.follow.contains(f))
+        });
         self.requeue_pins(pins);
         self.reencode_follow = None;
         // Fast re-plan: a step that leaves the sets document as it is may send a partial (`replan` checks the rest).
@@ -7932,7 +8042,6 @@ impl AppModel {
                 p.mark_type_alpha_edit();
             }
         }
-        // The JSON hash is not part of a step: export writes it outside history (spec §7.2, final review I2).
         if let Some(d) = self.sets_doc.as_mut() {
             let side = usize::from(redo);
             if let Some(p) = &self.project {
@@ -7942,7 +8051,17 @@ impl AppModel {
                     &command.normal_prunes[side],
                 );
             }
-            d.restore_keeping_json_sha(&s.project);
+            if let Some((_, expected)) = self
+                .history
+                .crash_step
+                .as_mut()
+                .filter(|(id, _)| *id == command.id)
+            {
+                d.restore_step(&s.project, expected);
+                self.refresh_target_mod();
+            } else {
+                d.restore_keeping_json_sha(&s.project);
+            }
         }
         self.move_sets(if redo {
             command.set_moves.clone()
@@ -7951,6 +8070,34 @@ impl AppModel {
         });
         // An undo or redo changes the project like an edit (AF11), without the edit's type-follow bookkeeping.
         self.replan_changed(files_edit, PlanCause::Other);
+    }
+
+    /// SJ4: neither direction may move the target or output folder under an export.
+    fn restore_blocked(&self, redo: bool) -> bool {
+        let steps = if redo {
+            &self.history.redo
+        } else {
+            &self.history.undo
+        };
+        self.export.in_flight()
+            && self
+                .history
+                .crash_step
+                .as_ref()
+                .is_some_and(|(id, _)| steps.last().is_some_and(|c| c.id == *id))
+    }
+
+    pub(crate) fn crash_notice_waits(&self) -> bool {
+        self.crash_restore_on_top() && self.restore_blocked(false)
+    }
+
+    fn restore_held(&mut self, redo: bool) -> bool {
+        let held = self.restore_blocked(redo);
+        if held {
+            self.status_line =
+                "Wait for the export to end before undoing or redoing the crash restore".into();
+        }
+        held
     }
 
     pub fn can_undo(&self) -> bool {
@@ -8057,6 +8204,9 @@ impl AppModel {
     /// (spec §3.4). Where it changed, or can't be checked or deleted, the undo is refused with the reason and the step
     /// stays.
     pub fn undo(&mut self) {
+        if self.restore_held(false) {
+            return;
+        }
         let Some(c) = self.history.undo_step() else {
             return;
         };
@@ -8079,6 +8229,10 @@ impl AppModel {
                 .take_if(|n| n.lines.iter().any(|l| l.starts_with(&line)));
         }
         self.apply_snapshot(&c, false);
+        if let Some(step) = self.history.redo.last_mut() {
+            step.follow
+                .retain(|f| !matches!(f, history::Follow::Recipe(_)));
+        }
         self.messages.delete_undone(c.id);
         self.history
             .follow_held
@@ -8299,7 +8453,7 @@ impl AppModel {
         let mut restored = vec![];
         // Note JS7 (N8-h): the restore reinstates the list as the snapshot recorded it: no unlisting, no follow-on.
         self.automatic_step = Some(AutomaticStep::Recovery);
-        let mut read = None;
+        let mut restored_sets = None;
         // Not `edit_docs`: the text comes back whole, so no face of a cube is copied to the others.
         self.record_doc_edit(LABEL, None, false, |p, s| {
             if let Some((t, rec)) = project {
@@ -8312,14 +8466,14 @@ impl AppModel {
                 let old = s.text();
                 s.restore(&t);
                 if s.text() != old {
-                    read = Some((old, s.kept()));
+                    restored_sets = Some(s.crash_preferences());
                     s.add_dropped_keys(&recovered_keys);
                     restored.push(rec);
                 }
             }
         });
         self.automatic_step = None;
-        self.crash_read = read;
+        self.history.crash_step = restored_sets.map(|prefs| (self.history.pushes, prefs));
         if self.history.undo.len() > before {
             self.crash_restore = Some((self.history.undo.len(), self.history.pushes, restored));
             self.messages.notify_with(
@@ -8355,17 +8509,11 @@ impl AppModel {
             );
             return;
         }
-        self.crash_restore = None;
-        let now = self.sets_doc.as_ref().map(crate::sets_doc::SetsDoc::kept);
-        self.undo();
-        // Note SY5: the ordinary Undo keeps preferences; taking a restore back gives the file's own.
-        if let (Some((read, restored)), Some(now)) = (self.crash_read.take(), now) {
-            if let Some(s) = self.sets_doc.as_mut() {
-                s.take_back_restore(&read, &restored, &now);
-            }
-            self.refresh_target_mod();
-            self.replan();
+        if self.restore_held(false) {
+            return;
         }
+        self.crash_restore = None;
+        self.undo();
         for mut rec in files {
             // The toast still stands after a Save, which may have ended the right (Note SH3).
             rec.candidates.retain(|c| self.offered_recovery.contains(c));
@@ -8373,11 +8521,14 @@ impl AppModel {
                 self.messages.log(messages::Severity::Warning, note);
             }
         }
-        self.retire_gone_recoveries();
+        self.retire_gone_recoveries(None);
     }
 
     /// Redo one step. A step that created a file copies it again from its source.
     pub fn redo(&mut self) {
+        if self.restore_held(true) {
+            return;
+        }
         let Some(c) = self.history.redo_step() else {
             return;
         };
@@ -8509,6 +8660,16 @@ impl AppModel {
                 .owns(doc, "alpha.policy"),
             ..Default::default()
         };
+        if self
+            .item(item)
+            .and_then(|i| i.job.as_ref())
+            .is_some_and(|j| j.profile.subtype == Subtype::ComplexMaterial)
+        {
+            own.parallax_pick = self
+                .row_tables(item, "alpha.parallax")
+                .value(doc, "alpha.parallax")
+                .and_then(|v| v.as_bool());
+        }
         let job = self.packed_job(item);
         if let Some((job, pack)) = job.and_then(|j| Some((j, j.pack.as_ref()?))) {
             let tables = RowTables::Own(tables);
@@ -8543,10 +8704,11 @@ impl AppModel {
         let Ok(k) = out_size::size_write(doc, &self.file_tables(item)) else {
             return;
         };
-        let relative = self
-            .item(item)
-            .and_then(|i| i.job.as_ref())
-            .is_some_and(|j| j.profile.resize_relative_to != ResizeRelativeTo::Own);
+        let relative = self.plan_failed
+            || self
+                .item(item)
+                .and_then(|i| i.job.as_ref())
+                .is_some_and(|j| j.profile.resize_relative_to != ResizeRelativeTo::Own);
         self.edit(&field_step_label("Change", "resize"), move |d| {
             d.pick_exact_file_value(&k, "resize", &json!(mode));
             if relative {
@@ -9158,10 +9320,11 @@ impl AppModel {
             n => format!("Remove {n} entries"),
         };
         let keys = keys.to_vec();
-        self.edit(&label, move |p| {
+        self.edit_docs(&label, None, true, move |p, s| {
             for k in &keys {
                 p.remove_file_entry(k);
             }
+            s.prune_auto_recipes(p, false);
         });
     }
 
@@ -9330,9 +9493,9 @@ impl AppModel {
         )]
         perm.set_readonly(false);
         std::fs::set_permissions(path, perm).map_err(fail)?;
+        self.refresh_banner();
         if self.unsaved() {
             self.status_line = "Read-only flag cleared: Save to write your changes".into();
-            self.refresh_banner();
         } else {
             self.reload_documents();
         }
@@ -9527,8 +9690,26 @@ impl AppModel {
         }
     }
 
+    /// The finishers still use the original documents. Checking the disk target alone
+    /// misses both a crash restore and changes between that check and the reload (TX3).
+    fn reload_held(&mut self, from_save: bool) -> bool {
+        if !self.export.in_flight() {
+            return false;
+        }
+        self.export.approvals.clear();
+        self.drop_queued_overwrite("Reload was requested");
+        let retry = if from_save {
+            "Wait for the export to end, then save again"
+        } else {
+            "Reload after the export ends"
+        };
+        self.status_line = retry.into();
+        self.messages.notify(messages::Severity::Info, retry);
+        true
+    }
+
     fn reload_both(&mut self, restore: bool) {
-        if self.reload_moves_target() {
+        if self.reload_held(!restore) {
             self.dialog = None;
             return;
         }
@@ -9558,13 +9739,21 @@ impl AppModel {
         if restore {
             self.apply_recovery();
         }
+        self.prune_recipe_marks();
         self.refresh_target_mod();
         self.say_dropped_pgp_keys();
         self.refresh_banner();
         self.load_profile_readers();
     }
 
+    fn prune_recipe_marks(&mut self) {
+        if let (Some(p), Some(s)) = (&self.project, &mut self.sets_doc) {
+            s.prune_auto_recipes(p, true);
+        }
+    }
+
     fn reread_toml(&mut self) {
+        self.hand_edit_waiting = false;
         if let Some(p) = self.project.as_mut() {
             p.reload();
             let path = p.path().to_path_buf();
@@ -9581,8 +9770,8 @@ impl AppModel {
         self.reset_fuzz_switch();
     }
 
-    /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a reload of
-    /// `sdc-project.toml` alone drops none): what the dropped edits queued for the next plan must not write onto the
+    /// Note NW8, after every reload of `sdc.toml`, which every follow-up writes and whose edits queue them (a project-only
+    /// reload drops just recipes): what the dropped edits queued for the next plan must not write onto the
     /// document just read. A queued preset pin, held or not, outlives the reload when the switch it belongs to is the
     /// preset that document holds (the switch was saved).
     fn drop_follow_ups(&mut self) {
@@ -9870,13 +10059,19 @@ impl AppModel {
         for note in crate::crash_log::discard_on_save(path, &self.offered_recovery) {
             self.messages.log(messages::Severity::Warning, note);
         }
-        self.retire_gone_recoveries();
+        self.retire_gone_recoveries(Some(path));
     }
 
     /// Note SH3: the right to remove a recovery ends when it is gone.
-    fn retire_gone_recoveries(&mut self) {
-        self.offered_recovery
-            .retain(|(at, sha256)| crate::crash_log::holds(at, sha256));
+    fn retire_gone_recoveries(&mut self, saved: Option<&Path>) {
+        // The other document may still need its offer to recognize a rotation (TX2).
+        let prefix = saved.map(crate::crash_log::recovery_path);
+        self.offered_recovery.retain(|(at, sha256)| {
+            prefix
+                .as_ref()
+                .is_some_and(|p| !at.to_string_lossy().starts_with(&*p.to_string_lossy()))
+                || crate::crash_log::holds(at, sha256)
+        });
     }
 
     /// Note SH3: the document at `doc` was read again without the recovered edits, so its recoveries are no longer
@@ -9891,6 +10086,9 @@ impl AppModel {
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
         self.dialog = None;
+        if !overwrite && self.reload_held(true) {
+            return;
+        }
         if overwrite && (self.saves_nothing() || self.refuse_unusable_save().is_err()) {
             return;
         }
@@ -9916,6 +10114,7 @@ impl AppModel {
                     }
                 } else {
                     self.reread_toml();
+                    self.prune_recipe_marks();
                     // K5: the click was for the edits being dropped.
                     self.drop_waiting_export();
                     self.history.clear();
@@ -9924,9 +10123,6 @@ impl AppModel {
                 }
             }
             DocKind::Project => {
-                if !overwrite && self.reload_moves_target() {
-                    return;
-                }
                 let Some(s) = self.sets_doc.as_mut() else {
                     return;
                 };
@@ -9940,6 +10136,7 @@ impl AppModel {
                         Err(e) => self.save_failed(which, &e),
                     }
                 } else {
+                    self.hand_edit_waiting = false;
                     s.reload();
                     let path = s.path().to_path_buf();
                     self.end_recovery_rights(&path);
@@ -9947,10 +10144,13 @@ impl AppModel {
                     self.export.approvals.clear();
                     self.drop_waiting_export();
                     self.reset_cleanup();
+                    self.follow
+                        .retain(|(f, _)| !matches!(f, history::Follow::Recipe(_)));
                     self.say_dropped_pgp_keys();
                     self.drop_undo_note();
                     self.forget_set_moves();
                     self.history.clear_keeping_switch();
+                    self.prune_recipe_marks();
                     self.refresh_target_mod();
                     self.refresh_banner();
                     self.load_profile_readers();
@@ -10197,6 +10397,76 @@ mod tests {
     pub(super) fn bare_model() -> AppModel {
         let session = Arc::new(Session::new().expect("an encoder session"));
         AppModel::new(GuiSettings::default(), None, session)
+    }
+
+    fn waiting_hand_edit(root: &Path) -> AppModel {
+        let mut m = bare_model();
+        let file = root.join("sdc.toml");
+        std::fs::write(&file, "target = \"vanilla\"\n").unwrap();
+        m.open_folder(root.to_owned());
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        m.export.finish_after_nif = true;
+        std::fs::write(&file, "target = \"cs\"\n# another window\n").unwrap();
+        m.check_sources();
+        assert!(m.hand_edit_waiting);
+        m
+    }
+
+    #[test]
+    fn a_waiting_hand_edit_keeps_polling_after_the_nif_result() {
+        let root = tempfile::tempdir().unwrap();
+        let mut m = waiting_hand_edit(root.path());
+        assert!(!m.busy());
+        m.nif_export_result(Default::default());
+        assert!(m.busy(), "the app needs another poll");
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(m.project.unwrap().text().contains("another window"));
+    }
+
+    #[test]
+    fn a_waiting_hand_edit_stays_out_of_the_next_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut m = waiting_hand_edit(root.path());
+        let file = other.path().join("sdc.toml");
+        std::fs::write(&file, "# opened\n").unwrap();
+        let sets = other.path().join("sdc-project.toml");
+        crate::crash_log::write_recovery_one(&sets, "[project]\njson_name = \"restored\"\n")
+            .unwrap();
+        m.open_folder(other.path().to_owned());
+        assert!(m.can_undo());
+        std::fs::write(file, "# changed after opening\n").unwrap();
+        m.poll();
+        assert_eq!(m.undo_label(), Some("Restore crash edits"));
+    }
+
+    #[test]
+    fn a_waiting_hand_edit_ends_on_cancel_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut m = bare_model();
+        let file = root.path().join("sdc.toml");
+        std::fs::write(&file, "# opened\n").unwrap();
+        m.open_folder(root.path().to_owned());
+        m.export.finish_after_nif = true;
+        std::fs::write(file, "# another window\n").unwrap();
+        assert!(!m.take_hand_edit() && m.hand_edit_waiting);
+        m.cancel_open();
+        assert!(m.root.is_none() && !m.hand_edit_waiting);
+    }
+
+    #[test]
+    fn a_waiting_hand_edit_ends_on_reload() {
+        for which in [None, Some(DocKind::Project), Some(DocKind::SdcToml)] {
+            let root = tempfile::tempdir().unwrap();
+            let mut m = waiting_hand_edit(root.path());
+            m.nif_export_result(Default::default());
+            if let Some(doc) = which {
+                m.resolve_external_change(doc, false);
+            } else {
+                m.reload_documents();
+            }
+            assert!(!m.hand_edit_waiting, "{which:?}");
+        }
     }
 
     #[test]
@@ -11011,6 +11281,115 @@ mod tests {
         );
     }
 
+    #[test]
+    fn busy_after_another_window_finished_reads_the_same_checkpoint_once() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("scan.db");
+        let mut m = bare_model();
+        m.scan_db = Some(db.clone());
+        m.scan_started();
+        drop(modscan::store::Store::open(&db).unwrap());
+        m.scan_finished(false, false);
+        assert!(m.records_unknown());
+        let before = (m.votes_gen, m.known_gen);
+        for _ in 0..4 {
+            m.poll();
+        }
+        assert!(!m.records_unknown());
+        assert_eq!((m.votes_gen, m.known_gen), (before.0 + 1, before.1 + 1));
+    }
+
+    #[test]
+    fn removing_an_observed_database_leaves_no_incomplete_scan() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("scan.db");
+        let mut m = bare_model();
+        m.scan_db = Some(db.clone());
+        drop(modscan::store::Store::open(&db).unwrap());
+        m.poll();
+        assert!(!m.records_unknown());
+        std::fs::remove_file(db).unwrap();
+        m.poll();
+        assert!(!m.records_unknown());
+    }
+
+    fn failed_scan_read(table: &str) {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("scan.db");
+        let mut m = bare_model();
+        m.scan_db = Some(db.clone());
+        m.poll();
+        let store = modscan::store::Store::open(&db).unwrap();
+        // The plugin probe and the other worker can still read the checkpoint.
+        store
+            .conn()
+            .execute_batch(&format!("ALTER TABLE {table} RENAME TO missing"))
+            .unwrap();
+        drop(store);
+        m.poll();
+        let reads = (m.votes_gen, m.known_gen);
+        let drain = |m: &mut AppModel| {
+            while m.votes_pending.is_some() || m.known_pending {
+                m.handle(m.rx.recv_timeout(Duration::from_secs(10)).unwrap());
+            }
+        };
+        drain(&mut m);
+        assert!(m.messages.entries().any(|e| e.text.contains(table)));
+        for _ in 0..4 {
+            m.poll();
+            assert!(m.records_unknown(), "{table} failed");
+        }
+        assert_eq!((m.votes_gen, m.known_gen), reads);
+        m.cs_pbr.refresh();
+        m.poll();
+        assert!(m.records_unknown(), "a retry is not a success");
+        drain(&mut m);
+        assert!(m.records_unknown());
+        assert_eq!((m.votes_gen, m.known_gen), (reads.0 + 1, reads.1 + 1));
+        let store = modscan::store::Store::open(&db).unwrap();
+        store
+            .conn()
+            .execute_batch(&format!("ALTER TABLE missing RENAME TO {table}"))
+            .unwrap();
+        drop(store);
+        m.poll();
+        drain(&mut m);
+        assert!(!m.records_unknown());
+    }
+
+    #[test]
+    fn a_failed_mesh_read_outlasts_a_good_paths_read() {
+        failed_scan_read("model_ref");
+    }
+
+    #[test]
+    fn a_failed_paths_read_outlasts_a_good_mesh_read() {
+        failed_scan_read("txst_slot");
+    }
+
+    #[test]
+    fn our_finished_scan_starts_only_one_pair_of_reads() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("scan.db");
+        let mut m = bare_model();
+        m.scan_db = Some(db.clone());
+        let store = modscan::store::Store::open(&db).unwrap();
+        store.conn().execute("INSERT INTO origin(kind, name, root, priority, enabled) VALUES (1, 'a', 'a', 1, 0)", []).unwrap();
+        m.poll();
+        assert!(m.records_unknown());
+        m.scan_started();
+        store
+            .conn()
+            .execute("UPDATE origin SET enabled = 1", [])
+            .unwrap();
+        drop(store);
+        m.scan_finished(true, false);
+        let reads = (m.votes_gen, m.known_gen);
+        m.poll();
+        assert!(!m.records_unknown());
+        assert_eq!((m.votes_gen, m.known_gen), reads);
+    }
+
     /// Trace-debug 2026-10-22 #4 (Note CW1): a scan that starts while a mesh-evidence read is in flight must not let
     /// that read land the emptied store's votes, alpha and GRAS.
     #[test]
@@ -11270,6 +11649,66 @@ mod tests {
             selected: false,
         });
         m
+    }
+
+    #[test]
+    fn a_repaired_record_settles_only_a_verified_legacy_removal() {
+        use crate::sets_doc::{HashTable, SetsDoc};
+        let legacy = if cfg!(windows) {
+            r"C:\exp\a.json"
+        } else {
+            r"/exp\a.json"
+        };
+        let slash = legacy.replace('\\', "/");
+        for other in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join(crate::sets_doc::FILE_NAME);
+            std::fs::write(
+                &file,
+                format!("[project]\ncs_pbr_sha256 = {{ '{legacy}' = 'OLD' }}\n"),
+            )
+            .unwrap();
+            let mut m = bare_model();
+            let doc = SetsDoc::open(dir.path());
+            let side = doc.sidecar_path();
+            m.sets_doc = Some(doc);
+            std::fs::create_dir_all(side.parent().unwrap()).unwrap();
+            std::fs::write(&side, b"{").unwrap();
+            let new = BTreeMap::from([(slash.clone(), "NEW".to_string())]);
+            let touched = [slash.clone()].into();
+            m.record_run(HashTable::CsPbr, &new, &touched, true);
+            let pending = |m: &AppModel| {
+                let export::RowKind::Sidecar { pending } = &m.export.not_written[0].kind else {
+                    panic!("expected a records row");
+                };
+                pending.tables["cs_pbr_sha256"].clone()
+            };
+            assert_eq!(pending(&m)[legacy], None);
+            assert_eq!(pending(&m)[&slash].as_deref(), Some("NEW"));
+            let mut repaired = serde_json::json!({});
+            if other {
+                repaired["cs_pbr_sha256"][legacy] = "OTHER".into();
+            }
+            std::fs::write(&side, repaired.to_string()).unwrap();
+            // An empty change returns Unchanged without reading the repair.
+            m.record_run(HashTable::CsPbr, &new, &Default::default(), false);
+            assert_eq!(pending(&m)[legacy], None);
+            m.record_run(HashTable::CsPbr, &new, &touched, false);
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&side).unwrap()).unwrap();
+            assert_eq!(disk["cs_pbr_sha256"][&slash], "NEW");
+            if other {
+                assert_eq!(disk["cs_pbr_sha256"][legacy], "OTHER");
+                assert_eq!(pending(&m), BTreeMap::from([(legacy.to_string(), None)]));
+            } else {
+                assert!(disk["cs_pbr_sha256"].get(legacy).is_none());
+                assert!(
+                    m.export.not_written.is_empty(),
+                    "{:?}",
+                    m.export.not_written
+                );
+            }
+        }
     }
 
     /// FS-C59 (fix round 2): a newer successful record of a path a carried `Sidecar` row still holds takes that path
