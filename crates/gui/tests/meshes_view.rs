@@ -2099,10 +2099,8 @@ fn an_overwrite_folder_outside_the_instance_names_no_folder() {
     std::fs::create_dir_all(&overwrite).unwrap();
     let ini = d.path().join("ModOrganizer.ini");
     let mut text = std::fs::read_to_string(&ini).unwrap();
-    text += &format!(
-        "[Settings]\noverwrite_directory={}\n",
-        overwrite.display().to_string().replace('\\', "/")
-    );
+    text.push_str("[Settings]\noverwrite_directory=");
+    text.push_str(&overwrite.display().to_string().replace('\\', "/"));
     std::fs::write(&ini, text).unwrap();
     put(d.path(), "mods/A/meshes/x.nif", None);
     let mut m = scan_model(d.path().join("scan.db"));

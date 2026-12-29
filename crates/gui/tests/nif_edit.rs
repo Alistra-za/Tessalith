@@ -15694,7 +15694,6 @@ fn a_type_change_off_11_clears_the_mlp_flag_in_the_same_undo_step() {
 /// A worklist fix selects the shape its warning is on, also from Root, and leaves no focus request behind.
 #[test]
 fn a_worklist_fix_selects_the_warned_shape() {
-    use sdc_gui::model::meshes::NifTab;
     let mut m = direct(scenes::reversed_owners("textures\\a.dds"));
     let shape = select(&mut m, "A");
     let e = m.edit.as_ref().unwrap();
