@@ -4994,3 +4994,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 
 - **TJ1 Rename.** The HS11 check uses the engine’s automatic set IDs before membership edits, including preset aliases and joined detail maps. A rename that needs this check waits if grouping is unavailable.
 - **TJ2 Shared tables.** Channel picks and both directions of Re-encode check and write the file’s own tables. A shared stem keeps its value for the other file, even when Stop needs a full-name `false` to override it.
+- **TJ3 Fuzz.** If the engine used green automatically but excludes it from the hand choices, keeping it in a helper’s new list also selects `_rfaos` in the same Undo step. Otherwise the helper would stop counting toward Auto and its green could be refused.

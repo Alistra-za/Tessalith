@@ -269,8 +269,14 @@ impl AppModel {
 
     /// `None` clears `helper.fills` (the suggestion again); `Some(vec![])` writes `[]` (not used).
     pub fn set_helper_fills(&mut self, key: &str, fills: Option<Vec<FillTarget>>) {
-        let v = fills.map(|f| json!(f.iter().map(FillTarget::id).collect::<Vec<_>>()));
-        self.helper_edit("Helper fills", key, FILLS_FIELD, v);
+        let Some(list) = fills else {
+            return self.helper_edit("Helper fills", key, FILLS_FIELD, None);
+        };
+        if let Some(why) = self.row_off(key, FILLS_FIELD) {
+            return self.refuse(key, FILLS_FIELD, &why);
+        }
+        let tables = self.row_tables(key, FILLS_FIELD);
+        self.write_helper_fills("Helper fills", Some(key), vec![(key, tables, list)]);
     }
 
     /// `None` clears `helper.read` (R, or the recipe's luma).

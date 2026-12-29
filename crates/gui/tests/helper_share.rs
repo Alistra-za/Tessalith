@@ -545,6 +545,50 @@ fn channel_pick_leaves_the_shared_stem_alone() {
 }
 
 #[test]
+fn adding_a_target_keeps_the_automatic_fuzz_green() {
+    use engine::helper::FillTarget;
+    let d = tempfile::tempdir().unwrap();
+    let mask = "x_mask.png";
+    let mut m = textures_fixture(
+        d.path(),
+        &["x.png", "x_roughness.png", mask],
+        "[files.\"x_mask.png\"]\nhelper.role = 'fuzz'\n",
+    );
+    let before = m.project.as_ref().unwrap().text();
+    let target = |channel| FillTarget::Packed {
+        suffix: "rfaos",
+        channel,
+    };
+    let h = m.item(mask).unwrap().helper.as_ref().unwrap();
+    let mut fills = m.current_fills(mask, h);
+    assert_eq!(fills, [target(1)]);
+    assert!(h.options.contains(&target(2)));
+    fills.push(target(2));
+    m.set_helper_fills(mask, Some(fills));
+    idle(&mut m);
+    let h = m.item(mask).unwrap().helper.as_ref().unwrap();
+    assert!(h.skipped_targets.is_empty(), "{:?}", h.skipped_targets);
+    let pack = m
+        .item("x_rfaos")
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .pack
+        .as_ref()
+        .unwrap();
+    for ch in &pack.channels[1..=2] {
+        assert!(
+            matches!(ch, ChannelSource::Source { path, .. } if path.ends_with(mask)),
+            "{ch:?}"
+        );
+    }
+    m.undo();
+    idle(&mut m);
+    assert_eq!(m.project.as_ref().unwrap().text(), before);
+}
+
+#[test]
 fn the_picker_offers_a_shared_helper() {
     let d = tempfile::tempdir().unwrap();
     let mut m = ab(d.path());

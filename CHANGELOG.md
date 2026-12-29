@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Adding a target to an automatically packed fuzz map keeps the green channel of `_rfaos`. Undo restores the automatic recipe and targets.
 - Fixed: Picking a channel source or switching Re-encode on or off now leaves a shared `[files]` entry intact when two files differ only by extension.
 - Fixed: Rename now warns when a preset suffix or a landscape detail map still reserves the name of an emptied set.
 - Fixed: a set sharing a texture now follows it when a type change moves it to another slot, or when its packed file's maps move to another set. Where it can't follow, or the file is renamed or deleted on disk, a message names the sets that lost it.

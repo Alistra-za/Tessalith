@@ -860,7 +860,44 @@ impl AppModel {
         if let Some((key, why)) = off {
             return self.refuse(&key, FILLS_FIELD, &why);
         }
-        self.edit("Channel source", move |p| {
+        self.write_helper_fills("Channel source", helper, writes);
+    }
+
+    /// A suggested fuzz green missing from the hand choices would turn Auto into _rmaos
+    /// as soon as the map has a list. Keep the displayed recipe in the same step (TJ3).
+    fn keep_fuzz_recipe(&self, key: &str, list: &[FillTarget]) -> Option<String> {
+        let green = FillTarget::Packed {
+            suffix: "rfaos",
+            channel: 1,
+        };
+        let h = self.item(key)?.helper.as_ref()?;
+        if h.fills_hand_set
+            || !list.contains(&green)
+            || !h.fills.contains(&green)
+            || h.options.contains(&green)
+        {
+            return None;
+        }
+        let packed = self.items.iter().find(|i| {
+            i.set_key.as_ref() == Some(&h.set_key)
+                && i.job
+                    .as_ref()
+                    .and_then(|j| j.pack.as_ref())
+                    .is_some_and(|p| p.kind == RecipeKind::Rfaos)
+        })?;
+        Some(packed.key.clone())
+    }
+
+    pub(super) fn write_helper_fills(
+        &mut self,
+        label: &str,
+        helper: Option<&str>,
+        writes: Vec<(&str, RowTables<'_>, Vec<FillTarget>)>,
+    ) {
+        let recipe = writes
+            .iter()
+            .find_map(|(k, _, list)| self.keep_fuzz_recipe(k, list));
+        let write = move |p: &mut ProjectDoc| {
             for (k, tables, list) in writes {
                 let ids = json!(list.iter().map(FillTarget::id).collect::<Vec<_>>());
                 if helper == Some(k) {
@@ -869,6 +906,19 @@ impl AppModel {
                     tables.set_beside(p, FILLS_FIELD, &ids);
                 }
             }
+        };
+        let Some(key) = recipe else {
+            return self.edit(label, write);
+        };
+        let choice = PackRecipe::Rfaos;
+        if let Some(why) = self.recipe_off(&key, choice) {
+            return self.refuse(&key, "packing.recipe", &why);
+        }
+        self.batch_edit(label, |m| {
+            if let Some(why) = m.set_packing_recipe(&key, choice) {
+                return m.refuse(&key, "packing.recipe", &why);
+            }
+            m.edit(label, write);
         });
     }
 }
