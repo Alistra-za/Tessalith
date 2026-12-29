@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: in a set without a diffuse whose maps lie in different folders, a switch of the packing recipe now keeps the recipe and the fill values.
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
 
 ## 3.7.0

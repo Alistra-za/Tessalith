@@ -1663,3 +1663,64 @@ fn a_refused_key_is_one_problem_with_both_files() {
         }
     }
 }
+
+/// The recipe, the fill and the recipe controls of the set `a/rock` after each switch.
+fn assert_packs(m: &AppModel, recipe: engine::config::PackRecipe, what: &str) {
+    use engine::config::PackRecipe;
+    let set = view(m, A).key;
+    let jobs = m.items.iter().filter(|i| i.set_key.as_ref() == Some(&set));
+    let (key, pack) = jobs
+        .filter_map(|i| Some((i.key.clone(), i.job.as_ref()?.pack.as_ref()?)))
+        .next()
+        .unwrap_or_else(|| panic!("{what}: nothing packed"));
+    let suffix = if recipe == PackRecipe::Rfaos {
+        "rfaos"
+    } else {
+        "rmaos"
+    };
+    assert_eq!(pack.kind.suffix(), suffix, "{what}");
+    let r = &pack.channels[0];
+    assert!(
+        matches!(r, ChannelSource::Fill { code: 100, .. }),
+        "{what}: {r:?}"
+    );
+    assert_eq!(m.explicit_recipe(&key), recipe, "{what}: {key}");
+    assert!(m.recipe_written(&key), "{what}: {key}");
+    assert_eq!(m.unmatched_keys, Vec::<String>::new(), "{what}");
+}
+
+/// A set without a diffuse: `_rmaos` starts at the metallic moved in from `b`, `_rfaos` at its own AO in `a`, so the two
+/// outputs have other names. The recipe and the fill have to reach the engine under each.
+#[test]
+fn a_recipe_switch_follows_the_name_to_another_folder() {
+    use engine::config::PackRecipe;
+    let d = tempfile::tempdir().unwrap();
+    let files = ["a/rock_ao.png", "b/rock_metallic.png"];
+    let mut m = support::textures_fixture(d.path(), &files, "");
+    m.edit_docs("t", None, true, |_, s| {
+        s.add_member(A, "b/rock_metallic");
+    });
+    idle(&mut m);
+    let card = |m: &AppModel| {
+        let set = view(m, A).key;
+        let jobs = m.items.iter().filter(|i| i.set_key.as_ref() == Some(&set));
+        let mut packed = jobs.filter(|i| i.job.as_ref().is_some_and(|j| j.pack.is_some()));
+        packed.next().expect("a packed output").key.clone()
+    };
+    assert_eq!(card(&m), "b/rock_rmaos", "premise");
+    m.set_pack_fill("b/rock_rmaos", RawMap::Roughness, Some(100));
+    idle(&mut m);
+    for (i, recipe) in [PackRecipe::Rfaos, PackRecipe::Rmaos, PackRecipe::Rfaos]
+        .into_iter()
+        .enumerate()
+    {
+        let key = card(&m);
+        assert_eq!(m.set_packing_recipe(&key, recipe), None, "{i}");
+        idle(&mut m);
+        assert_packs(&m, recipe, &format!("switch {i}"));
+    }
+    m.clear_packing_recipe(&card(&m));
+    idle(&mut m);
+    assert!(!m.recipe_written(&card(&m)));
+    assert_eq!(card(&m), "b/rock_rmaos");
+}

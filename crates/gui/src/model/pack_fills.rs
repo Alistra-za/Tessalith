@@ -10,16 +10,20 @@
 //! written and a member the user set stays put.
 use super::file_tables::{table_value, unusable, RowTables};
 use super::items::{key_of, ItemKind};
+use super::sets::views;
 use super::AppModel;
 use crate::project::{without_ext, EntryMove, ProjectDoc};
 use engine::config::{PackRecipe, RawMap, Target};
 use engine::discover::is_input_ext;
+use engine::group::split_suffix;
 use engine::helper::{fills_value, FillTarget, HelperRole, HelperSel, FILLS_FIELD, ROLE_FIELD};
-use engine::pack::{recipes_for_sel, ChannelSource, RawInput, RecipeKind};
+use engine::pack::{recipes_for_sel, ChannelSource, RawInput, Recipe, RecipeKind};
 use engine::policy::ResolvedJob;
+use engine::sets::same_id;
 use engine::skeleton::{Regrouped, PACKED_SUFFIXES};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 /// The role each channel of a packed output holds, R to A, where a fill can stand in for a missing source.
 /// `ChannelSource::Default` carries no role, so this table names it. The env-mask `_m` and the parallax map have
@@ -196,6 +200,9 @@ struct Switch {
     key: String,
     to: RowTables<'static>,
     other: RowTables<'static>,
+    /// The tables of the recipe itself, for the new choice and the other (`recipe_pair`).
+    recipe_to: RowTables<'static>,
+    recipe_other: RowTables<'static>,
     /// The one fill each channel of the new recipe keeps, by its field.
     fills: Vec<(RawMap, String, Value)>,
     /// The fills the switch removes or replaces, for the card.
@@ -203,9 +210,74 @@ struct Switch {
 }
 
 impl AppModel {
-    /// The tables of the `_rfaos` and the `_rmaos` output of the set `base`.
-    fn recipe_pair(&self, base: &str) -> [RowTables<'static>; 2] {
+    /// The tables that hold the recipe of the set of the packed output `key`, `_rfaos` then `_rmaos`. The engine reads
+    /// them under the name of the output it builds with no recipe written (`chosen_recipe`), which in a set without a
+    /// diffuse can be another than `base`, the name of `key` (Note PY7).
+    fn recipe_pair(&self, key: &str, base: &str) -> [RowTables<'static>; 2] {
+        use PackRecipe::{Auto, Rfaos, Rmaos};
+        let base = self.name_base(key, base, &[Auto, Rfaos, Rmaos]);
         ["rfaos", "rmaos"].map(|s| self.packed_tables(&format!("{base}_{s}")))
+    }
+
+    /// Note PY7: the `folder/base` of the packed file that the first of `picks` to build one makes of the set of `key`:
+    /// in a set without a diffuse, that of its first source. `base`, the name there is, anywhere else.
+    fn name_base(&self, key: &str, base: &str, picks: &[PackRecipe]) -> String {
+        self.first_source_base(key, base, picks)
+            .unwrap_or_else(|| base.to_string())
+    }
+
+    fn first_source_base(&self, key: &str, base: &str, picks: &[PackRecipe]) -> Option<String> {
+        let set_key = self.item(key)?.set_key.as_deref()?;
+        let root = self.root.as_deref()?;
+        let (raw, sel) = self.raw_maps(set_key, true);
+        // The cheap way out, for every frame: with every map under `base`, no recipe can move the name.
+        let there = base.to_lowercase();
+        let under = |r: &RawInput| {
+            let k = key_of(root, &r.path).to_lowercase();
+            split_suffix(without_ext(&k).unwrap_or(&k)).0 == there
+        };
+        if raw.iter().all(under) {
+            return None;
+        }
+        let recipe = picks.iter().find_map(|pick| {
+            let recipes = recipes_for_sel(Target::Cs, &raw, *pick, false, &sel).0;
+            let packed = |r: &Recipe| matches!(r.kind, RecipeKind::Rmaos | RecipeKind::Rfaos);
+            recipes.into_iter().find(packed)
+        })?;
+        let first = key_of(root, &recipe.sources().first()?.0).to_lowercase();
+        let now = self.grouped()?;
+        let views = views(self);
+        let view = views.iter().find(|v| v.key == set_key)?;
+        let (id, set) = now.sets.iter().find(|(id, _)| same_id(id, &view.id))?;
+        if now.own.contains_key(id) {
+            return None;
+        }
+        let file = now.files.iter().position(|f| f.to_lowercase() == first)?;
+        // Note HH2: a shared first source takes the name of the set's own file.
+        let file = if set.members.contains(&file) {
+            file
+        } else {
+            let own = |i: &&usize| same_id(&now.bases[**i], id);
+            *(set.members.iter().find(own)).or_else(|| set.members.first())?
+        };
+        now.bases.get(file).cloned()
+    }
+
+    /// The sets as the engine groups them now, grouped once per plan and `sdc.toml` revision.
+    fn grouped(&self) -> Option<Rc<Regrouped>> {
+        let rev = self.project.as_ref()?.rev();
+        let cached = {
+            let mut cache = self.own_cache.borrow_mut();
+            cache.sync(self.items_rev(), rev);
+            cache.grouped.get().cloned()
+        };
+        if let Some(g) = cached {
+            return g;
+        }
+        let now = self.regrouped(self.project.as_ref(), self.sets_doc.as_ref(), &[]);
+        let now = now.ok().map(Rc::new);
+        let _ = self.own_cache.borrow().grouped.set(now.clone());
+        now
     }
 
     /// The switch of the set `base` from the recipe `current` to `new`, or why it cannot be made: its choice, or a fill it
@@ -218,12 +290,24 @@ impl AppModel {
         current: RecipeKind,
         new: RecipeKind,
     ) -> Result<Switch, String> {
-        let [rfaos, rmaos] = self.recipe_pair(base);
-        let (to, other) = match new {
+        let from = format!("{base}_{}", current.suffix());
+        let choice = |kind| match kind {
+            RecipeKind::Rfaos => PackRecipe::Rfaos,
+            _ => PackRecipe::Rmaos,
+        };
+        let [rfaos, rmaos] = self.recipe_pair(&from, base);
+        let (recipe_to, recipe_other) = match new {
             RecipeKind::Rfaos => (rfaos, rmaos),
             _ => (rmaos, rfaos),
         };
-        let from = format!("{base}_{}", current.suffix());
+        // The new output can have another name (Note PY7); the other one is the output there is.
+        let new_base = self.name_base(&from, base, &[choice(new)]);
+        let other = match new {
+            RecipeKind::Rfaos => "rmaos",
+            _ => "rfaos",
+        };
+        let to = self.packed_tables(&format!("{new_base}_{}", new.suffix()));
+        let other = self.packed_tables(&format!("{base}_{other}"));
         let job = self.packed_job(&from);
         // The fill in force: a table under another extension can hold one that sorts after it and never applied.
         let applied = job.map(|_| RowTables::Own(self.file_tables(&from)));
@@ -295,19 +379,21 @@ impl AppModel {
         // The `_rfaos` table wins over the `_rmaos` one, so one another texture shares would still decide.
         let wins = || {
             (new == RecipeKind::Rmaos)
-                .then(|| other.shared_sets(p, "packing.recipe"))
+                .then(|| recipe_other.shared_sets(p, "packing.recipe"))
                 .flatten()
         };
-        if to.unnamed() {
+        if to.unnamed() || recipe_to.unnamed() {
             return Err(NAME_TAKEN.into());
         }
-        let off = to.why(p, "packing.recipe").or_else(wins);
+        let off = recipe_to.why(p, "packing.recipe").or_else(wins);
         match off.or_else(|| fills.iter().find_map(|(_, f, _)| to.why(p, f))) {
             Some(why) => Err(why.to_string()),
             None => Ok(Switch {
-                key: format!("{base}_{}", new.suffix()),
+                key: format!("{new_base}_{}", new.suffix()),
                 to,
                 other,
+                recipe_to,
+                recipe_other,
                 fills,
                 notes,
             }),
@@ -452,7 +538,7 @@ impl AppModel {
             return None;
         }
         self.recipe_switch(p, base, current, new).err().or_else(|| {
-            let mut pair = self.recipe_pair(base).into_iter();
+            let mut pair = self.recipe_pair(packed_key, base).into_iter();
             let place = pair.find_map(|t| t.skipped(p, "packing.recipe"))?;
             Some(unusable(&place))
         })
@@ -465,8 +551,8 @@ impl AppModel {
         else {
             return PackRecipe::Auto;
         };
-        let [on_rfaos, on_rmaos] =
-            (self.recipe_pair(base)).map(|t| written_recipe(t.own_value(p, "packing.recipe")));
+        let [on_rfaos, on_rmaos] = (self.recipe_pair(packed_key, base))
+            .map(|t| written_recipe(t.own_value(p, "packing.recipe")));
         if on_rfaos != PackRecipe::Auto {
             return on_rfaos;
         }
@@ -525,7 +611,7 @@ impl AppModel {
             ),
             _ => (&[PackRecipe::Rmaos][..], RMAOS_UNBUILDABLE),
         };
-        let (raw, sel) = self.raw_maps(item.set_key.as_deref()?);
+        let (raw, sel) = self.raw_maps(item.set_key.as_deref()?, false);
         let built = picks.iter().any(|pick| {
             let recipes = recipes_for_sel(Target::Cs, &raw, *pick, false, &sel).0;
             recipes.iter().any(|r| r.kind == new)
@@ -533,9 +619,14 @@ impl AppModel {
         (!built).then_some(why)
     }
 
-    /// The raw maps the set `set` can pack from, with what `sdc.toml` requests of each. A fuzz map counts only with a role
-    /// set by hand: whether the engine counts another depends on what the edit itself changes (Note PU11).
-    fn raw_maps(&self, set: &str) -> (Vec<RawInput>, BTreeMap<std::path::PathBuf, HelperSel>) {
+    /// The raw maps the set `set` can pack from, with what `sdc.toml` requests of each. Without `by_name`, a fuzz map
+    /// counts only with a role set by hand: whether the engine counts another depends on what the edit itself changes
+    /// (Note PU11). The name of a packed file goes by the maps as they are, so it counts them all.
+    fn raw_maps(
+        &self,
+        set: &str,
+        by_name: bool,
+    ) -> (Vec<RawInput>, BTreeMap<std::path::PathBuf, HelperSel>) {
         let (mut raw, mut sel) = (vec![], BTreeMap::new());
         let Some(doc) = &self.project else {
             return (raw, sel);
@@ -553,7 +644,7 @@ impl AppModel {
             let HelperRole::Raw(role) = hand.unwrap_or(h.role) else {
                 continue;
             };
-            if hand.is_none() && role == RawMap::Fuzz {
+            if !by_name && hand.is_none() && role == RawMap::Fuzz {
                 continue;
             }
             raw.push(RawInput {
@@ -595,7 +686,7 @@ impl AppModel {
             return false;
         }
         let written = |value| written_recipe(value) != PackRecipe::Auto;
-        let mut pair = self.recipe_pair(base).into_iter();
+        let mut pair = self.recipe_pair(packed_key, base).into_iter();
         pair.any(|t| t.any_own(p, "packing.recipe", written))
     }
 
@@ -609,7 +700,7 @@ impl AppModel {
         if self.target != Target::Cs || self.project.as_ref().is_none_or(ProjectDoc::read_only) {
             return;
         }
-        let pair = self.recipe_pair(base);
+        let pair = self.recipe_pair(packed_key, base);
         self.edit_docs("Packing recipe", None, true, move |p, _| {
             for t in &pair {
                 t.reset(p, "packing.recipe", &[]);
@@ -653,6 +744,8 @@ impl AppModel {
             key: note_key,
             to,
             other,
+            recipe_to,
+            recipe_other,
             fills,
             notes,
         } = match self.recipe_switch(p, base, current, new) {
@@ -673,8 +766,8 @@ impl AppModel {
                         other.clear(p, &[&fill_field(role)]);
                     }
                 }
-                to.set_alone(p, "packing.recipe", &json!(choice));
-                other.reset(p, "packing.recipe", &[]);
+                recipe_to.set_alone(p, "packing.recipe", &json!(choice));
+                recipe_other.reset(p, "packing.recipe", &[]);
             });
             let dropped = m.batch_dropped.get_or_insert_default();
             if !notes.is_empty() {

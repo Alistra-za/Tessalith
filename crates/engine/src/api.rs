@@ -5367,6 +5367,17 @@ impl Engine {
                 }
                 if let Some(pk) = &j.pack {
                     rels.extend(pk.sources.iter().filter_map(|s| rel_of_path(&s.path)));
+                    // Note TE1: in a set without a diffuse a recipe is read under another name than the output's. A
+                    // recipe entry for the kind that is built was read, so it names a file.
+                    let tail = format!("_{}", pk.kind.suffix());
+                    let recipe = |e: &str| {
+                        file_scopes.overrides.iter().any(|o| {
+                            o.field == crate::overrides::RECIPE_FIELD
+                                && matches!(&o.scope, Scope::Path(k) if k.to_lowercase() == e)
+                        })
+                    };
+                    let read = (j.entries.iter()).filter(|e| e.ends_with(&tail) && recipe(e));
+                    rels.extend(read.cloned());
                 }
                 // Backlog T18: a cube's faces, and its output stem (folder of the first face + the output's name).
                 if let Some(cj) = &j.cube {
