@@ -1392,6 +1392,9 @@ ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
 ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
 - Subsurface mode selector with an auto mode that can be pinned. [AG101, AG102, AG110]
 
+ARCHIVED (wording before the edit; superseded in part by Note OV, 2026-12-29)
+- On a PBR shape the Shader tab shows "PBR: <meaning>" beside SLSF2 bits 12, 24, 25, 26, 27, 30 (`render3d::pbr_bit_meaning`). The flag warnings: type 11 without PBR and without bit 24; bit 24 on a non-11 type where `MLP_TYPE` does not apply (with PBR, the coat, or on a shader no shape uses); Fit_Slope (bit 12) without PBR; an emissive colour with Own_Emit off; `GLOW_ON_EYE` (type 16 with SLSF2 bit 6); `EYE_ENV_TYPE` (SLSF1 bit 17 on a type other than 16); External_Emittance (SLSF1) that does not match BSX ExternalEmit. Soft/Rim/Back lighting and Effect_Lighting are never warned. [CI26]
+
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
 ARCHIVED (superseded by Note GT, 2026-11-06)
