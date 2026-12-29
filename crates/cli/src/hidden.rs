@@ -16,6 +16,9 @@ use std::process::Child;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+use windows_sys::Win32::System::Diagnostics::Debug::{
+    GetThreadErrorMode, SetThreadErrorMode, SEM_FAILCRITICALERRORS, THREAD_ERROR_MODE,
+};
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -190,17 +193,49 @@ impl Running {
     }
 }
 
+/// Until dropped, a file Windows can't start is an error for this thread and no dialog, which would hold the command
+/// until a click.
+struct NoDialog(THREAD_ERROR_MODE);
+
+impl NoDialog {
+    fn new() -> NoDialog {
+        // SAFETY: it only reads this thread's mode.
+        let before = unsafe { GetThreadErrorMode() };
+        // SAFETY: the old mode is not asked for, so the null pointer is allowed.
+        unsafe { SetThreadErrorMode(before | SEM_FAILCRITICALERRORS, std::ptr::null_mut()) };
+        NoDialog(before)
+    }
+}
+
+impl Drop for NoDialog {
+    fn drop(&mut self) {
+        // SAFETY: as in `new`.
+        unsafe { SetThreadErrorMode(self.0, std::ptr::null_mut()) };
+    }
+}
+
 /// Starts `command` without a window, and gives the ends of its stdin and stdout. `join` puts it in the job; when that
 /// fails the child is ended.
 fn start(
+    command: std::process::Command,
+    join: impl FnOnce(&Child) -> io::Result<()>,
+) -> Result<(Running, (PipeWriter, PipeReader)), HiddenError> {
+    start_with(command, std::process::Command::spawn, join)
+}
+
+fn start_with(
     mut command: std::process::Command,
+    spawn: impl FnOnce(&mut std::process::Command) -> io::Result<Child>,
     join: impl FnOnce(&Child) -> io::Result<()>,
 ) -> Result<(Running, (PipeWriter, PipeReader)), HiddenError> {
     // Made here and not by `spawn`, whose error is then one of the program's file.
     let pipe = || io::pipe().map_err(|e| Broken(format!("needs a pipe, which failed: {e}")));
     let ((stdin, to), (from, stdout)) = (pipe()?, pipe()?);
     command.stdin(stdin).stdout(stdout);
-    let child = command.creation_flags(CREATE_NO_WINDOW).spawn();
+    let child = {
+        let _quiet = NoDialog::new();
+        spawn(command.creation_flags(CREATE_NO_WINDOW))
+    };
     let child = child.map_err(|e| {
         let path = Path::new(command.get_program()).display();
         HiddenError::Unusable(wrong(format!("{path} can't be started: {e}")))
@@ -449,6 +484,7 @@ pub mod tests {
     use std::os::windows::io::{AsHandle, RawHandle};
     use std::sync::Arc;
     use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::System::Diagnostics::Debug::SEM_NOOPENFILEERRORBOX;
 
     /// For a wait that must not end by itself, on a busy machine too.
     const LONG: Duration = Duration::from_secs(600);
@@ -1206,6 +1242,42 @@ pub mod tests {
         assert_eq!(running.ended(Instant::now() + SHORT), None);
         drop(job);
         assert!(running.ended(since + Duration::from_secs(45)).is_some());
+    }
+
+    /// Windows' own dialog for a file it can't start would hold the command until a click. The mode is this thread's,
+    /// so the test sets what it starts from.
+    #[test]
+    fn a_start_raises_no_dialog_and_puts_the_thread_mode_back() {
+        // SAFETY: it only reads this thread's mode.
+        let mode = || unsafe { GetThreadErrorMode() };
+        for before in [0, SEM_NOOPENFILEERRORBOX, SEM_FAILCRITICALERRORS] {
+            // SAFETY: the old mode is not asked for, so the null pointer is allowed.
+            unsafe { SetThreadErrorMode(before, std::ptr::null_mut()) };
+            let quiet = before | SEM_FAILCRITICALERRORS;
+            for (spawns, joins) in [(true, true), (false, true), (true, false)] {
+                let mut during = None;
+                let got = start_with(
+                    minute(),
+                    |c| {
+                        during = Some(mode());
+                        match spawns {
+                            true => c.spawn(),
+                            false => Err(io::Error::other("no start")),
+                        }
+                    },
+                    |_| {
+                        assert_eq!(mode(), before, "joining");
+                        match joins {
+                            true => Ok(()),
+                            false => Err(io::Error::other("no job")),
+                        }
+                    },
+                );
+                assert_eq!(got.is_ok(), spawns && joins);
+                assert_eq!(during, Some(quiet), "during the start, from {before:#x}");
+                assert_eq!(mode(), before, "after it, spawns {spawns}, joins {joins}");
+            }
+        }
     }
 
     /// Its resource can be right all the same, as that of a damaged exe. Catches a message that names no file.
