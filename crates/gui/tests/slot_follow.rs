@@ -2553,7 +2553,11 @@ fn a_file_written_beside_the_output_root_is_listed_as_replaced() {
         settle(&mut m);
         let (_, notes) = export(&mut m);
         assert!(out.join(theirs).is_file(), "{notes}");
-        assert_eq!(m.target_replaces(&view(&m, "steel")), [theirs], "{out:?}");
+        assert_eq!(
+            m.target_replaces(&[view(&m, "steel")])[0],
+            [theirs],
+            "{out:?}"
+        );
     }
 }
 

@@ -759,12 +759,15 @@ fn target_replaces_lists_the_files_the_target_already_ships() {
         let all = sdc_gui::model::sets::views(m);
         all.iter().find(|v| v.id == id).cloned().unwrap()
     };
-    assert!(m.target_replaces(&view(&m)).is_empty(), "default names");
+    assert!(
+        m.target_replaces(&[view(&m)])[0].is_empty(),
+        "default names"
+    );
     m.map_target(&id, TargetPick::Files(files(BOOTS_BASE, &[1, 2, 6])))
         .unwrap();
     idle(&mut m);
     assert_eq!(
-        m.target_replaces(&view(&m)),
+        m.target_replaces(&[view(&m)])[0],
         [
             "textures/fs6/fs6_boots_ir.dds",
             "textures/fs6/fs6_boots_ir_n.dds"
@@ -815,8 +818,7 @@ fn choose_target(m: &mut AppModel, dir: &Path, names: &[&str]) {
 }
 
 fn replaced(m: &AppModel, id: &str) -> Vec<String> {
-    let all = sdc_gui::model::sets::views(m);
-    m.target_replaces(all.iter().find(|v| v.id == id).expect("the set"))
+    m.target_replaces(&[view_of(m, id)]).pop().unwrap()
 }
 
 /// The files go below `textures` however deep the project is opened, and there the target mod has its own.
@@ -2828,4 +2830,98 @@ fn a_plugin_unload_in_the_wal_cannot_prove_no_texture_set_uses_a_diffuse() {
     assert_eq!(stamp(), before);
     m.evidence_rev += 1;
     assert!(!says_no_texture_set(m, "unloaded in the WAL"));
+}
+
+#[test]
+fn replacements_share_default_names_across_mapped_sets() {
+    use sdc_gui::model::bottom::At;
+    use sdc_gui::model::{hot_calls, sets::views, Hot};
+    let counts = [10, 20].map(|n| {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path().join("textures/textures/boots");
+        std::fs::create_dir_all(&r).unwrap();
+        png(&r, "plain.png", [60, 70, 80]);
+        for i in 1..n {
+            png(&r, &format!("clog{i}.png"), [90, 60, 40]);
+            png(&r, &format!("clog{i}_n.png"), [128, 128, 255]);
+        }
+        let (mut m, boots_id) = boots(d.path());
+        m.decide(
+            "textures/boots/plain.png",
+            Answer::Subtype(Subtype::Diffuse),
+        );
+        for i in 1..n {
+            m.decide(
+                &format!("textures/boots/clog{i}.png"),
+                Answer::Subtype(Subtype::Diffuse),
+            );
+            let normal = format!("textures/boots/clog{i}_n.png");
+            m.decide(&normal, Answer::Subtype(Subtype::Normal));
+            m.decide(&normal, Answer::Green(GreenConvention::Directx));
+        }
+        idle(&mut m);
+        let target = target_folder(d.path());
+        std::fs::create_dir_all(target.join("Textures/boots")).unwrap();
+        std::fs::write(target.join("Textures/boots/plain.dds"), b"x").unwrap();
+        m.set_target_mod(Some(target)).unwrap();
+        landed(&mut m);
+        let plain = view_of_key(&m, "plain");
+        let all = views(&m);
+        assert_eq!(all.len(), n + 1);
+        m.edit_docs("Map to target", None, true, |_, doc| {
+            for v in all.iter().filter(|v| v.id != plain) {
+                let slots = if v.id == boots_id {
+                    &[1, 2, 6][..]
+                } else {
+                    &[1][..]
+                };
+                doc.set_txst(
+                    &v.id,
+                    Some(&sdc_gui::sets_doc::TxstMap {
+                        slots: files(BOOTS_BASE, slots).slots,
+                        base: Some(BOOTS_BASE.into()),
+                        ..Default::default()
+                    }),
+                );
+            }
+        });
+        idle(&mut m);
+        m.invalidate_views();
+        let all = views(&m);
+        let before = hot_calls(Hot::DefaultBuilds);
+        let rows = problems(&m);
+        let builds = hot_calls(Hot::DefaultBuilds) - before;
+        eprintln!("{n} base mappings: {builds} default builds");
+        let got: Vec<_> = rows
+            .iter()
+            .filter(|p| p.text.starts_with("Replaces "))
+            .map(|p| {
+                let At::Set { id, .. } = &p.at else {
+                    panic!("wrong location")
+                };
+                (id.clone(), p.text.clone())
+            })
+            .collect();
+        let mut want = vec![];
+        for v in all.iter() {
+            let paths = if v.id == plain {
+                &["textures/boots/plain.dds"][..]
+            } else {
+                &[
+                    "textures/fs6/fs6_boots_ir.dds",
+                    "textures/fs6/fs6_boots_ir_n.dds",
+                ][..]
+            };
+            for path in paths {
+                want.push((
+                    v.id.clone(),
+                    format!("Replaces {path} of the target mod in the load order"),
+                ));
+            }
+        }
+        assert_eq!(got, want);
+        builds
+    });
+    // Two other passes in Problems resolve output names independently.
+    assert_eq!(counts, [3, 3]);
 }

@@ -453,6 +453,8 @@ pub enum Hot {
     WalkListReads,
     /// Recorded-reader checks sent to a worker.
     ProfileChecks,
+    /// Builds of the project's default output names.
+    DefaultBuilds,
     /// Not a counter: how many there are. Keep it last.
     Count,
 }

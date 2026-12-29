@@ -1060,14 +1060,7 @@ impl AppModel {
             return Err(format!("no set {set}"));
         };
         let stored = self
-            .sets_doc
-            .as_ref()
-            .and_then(|d| {
-                d.entries()
-                    .iter()
-                    .find(|e| same_id(&e.id, &id))
-                    .and_then(|e| e.txst.clone())
-            })
+            .stored_txst(&id)
             .ok_or_else(|| format!("{id} is not mapped to a texture set record"))?;
         let map = self
             .record_of(&stored)
@@ -1117,42 +1110,59 @@ impl AppModel {
         slots
     }
 
-    /// The written output paths of set `v` (`game_key`: lower case, from `textures`) that the target mod already
-    /// ships as texture files. Empty without a target mod.
-    pub fn target_replaces(&self, v: &SetView) -> Vec<String> {
+    /// In view order, the written paths each set replaces in the target mod. All empty without a target.
+    pub fn target_replaces(&self, views: &[SetView]) -> Vec<Vec<String>> {
         let (Some(t), Some(root)) = (self.target(), self.root.as_deref()) else {
-            return vec![];
+            return vec![vec![]; views.len()];
         };
-        let txst = self.stored_txst(&v.id).filter(|_| !self.record_ignored(v));
-        let defaults = txst
+        // A pending rename can put the document's new mapping on a view with the old id.
+        let entries = self
+            .sets_doc
             .as_ref()
-            .is_some_and(TxstMap::is_base)
-            .then(|| DefaultOutputs::new(self))
-            .flatten();
+            .map(|d| d.entries())
+            .unwrap_or_default();
+        let by_id = first_by_id(entries.iter().map(|e| (e.id.as_str(), e)));
+        let defaults = std::cell::OnceCell::new();
         // The key of a file beside the plan's output root is its whole path (Note RL8), and a folder above the export can
         // be named `textures` too.
         let (out, prefix) = (self.output_root(), self.plan_prefix());
         let at = |rel: &str| game_key(&output_key(&out, &prefix.join(rel)));
-        let mut out: Vec<String> =
-            v.members
-                .iter()
-                .filter_map(|k| self.item(k))
-                .filter_map(|item| {
-                    let mapped = txst.as_ref().and_then(|t| {
-                        let base = t.base.as_deref().zip(defaults.as_ref());
-                        member_write(root, v, item, &t.slots, base).map(|(_, _, rel)| rel)
-                    });
-                    match mapped {
-                        Some(rel) => Some(at(&rel.to_string_lossy())),
-                        None => (item.job.is_some() && !item.job_key.is_empty())
-                            .then(|| at(&item.job_key)),
-                    }
-                })
-                .filter(|p| t.textures.contains(p))
-                .collect();
-        out.sort();
-        out.dedup();
-        out
+        views
+            .iter()
+            .map(|v| {
+                let txst = by_id
+                    .get(&fold_id(&v.id))
+                    .and_then(|e| e.txst.as_ref())
+                    .filter(|_| !self.record_ignored(v));
+                let base = txst.and_then(|t| t.base.as_deref()).and_then(|path| {
+                    Some((
+                        path,
+                        defaults
+                            .get_or_init(|| DefaultOutputs::new(self))
+                            .as_ref()?,
+                    ))
+                });
+                let mut out: Vec<String> = v
+                    .members
+                    .iter()
+                    .filter_map(|k| self.item(k))
+                    .filter_map(|item| {
+                        let mapped = txst.and_then(|t| {
+                            member_write(root, v, item, &t.slots, base).map(|(_, _, rel)| rel)
+                        });
+                        match mapped {
+                            Some(rel) => Some(at(&rel.to_string_lossy())),
+                            None => (item.job.is_some() && !item.job_key.is_empty())
+                                .then(|| at(&item.job_key)),
+                        }
+                    })
+                    .filter(|p| t.textures.contains(p))
+                    .collect();
+                out.sort();
+                out.dedup();
+                out
+            })
+            .collect()
     }
 
     /// Map set `set` to a texture set record. A re-plan follows; inside `batch_edit` it joins the batch.
@@ -1212,11 +1222,7 @@ impl AppModel {
     }
 
     fn stored_txst(&self, id: &str) -> Option<TxstMap> {
-        self.sets_doc
-            .as_ref()?
-            .entries()
-            .iter()
-            .find(|e| same_id(&e.id, id))?
+        entry_of(&self.sets_doc.as_ref()?.entries(), id)?
             .txst
             .clone()
     }
@@ -1224,12 +1230,7 @@ impl AppModel {
     fn stored_no_fill(&self, id: &str) -> Vec<u8> {
         self.sets_doc
             .as_ref()
-            .and_then(|d| {
-                d.entries()
-                    .iter()
-                    .find(|e| same_id(&e.id, id))
-                    .map(|e| e.no_fill.iter().copied().collect())
-            })
+            .and_then(|d| entry_of(&d.entries(), id).map(|e| e.no_fill.iter().copied().collect()))
             .unwrap_or_default()
     }
 

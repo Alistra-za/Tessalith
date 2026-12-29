@@ -2048,7 +2048,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         }
     }
     // Note HL6: missing links are Info rows and still export; conflicts stay Warning.
-    for v in views.iter() {
+    for (v, replaced) in views.iter().zip(m.target_replaces(&views)) {
         let at = || set_at(&v.key, &v.id);
         // `v.json` ignores the target (a PBR pick with a filled slot); `pgp_written` is the export's own test.
         if m.pgp_written(v) {
@@ -2076,7 +2076,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         {
             out.push(row(Level::Info, at(), NO_TXST_USES.into(), None));
         }
-        for f in m.target_replaces(v) {
+        for f in replaced {
             out.push(row(
                 Level::Info,
                 at(),

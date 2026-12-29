@@ -3084,6 +3084,8 @@ impl<'a> DefaultOutputs<'a> {
     pub fn new(m: &'a AppModel) -> Option<Self> {
         use engine::discover::{apply_read_as, canonicalise_outputs, InputFile};
         let (root, out_root) = (m.root.as_deref()?, m.sets_root.as_deref()?);
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::DefaultBuilds);
         let (keys, mut list): (Vec<&str>, Vec<InputFile>) = m
             .items
             .iter()
