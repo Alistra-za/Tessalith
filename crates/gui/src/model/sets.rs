@@ -4186,7 +4186,14 @@ impl AppModel {
             let Some((lender, n)) = self.lent_slot(p) else {
                 continue;
             };
-            if target.is_some_and(|v| v.borrows_slot(n)) {
+            // A direct borrower becomes the owner. Retargeting drops its line, but a
+            // chain back to the lender would turn into a cycle.
+            if target.is_some_and(|v| {
+                v.borrows_slot(n)
+                    && !self
+                        .borrow_line(&v.id, n)
+                        .is_some_and(|src| same_id(&src, &lender))
+            }) {
                 blocked.push(p.clone());
             } else {
                 lent.push((lender, n));

@@ -7553,3 +7553,34 @@ fn a_partial_landing_reports_the_lost_share_once() {
     idle(&mut m);
     assert_eq!(lost_lines(&m), [LEAF_LOST]);
 }
+
+#[test]
+fn moving_a_pack_into_its_direct_borrower_keeps_the_other_shares() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = leaf_and_odd_share(d.path());
+    m.edit_docs("share", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 6, Some("landscape/ROCK01"))
+    });
+    idle(&mut m);
+    for name in ["rock01_roughness.png", "rock01_ao.png"] {
+        let raw = key_of(&m, name);
+        let project = m.project.as_ref().unwrap().text();
+        let before = one_step(&mut m, None, |m| {
+            assert_eq!(
+                m.drop_choice(&raw, "landscape/leaf", DropChoice::Move),
+                DropOutcome::Joined
+            );
+        });
+        replay_follow(&mut m, &before, &project);
+    }
+    assert_eq!(lost_lines(&m), Vec::<String>::new());
+    assert_eq!(borrow_of(&m, "landscape/leaf", 6), None);
+    assert_eq!(
+        borrow_of(&m, "landscape/odd", 6).as_deref(),
+        Some("landscape/leaf")
+    );
+    assert!(matches!(
+        view(&set_views(&m), "landscape/odd").slots.get(&SlotKind::Rmaos),
+        Some(SlotFill::Borrowed { from, .. }) if from == "landscape/leaf"
+    ));
+}
