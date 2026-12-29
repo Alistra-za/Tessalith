@@ -456,11 +456,15 @@ pub(super) fn mark_click(
         (false, true) => return None,
     };
     let b = ui.add_enabled(off.is_none(), egui::Button::new(text));
+    let tip = match (&p.at, &p.detail) {
+        (At::Nif(_), Some(more)) => format!("{tip} {more}").into(),
+        _ => std::borrow::Cow::Borrowed(tip),
+    };
     b.widget_info(|| {
         let name = format!("{text}: {}", row_name(p));
         egui::WidgetInfo::labeled(egui::Role::Button, off.is_none(), name)
     });
-    super::off_or_tip(b, off, tip)
+    super::off_or_tip(b, off, &tip)
         .clicked()
         .then(|| (key.clone(), !p.intended, row_name(p)))
 }
@@ -676,7 +680,7 @@ pub(super) fn fix_click(
             let tip = format!("Undo: {}", m.undo_label().unwrap_or_default());
             button(ui, UNDO_ROW, &tip, off)
         }
-        Fix::ShowNifTab(_, tab, _) => {
+        Fix::ShowNifTab(_, tab, ..) => {
             // The Meshes edit panel's own tab names (`ui/meshes/edit_panel.rs` TABS).
             let name = match tab {
                 NifTab::Shader => "Shader",
@@ -1477,7 +1481,7 @@ fn apply_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
             }
         }
         Fix::UndoLast => model.undo(),
-        Fix::ShowNifTab(p, t, f) => model.nif_tab_request = Some((p, t, f)),
+        Fix::ShowNifTab(p, t, f, on) => model.nif_tab_request = Some((p, t, f, on)),
         Fix::ChoosePreset => {
             super::header::set_meshes_view(ctx, false);
             model.choose_preset = Some(ctx.cumulative_pass_nr());

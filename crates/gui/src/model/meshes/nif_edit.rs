@@ -6,7 +6,7 @@ use super::pg_entries::{
     candidates, crash_lines, pg_ignore, pg_stock, simulate_shape, PgFile, PGP_ENV_SCALE,
     PG_IGNORED, PG_STOCK_REVERT,
 };
-use super::worklist::{target_tab, NifProblem, NifTab};
+use super::worklist::{NifProblem, NifTab};
 use super::{db_err, texture_sources, MeshesModel, ScanTarget};
 use crate::model::review::ReviewedNif;
 use crate::model::sets::{slot_name, SlotNames};
@@ -1779,39 +1779,34 @@ impl NifEdit {
         same
     }
 
-    /// The shape to select so that the warning of a worklist row (its tab and field) is on screen; None when the
-    /// selected one has it already, or no shape does.
-    // shortcut: a row carries no block, so any two shapes with a warning on the same tab and field get mixed up (the
-    // selected or the first one wins); put the target in `NifProblem` (main-team callers) to tell them apart.
-    fn shape_to_show(&self, tab: NifTab, field: Option<Field>) -> Option<u32> {
-        let warned: Vec<&Target> = (self.warnings.iter())
-            .chain(&self.op_warnings)
-            .chain(&self.pg_warnings)
-            .map(|w| &w.target)
-            .filter(|t| target_tab(t) == (tab, field))
-            .collect();
-        let shows = |s: &nif::model::ShapeModel| {
-            let lit = s.shader.and_then(|b| self.model.lighting.get(&b));
-            let alpha = s.alpha.and_then(|b| self.model.alphas.get(&b));
-            let ctrls = [lit.map(|l| &l.prop.ctrls), alpha.map(|a| &a.prop.ctrls)];
-            let has = |block: u32| {
-                [s.shader, s.alpha].contains(&Some(block))
-                    || ctrls.iter().flatten().any(|c| c.contains(&block))
-            };
-            warned.iter().any(|t| match t {
-                Target::Slot { set, .. } => lit.and_then(|l| l.texture_set) == Some(*set),
-                Target::Extra { block } => (self.model.extras_of(&s.net))
-                    .iter()
-                    .any(|x| x.block == *block),
-                Target::Field { block, .. } | Target::Block { block } => has(*block),
-            })
-        };
+    /// Whether shape `s` has what `t` is about: its texture set, its extra data or a block it owns.
+    pub(super) fn shows(&self, s: &nif::model::ShapeModel, t: &Target) -> bool {
+        let lit = s.shader.and_then(|b| self.model.lighting.get(&b));
+        let alpha = s.alpha.and_then(|b| self.model.alphas.get(&b));
+        let ctrls = [lit.map(|l| &l.prop.ctrls), alpha.map(|a| &a.prop.ctrls)];
+        match t {
+            Target::Slot { set, .. } => lit.and_then(|l| l.texture_set) == Some(*set),
+            Target::Extra { block } => (self.model.extras_of(&s.net))
+                .iter()
+                .any(|x| x.block == *block),
+            Target::Field { block, .. } | Target::Block { block } => {
+                s.block == *block
+                    || [s.shader, s.alpha].contains(&Some(*block))
+                    || ctrls.iter().flatten().any(|c| c.contains(block))
+            }
+        }
+    }
+
+    /// The shape to select so that a worklist row's `target` is on screen; None when the selected one has it already,
+    /// or no shape does (one that is gone since the row was made).
+    fn shape_to_show(&self, target: &Target) -> Option<u32> {
         if let Selection::Shape(b) = self.selection {
-            if self.model.shape(b).is_some_and(shows) {
+            if self.model.shape(b).is_some_and(|s| self.shows(s, target)) {
                 return None;
             }
         }
-        self.model.shapes.iter().find(|s| shows(s)).map(|s| s.block)
+        let mut shapes = self.model.shapes.iter();
+        shapes.find(|s| self.shows(s, target)).map(|s| s.block)
     }
 
     pub fn export_block(&self) -> Option<String> {
@@ -5280,11 +5275,18 @@ impl MeshesModel {
     }
 
     /// A worklist row's fix (Note GD1): opens the NIF at `path` when another one (or none) is open, then asks the edit
-    /// panel for `tab` and, when it draws it, focus on `field`.
-    pub fn show_nif_tab(&mut self, path: &str, tab: NifTab, field: Option<Field>) {
+    /// panel for `tab` and, when it draws it, focus on `field`; selects the shape of the row's `target`.
+    pub fn show_nif_tab(
+        &mut self,
+        path: &str,
+        tab: NifTab,
+        field: Option<Field>,
+        target: Option<&Target>,
+    ) {
         if self.open_nif(path) {
             self.nif_tab = Some((tab, field));
-            if let Some(b) = self.edit.as_ref().and_then(|e| e.shape_to_show(tab, field)) {
+            let shape = |e: &NifEdit| target.and_then(|t| e.shape_to_show(t));
+            if let Some(b) = self.edit.as_ref().and_then(shape) {
                 self.select_edit(Selection::Shape(b));
             }
         }

@@ -307,10 +307,10 @@ impl SdcApp {
         model.meshes_store = m.store_path.clone();
         model.meshes_rows_loading = m.rows_loading();
         // Note GD1 (NIF team): a NIF worklist row's fix.
-        if let Some((path, tab, field)) = model.nif_tab_request.take() {
+        if let Some((path, tab, field, target)) = model.nif_tab_request.take() {
             model.centre_over_meshes = false;
             crate::ui::header::set_meshes_view(ctx, true);
-            m.show_nif_tab(&path, tab, field);
+            m.show_nif_tab(&path, tab, field, target.as_ref());
         }
     }
 

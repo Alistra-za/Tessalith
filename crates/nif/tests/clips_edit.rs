@@ -1219,6 +1219,47 @@ fn a_whole_export_tells_of_keys_that_stay_outside() {
     assert_eq!(told(&got), note);
 }
 
+/// bug-158: a sequence whose text keys don't read doesn't get a new block with only `start` and `end`. A block of the
+/// wrong size is refused by the link check already; a link to another kind of block passed it.
+#[test]
+fn a_clip_whose_text_keys_do_not_read_keeps_its_block() {
+    let b = moving(&[("Open", one("Door", ALONE, slides(1, &[(0.0, 1.0)])))]);
+    let keyed = Clip {
+        text_keys: Some(vec![(Num(0.5), Some("Sound: Creak".into()))]),
+        ..clip("Open", None, vec![])
+    };
+    let mut bad = done(&b, vec![keyed]).bytes;
+    let h = header(&bad);
+    let text = blocks(&bad, "NiTextKeyExtraData")[0] as i32;
+    let seq = blocks(&bad, "NiControllerSequence")[0];
+    let body = h.offsets()[seq]..h.offsets()[seq] + h.sizes[seq] as usize;
+    let at = body.start
+        + bad[body]
+            .windows(4)
+            .position(|w| w == text.to_le_bytes())
+            .unwrap();
+    bad[at..at + 4].copy_from_slice(&0i32.to_le_bytes());
+    // still read and shown
+    assert_eq!(export_of(&bad).clips[0].text_keys, Some(vec![]));
+    let retimed = clip("Open", Some(1.0), vec![]);
+    let given = Clip {
+        text_keys: Some(vec![(Num(0.0), Some("start".into()))]),
+        ..clip("Open", None, vec![])
+    };
+    for c in [retimed, given] {
+        let why = refused(&bad, c);
+        assert!(
+            why.starts_with("Open: its text keys can't be read ("),
+            "{why}"
+        );
+    }
+    // a change that leaves the text keys alone is not stricter
+    done(
+        &bad,
+        vec![clip("Open", None, vec![turns("Door", 1.0, 0.5)])],
+    );
+}
+
 #[test]
 fn text_keys_that_stay_outside_are_told() {
     let words = |a: f32, b: f32| {

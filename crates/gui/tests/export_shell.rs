@@ -151,7 +151,8 @@ fn nif_edit_problems_leave_info_among_the_actionable_notes() {
         Some((
             "meshes/rock.nif".into(),
             NifTab::Alpha,
-            Some(nif::fields::Field::AlphaFlags)
+            Some(nif::fields::Field::AlphaFlags),
+            None
         ))
     );
     assert!(
