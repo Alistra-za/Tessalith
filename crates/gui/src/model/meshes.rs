@@ -726,6 +726,8 @@ pub struct MeshesModel {
     /// FS-C122 F4: the export paths of the NIFs written since the app last took them (`take_nif_written`), so the
     /// not-written list drops their rows by exact path.
     nif_written: Vec<PathBuf>,
+    /// Note OS: (data path, export path) of each listed NIF that another program made during a run.
+    nif_made_in_run: Vec<(String, PathBuf)>,
     /// Record backups named when Review opened, consumed when their pre-record succeeds.
     move_aside_shown: HashMap<String, PathBuf>,
     /// A Review or immediate export has captured its names. Closing Review clears them.
@@ -878,6 +880,7 @@ impl MeshesModel {
             nif_answers: HashMap::new(),
             nif_refused: vec![],
             nif_written: vec![],
+            nif_made_in_run: vec![],
             move_aside_shown: HashMap::new(),
             move_asides_frozen: false,
             closed: Default::default(),

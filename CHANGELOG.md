@@ -13,6 +13,7 @@
 - Fixed: The export list flags an unreadable Vanilla copy when a changed PBR source requires Tessalith to read it.
 - Fixed: A read-only `_sdc/manifest.lock` lets an export finish when its textures and Vanilla copies are up to date.
 - Fixed: Export stops before replacing a texture if `_sdc/manifest.lock` is a broken link.
+- Fixed: when another program makes a NIF at your edit's export path while the textures export, the Files tab lists it under **Not written**, where you can choose to overwrite it.
 - Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
 - Fixed: When a shared fuzz map is the only sign of PBR, the borrowing set explains why the automatic Default shader ignores it.
 - **Problems** now warns: "The latest mod scan has no complete results: automatic grass, shader and alpha picks and maps from texture sets can be wrong. Let the scan finish, or scan your mods again, before you export".

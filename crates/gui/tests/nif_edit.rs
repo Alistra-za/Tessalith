@@ -24566,6 +24566,249 @@ fn conflicts_on_two_shapes_of_one_name_are_told_apart() {
     assert_eq!(told, shapes.map(number));
 }
 
+/// NB-10 review 2 S1: the edit no longer resolves, but one shape has its name, so its row still selects that one;
+/// with two of the name it selects none.
+#[test]
+fn a_row_of_a_missing_edit_selects_the_one_shape_of_its_name() {
+    for (names, found) in [(("A", "B"), true), (("A", "A"), false)] {
+        let (mut m, [a, b]) = two_warned_shapes(names.0, names.1);
+        m.edit_push(
+            vec![Op::SetField {
+                at: Anchor {
+                    block: 99,
+                    kind: "NiAlphaProperty".into(),
+                    shape: Some("A".into()),
+                    role: Role::Alpha,
+                },
+                field: Field::AlphaThreshold,
+                value: Value::U8(1),
+                base: Value::U8(2),
+            }],
+            None,
+        );
+        let rows = rows_starting(&m, "A: Alpha");
+        assert_eq!(rows.len(), 1, "{:?}", m.nif_problems());
+        m.select_edit(Selection::Shape(b));
+        m.show_nif_tab("meshes/x.nif", rows[0].tab, None, rows[0].target.as_ref());
+        let want = if found { a } else { b };
+        assert_eq!(
+            m.edit.as_ref().unwrap().selection,
+            Selection::Shape(want),
+            "{names:?}"
+        );
+    }
+}
+
+/// NB-10 review 2 S3: two edits that read the same are two rows, told apart.
+#[test]
+fn two_missing_edits_that_read_the_same_are_two_rows() {
+    let (mut m, shapes) = two_warned_shapes("A", "B");
+    for shape in shapes {
+        let block = shader_of(&m, shape);
+        stale_edit(&mut m, Some("Z"), block);
+    }
+    let rows = rows_starting(&m, "Z: ");
+    assert_eq!(rows.len(), 2, "{:?}", m.nif_problems());
+    assert_ne!(rows[0].text, rows[1].text);
+}
+
+// ---- bug-56: a NIF another program made during the run is listed under Not written ----
+
+/// Review's Export pressed with no file at the NIF's export path, `b"theirs"` made there while the textures run, and
+/// every frame until it has all ended.
+fn made_during_the_run() -> (
+    tempfile::TempDir,
+    tempfile::TempDir,
+    AppH,
+    std::path::PathBuf,
+    Vec<u8>,
+) {
+    let (t, d, mut h) = review_app();
+    let (_, out_path, out) = nif_out(&h);
+    assert!(!out_path.exists(), "premise: absent at the press");
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    finish_reviews_export(&mut h);
+    (t, d, h, out_path, out)
+}
+
+#[test]
+fn a_nif_made_during_the_run_is_listed_and_untouched_without_approval() {
+    let (_t, _d, mut h, out_path, _out) = made_during_the_run();
+    assert_eq!(
+        nif_rows_listed(&h),
+        [(out_path.clone(), Some(sha256_hex(b"theirs")))]
+    );
+    h.run_steps(4);
+    assert!(holds(&out_path, b"theirs"));
+    h.state_mut().model.keep_not_written();
+    h.run_steps(4);
+    assert!(holds(&out_path, b"theirs"), "Keep leaves it");
+}
+
+#[test]
+fn a_listed_nif_made_during_the_run_is_written_once_approved() {
+    let (_t, _d, mut h, out_path, out) = made_during_the_run();
+    overwrite_listed_nifs(&mut h);
+    frames_until(&mut h, |h| h.state().model.review.is_some());
+    assert!(holds(&out_path, b"theirs"), "not before Review's Export");
+    h.state_mut().model.export_from_review();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, &out), "the approved overwrite wrote it");
+    assert!(nif_rows_listed(&h).is_empty(), "{:?}", nif_rows_listed(&h));
+}
+
+#[test]
+fn a_nif_changed_after_it_was_listed_is_refused_again() {
+    let (_t, _d, mut h, out_path, _out) = made_during_the_run();
+    std::fs::write(&out_path, b"changed").unwrap();
+    overwrite_listed_nifs(&mut h);
+    frames_until(&mut h, |h| h.state().model.review.is_some());
+    h.state_mut().model.export_from_review();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, b"changed"));
+    assert_eq!(
+        nif_rows_listed(&h),
+        [(out_path.clone(), Some(sha256_hex(b"changed")))]
+    );
+    // the row listed again goes with its file too
+    std::fs::remove_file(&out_path).unwrap();
+    h.run_steps(4);
+    assert!(nif_rows_listed(&h).is_empty(), "{:?}", nif_rows_listed(&h));
+}
+
+#[test]
+fn a_listed_nif_row_goes_with_its_file_or_its_edit() {
+    for gone in [true, false] {
+        let (_t, _d, mut h, out_path, _out) = made_during_the_run();
+        assert_eq!(nif_rows_listed(&h).len(), 1, "premise");
+        if gone {
+            std::fs::remove_file(&out_path).unwrap();
+        } else {
+            while h.state_mut().meshes.edit.as_mut().unwrap().undo() {}
+        }
+        h.run_steps(4);
+        assert!(nif_rows_listed(&h).is_empty(), "file gone: {gone}");
+        assert_eq!(out_path.exists(), !gone, "nothing written or removed");
+    }
+}
+
+/// Note OS: a rescan reads the closed edits again over several frames; a row waits for its draft, it does not go.
+#[test]
+fn a_listed_nif_row_stays_while_its_closed_edit_is_read_again() {
+    let (_t, d, mut h) = review_app();
+    let x = nif_out(&h).1;
+    put(d.path(), "mods/A/meshes/y.nif", None);
+    let m = &mut h.state_mut().meshes;
+    m.request_scan();
+    assert!(m.take_request());
+    m.start();
+    frames_until(&mut h, |h| !h.state().meshes.scanning());
+    edit_nif(&mut h.state_mut().meshes, "y.nif", 21.5);
+    let y = nif_out(&h).1;
+    h.state_mut().meshes.close_edit();
+    h.run_steps(4);
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    for p in [&x, &y] {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, b"theirs").unwrap();
+    }
+    finish_reviews_export(&mut h);
+    let listed = nif_rows_listed(&h);
+    assert_eq!(listed.len(), 2, "premise: {listed:?}");
+    h.state_mut().meshes.stale_drafts_for_test(&BOTH);
+    h.run_steps(1);
+    assert_eq!(nif_rows_listed(&h), listed, "not read again yet");
+    h.run_steps(4);
+    assert_eq!(nif_rows_listed(&h), listed, "read again");
+    std::fs::remove_file(&x).unwrap();
+    // a closed edit's file is looked at once in a second or two
+    std::thread::sleep(Duration::from_millis(2100));
+    h.run_steps(4);
+    assert_eq!(nif_rows_listed(&h).len(), 1, "gone with its file");
+}
+
+/// Note OS: a NIF something else blocks is not listed: its block is what Messages say.
+#[test]
+fn a_blocked_nif_made_during_the_run_is_not_listed() {
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, _) = nif_out(&h);
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    let (shape, _) = lit_shape(h.state().meshes.edit.as_ref().unwrap());
+    let block = shader_of(&h.state().meshes, shape);
+    stale_edit(&mut h.state_mut().meshes, None, block);
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, b"theirs"));
+    let line = nif_skip_line(&h);
+    assert!(line.contains("Resolve the conflicts first."), "{line}");
+    assert!(nif_rows_listed(&h).is_empty(), "{:?}", nif_rows_listed(&h));
+}
+
+/// Note OS: an approved NIF, deleted before Review's Export and made again during its run, has one row.
+#[test]
+fn an_approved_nif_made_again_during_the_run_is_listed_once() {
+    let (_t, _d, mut h) = review_app();
+    let (path, out_path, _) = nif_out(&h);
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut()
+        .model
+        .answer_review_nif(&path, true, sha(b"theirs"));
+    h.run_steps(4);
+    std::fs::remove_file(&out_path).unwrap();
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    std::fs::write(&out_path, b"other").unwrap();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, b"other"));
+    assert_eq!(
+        nif_rows_listed(&h),
+        [(out_path, Some(sha256_hex(b"other")))]
+    );
+}
+
+/// A NIF that was there at the press, Tessalith's own, and replaced during the run is skipped as before: Messages
+/// only.
+#[test]
+fn a_nif_there_at_the_press_and_replaced_during_the_run_is_not_listed() {
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, _) = nif_out(&h);
+    export_from_review(&mut h);
+    assert!(out_path.exists(), "premise: written once");
+    tick(&mut h.state_mut().meshes, 77.5);
+    h.state_mut().meshes.edit.as_mut().unwrap().flush();
+    h.run_steps(4);
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, b"theirs"));
+    assert!(nif_rows_listed(&h).is_empty(), "{:?}", nif_rows_listed(&h));
+}
+
 /// Outside Edit, In game / Source is greyed while a scan runs, not silently dead.
 #[test]
 fn the_side_toggle_is_greyed_while_a_scan_runs() {

@@ -5,6 +5,7 @@ use nif::edit::validate::{new_errors, Level, Target, Warning};
 use nif::edit::{Anchor, Op, Outcome, Role};
 use nif::fields::Field;
 use nif::model::ShapeModel;
+use std::collections::{HashMap, HashSet};
 
 /// How a NIF row weighs: `Blocks` stops that NIF's export, `Info` is a note that never blocks; Problems
 /// still lists it as an Info row with its tab's fix button (Note FC3).
@@ -120,9 +121,16 @@ fn shape_of(e: &NifEdit, t: &Target) -> Option<String> {
     })
 }
 
-/// What an op's row is about; None for an anchor the source no longer resolves, whose block number is the old file's.
+/// What an op's row is about. An anchor the source no longer resolves holds the old file's block number: then the one
+/// shape of its name, or none.
 fn op_target(e: &NifEdit, at: &Anchor) -> Option<Target> {
-    let (block, _) = nif::edit::resolve(&e.model, at).ok()?;
+    let Ok((block, _)) = nif::edit::resolve(&e.model, at) else {
+        let name = at.shape.as_deref()?;
+        let shapes = e.model.shapes.iter();
+        let mut of_name = shapes.filter(|s| s.name.as_deref() == Some(name));
+        let block = of_name.next()?.block;
+        return of_name.next().is_none().then_some(Target::Block { block });
+    };
     let t = match at.role {
         Role::Extra { .. } => Target::Extra { block },
         _ => Target::Block { block },
@@ -145,16 +153,18 @@ fn op_shape(e: &NifEdit, at: &Anchor, t: &Target) -> Option<String> {
 
 /// Marks the rows whose text more than one shape has (`NifProblem::several`).
 fn count_shapes(e: &NifEdit, rows: &mut [NifProblem]) {
-    let on = |text: &str| {
-        let targets = rows
-            .iter()
-            .filter(|r| r.text == text)
-            .filter_map(|r| r.target.as_ref());
-        let targets: Vec<_> = targets.collect();
-        let shows = |s: &&ShapeModel| targets.iter().any(|t| e.shows(s, t));
-        e.model.shapes.iter().filter(shows).count()
-    };
-    let several: Vec<bool> = rows.iter().map(|r| on(&r.text) > 1).collect();
+    // by text, once: a scan of the rows for each row grows with the cube of the shapes
+    let mut on: HashMap<&str, HashSet<u32>> = HashMap::new();
+    for r in rows.iter() {
+        if let Some(t) = &r.target {
+            let shows = e.model.shapes.iter().filter(|s| e.shows(s, t));
+            on.entry(&r.text)
+                .or_default()
+                .extend(shows.map(|s| s.block));
+        }
+    }
+    let covers = |r: &NifProblem| on.get(r.text.as_str()).is_some_and(|s| s.len() > 1);
+    let several: Vec<bool> = rows.iter().map(covers).collect();
     for (r, several) in rows.iter_mut().zip(several) {
         r.several = several;
     }
@@ -167,6 +177,33 @@ pub(super) fn problems(e: &NifEdit) -> Vec<NifProblem> {
     let mut out: Vec<NifProblem> = vec![];
     // shortcut: two warnings of one text within one shape (two controllers' frequencies, two slots) read the same and share a row id, and a click focuses the first field that matches; name the controller or slot if users can't tell them apart.
     let mut seen: Vec<(String, NifTab, Option<Field>, Option<Target>)> = vec![];
+    // Each edit is a row of its own: two that read the same are numbered, not merged.
+    let mut told = HashMap::new();
+    for (i, (d, o)) in e.doc.ops.iter().zip(&e.outcomes).enumerate() {
+        if let Outcome::Conflict(why) | Outcome::Refused(why) = o {
+            let at = d.op.anchor();
+            let target = op_target(e, at);
+            let shape = target.as_ref().and_then(|t| op_shape(e, at, t));
+            let (tab, field) = op_tab(&d.op);
+            let bare = format!("{}: {why}", e.op_label_at(i));
+            let n = told.entry((bare.clone(), shape.clone())).or_insert(0);
+            *n += 1;
+            let text = match *n {
+                1 => bare,
+                n => format!("{bare} ({n})"),
+            };
+            out.push(NifProblem {
+                level: NifLevel::Blocks,
+                path: e.data_path.clone(),
+                text,
+                tab,
+                field,
+                shape,
+                target,
+                several: false,
+            });
+        }
+    }
     let mut push = |level,
                     text: String,
                     (tab, field): (NifTab, Option<Field>),
@@ -188,15 +225,6 @@ pub(super) fn problems(e: &NifEdit) -> Vec<NifProblem> {
             });
         }
     };
-    for (i, (d, o)) in e.doc.ops.iter().zip(&e.outcomes).enumerate() {
-        if let Outcome::Conflict(why) | Outcome::Refused(why) = o {
-            let text = format!("{}: {why}", e.op_label_at(i));
-            let at = d.op.anchor();
-            let target = op_target(e, at);
-            let shape = target.as_ref().and_then(|t| op_shape(e, at, t));
-            push(NifLevel::Blocks, text, op_tab(&d.op), target, shape);
-        }
-    }
     let blocking = new_errors(&e.source_warnings, &e.warnings);
     let mut warn = |w: &Warning, blocks: bool| {
         let level = if blocks {
