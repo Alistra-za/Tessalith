@@ -364,7 +364,8 @@ fn pill<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let last = ui.data(|d| d.get_temp::<f32>(width_id));
     // Not `available_width`: in a wrapping layout it is the next row's width once the cursor is past the edge.
     let left = ui.max_rect().right() - ui.cursor().min.x;
-    if ui.layout().main_wrap && !row_start && last.is_some_and(|w| w > left) {
+    let move_down = ui.layout().main_wrap && !row_start && last.is_some_and(|w| w > left);
+    if move_down {
         ui.end_row();
     }
     let r = egui::Frame::new()
@@ -375,9 +376,27 @@ fn pill<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
             ui.visuals().widgets.noninteractive.bg_stroke.color,
         ))
         .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| ui.horizontal_wrapped(add).inner);
-    ui.data_mut(|d| d.insert_temp(width_id, r.response.rect.width()));
-    r.inner
+        .show(ui, |ui| {
+            if row_start || move_down {
+                ui.horizontal_wrapped(|ui| {
+                    let top = ui.cursor().top();
+                    let inner = add(ui);
+                    (inner, ui.cursor().top() > top)
+                })
+                .inner
+            } else {
+                (ui.horizontal(add).inner, false)
+            }
+        });
+    let (inner, wrapped) = r.inner;
+    // A wrapped pill's shorter lines could fit beside its neighbour and send it back and forth.
+    let width = if wrapped {
+        ui.max_rect().width()
+    } else {
+        r.response.rect.width()
+    };
+    ui.data_mut(|d| d.insert_temp(width_id, width));
+    inner
 }
 
 fn remove_button(ui: &mut egui::Ui) -> bool {
@@ -423,13 +442,23 @@ fn text_box(
     id: egui::Id,
     name: &str,
     current: &str,
-    width: f32,
+    mut width: f32,
 ) -> Option<String> {
+    // A following pill needs the full field width for measurement. Only a fresh row can wrap inside.
+    if ui.layout().main_wrap && ui.cursor().left() + width > ui.max_rect().right() {
+        ui.end_row();
+        width = width.min(ui.max_rect().width());
+    }
     let mut t = ui
         .data(|d| d.get_temp::<String>(id))
         .unwrap_or_else(|| current.to_string());
     let r = super::name_input(
-        crate::look::text_box(ui, egui::TextEdit::singleline(&mut t).desired_width(width)),
+        crate::look::text_box(
+            ui,
+            egui::TextEdit::singleline(&mut t)
+                .desired_width(width)
+                .min_size(egui::vec2(width, 0.0)),
+        ),
         name,
     );
     if r.changed() {
@@ -534,12 +563,7 @@ fn match_pill(
         }
         let id = draft_id(ui, ("json-match", owner.salt(), mode.key()));
         let section = matches!(owner, Owner::Section(_)) && mode != Mode::Contains;
-        // The framed text edit starts at the cursor even if it would extend past the pill.
-        let width = 260.0_f32.min(ui.max_rect().width());
-        if ui.cursor().left() + width > ui.max_rect().right() {
-            ui.end_row();
-        }
-        let typed = text_box(ui, id, "Match path", path, width);
+        let typed = text_box(ui, id, "Match path", path, 260.0);
         if let Some(t) = typed.as_ref().filter(|t| section && names_drive(t)) {
             ui.data_mut(|d| d.insert_temp(id, t.clone()));
         }
