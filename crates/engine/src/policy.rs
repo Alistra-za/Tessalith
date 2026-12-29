@@ -2305,7 +2305,7 @@ impl SourceStamp {
 
 /// Whether the output stores alpha: BC3, BC7, RGBA8 and RGBA16F always; BC1 only as 1-bit alpha, with
 /// `encoder.bc1_alpha` and an alpha-tested or blended policy (Note FM).
-pub fn stores_alpha(p: &Profile) -> bool {
+pub(crate) fn stores_alpha(p: &Profile) -> bool {
     matches!(
         p.format,
         Format::Bc3 | Format::Bc7 | Format::Rgba8 | Format::Rgba16f

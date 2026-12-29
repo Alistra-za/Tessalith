@@ -4921,7 +4921,10 @@ impl Engine {
                 // Judged above, on the file and its readers; the fill changes neither.
                 job.read_by_non_pbr = old.read_by_non_pbr;
                 job.keeps_blue = old.keeps_blue;
-                job.offer = old.offer;
+                job.offer = crate::policy::OfferFacts {
+                    alpha: job.offer.alpha,
+                    ..old.offer
+                };
                 job.warnings
                     .extend(c.size_warning(job.profile.subtype).cloned());
                 job.warnings.extend(picks.get(&job.set_key).and_then(|p| {

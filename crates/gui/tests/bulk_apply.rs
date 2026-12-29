@@ -1790,9 +1790,11 @@ fn edits_leave_a_packed_normals_own_type_and_alpha_alone() {
 
     for f in bulk {
         m.apply_bulk_edit(&both, f, BulkOp::Clear);
+        assert_eq!(file(&m, y, f), None, "bulk Clear of {f} on {y}");
         idle_long(&mut m);
         assert_eq!(flow_fields(&m, x), before, "bulk Clear of {f}");
-        assert_eq!(file(&m, y, f), None, "bulk Clear of {f} on {y}");
+        let recorded = (f == "subtype").then(|| json!("normal"));
+        assert_eq!(file(&m, y, f), recorded, "after recording {f} on {y}");
     }
     m.reset_all_settings(&both);
     idle_long(&mut m);

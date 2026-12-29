@@ -24,6 +24,7 @@ fn cmd(label: &str, before: Snapshot, after: Snapshot, merge: Option<&str>) -> C
         auto_fixed: Vec::new(),
         set_moves: Vec::new(),
         set_left: Vec::new(),
+        released_normals: Vec::new(),
         id: 0,
     }
 }

@@ -2,9 +2,9 @@
 
 ## Unreleased
 
-- Fixed: `sdc convert` names the setting for skipped types and alpha, gives one copyable `--set` example, suggests completions for partial field names and explains where to keep `_sdc` in `-o` help.
-- Fixed: Clearing an input alias lets a normal leave its automatic PBR type. A type you chose stays, and one Undo restores the alias and type.
-- Fixed: With a PBR fuzz map and a kept DDS, the extra-map warning points to the unused texture even when two files share an output name.
+- Fixed: `sdc convert` and `inspect` give one `--set` example when a type or alpha question has a usable suggestion. Blocked alpha loss names the settings to check. Partial `--set` fields get completions, and `convert -o` help explains where to keep `_sdc`.
+- Fixed: Changing or clearing a normal’s input alias lets it leave its automatic PBR type. Locked and manually chosen types stay. One Undo restores the alias and type.
+- Fixed: The extra-map warning finds a kept DDS under its input alias and points to the unused texture when a PBR fuzz set has two files with the same output name.
 - Fixed: `sdc export` stops before writing when a mesh makes a set a landscape and neither competing detail map can be read.
 - Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
 - Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.

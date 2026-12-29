@@ -85,7 +85,7 @@ struct Counts {
     planned: Option<(String, PathBuf)>,
     /// Whether any job is planned: the plan sends them all at its end.
     any_planned: bool,
-    example: Option<(Code, String)>,
+    example: Option<String>,
     /// The DDS files `inspect` has read, and all of them.
     dds: Option<(usize, usize)>,
     /// The files `inspect` or `export` plans, for a plan whose events do not come here.
@@ -96,45 +96,29 @@ struct Counts {
 
 /// The file glob matches the name the engine planned, including any input alias.
 /// Starting the word with file: lets PowerShell concatenate quoted pieces as Bash does.
-fn set_example(job: &ResolvedJob) -> Option<(Code, String)> {
+fn set_example(job: &ResolvedJob) -> Option<String> {
     use engine::config::AlphaPolicy;
-    use engine::policy::{JobStatus, Need};
-    let (code, field, value) = match &job.status {
-        JobStatus::Unresolved { needs, .. } if needs.contains(&Need::Subtype) => {
-            let ty = job
-                .suggestions
-                .first()
-                .map_or("diffuse", |s| s.subtype.id());
-            (Code::SugLowConfidence, "subtype", ty)
-        }
-        JobStatus::Unresolved { needs, .. } if needs.contains(&Need::AlphaMeaning) => {
-            let soft = job.offer.alpha == Some(AlphaPolicy::Blend);
-            (
-                Code::SugLowConfidence,
-                "alpha.policy",
-                if soft { "blend" } else { "cutout" },
-            )
-        }
-        JobStatus::Blocked { codes } if codes.contains(&Code::LossAlphaData) => {
-            if job.profile.alpha.policy == AlphaPolicy::Remove {
-                let policy = if engine::policy::stores_alpha(&job.profile) {
-                    "data"
-                } else {
-                    "remove"
-                };
-                (Code::LossAlphaData, "alpha.policy", policy)
-            } else {
-                (Code::LossAlphaData, "format", "bc7")
-            }
-        }
-        _ => return None,
+    use engine::policy::{availability, Availability, JobStatus, Need};
+    let JobStatus::Unresolved { needs, .. } = &job.status else {
+        return None;
     };
-    let mut line = if value == "remove" {
-        String::from("Use this only if you intend to discard this file's alpha")
+    let (field, value) = if needs.contains(&Need::Subtype) {
+        let ty = job
+            .suggestions
+            .iter()
+            .find(|s| availability(job.profile.target, s.subtype) == Availability::Available)?;
+        ("subtype", ty.subtype.id())
+    } else if needs.contains(&Need::AlphaMeaning) {
+        let policy = match job.offer.alpha? {
+            AlphaPolicy::Blend => "blend",
+            AlphaPolicy::Cutout => "cutout",
+            _ => return None,
+        };
+        ("alpha.policy", policy)
     } else {
-        String::from("Example for the first file")
+        return None;
     };
-    line.push_str(":\n    --set file:'");
+    let mut line = String::from("Example:\n    --set file:'");
     for c in job.game_path.chars() {
         match c {
             '\'' => line.push_str("'\"'\"'"),
@@ -143,7 +127,7 @@ fn set_example(job: &ResolvedJob) -> Option<(Code, String)> {
         }
     }
     let _ = write!(line, "'.{field}={value}");
-    Some((code, line))
+    Some(line)
 }
 
 impl Counts {
@@ -491,8 +475,8 @@ impl Summary {
                 };
                 names.push(name);
             }
-            if !self.export && *severity == Severity::Blocking {
-                if let Some((_, line)) = c.example.as_ref().filter(|(c, _)| c == code) {
+            if !self.export && *severity == Severity::Blocking && *code == Code::SugLowConfidence {
+                if let Some(line) = &c.example {
                     let _ = writeln!(t, "  {line}");
                 }
             }

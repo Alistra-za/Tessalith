@@ -2868,6 +2868,18 @@ impl SetsDoc {
             .as_str()
     }
 
+    /// Keep even an empty table in place so recording under the new alias preserves the project order (TY3).
+    pub(crate) fn unlist_normal(&mut self, key: &str) {
+        if self.read_only() || self.auto_normal_word(key).is_none() {
+            return;
+        }
+        if let Some(l) = &mut self.lists {
+            l.normal.remove(key);
+        }
+        take_out(&mut self.f.doc, &["project", "auto_normal"], key);
+        self.f.touch();
+    }
+
     pub fn set_auto_normal(&mut self, keys: &BTreeMap<String, String>) {
         if let Some(l) = &mut self.lists {
             l.normal.clone_from(keys);

@@ -290,6 +290,7 @@ impl AppModel {
                 auto_fixed: judged,
                 set_moves: Vec::new(),
                 set_left: Vec::new(),
+                released_normals: Vec::new(),
                 id: 0,
             }),
         }

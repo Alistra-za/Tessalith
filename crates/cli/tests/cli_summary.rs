@@ -80,7 +80,6 @@ blocking SUG-LOW-CONFIDENCE (10): Set subtype or alpha.policy in sdc.toml or wit
   textures/misc/odd0_bump.png: unknown suffix: assign a type with --set file:<path>.subtype=<type> or a [files] entry
   textures/misc/odd1_bump.png
   textures/misc/odd2_bump.png
-  Example for the first file:\n    --set file:'textures/misc/odd0_bump.png'.subtype=diffuse
 warning PACK-DEFAULTED (100): A packed channel had no input and got a default - add the missing map
   textures/pbr/armor/set000/set000_roughness.png: set000_rmaos.dds A: no specular source; neutral default 1
   textures/pbr/armor/set001/set001_roughness.png
@@ -1846,7 +1845,7 @@ fn inspect_says_why_a_fixed_green_is_refused() {
     assert_eq!(t.matches("not filled").count(), 1, "{t}");
 }
 
-fn copy_example(name: &str, args: &[&str], alpha: Option<u8>, code: &str, field: &str) {
+fn copy_example(name: &str, args: &[&str], alpha: Option<u8>, field: &str) {
     let d = tempfile::tempdir().unwrap();
     let dir = d.path();
     let folder = "mod/textures/fur & $hair";
@@ -1865,15 +1864,12 @@ fn copy_example(name: &str, args: &[&str], alpha: Option<u8>, code: &str, field:
     }
     let base = [&["convert", "mod", "--recursive", "-o", "out"][..], args].concat();
     let msg = said(dir, &base, 1);
-    assert!(msg.contains(code), "{msg}");
+    assert!(msg.contains("SUG-LOW-CONFIDENCE"), "{msg}");
     let examples: Vec<_> = msg
         .lines()
         .filter_map(|l| l.trim().strip_prefix("--set "))
         .collect();
     assert_eq!(examples.len(), 1, "{msg}");
-    if field == "alpha.policy=remove" {
-        assert!(msg.contains("only if you intend to discard"), "{msg}");
-    }
     let arg = examples[0].replace('\'', "");
     let retry = [&base[..], &["--set", &arg]].concat();
     let second = said(dir, &retry, 1);
@@ -1891,13 +1887,7 @@ fn copy_example(name: &str, args: &[&str], alpha: Option<u8>, code: &str, field:
 
 #[test]
 fn copy_hint_for_type() {
-    copy_example(
-        "feathers=white",
-        &[],
-        None,
-        "SUG-LOW-CONFIDENCE",
-        "subtype=diffuse",
-    );
+    copy_example("feathers=white", &[], None, "subtype=diffuse");
 }
 
 #[test]
@@ -1907,44 +1897,67 @@ fn copy_hint_for_alpha() {
             "feathers",
             &["--accept-suggestions", "high"],
             Some(alpha),
-            "SUG-LOW-CONFIDENCE",
             &format!("alpha.policy={policy}"),
         );
     }
 }
 
 #[test]
-fn copy_hint_for_alpha_loss() {
-    copy_example(
-        "feathers",
-        &[
-            "--accept-suggestions",
-            "high",
-            "--set",
-            "alpha.policy=data",
-            "--set",
-            "format=bc1",
-        ],
-        Some(90),
-        "LOSS-ALPHA-DATA",
-        "format=bc7",
+fn copy_hint_uses_the_filled_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/textures/coat.png", [70, 110, 200]);
+    image::GrayImage::from_fn(8, 8, |x, _| image::Luma([(x * 32) as u8]))
+        .save(d.path().join("mod/textures/coat_opacity.png"))
+        .unwrap();
+    let msg = said(d.path(), &CONVERT, 1);
+    assert!(msg.contains("proposed Blend"), "{msg}");
+    assert!(
+        msg.contains("--set file:'textures/coat.png'.alpha.policy=blend"),
+        "{msg}"
     );
 }
 
 #[test]
-fn copy_hint_for_inferred_alpha_loss() {
-    for (name, field) in [
-        ("feathers_g", "alpha.policy=data"),
-        ("feathers_p", "alpha.policy=remove"),
-    ] {
-        copy_example(
-            name,
-            &["--accept-suggestions", "high"],
-            Some(90),
-            "LOSS-ALPHA-DATA",
-            field,
+fn copy_hint_omits_unavailable_and_missing_types() {
+    for name in ["coat_rmaos", "coat_zork"] {
+        let d = tempfile::tempdir().unwrap();
+        png(d.path(), &format!("mod/{name}.png"), [70, 110, 200]);
+        let msg = said(
+            d.path(),
+            &["convert", "mod", "--target", "vanilla", "-o", "out"],
+            1,
         );
+        assert!(msg.contains("blocking SUG-LOW-CONFIDENCE"), "{msg}");
+        assert!(!msg.contains("--set file:'"), "{msg}");
     }
+}
+
+#[test]
+fn copy_hint_uses_the_first_type_available_on_vanilla() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/iron_coat.png", [70, 110, 200]);
+    let msg = said(
+        d.path(),
+        &["convert", "mod", "--target", "vanilla", "-o", "out"],
+        1,
+    );
+    assert!(
+        msg.contains("--set file:'iron_coat.png'.subtype=subsurface_tint"),
+        "{msg}"
+    );
+}
+
+#[test]
+fn copy_hint_names_the_file_it_can_help() {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["a_zork", "b"] {
+        png(d.path(), &format!("mod/{name}.png"), [70, 110, 200]);
+    }
+    let msg = said(d.path(), &["convert", "mod", "-o", "out"], 1);
+    assert!(
+        msg.contains("Example:\n    --set file:'b.png'.subtype=diffuse"),
+        "{msg}"
+    );
 }
 
 #[test]

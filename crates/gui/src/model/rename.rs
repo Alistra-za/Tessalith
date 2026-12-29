@@ -887,15 +887,17 @@ impl AppModel {
         self.clear_rename_cache();
         let (retargets, moves) = self.settle_retargets(retargets, &mut left);
         self.rename_edit(&label, moves, left, |m| {
+            let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
+            if d.mode == RenameMode::Outputs {
+                m.set_output_names(names);
+                return;
+            }
+            // Slot locks still belong to the old set ids when the normal is judged (TY3).
+            m.read_files_as(&label, names, &packed);
             // In one pass over the whole mapping, so a chain moves each set and Also opt-out once (Notes FT1, NW2).
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
             });
-            let names = rows.iter().map(|r| (r.key.as_str(), r.new.as_str()));
-            match d.mode {
-                RenameMode::Inputs => m.read_files_as(&label, names, &packed),
-                RenameMode::Outputs => m.set_output_names(names),
-            }
         })
     }
 
@@ -1100,11 +1102,11 @@ impl AppModel {
         };
         let (retargets, moves) = self.settle_retargets(retargets, &mut left);
         self.rename_edit(&label, moves, left, |m| {
+            let names = keys.iter().map(|k| (k.as_str(), k.as_str()));
+            m.read_files_as(&label, names, &packed);
             m.edit_docs(&label, None, true, |p, d| {
                 p.rename_skips_also(&d.retarget_autos(&retargets));
             });
-            let names = keys.iter().map(|k| (k.as_str(), k.as_str()));
-            m.read_files_as(&label, names, &packed);
         })
     }
 

@@ -2132,7 +2132,12 @@ fn extra_member(m: &AppModel, v: &sets::SetView, w: &engine::codes::Warning) -> 
     };
     let named = || {
         let items = v.members.iter().filter_map(|k| m.item(k));
-        items.filter(|i| i.kind != items::ItemKind::Packed && (i.name == name || output(i)))
+        items.filter(|i| {
+            i.kind != items::ItemKind::Packed
+                && (i.name == name
+                    || output(i)
+                    || i.kept_map.as_ref().is_some_and(|map| map.name == name))
+        })
     };
     only(named()).or_else(|| {
         let spec = v.shader.as_ref()?.shader.spec_for(m.target);

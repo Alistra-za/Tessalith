@@ -376,8 +376,12 @@ impl AppModel {
         left: SetMoves,
         edit: impl FnOnce(&mut Self),
     ) -> bool {
+        let mut released = Vec::new();
         let recorded = self.batch_edit(label, |m| {
             edit(m);
+            if let Some(batch) = &mut m.batch_once {
+                released = std::mem::take(&mut batch.released_normals);
+            }
             // Before the plan starts, which asks where the sets went (`end_match_state`).
             m.move_sets(moves.clone());
         });
@@ -386,6 +390,8 @@ impl AppModel {
         } else if let Some(step) = self.history.undo.last_mut() {
             step.set_moves = moves;
             step.set_left = left;
+            released.retain(|key| self.history.normal_followed.remove(key));
+            step.released_normals = released;
         }
         recorded
     }
@@ -1167,18 +1173,18 @@ impl AppModel {
                 .map(|(key, _)| key.to_owned())
                 .collect()
         };
-        for key in &normals {
-            self.history.normal_followed.remove(key);
-        }
         self.edit_docs(label, None, true, |p, d| {
-            // A listing without its matching word owns nothing. The recorder can update it in place (JS5).
             for key in &normals {
                 p.clear_file_value(key, "subtype");
+                d.unlist_normal(key);
             }
             move_marks(d, packed);
             p.move_file_entries(packed);
             p.edit_aliases(&edits);
         });
+        if let Some(batch) = &mut self.batch_once {
+            batch.released_normals = normals;
+        }
     }
 
     /// The (old, new) automatic id of set `v` once the files of `names` (item key, new name) are read under those names.

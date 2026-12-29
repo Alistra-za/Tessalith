@@ -4689,3 +4689,6 @@ ARCHIVED (wording before the edit, superseded in part by Note TR, 2026-12-29)
 
 ARCHIVED (wording before the edit, superseded in part by Note TY, 2026-12-29)
 - **PT9 The nearest name.** A hint needs exactly one closest name, within a quarter of the word's length (at least 2 edits), or 1 edit from a field's last part, and for words of 4 letters up; two equally close names give none. Wrong names and values of `--set` and `--allow` come all at once. A value the target can't use comes alone and later, because `check_up_front` can't be asked about one override.
+
+ARCHIVED (wording before review, superseded in part by Note TY, 2026-12-29)
+- **TY4 Field completions precede spelling hints (PT9).** Offer all override fields with the given nonempty prefix. The convert and inspect summaries give one file-scoped `--set` example for the first unresolved type, unresolved alpha meaning or blocked alpha loss. Use the planned game path so input aliases work. In a file glob, `[=]` matches a literal equals sign. If keeping alpha needs both a policy and a format change, label the one-flag discard example explicitly. Export has no such flag.

@@ -1747,6 +1747,95 @@ fn a_refused_alias_of_another_mod_reaches_neither_the_json_nor_a_path() {
 }
 
 #[test]
+fn clearing_input_aliases_respects_the_old_sets_lock() {
+    const BASE: &str = "textures/a/loose.png";
+    const KEY: &str = "textures/a/loose_n.png";
+    let d = tempfile::tempdir().unwrap();
+    paint(&d.path().join(BASE), [22, 64, 90]);
+    paint(&d.path().join(KEY), [128, 128, 255]);
+    paint(&d.path().join("textures/a/coat_rmaos.png"), [123, 0, 255]);
+    let mut m = opened_as_the_app(d.path().to_owned(), d.path().join("export"));
+    settle(&mut m);
+    assert!(rename_inputs(
+        &mut m,
+        &[
+            (BASE, "textures/a/coat.png"),
+            (KEY, "textures/a/coat_n.png")
+        ]
+    ));
+    settle(&mut m);
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+    m.set_slot_lock("textures/a/coat", 2, true).unwrap();
+    settle(&mut m);
+    assert!(!rename_inputs(&mut m, &[(KEY, "textures/a/new_n.png")]));
+    assert!(m.clear_input_alias(&[BASE.into(), KEY.into()]));
+    settle(&mut m);
+    assert_eq!(
+        m.project.as_ref().unwrap().file_value(KEY, "subtype"),
+        Some(json!("pbr_normal"))
+    );
+}
+
+#[test]
+fn undoing_an_input_rename_restores_the_automatic_follow() {
+    const KEY: &str = "textures/a/loose_n.png";
+    let d = tempfile::tempdir().unwrap();
+    paint(&d.path().join(KEY), [128, 128, 255]);
+    let mut m = cape_project(d.path(), &[("textures/a/coat", &[""], "")]);
+    assert!(read_as(
+        &mut m,
+        &[(KEY.into(), "textures/a/coat_n.png".into())]
+    ));
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+    assert!(read_as(
+        &mut m,
+        &[(KEY.into(), "textures/a/new_n.png".into())]
+    ));
+    m.undo();
+    settle(&mut m);
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+    m.undo();
+    settle(&mut m);
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::Normal));
+    assert!(m.can_redo());
+    m.redo();
+    settle(&mut m);
+    m.redo();
+    settle(&mut m);
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::Normal));
+    assert!(read_as(
+        &mut m,
+        &[(KEY.into(), "textures/a/coat_n.png".into())]
+    ));
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+}
+
+#[test]
+fn clearing_an_alias_unlists_a_normal_that_waits_for_a_type() {
+    const KEY: &str = "textures/a/loose_alt.png";
+    let d = tempfile::tempdir().unwrap();
+    paint(&d.path().join(KEY), [128, 128, 255]);
+    let mut m = cape_project(d.path(), &[("textures/a/coat", &[""], "")]);
+    assert!(read_as(
+        &mut m,
+        &[(KEY.into(), "textures/a/coat_n.png".into())]
+    ));
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+    let before = sets_text(&m);
+    assert!(m.clear_input_alias(&[KEY.into()]));
+    settle(&mut m);
+    assert_eq!(m.project.as_ref().unwrap().file_value(KEY, "subtype"), None);
+    m.save().unwrap();
+    assert!(!sdc_gui::sets_doc::SetsDoc::open(d.path())
+        .auto_normal()
+        .contains_key(KEY));
+    m.undo();
+    settle(&mut m);
+    assert_eq!(sets_text(&m), before);
+    assert_eq!(m.untouched_normal(KEY), Some(Subtype::PbrNormal));
+}
+
+#[test]
 fn clearing_an_alias_takes_back_only_the_recorded_pbr_normal() {
     const KEY: &str = "textures/a/loose_n.png";
     const ALIAS: &str = "textures/a/coat_n.png";

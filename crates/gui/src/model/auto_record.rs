@@ -540,25 +540,12 @@ impl AppModel {
                 } else if held.is_some() || !safe(&i.key) {
                     continue;
                 }
-                if f == "subtype" {
-                    // Re-recording a cleared listed type must respect an alpha policy the user owns.
-                    if sets.is_some_and(|s| {
-                        s.auto_normal_word(&i.key).is_some()
-                            && !super::normal_follow::free_alpha_holders(
-                                tables.alpha(&i.key).into_iter(),
-                                |key| auto_data.contains(key),
-                            )
-                    }) {
-                        continue;
-                    }
-                    if into_pbr.contains(&i.key)
-                        && matches!(
-                            j.profile.subtype,
-                            Subtype::Normal | Subtype::LandscapeNormal
-                        )
-                    {
-                        promote.push(writes.len());
-                    }
+                let subtype = j.profile.subtype;
+                if f == "subtype"
+                    && into_pbr.contains(&i.key)
+                    && matches!(subtype, Subtype::Normal | Subtype::LandscapeNormal)
+                {
+                    promote.push(writes.len());
                 }
                 writes.push(doc.auto_write(&i.key, f, v, held.filter(|_| rearm)));
             }
@@ -784,6 +771,7 @@ impl AppModel {
                 auto_fixed: Vec::new(),
                 set_moves: Vec::new(),
                 set_left: Vec::new(),
+                released_normals: Vec::new(),
                 id: 0,
             });
         }
