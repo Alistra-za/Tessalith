@@ -5374,17 +5374,6 @@ impl Engine {
                 }
                 if let Some(pk) = &j.pack {
                     rels.extend(pk.sources.iter().filter_map(|s| rel_of_path(&s.path)));
-                    // Note TE1: in a set without a diffuse a recipe is read under another name than the output's. A
-                    // recipe entry for the kind that is built was read, so it names a file.
-                    let tail = format!("_{}", pk.kind.suffix());
-                    let recipe = |e: &str| {
-                        file_scopes.overrides.iter().any(|o| {
-                            o.field == crate::overrides::RECIPE_FIELD
-                                && matches!(&o.scope, Scope::Path(k) if k.to_lowercase() == e)
-                        })
-                    };
-                    let read = (j.entries.iter()).filter(|e| e.ends_with(&tail) && recipe(e));
-                    rels.extend(read.cloned());
                 }
                 // Backlog T18: a cube's faces, and its output stem (folder of the first face + the output's name).
                 if let Some(cj) = &j.cube {
@@ -5420,7 +5409,26 @@ impl Engine {
                 })
                 .collect()
         };
-        let matched = forms(rels);
+        let mut matched = forms(rels);
+        // TE1. These keys were read verbatim. Passing them through KeyForms would truncate a dotted base.
+        if !keys.is_empty() {
+            for j in &jobs {
+                let Some(pk) = &j.pack else { continue };
+                for key in &j.entries {
+                    let stem = key
+                        .rsplit_once('.')
+                        .filter(|(_, ext)| crate::discover::IMAGE_EXTS.contains(ext))
+                        .map_or(key.as_str(), |(stem, _)| stem);
+                    if stem
+                        .rsplit_once('_')
+                        .is_some_and(|(_, suffix)| suffix == pk.kind.suffix())
+                        && file_scopes.sets_recipe(key)
+                    {
+                        matched.insert(key.clone());
+                    }
+                }
+            }
+        }
         let mut unmatched_keys: Vec<String> = (keys.into_iter())
             .filter(|key| !matched.contains(&key.to_lowercase()))
             .cloned()
