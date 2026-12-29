@@ -23,11 +23,14 @@ pub fn face_tag(stem: &str) -> Option<(&str, usize)> {
         ("_posz", "_pz"),
         ("_negz", "_nz"),
     ];
-    let lower = stem.to_ascii_lowercase();
+    let bytes = stem.as_bytes();
     TAGS.iter().enumerate().find_map(|(k, (long, short))| {
         [long, short]
             .into_iter()
-            .find(|t| lower.len() > t.len() && lower.ends_with(*t))
+            .find(|t| {
+                bytes.len() > t.len()
+                    && bytes[bytes.len() - t.len()..].eq_ignore_ascii_case(t.as_bytes())
+            })
             .map(|t| (&stem[..stem.len() - t.len()], k))
     })
 }
@@ -279,49 +282,53 @@ pub fn plan_cubes(
     }
 
     // A merged output was never a discovered file, so `duplicate_outputs_with` could not see it collide.
-    // (input, own output) of each file a job stands for, so a skip is keyed like its file's discovery.
-    type Files = Vec<(PathBuf, PathBuf)>;
-    let mut out: Vec<(ResolvedJob, Files, bool)> = vec![];
-    let old = std::mem::take(jobs);
-    let files: Vec<(PathBuf, PathBuf)> = old
-        .iter()
-        .map(|j| (j.input.clone(), j.output.clone()))
-        .collect();
-    for (i, j) in old.into_iter().enumerate() {
-        if let Some((m, ids)) = merged.remove(&i) {
-            out.push((m, ids.iter().map(|&k| files[k].clone()).collect(), true));
-        } else if !members.contains(&i) {
-            let own = files[i].clone();
-            out.push((j, vec![own], false));
+    let mut cubes = BTreeMap::new();
+    let mut clash = BTreeSet::new();
+    for (&i, (j, _)) in &merged {
+        if let Some(other) = cubes.insert(fold(&j.output), i) {
+            clash.extend([other, i]);
         }
     }
-    let mut count: BTreeMap<String, usize> = BTreeMap::new();
-    for (j, _, _) in &out {
-        *count.entry(fold(&j.output)).or_default() += 1;
-    }
-    let clash: BTreeSet<String> = out
-        .iter()
-        .filter(|(j, _, m)| *m && count[&fold(&j.output)] > 1)
-        .map(|(j, _, _)| fold(&j.output))
-        .collect();
-    for (j, paths, cube) in out {
-        if !clash.contains(&fold(&j.output)) {
-            jobs.push(j);
-            continue;
+    for (i, j) in jobs.iter().enumerate() {
+        if !members.contains(&i) {
+            if let Some(&other) = cubes.get(&fold(&j.output)) {
+                clash.extend([other, i]);
+            }
         }
-        for (path, output) in paths {
+    }
+    // Skips follow job order, then face discovery order. Each names the file's own output.
+    for &i in &clash {
+        let (job, ids, cube) = match merged.get(&i) {
+            Some((j, ids)) => (j, ids.as_slice(), true),
+            None => (&jobs[i], std::slice::from_ref(&i), false),
+        };
+        for &k in ids {
+            let f = &jobs[k];
             if let (true, Some(lost)) = (cube, lost.as_deref_mut()) {
-                lost.insert(path.clone(), j.output.clone());
+                lost.insert(f.input.clone(), job.output.clone());
             }
             skipped.push(SkippedFile {
-                path,
-                output,
-                set: Some(j.set_key.clone()),
+                path: f.input.clone(),
+                output: f.output.clone(),
+                set: Some(job.set_key.clone()),
                 code: Some(Code::InDuplicate),
                 reason: "two inputs map to one output; exclude one".into(),
             });
         }
     }
+    *jobs = std::mem::take(jobs)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, j)| {
+            if clash.contains(&i) {
+                None
+            } else if let Some((m, _)) = merged.remove(&i) {
+                Some(m)
+            } else {
+                (!members.contains(&i)).then_some(j)
+            }
+        })
+        .collect();
 }
 
 #[cfg(test)]

@@ -10,11 +10,15 @@ use support::*;
 type H = Harness<'static, (AppModel, State)>;
 
 fn editor(m: AppModel) -> H {
+    editor_at(m, egui::vec2(1600.0, 1200.0))
+}
+
+fn editor_at(m: AppModel, size: egui::Vec2) -> H {
     let h = Harness::builder()
         .with_context_setup(|ctx| {
             sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
         })
-        .with_size(egui::vec2(1600.0, 1200.0))
+        .with_size(size)
         .build_ui_state(
             |ui, (m, s): &mut (AppModel, State)| sdc_gui::ui::draw_with(ui, m, s),
             (m, State::default()),
@@ -22,6 +26,95 @@ fn editor(m: AppModel) -> H {
     let mut h = h;
     h.run();
     h
+}
+
+fn pill_rect(h: &H, field: egui::Rect) -> egui::Rect {
+    shapes(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.rect.contains_rect(field) && r.rect != field => Some(r.rect),
+            _ => None,
+        })
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("a frame around the path field")
+}
+
+fn settled<T: PartialEq + std::fmt::Debug>(h: &mut H, measure: impl Fn(&H) -> T) -> T {
+    h.run_steps(4);
+    let rects = measure(h);
+    for _ in 0..3 {
+        h.step();
+        assert_eq!(measure(h), rects);
+    }
+    rects
+}
+
+#[test]
+fn a_second_match_pill_moves_whole_to_the_next_row() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_json_value(
+        "landscape/rock01",
+        "match2",
+        Some(serde_json::json!("a\\b")),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.open_json_editor();
+    let mut h = editor_at(m, egui::vec2(1480.0, 900.0));
+    let (a, b, path) = settled(&mut h, |h| {
+        let mut paths = h.query_all_by_label("Match path");
+        let first = paths.next().unwrap().rect();
+        let second = paths.next().unwrap().rect();
+        (pill_rect(h, first), pill_rect(h, second), second)
+    });
+    assert!(
+        b.top() >= a.bottom() && (a.left() - b.left()).abs() < 1.0,
+        "{a:?} {b:?}"
+    );
+    assert!(
+        b.height() <= a.height() + 1.0 && path.width() >= 259.0,
+        "{a:?} {b:?} {path:?}"
+    );
+}
+
+#[test]
+fn a_mesh_path_pill_wraps_inside_the_minimum_window() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    m.set_json_value(
+        "landscape/rock01",
+        "nif_filter",
+        Some(serde_json::json!("armor")),
+    );
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.open_json_editor();
+    // With both columns hidden the filter fits on a line of its own, but not after the match.
+    m.settings.textures_hidden = true;
+    m.settings.sets_hidden = true;
+    let mut h = editor_at(m, egui::vec2(960.0, 600.0));
+    let rects = |h: &H| {
+        let label = h.get_by_label("mesh path contains").rect();
+        let path = h
+            .get_by_role_and_label(Role::TextInput, "Mesh path contains")
+            .rect();
+        (pill_rect(h, path), label, path)
+    };
+    let (wide, label, path) = settled(&mut h, rects);
+    let first = pill_rect(&h, h.get_by_label("Match path").rect());
+    assert!(
+        wide.top() >= first.bottom()
+            && label.right() < path.left()
+            && path.y_range().contains(label.center().y),
+        "{first:?} {wide:?} {label:?} {path:?}"
+    );
+
+    h.state_mut().0.settings.textures_hidden = false;
+    h.state_mut().0.settings.sets_hidden = false;
+    let (pill, label, path) = settled(&mut h, rects);
+    assert!(
+        pill.right() <= 960.0 && pill.contains_rect(label) && path.top() >= label.bottom(),
+        "{pill:?} {label:?} {path:?}"
+    );
 }
 
 /// The values of every match-mode drop-down on screen, in order.

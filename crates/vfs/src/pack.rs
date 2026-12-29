@@ -623,7 +623,7 @@ fn is_device_name(name: &str) -> bool {
         || numbered("LPT")
 }
 
-/// shortcut: a split pack of a name of 238 to 240 still fails at `<name>1 - Textures.bsa`; lower it if anyone meets that.
+/// shortcut: a split pack of a long name still fails: at 240 from `<name>1 - Textures.bsa`, at 239 from `<name>10`, at 238 from `<name>100`; lower it if anyone meets that.
 const MAX_NAME: usize = 255 - " - Textures.bsa".len();
 
 /// A name every archive and plugin name is built from (Notes IK2, IY1): ASCII, a valid Windows file name, never one

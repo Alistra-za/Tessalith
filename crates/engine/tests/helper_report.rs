@@ -528,6 +528,32 @@ fn every_offered_packed_channel_is_accepted() {
     }
 }
 
+#[test]
+fn green_uses_the_recipe_of_the_first_source_after_the_fill() {
+    let d = tempfile::tempdir().unwrap();
+    rgb(d.path(), "x.png");
+    checker(d.path(), "x_a.bmp", 17, 215);
+    checker(d.path(), "x_b.png", 19, 229);
+    toml(
+        d.path(),
+        "[files.'textures/a/x_a.bmp']\nhelper.role = 'fuzz'\nhelper.fills = []\n\
+                    [files.'textures/a/x_b.png']\nhelper.role = 'fuzz'\nhelper.fills = []\n\
+                    [files.'textures/a/x_rfaos.png']\npacking.recipe = 'rmaos'\n",
+    );
+    let p = plan(
+        d.path(),
+        &[DIFFUSE, "set:textures/a/x.shader=advanced_skin"],
+    );
+    let green = FillTarget::Packed {
+        suffix: "rfaos",
+        channel: 1,
+    };
+    for (file, expected) in [("x_a.bmp", true), ("x_b.png", false)] {
+        let h = report(&p, file);
+        assert_eq!(h.options.contains(&green), expected, "{h:?}");
+    }
+}
+
 /// A fuzz map is never offered the green of `_rmaos`, its metallic. It is offered the green of `_rfaos` only where
 /// packing still takes it once set by hand: a hand fill stops the map counting as the set's fuzz source, so `auto`
 /// then builds an `_rmaos`.

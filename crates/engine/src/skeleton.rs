@@ -13,7 +13,7 @@ use crate::manifest::output_key;
 use crate::overrides::{
     project_rel, FileScopes, KeyForms, Scope, SetOverride, RECIPE_FIELD, SUBTYPE_FIELD,
 };
-use crate::pack::plan::{key_clashes, key_refused, pack_keys, raw_role, set_edited, source_base};
+use crate::pack::plan::{key_clashes, key_refused, pack_keys, project_base, raw_role, set_edited};
 use crate::policy::{subtype_override, JobStatus, ResolveCtx};
 use crate::presets::ReadAs;
 use crate::sets::{set_id, SetEdit};
@@ -589,16 +589,17 @@ impl Skeleton {
         let id = |key: &str| set_id(&self.prepared.req.output_root, key);
         let named = |sets: Vec<TextureSet>| sets.into_iter().map(|s| (id(&s.key), s)).collect();
         let rel = |f| root.and_then(|r| project_rel(r, f)).unwrap_or_default();
-        // As `virtual_input` names an output: the folder on disk, and the base of the name the file is read under.
-        let base = |rel: &str, f: &InputFile| {
-            let dir = &rel[..rel.rfind('/').map_or(0, |i| i + 1)];
-            format!("{dir}{}", source_base(&f.rel))
-        };
         let rels: Vec<String> = files.iter().map(rel).collect();
         let own = scopes.own_diffuses.iter();
         Regrouped {
-            bases: rels.iter().zip(files).map(|(r, f)| base(r, f)).collect(),
-            own: own.map(|(key, f)| (id(key), base(&rel(f), f))).collect(),
+            bases: rels
+                .iter()
+                .zip(files)
+                .map(|(r, f)| project_base(r, f))
+                .collect(),
+            own: own
+                .map(|(key, f)| (id(key), project_base(&rel(f), f)))
+                .collect(),
             files: rels,
             auto: named(joined),
             sets: named(sets),

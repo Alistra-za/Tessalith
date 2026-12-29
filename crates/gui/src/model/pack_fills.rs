@@ -1,14 +1,12 @@
 //! Per-output packing fills and the `_rmaos`/`_rfaos` choice (packing-fills Task 2, DECISIONS Note R-fills-1).
 //!
-//! A fill and a recipe are fields of the packed output's own `[files."<folder>/<base>_<suffix>"]` entry. The
-//! engine reads `packing.recipe` from either packed key (`_rfaos` wins), so the GUI writes it on the key of the
-//! recipe it picks and removes it from the other: the two never disagree, and the key that holds the choice is
-//! the one the output has after the re-plan (a recipe left on the other key would show up as an unmatched entry).
+//! Note TE1. The recipe entry and the output that receives the fills can have different first sources.
+//! Use the keys of the landed plan for both, including joined and shared helpers.
 //!
 //! Picking `_rfaos` also moves the set to Advanced skin, but only through the engine: with the recipe resolved to
 //! `rfaos` it suggests `skin_albedo` and `skin_sk` for the members whose sub-type is inferred, so nothing else is
 //! written and a member the user set stays put.
-use super::file_tables::{table_value, unusable, RowTables};
+use super::file_tables::{place, table_value, unusable, RowTables};
 use super::items::{key_of, ItemKind};
 use super::AppModel;
 use crate::project::{without_ext, EntryMove, ProjectDoc};
@@ -196,6 +194,9 @@ struct Switch {
     key: String,
     to: RowTables<'static>,
     other: RowTables<'static>,
+    /// The tables of the recipe itself, for the new choice and the other (`recipe_pair`).
+    recipe_to: RowTables<'static>,
+    recipe_other: RowTables<'static>,
     /// The one fill each channel of the new recipe keeps, by its field.
     fills: Vec<(RawMap, String, Value)>,
     /// The fills the switch removes or replaces, for the card.
@@ -203,8 +204,8 @@ struct Switch {
 }
 
 impl AppModel {
-    /// The tables of the `_rfaos` and the `_rmaos` output of the set `base`.
-    fn recipe_pair(&self, base: &str) -> [RowTables<'static>; 2] {
+    fn recipe_pair(&self, key: &str, base: &str) -> [RowTables<'static>; 2] {
+        let base = self.item(key).and_then(|i| i.recipe_base()).unwrap_or(base);
         ["rfaos", "rmaos"].map(|s| self.packed_tables(&format!("{base}_{s}")))
     }
 
@@ -218,12 +219,26 @@ impl AppModel {
         current: RecipeKind,
         new: RecipeKind,
     ) -> Result<Switch, String> {
-        let [rfaos, rmaos] = self.recipe_pair(base);
-        let (to, other) = match new {
+        let from = format!("{base}_{}", current.suffix());
+        let [rfaos, rmaos] = self.recipe_pair(&from, base);
+        let (recipe_to, recipe_other) = match new {
             RecipeKind::Rfaos => (rfaos, rmaos),
             _ => (rmaos, rfaos),
         };
-        let from = format!("{base}_{}", current.suffix());
+        let key = self
+            .item(&from)
+            .and_then(|i| i.recipe_names.as_ref())
+            .map(|n| {
+                if new == RecipeKind::Rfaos {
+                    &n.rfaos
+                } else {
+                    &n.rmaos
+                }
+            })
+            .cloned()
+            .unwrap_or_else(|| format!("{base}_{}", new.suffix()));
+        let to = self.packed_tables(&key);
+        let other = self.packed_tables(&from);
         let job = self.packed_job(&from);
         // The fill in force: a table under another extension can hold one that sorts after it and never applied.
         let applied = job.map(|_| RowTables::Own(self.file_tables(&from)));
@@ -295,19 +310,21 @@ impl AppModel {
         // The `_rfaos` table wins over the `_rmaos` one, so one another texture shares would still decide.
         let wins = || {
             (new == RecipeKind::Rmaos)
-                .then(|| other.shared_sets(p, "packing.recipe"))
+                .then(|| recipe_other.shared_sets(p, "packing.recipe"))
                 .flatten()
         };
-        if to.unnamed() {
+        if to.unnamed() || recipe_to.unnamed() {
             return Err(NAME_TAKEN.into());
         }
-        let off = to.why(p, "packing.recipe").or_else(wins);
+        let off = recipe_to.why(p, "packing.recipe").or_else(wins);
         match off.or_else(|| fills.iter().find_map(|(_, f, _)| to.why(p, f))) {
             Some(why) => Err(why.to_string()),
             None => Ok(Switch {
-                key: format!("{base}_{}", new.suffix()),
+                key,
                 to,
                 other,
+                recipe_to,
+                recipe_other,
                 fills,
                 notes,
             }),
@@ -452,7 +469,7 @@ impl AppModel {
             return None;
         }
         self.recipe_switch(p, base, current, new).err().or_else(|| {
-            let mut pair = self.recipe_pair(base).into_iter();
+            let mut pair = self.recipe_pair(packed_key, base).into_iter();
             let place = pair.find_map(|t| t.skipped(p, "packing.recipe"))?;
             Some(unusable(&place))
         })
@@ -465,8 +482,8 @@ impl AppModel {
         else {
             return PackRecipe::Auto;
         };
-        let [on_rfaos, on_rmaos] =
-            (self.recipe_pair(base)).map(|t| written_recipe(t.own_value(p, "packing.recipe")));
+        let [on_rfaos, on_rmaos] = (self.recipe_pair(packed_key, base))
+            .map(|t| written_recipe(t.own_value(p, "packing.recipe")));
         if on_rfaos != PackRecipe::Auto {
             return on_rfaos;
         }
@@ -533,8 +550,7 @@ impl AppModel {
         (!built).then_some(why)
     }
 
-    /// The raw maps the set `set` can pack from, with what `sdc.toml` requests of each. A fuzz map counts only with a role
-    /// set by hand: whether the engine counts another depends on what the edit itself changes (Note PU11).
+    /// Buildability only (PU11). An inferred fuzz role can change with the edit itself.
     fn raw_maps(&self, set: &str) -> (Vec<RawInput>, BTreeMap<std::path::PathBuf, HelperSel>) {
         let (mut raw, mut sel) = (vec![], BTreeMap::new());
         let Some(doc) = &self.project else {
@@ -595,7 +611,7 @@ impl AppModel {
             return false;
         }
         let written = |value| written_recipe(value) != PackRecipe::Auto;
-        let mut pair = self.recipe_pair(base).into_iter();
+        let mut pair = self.recipe_pair(packed_key, base).into_iter();
         pair.any(|t| t.any_own(p, "packing.recipe", written))
     }
 
@@ -609,7 +625,7 @@ impl AppModel {
         if self.target != Target::Cs || self.project.as_ref().is_none_or(ProjectDoc::read_only) {
             return;
         }
-        let pair = self.recipe_pair(base);
+        let pair = self.recipe_pair(packed_key, base);
         self.edit_docs("Packing recipe", None, true, move |p, _| {
             for t in &pair {
                 t.reset(p, "packing.recipe", &[]);
@@ -653,6 +669,8 @@ impl AppModel {
             key: note_key,
             to,
             other,
+            recipe_to,
+            recipe_other,
             fills,
             notes,
         } = match self.recipe_switch(p, base, current, new) {
@@ -673,8 +691,8 @@ impl AppModel {
                         other.clear(p, &[&fill_field(role)]);
                     }
                 }
-                to.set_alone(p, "packing.recipe", &json!(choice));
-                other.reset(p, "packing.recipe", &[]);
+                recipe_to.set_alone(p, "packing.recipe", &json!(choice));
+                recipe_other.reset(p, "packing.recipe", &[]);
             });
             let dropped = m.batch_dropped.get_or_insert_default();
             if !notes.is_empty() {
@@ -721,12 +739,13 @@ impl AppModel {
             channel,
         };
         let same = |t: &FillTarget| t.named_for(kind.suffix()) == target;
-        let mut writes: Vec<(String, Vec<FillTarget>)> = vec![];
-        for (key, ..) in channel_helpers(self, packed_key) {
-            let Some(h) = self.item(&key).and_then(|i| i.helper.clone()) else {
+        let helpers = channel_helpers(self, packed_key);
+        let mut writes = vec![];
+        for (key, ..) in &helpers {
+            let Some(h) = self.item(key).and_then(|i| i.helper.as_ref()) else {
                 continue;
             };
-            let mut list = self.current_fills(&key, &h);
+            let mut list = self.current_fills(key, h);
             let held = list.iter().any(same);
             list.retain(|t| !same(t));
             if helper == Some(key.as_str()) {
@@ -734,7 +753,7 @@ impl AppModel {
             } else if !held {
                 continue;
             }
-            writes.push((key, list));
+            writes.push((key.as_str(), self.row_tables(key, FILLS_FIELD), list));
         }
         // The file that feeds the channel without a list that says so: its own list may be the one that can't be used. Its
         // key comes from the path, because not every source has a helper report.
@@ -742,37 +761,89 @@ impl AppModel {
             (Some(ChannelSource::Source { path, .. }), Some(root)) => Some(key_of(root, path)),
             _ => None,
         };
-        let unlisted = feeds.filter(|k| helper != Some(k) && !writes.iter().any(|(w, _)| w == k));
+        let unlisted = feeds.filter(|k| helper != Some(k) && !writes.iter().any(|(w, ..)| *w == k));
         let off = self.project.as_ref().and_then(|p| {
-            let listed = writes.iter().find_map(|(k, _)| {
-                let tables = RowTables::Key(k.as_str().into());
+            let listed = writes.iter().find_map(|(k, tables, _)| {
                 let other = || {
                     let place = tables.skipped(p, FILLS_FIELD)?;
-                    (helper != Some(k.as_str())).then(|| unusable(&place))
+                    (helper != Some(*k)).then(|| unusable(&place))
                 };
                 let why = tables.why(p, FILLS_FIELD).map(|w| w.to_string());
-                Some((k.clone(), why.or_else(other)?))
+                Some(((*k).to_owned(), why.or_else(other)?))
             });
             listed.or_else(|| {
                 let k = unlisted?;
-                let place = RowTables::Key(k.as_str().into()).skipped(p, FILLS_FIELD)?;
+                // A refused pack's source can have no writable table. Its unusable
+                // list still matters even though this edit never writes to that source.
+                let place = p
+                    .matching_file_keys(&k)
+                    .iter()
+                    .find_map(|t| p.skipped_at(&place(t, FILLS_FIELD)))?;
                 Some((k, unusable(&place)))
             })
         });
         if let Some((key, why)) = off {
             return self.refuse(&key, FILLS_FIELD, &why);
         }
-        let helper = helper.map(str::to_owned);
-        self.edit("Channel source", move |p| {
-            for (k, list) in writes {
+        self.write_helper_fills("Channel source", helper, writes);
+    }
+
+    /// A suggested fuzz green missing from the hand choices would turn Auto into _rmaos
+    /// as soon as the map has a list. Keep the displayed recipe in the same step (TJ3).
+    fn keep_fuzz_recipe(&self, key: &str, list: &[FillTarget]) -> Option<String> {
+        let green = FillTarget::Packed {
+            suffix: "rfaos",
+            channel: 1,
+        };
+        let h = self.item(key)?.helper.as_ref()?;
+        if h.fills_hand_set
+            || !list.contains(&green)
+            || !h.fills.contains(&green)
+            || h.options.contains(&green)
+        {
+            return None;
+        }
+        let packed = self.items.iter().find(|i| {
+            i.set_key.as_ref() == Some(&h.set_key)
+                && i.job
+                    .as_ref()
+                    .and_then(|j| j.pack.as_ref())
+                    .is_some_and(|p| p.kind == RecipeKind::Rfaos)
+        })?;
+        Some(packed.key.clone())
+    }
+
+    pub(super) fn write_helper_fills(
+        &mut self,
+        label: &str,
+        helper: Option<&str>,
+        writes: Vec<(&str, RowTables<'_>, Vec<FillTarget>)>,
+    ) {
+        let recipe = writes
+            .iter()
+            .find_map(|(k, _, list)| self.keep_fuzz_recipe(k, list));
+        let write = move |p: &mut ProjectDoc| {
+            for (k, tables, list) in writes {
                 let ids = json!(list.iter().map(FillTarget::id).collect::<Vec<_>>());
-                let tables = RowTables::Key(k.as_str().into());
-                if helper.as_ref() == Some(&k) {
+                if helper == Some(k) {
                     tables.set(p, FILLS_FIELD, &ids);
                 } else {
                     tables.set_beside(p, FILLS_FIELD, &ids);
                 }
             }
+        };
+        let Some(key) = recipe else {
+            return self.edit(label, write);
+        };
+        let choice = PackRecipe::Rfaos;
+        if let Some(why) = self.recipe_off(&key, choice) {
+            return self.refuse(&key, "packing.recipe", &why);
+        }
+        self.batch_edit(label, |m| {
+            if let Some(why) = m.set_packing_recipe(&key, choice) {
+                return m.refuse(&key, "packing.recipe", &why);
+            }
+            m.edit(label, write);
         });
     }
 }

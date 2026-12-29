@@ -68,6 +68,8 @@ pub(crate) struct TomlFile {
     pub(crate) error: Option<String>,
     /// Changes with every edit, restore and reload, from one counter for every document (DECISIONS Note Y7).
     pub(crate) rev: u64,
+    /// TJ4 compares content even across Undo, which gives the same text a new revision.
+    edited_sig: u64,
     /// A batch is writing (Note PB5): `touch` leaves the text comparison to `release`.
     held: bool,
     /// An edit since `hold` waits for that comparison.
@@ -205,7 +207,23 @@ impl TomlFile {
         self.update_user_dirty(text);
     }
 
+    fn signature(text: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hasher};
+        let mut h = DefaultHasher::new();
+        h.write(text.as_bytes());
+        h.finish()
+    }
+
+    pub(crate) fn text_sig(&self) -> u64 {
+        if self.dirty {
+            self.edited_sig
+        } else {
+            Self::signature(&self.saved_text)
+        }
+    }
+
     pub(crate) fn update_user_dirty(&mut self, text: &str) {
+        self.edited_sig = Self::signature(text);
         self.user_dirty = self.dirty
             && text != self.baseline_text
             && text != self.saved_text
@@ -1249,6 +1267,10 @@ impl ProjectDoc {
 
     pub fn rev(&self) -> u64 {
         self.f.rev
+    }
+
+    pub(crate) fn text_sig(&self) -> u64 {
+        self.f.text_sig()
     }
     fn touch(&mut self) {
         self.places = None;

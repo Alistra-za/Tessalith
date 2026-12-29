@@ -876,7 +876,7 @@ fn an_edit_by_path_waits_for_a_settled_store() {
     drop(lock);
     assert!(!m.scan_completed && !m.scanning());
     m.error = None;
-    m.show_nif_tab(&oak, NifTab::Shader, None);
+    m.show_nif_tab(&oak, NifTab::Shader, None, None);
     assert!(m.edit.is_none() && m.nif_tab.is_none());
     assert_eq!(
         m.error.as_deref(),
@@ -2088,6 +2088,56 @@ fn the_list_names_the_instance_of_its_scan() {
         .value()
         .unwrap()
         .contains("Scan data last written 20"));
+}
+
+/// bug-159: with `overwrite_directory` outside the instance, its parent wasn't scanned, so the line names no folder.
+#[test]
+fn an_overwrite_folder_outside_the_instance_names_no_folder() {
+    let d = instance("+A\n");
+    let out = tempfile::tempdir().unwrap();
+    let overwrite = out.path().join("overwrite");
+    std::fs::create_dir_all(&overwrite).unwrap();
+    let ini = d.path().join("ModOrganizer.ini");
+    let mut text = std::fs::read_to_string(&ini).unwrap();
+    text.push_str("[Settings]\noverwrite_directory=");
+    text.push_str(&overwrite.display().to_string().replace('\\', "/"));
+    std::fs::write(&ini, text).unwrap();
+    put(d.path(), "mods/A/meshes/x.nif", None);
+    let mut m = scan_model(d.path().join("scan.db"));
+    m.activate_with(None);
+    m.use_instance(d.path().to_path_buf(), "Default".into());
+    start_scan(&mut m);
+    wait(&mut m);
+    assert_eq!(m.error, None);
+    m.reload();
+    let s = m.scan_source().expect("a scan source");
+    assert_eq!(s.root, None);
+}
+
+/// Review R7: `ModOrganizer.ini` may write the mods folder in another case and with `/`; it is still beside overwrite.
+#[cfg(windows)]
+#[test]
+fn a_mods_folder_spelled_another_way_still_names_the_instance() {
+    let d = instance("+A\n");
+    let ini = d.path().join("ModOrganizer.ini");
+    let mut text = std::fs::read_to_string(&ini).unwrap();
+    let mods = d.path().join("mods").display().to_string();
+    text.push_str("[Settings]\nmod_directory=");
+    text.push_str(&mods.to_uppercase().replace('\\', "/"));
+    std::fs::write(&ini, text).unwrap();
+    put(d.path(), "mods/A/meshes/x.nif", None);
+    let mut m = scan_model(d.path().join("scan.db"));
+    m.activate_with(None);
+    m.use_instance(d.path().to_path_buf(), "Default".into());
+    start_scan(&mut m);
+    wait(&mut m);
+    assert_eq!(m.error, None);
+    m.reload();
+    let s = m.scan_source().expect("a scan source");
+    assert_eq!(
+        s.root.as_deref(),
+        Some(d.path().display().to_string().as_str())
+    );
 }
 
 /// Review E16: a folder scan names the folder.

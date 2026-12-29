@@ -1961,6 +1961,24 @@ impl AppModel {
         Ok(r.takes.len())
     }
 
+    fn note_type_picks(&mut self, plan: &[(String, Change)]) {
+        if plan.len() < 2
+            || self
+                .sets_doc
+                .as_ref()
+                .is_none_or(|d| d.entries().iter().all(|e| e.borrow.is_empty()))
+        {
+            return;
+        }
+        if let Some(batch) = &mut self.batch_once {
+            batch.type_picks.extend(
+                plan.iter()
+                    .filter(|(_, c)| *c == Change::Write)
+                    .map(|(k, _)| k.clone()),
+            );
+        }
+    }
+
     /// F3a D2/D5: write (or clear) `field` on every texture of `keys` it applies to, through the single-texture
     /// path (a Sub-type runs `edit_subtype`), as one step and one plan. The selection is kept.
     pub fn apply_bulk_edit(&mut self, keys: &[String], field: &str, op: BulkOp) {
@@ -1983,6 +2001,9 @@ impl AppModel {
         let mut plan = plan;
         let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
         let changed = self.batch_edit(&format!("{verb} {label} on {}", textures(written)), |m| {
+            if field == "subtype" && matches!(op, BulkOp::Set(_)) {
+                m.note_type_picks(&plan);
+            }
             for (k, c) in &plan {
                 if *c != Change::Write {
                     continue;
@@ -2333,6 +2354,9 @@ impl AppModel {
             };
             let before = entries(m);
             for (f, v, plan) in writes.iter().filter(|w| !is_weighting(&w.0)) {
+                if f == "subtype" {
+                    m.note_type_picks(plan);
+                }
                 for (k, c) in plan {
                     if *c == Change::Write {
                         match encoding_of(f, v) {

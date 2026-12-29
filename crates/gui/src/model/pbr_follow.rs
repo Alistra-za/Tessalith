@@ -90,9 +90,9 @@ fn pbr_like(st: Subtype) -> bool {
 pub(super) struct ViewIndex {
     /// `SetsDoc::rev` of the document the views show.
     sets_rev: u64,
-    views: Arc<Vec<SetView>>,
+    pub(super) views: Arc<Vec<SetView>>,
     /// The first view that lists the item.
-    by_member: HashMap<String, usize>,
+    pub(super) by_member: HashMap<String, usize>,
     locked: BTreeMap<String, String>,
 }
 
@@ -204,8 +204,9 @@ impl AppModel {
         let Some(p) = &self.project else {
             return false;
         };
-        let base = (packed.strip_suffix("_rmaos"))
-            .or_else(|| packed.strip_suffix("_rfaos"))
+        let base = self
+            .item(packed)
+            .and_then(TextureItem::recipe_base)
             .unwrap_or(packed)
             .to_lowercase();
         let none = BTreeMap::new();
@@ -222,9 +223,7 @@ impl AppModel {
     /// The landed recipe values of the packed outputs a partial plan replaces, from that plan's own request.
     pub(super) fn land_recipes_of(&mut self, items: &[TextureItem], recipes: &Recipes) {
         for i in items {
-            let Some(base) =
-                (i.key.strip_suffix("_rmaos")).or_else(|| i.key.strip_suffix("_rfaos"))
-            else {
+            let Some(base) = i.recipe_base() else {
                 continue;
             };
             for s in ["rfaos", "rmaos"] {
@@ -281,6 +280,7 @@ impl AppModel {
             return;
         }
         let tables = self.row_tables(key, "subtype");
+        let shares = self.slot_follow(key, new);
         self.batch_edit(label, |m| {
             m.edit(label, |p| match new {
                 Some(st) => tables.set(p, "subtype", &json!(st)),
@@ -288,6 +288,15 @@ impl AppModel {
             });
             // The pick may have created the table another member would now use as its stem.
             m.follow_subtype_pick(label, key, new);
+            // Note TE3: the sharing sets follow the file to its new slot, in this step.
+            if let Some(f) = shares {
+                m.edit_docs(label, None, true, move |_, s| {
+                    for id in &f.sets {
+                        s.set_borrow(id, f.from, None);
+                        s.set_borrow(id, f.to, Some(&f.lender));
+                    }
+                });
+            }
         });
     }
 

@@ -1,4 +1,4 @@
-//! The whole-app walk: every entry of `screens::entries()` at three window sizes, one frame run of `run_checks` per
+//! The whole-app walk: every entry of `screens::entries()` at four window sizes, one frame run of `run_checks` per
 //! entry and size, and every invariant of `FRAME_INVARIANTS` run on it. `walk` and `verdict` are the only code that
 //! iterates entries, collects hits and judges them, for the shipped list and for the proof's test-only entry alike.
 //!
@@ -15,11 +15,12 @@ use egui_kittest::Harness;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// The window sizes every screen is visited at: a narrow laptop, the common case, a large monitor.
-pub const SIZES: [Vec2; 3] = [
+/// The window sizes every screen is visited at: a narrow laptop, the common case, a large monitor and the supported minimum.
+pub const SIZES: [Vec2; 4] = [
     vec2(1100.0, 800.0),
     vec2(1280.0, 800.0),
     vec2(1600.0, 900.0),
+    vec2(960.0, 600.0),
 ];
 
 /// What the walk visits: anything that can show a screen at a size. A shipped entry builds the app on a fixture; a
@@ -234,25 +235,26 @@ fn bar_paint(f: &Frame, bar: &Node, layer: &str) -> Result<(Rect, bool), String>
             (seen.is_positive() && strip.contains_rect(seen)).then_some((seen, x.alpha))
         })
         .collect();
+    let along = usize::from(bar.rect.height() >= bar.rect.width());
     let spans = |r: &Rect| {
-        (r.min.y - bar.rect.min.y).abs() <= 0.5 && (r.max.y - bar.rect.max.y).abs() <= 0.5
+        (r.min[along] - bar.rect.min[along]).abs() <= 0.5
+            && (r.max[along] - bar.rect.max[along]).abs() <= 0.5
     };
-    // the track is the tallest candidate that spans the strip; a handle as long as the track (content that barely
-    // overflows) spans it too and is taken for the handle. Equal heights (within 0.5 px) go to the candidate that holds
-    // the other, then to the wider one, whatever order they were painted in.
+    // A handle can span the strip too. At equal lengths prefer the enclosing candidate,
+    // then the thicker one, whatever order they were painted in.
     let rank = |a: &Rect, b: &Rect| {
-        let height = if (a.height() - b.height()).abs() <= 0.5 {
+        let length = if (a.size()[along] - b.size()[along]).abs() <= 0.5 {
             std::cmp::Ordering::Equal
         } else {
-            a.height().total_cmp(&b.height())
+            a.size()[along].total_cmp(&b.size()[along])
         };
-        height
+        length
             .then(
                 a.expand(0.5)
                     .contains_rect(*b)
                     .cmp(&b.expand(0.5).contains_rect(*a)),
             )
-            .then(a.width().total_cmp(&b.width()))
+            .then(a.size()[1 - along].total_cmp(&b.size()[1 - along]))
     };
     let Some(at) = (0..cands.len())
         .filter(|i| spans(&cands[*i].0))
@@ -369,9 +371,6 @@ fn is_set_card(snap: &Snapshot, n: &Node) -> bool {
 /// Every shown scroll bar is visible with no pointer in the window, and no interactive widget's visible rect comes
 /// within the bar's width of its track (the room the bar takes when hovered), except a set card, which only has to stop
 /// short of the track itself (`support::bar_clearance`).
-// shortcut: vertical bars only (every bar of the shipped screens is one: a horizontal one is an error until this reads
-// it), and the widgets beside the bar are the nodes the snapshot lists as interactive; upgrade with the first
-// horizontal bar the app gets.
 fn scroll_bars_are_visible_and_clear(f: &Frame, errors: &mut Vec<String>) -> Vec<Hit> {
     let snap = f.snapshot;
     let bars: Vec<&Node> = snap
@@ -401,12 +400,9 @@ fn scroll_bars_are_visible_and_clear(f: &Frame, errors: &mut Vec<String>) -> Vec
             errors.push("a scroll bar node has no rect, so its track cannot be found".into());
             continue;
         }
-        if r.width() > r.height() {
-            errors.push(format!(
-                "a horizontal scroll bar at {r:?}: the scroll bar check reads vertical bars only"
-            ));
-            continue;
-        }
+        let horizontal = r.width() > r.height();
+        let along = usize::from(!horizontal);
+        let across = 1 - along;
         let Some(layer) = bar.layer.as_deref() else {
             errors.push(format!(
                 "the scroll bar node at {r:?} has no egui layer, so its own paint and the widgets beside it cannot be told from another layer's"
@@ -469,9 +465,9 @@ fn scroll_bars_are_visible_and_clear(f: &Frame, errors: &mut Vec<String>) -> Vec
             if !n.interactive
                 || n.role == "ScrollBar"
                 || !seen.is_positive()
-                || seen.max.y <= track.min.y
-                || seen.min.y >= track.max.y
-                || seen.min.x >= track.max.x
+                || seen.max[along] <= track.min[along]
+                || seen.min[along] >= track.max[along]
+                || seen.min[across] >= track.max[across]
             {
                 continue;
             }
@@ -480,8 +476,12 @@ fn scroll_bars_are_visible_and_clear(f: &Frame, errors: &mut Vec<String>) -> Vec
             } else {
                 n.label.clone()
             };
-            let limit = bar_clearance(is_set_card(snap, n), track, bar_width);
-            if seen.max.x <= limit + 0.5 {
+            let limit = if horizontal {
+                track.bottom() - bar_width
+            } else {
+                bar_clearance(is_set_card(snap, n), track, bar_width)
+            };
+            if seen.max[across] <= limit + 0.5 {
                 continue;
             }
             // A Splitter is a panel's resize handle, egui's own widget on the panel edge: it lies across the foot of the
@@ -501,10 +501,11 @@ fn scroll_bars_are_visible_and_clear(f: &Frame, errors: &mut Vec<String>) -> Vec
                     continue;
                 }
             }
-            under.push((format!("{}:{label}", n.role), seen.max.x - limit));
+            under.push((format!("{}:{label}", n.role), seen.max[across] - limit));
         }
         if !under.is_empty() {
             under.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+            let edge = if horizontal { "bottom" } else { "right" };
             let px = under.iter().map(|(_, px)| *px).fold(0.0, f32::max);
             hits.push(Hit {
                 screen: f.screen.to_string(),
@@ -515,7 +516,7 @@ fn scroll_bars_are_visible_and_clear(f: &Frame, errors: &mut Vec<String>) -> Vec
                 ordinal: 0,
                 px,
                 message: format!(
-                    "the scroll bar {track:?} ({owner}) has {} interactive widgets within its width: {}; end each {bar_width} px before the track, with the right-edge reserve of look::thin_scroll(), so the bar never lies over a widget",
+                    "the scroll bar {track:?} ({owner}) has {} interactive widgets within its width: {}; end each {bar_width} px before the track, with the {edge}-edge reserve of look::thin_scroll(), so the bar never lies over a widget",
                     under.len(),
                     under
                         .iter()
@@ -722,9 +723,9 @@ fn clipped_px(x: &Finding, _: Vec2) -> f32 {
 }
 
 /// Every interactive widget is inside the window's width.
-// shortcut: the list sees only what a headless run without the GPU draws: not the 2D and 3D previews, tooltips, a
-// worker still running, error states, the light theme or windows under 1100 wide, and the Meshes view only with made-up
-// rows; upgrade when a fault a user sees hides in one of those.
+// shortcut: this headless walk covers the default theme and settled fixtures, with synthetic Meshes rows.
+// Separate render tests cover previews. Add a fixture when a tooltip, worker, error or light-theme
+// layout fault escapes those checks.
 fn nothing_past_the_window_edge(f: &Frame) -> Vec<Hit> {
     from_findings(
         f,
@@ -1334,35 +1335,23 @@ pub const PX_TOLERANCE: f32 = 2.0;
 /// Hits the tree has today: faults in `crates/gui/src` not fixed yet, and the known non-faults marked below (an
 /// ellipsis the author wrote inside a text). Delete an entry when its hit is gone.
 pub const ALLOWED: &[Allowed] = &[
-    Allowed {
-        screen: "json editor",
-        invariant: "window_edge",
-        size: (1100.0, 800.0),
-        what: "derived from the set",
-        ordinal: 0,
-        count: 1,
-        px: 91.7,
-        members: &[],
-        reason:
-            "the first row's derived-path tag ends past the right edge (x 1075.5..1191.7, y 400.7)",
-    },
-    Allowed {
-        screen: "json editor",
-        invariant: "clipped_text",
-        size: (1100.0, 800.0),
-        what: "derived from the set",
-        ordinal: 0,
-        count: 1,
-        px: 99.7,
-        members: &[],
-        reason: "the first row's tag sticks out of its clip",
-    },
-    // The nine below are not faults: an ellipsis the author wrote in the middle of a text (a shortcut after it, a word in
+    // The twelve below are not faults: an ellipsis the author wrote in the middle of a text (a shortcut after it, a word in
     // parentheses, a list that goes on), which the walk cannot tell from a hand-cut middle ("C:\…\export" named by
     // itself). Each is one text, one size. The texts that end in an ellipsis are in AUTHORED.
     Allowed {
         screen: "tile menu",
         invariant: "cut_text",
+        size: (960.0, 600.0),
+        what: "Rename input…  F2",
+        ordinal: 0,
+        count: 1,
+        px: 0.0,
+        members: &[],
+        reason: "the menu entry's own ellipsis, then its shortcut; the button's name is that text",
+    },
+    Allowed {
+        screen: "tile menu",
+        invariant: "cut_text",
         size: (1100.0, 800.0),
         what: "Rename input…  F2",
         ordinal: 0,
@@ -1396,6 +1385,17 @@ pub const ALLOWED: &[Allowed] = &[
     Allowed {
         screen: "rename inputs dialog",
         invariant: "cut_text",
+        size: (960.0, 600.0),
+        what: "Only the base name changes (the part before _n, _normal…). Tick Whole path to change the folders too.",
+        ordinal: 0,
+        count: 1,
+        px: 0.0,
+        members: &[],
+        reason: "the sentence's own \"…\" (and so on) inside the parentheses; the label is that sentence",
+    },
+    Allowed {
+        screen: "rename inputs dialog",
+        invariant: "cut_text",
         size: (1100.0, 800.0),
         what: "Only the base name changes (the part before _n, _normal…). Tick Whole path to change the folders too.",
         ordinal: 0,
@@ -1429,6 +1429,17 @@ pub const ALLOWED: &[Allowed] = &[
     Allowed {
         screen: "skin card",
         invariant: "cut_text",
+        size: (960.0, 600.0),
+        what: "no RFAOS (Assign…)",
+        ordinal: 0,
+        count: 1,
+        px: 0.0,
+        members: &[],
+        reason: "the chip's own \"Assign…\" inside parentheses; its button's name goes on with \" — go to the fix\"",
+    },
+    Allowed {
+        screen: "skin card",
+        invariant: "cut_text",
         size: (1100.0, 800.0),
         what: "no RFAOS (Assign…)",
         ordinal: 0,
@@ -1458,71 +1469,6 @@ pub const ALLOWED: &[Allowed] = &[
         px: 0.0,
         members: &[],
         reason: "the chip's own \"Assign…\" inside parentheses; its button's name goes on with \" — go to the fix\"",
-    },
-    Allowed {
-        screen: "presets tab",
-        invariant: "scroll_bar_at_rest",
-        size: (1100.0, 800.0),
-        what: "scroll bar 1 of 1 in the centre panel",
-        ordinal: 0,
-        count: 1,
-        px: 0.0,
-        members: &[],
-        reason: "the presets tab's ScrollArea::both (ui/presets.rs, id presets-scroll) shows a floating bar that paints only transparent fills at rest; it has no look::thin_scroll()",
-    },
-    Allowed {
-        screen: "presets tab",
-        invariant: "scroll_bar_at_rest",
-        size: (1280.0, 800.0),
-        what: "scroll bar 1 of 1 in the centre panel",
-        ordinal: 0,
-        count: 1,
-        px: 0.0,
-        members: &[],
-        reason: "the presets tab's ScrollArea::both (ui/presets.rs, id presets-scroll) shows a floating bar that paints only transparent fills at rest; it has no look::thin_scroll()",
-    },
-    Allowed {
-        screen: "presets tab",
-        invariant: "scroll_bar_at_rest",
-        size: (1600.0, 900.0),
-        what: "scroll bar 1 of 1 in the centre panel",
-        ordinal: 0,
-        count: 1,
-        px: 0.0,
-        members: &[],
-        reason: "the presets tab's ScrollArea::both (ui/presets.rs, id presets-scroll) shows a floating bar that paints only transparent fills at rest; it has no look::thin_scroll()",
-    },
-    Allowed {
-        screen: "review tab with Options open",
-        invariant: "scroll_bar_clearance",
-        size: (1280.0, 800.0),
-        what: "scroll bar 1 of 1 in the bottom panel",
-        ordinal: 0,
-        count: 1,
-        px: 3.7,
-        members: &[
-            ("Button:Choose where the Also folders go…", 3.7),
-            ("TextInput:CM folder name", 3.7),
-            ("TextInput:PBR folder name", 3.7),
-            ("TextInput:Vanilla folder name", 3.7),
-        ],
-        reason: "with Review Options open, the Also folders controls end 3.7 px inside the bar's hovered width",
-    },
-    Allowed {
-        screen: "review tab with Options open",
-        invariant: "scroll_bar_clearance",
-        size: (1600.0, 900.0),
-        what: "scroll bar 1 of 1 in the bottom panel",
-        ordinal: 0,
-        count: 1,
-        px: 4.0,
-        members: &[
-            ("Button:Choose where the Also folders go…", 4.0),
-            ("TextInput:CM folder name", 4.0),
-            ("TextInput:PBR folder name", 4.0),
-            ("TextInput:Vanilla folder name", 4.0),
-        ],
-        reason: "with Review Options open, the Also folders controls end 4 px inside the bar's hovered width",
     },
 ];
 fn covers(a: &Allowed, h: &Hit) -> bool {
@@ -1626,9 +1572,8 @@ const FAULTY_MARKER: &[Needle] = &[crate::screens::has_role("Button", "Far away"
 
 fn faulty_ui(ui: &mut eframe::egui::Ui) {
     use eframe::egui::{pos2, Rect};
-    // 1000 + 700 = 1700: past the edge of the 1100, 1280 and 1600 wide windows by 600, 420 and 100 px
     ui.put(
-        Rect::from_min_size(pos2(1000.0, 20.0), vec2(700.0, 24.0)),
+        Rect::from_min_size(pos2(900.0, 20.0), vec2(800.0, 24.0)),
         eframe::egui::Button::new("Far away"),
     );
     ui.scope(|ui| {
@@ -1697,8 +1642,8 @@ fn the_start_screen() -> Box<dyn Entry> {
 }
 
 /// The faulty entry goes through `walk` and `verdict`, the code the shipped list goes through, beside a clean shipped
-/// entry. The six visits are exactly those of the two entries at the three sizes, and the final failure list is
-/// exactly the six diagnostics of the faulty entry (the button past the edge and the clipped label, at each size):
+/// entry. The visits are exactly those of the two entries at every size, and the final failure list is
+/// exactly the eight diagnostics of the faulty entry (the button past the edge and the clipped label, at each size):
 /// nothing for the clean one, and none dropped.
 #[test]
 fn a_widget_past_the_edge_and_a_clipped_text_fail_the_walk() {
@@ -1741,6 +1686,8 @@ fn a_widget_past_the_edge_and_a_clipped_text_fail_the_walk() {
     let mut got: Vec<&str> = bad.iter().map(|m| head(m)).collect();
     got.sort();
     let mut want = vec![
+        r#"test-only faulty screen at 960x600: window_edge "Far away" #0 (740.0 px)"#,
+        r#"test-only faulty screen at 960x600: clipped_text "cut label sticking out" #0 (160.0 px)"#,
         r#"test-only faulty screen at 1100x800: window_edge "Far away" #0 (600.0 px)"#,
         r#"test-only faulty screen at 1280x800: window_edge "Far away" #0 (420.0 px)"#,
         r#"test-only faulty screen at 1600x900: window_edge "Far away" #0 (100.0 px)"#,
@@ -1879,7 +1826,7 @@ fn a_cut_text_without_its_full_value_fails_the_walk() {
     let mut got: Vec<&str> = bad.iter().map(|m| head(m)).collect();
     got.sort();
     let mut want = vec![];
-    for size in ["1100x800", "1280x800", "1600x900"] {
+    for size in WIDTHS {
         for (text, _) in faults {
             want.push(format!(
                 "test-only cut-text screen at {size}: cut_text {text:?} #0 (0.0 px)"
@@ -1893,7 +1840,7 @@ fn a_cut_text_without_its_full_value_fails_the_walk() {
             .iter()
             .filter(|m| m.contains(&format!(": cut_text {text:?} #0 ")))
             .collect();
-        assert_eq!(lines.len(), 3, "{text:?}: {bad:#?}");
+        assert_eq!(lines.len(), SIZES.len(), "{text:?}: {bad:#?}");
         assert!(
             lines
                 .iter()
@@ -2076,6 +2023,7 @@ fn a_frame_of_another_size_is_an_error() {
         [
             "test-only one-size screen at 1100x800: the frame is 1280x800, not the 1100x800 asked for, so it is no visit at this size",
             "test-only one-size screen at 1600x900: the frame is 1280x800, not the 1600x900 asked for, so it is no visit at this size",
+            "test-only one-size screen at 960x600: the frame is 1280x800, not the 960x600 asked for, so it is no visit at this size",
         ]
     );
     let sizes: Vec<(f32, f32)> = walked.visits.iter().map(|v| v.size).collect();
@@ -2668,7 +2616,10 @@ fn a_modal_dialog_over_a_screen_that_is_no_dialog_is_an_error() {
         ..NO_FAULTS
     });
     assert!(walked.errors.is_empty(), "{:?}", walked.errors);
-    assert_eq!((walked.visits.len(), walked.presses.len()), (3, 3));
+    assert_eq!(
+        (walked.visits.len(), walked.presses.len()),
+        (SIZES.len(), 3)
+    );
 }
 
 /// No idle baseline is an error, not a suppressed finding.
@@ -3148,12 +3099,12 @@ impl Entry for PlantedScreen {
 /// button as the checker sees it, while kittest's own name check runs on every frame.
 const NAMELESS: &str = "planted button whose name the frame drops";
 
-const WIDTHS: [&str; 3] = ["1100x800", "1280x800", "1600x900"];
+const WIDTHS: [&str; SIZES.len()] = ["1100x800", "1280x800", "1600x900", "960x600"];
 
 /// A scroll bar that is invisible at rest (also with an opaque decoy beside it that a clip cuts away, or that another
 /// layer paints), an interactive widget inside a bar's width of the track, and status circles with no named node of their
 /// own each fail the walk, through `walk` and `verdict` beside a clean shipped entry and a clean planted bar. The
-/// checker's own calls are the 21 frames of the seven entries, and the failure list is exactly the planted ones at every
+/// checker's own calls are one per entry and size, and the failure list is exactly the planted ones at every
 /// size: a decoy or a larger named node cannot stand in for the bar's paint or the dot's name.
 #[test]
 fn a_hidden_bar_a_widget_under_a_bar_and_a_nameless_dot_fail_the_walk() {
@@ -3182,7 +3133,7 @@ fn a_hidden_bar_a_widget_under_a_bar_and_a_nameless_dot_fail_the_walk() {
             want_calls.push((e.name().to_string(), (size.x, size.y)));
         }
     }
-    assert_eq!(want_calls.len(), 30);
+    assert_eq!(want_calls.len(), list.len() * SIZES.len());
     assert_eq!(calls, want_calls, "the checker ran on every frame");
     assert!(walked.errors.is_empty(), "{:?}", walked.errors);
     let what = format!("{:?}", "scroll bar 1 of 1 in the textures panel");
@@ -3221,7 +3172,7 @@ fn a_hidden_bar_a_widget_under_a_bar_and_a_nameless_dot_fail_the_walk() {
         .iter()
         .filter(|h| h.invariant == "scroll_bar_clearance")
         .collect();
-    assert_eq!(over.len(), 6);
+    assert_eq!(over.len(), 2 * SIZES.len());
     for h in over {
         assert_eq!(h.members.len(), 1);
         let name = if h.screen == "test-only set up button" {
@@ -3305,7 +3256,7 @@ fn a_node_holding_only_the_visible_part_of_a_dot_does_not_name_it() {
         .collect();
     assert_eq!(
         got,
-        [("amber dot", "status_dot_named"); 3],
+        [("amber dot", "status_dot_named"); SIZES.len()],
         "{:?}",
         walked.hits
     );
@@ -3329,7 +3280,7 @@ fn a_node_clipped_to_the_corner_of_the_bounds_does_not_decide_a_dot() {
         .collect();
     assert_eq!(
         got,
-        [("amber dot", "status_dot_named"); 3],
+        [("amber dot", "status_dot_named"); SIZES.len()],
         "{:?}",
         walked.hits
     );
@@ -3467,7 +3418,7 @@ fn a_bar_read_with_the_pointer_in_the_window_is_an_error() {
     let mut list: Vec<Box<dyn Entry>> = vec![Box::new(PlantedScreen(Planted::PointerOverBar))];
     let walked = walk(&mut list, &mut real_checker);
     assert!(walked.hits.is_empty(), "{:?}", walked.hits);
-    assert_eq!(walked.errors.len(), 3, "{:?}", walked.errors);
+    assert_eq!(walked.errors.len(), SIZES.len(), "{:?}", walked.errors);
     for (e, size) in walked.errors.iter().zip(WIDTHS) {
         assert!(
             e.starts_with(&format!(
@@ -3485,7 +3436,7 @@ fn paint_that_cannot_be_told_from_the_bars_is_an_error() {
     let mut list: Vec<Box<dyn Entry>> = vec![Box::new(PlantedScreen(Planted::SameLayerDecoy))];
     let walked = walk(&mut list, &mut real_checker);
     assert!(walked.hits.is_empty(), "{:?}", walked.hits);
-    assert_eq!(walked.errors.len(), 3, "{:?}", walked.errors);
+    assert_eq!(walked.errors.len(), SIZES.len(), "{:?}", walked.errors);
     for (e, size) in walked.errors.iter().zip(WIDTHS) {
         assert!(
             e.starts_with(&format!(
@@ -3621,6 +3572,57 @@ fn only_a_set_card_may_stop_at_the_track() {
         Rect::from_min_size(eframe::egui::Pos2::ZERO, vec2(1.0, 1.0)),
     ));
     assert_eq!(observe(&away), 1, "a card outside the Sets panel");
+}
+
+#[test]
+fn horizontal_bars_show_at_rest_and_keep_their_bottom_reserve() {
+    use eframe::egui::{Button, ScrollArea};
+    for (thin, crowded, expected) in [
+        (true, false, None),
+        (false, false, Some("scroll_bar_at_rest")),
+        (true, true, Some("scroll_bar_clearance")),
+    ] {
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+                crate::frame::track_paint(ctx);
+            })
+            .with_size(vec2(960.0, 600.0))
+            .build_ui(move |ui| {
+                sdc_gui::ui::panel_ids::left(ui, "textures")
+                    .exact_size(300.0)
+                    .show(ui, |ui| {
+                        if thin {
+                            ui.spacing_mut().scroll = sdc_gui::look::thin_scroll();
+                        }
+                        ScrollArea::horizontal()
+                            .max_height(150.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let height = if crowded { ui.available_height() } else { 20.0 };
+                                ui.add_sized(vec2(100.0, height), Button::new("A control"));
+                                ui.set_min_width(6000.0);
+                            });
+                    });
+            });
+        h.run_steps(3);
+        let snap = snapshot(&h);
+        assert!(snap
+            .nodes
+            .iter()
+            .any(|n| n.role == "ScrollBar" && n.rect.width() > n.rect.height()));
+        let (hits, errors) = observe_bars(&snap);
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(
+            hits.iter().map(|h| h.invariant).collect::<Vec<_>>(),
+            expected.as_slice(),
+            "{hits:?}"
+        );
+        if crowded {
+            assert_eq!(hits[0].members[0].0, "Button:A control");
+            assert!(hits[0].message.contains("bottom-edge reserve"));
+        }
+    }
 }
 
 fn observe_bars(snap: &Snapshot) -> (Vec<Hit>, Vec<String>) {
@@ -3818,7 +3820,7 @@ fn a_transformed_layer_is_an_error() {
     let mut list: Vec<Box<dyn Entry>> = vec![Box::new(PlantedScreen(Planted::TransformedLayer))];
     let walked = walk(&mut list, &mut real_checker);
     assert!(walked.hits.is_empty(), "{:?}", walked.hits);
-    assert_eq!(walked.errors.len(), 3, "{:?}", walked.errors);
+    assert_eq!(walked.errors.len(), SIZES.len(), "{:?}", walked.errors);
     for (e, size) in walked.errors.iter().zip(WIDTHS) {
         assert!(
             e.starts_with(&format!(

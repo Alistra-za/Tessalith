@@ -1081,7 +1081,7 @@ fn a_lost_channel_under_both_names_is_said_once() {
 /// A new name with a dot in it doesn't stand for the part before the dot, so the entry the set left behind is reported.
 #[test]
 fn a_dotted_name_hides_no_old_entry() {
-    let toml = "[files.\"a/rock_rmaos\"]\npacking.fill.ao = 7\n[files.\"a/rock_rmaos.v2_rmaos\"]\npacking.fill.ao = 9\n";
+    let toml = "[files.\"a/rock_rmaos\"]\npacking.fill.ao = 7\n[files.\"a/rock_rmaos.v2_rmaos\"]\npacking.recipe = \"rmaos\"\npacking.fill.ao = 9\n";
     let files = [("a/rock_rmaos.v2.png", 30), ("a/rock_roughness.png", 60)];
     let d = project(&files, toml);
     let edits = [moved("a/rock_roughness.png", "a/rock_rmaos.v2")];
