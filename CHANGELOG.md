@@ -2,15 +2,15 @@
 
 ## Unreleased
 
-- Fixed: Undoing a rename and another edit together could give a packed texture the alpha setting of a loose file.
-- Fixed: The preset editor shows the inherited DDS colour tag when a later rule switches from HDR to BC7 without setting a tag.
-- Fixed: Dragging a set over another card no longer copies the whole list of set names on each frame.
+- Fixed: When a rule switches HDR to BC7 without setting a DDS tag, the preset editor shows the inherited tag and lets you correct it.
+- Fixed: Dragging a set over other cards is smoother in projects with many sets.
+- Fixed: If a dialog or close request interrupts a folder switch, Messages names the folder that didn’t open.
 - Fixed: Opening a folder from Recent or the folder picker now takes in the text you’re typing, including in a popped-out window, before asking about unsaved edits.
-- Fixed: Copy settings skips BC7 weighting when the source’s changed texture type still needs a successful plan.
+- Fixed: Copy settings skips BC7 weighting when the source or destination still needs a successful plan.
 - Fixed: `sdc export --dry-run` flags a blocked record for new hair and CS skin JSON and for a borrowed copy whose source will be encoded again.
 - Fixed: If Windows cannot start a scan, texture filters keep working with the last settled scan.
 - Fixed: If Windows cannot start a texture lookup for one locked slot, other slots keep loading.
-- Fixed: A failed Advanced Skin pack in No set no longer hides its fuzz map or stops you clearing a share in another set.
+- Fixed: After an Advanced Skin pack fails in No set, its fuzz map stays visible, its settings still match and you can clear a share in another set.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.

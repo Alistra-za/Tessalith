@@ -5513,7 +5513,12 @@ impl Engine {
                 }
                 rels.extend(j.fill.iter().filter_map(|f| rel_of_path(&f.source.path)));
             }
-            rels.extend(skipped.iter().filter_map(|s| rel_of_path(&s.path)));
+            rels.extend(
+                skipped
+                    .iter()
+                    .chain(&no_set_inputs)
+                    .filter_map(|s| rel_of_path(&s.path)),
+            );
             // Note DY: a helper consumed by a fill or a recipe, or one that fills nothing, is a planned file.
             rels.extend(helpers.iter().filter_map(|h| rel_of_path(&h.path)));
             // The derive step removed the jobs of PBR set members (Note CN); their keys still name planned files.

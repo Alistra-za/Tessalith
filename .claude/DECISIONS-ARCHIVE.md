@@ -4663,3 +4663,12 @@ ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)
 ARCHIVED (wording before the edit, superseded in part by Note TO, 2026-12-28)
 - **TO2 Record preflight.** A queued encode or check in place needs the lock before dispatch. Vanilla copies check independently before the first publication attempt, including an equal-byte refresh. A phase with only skips or current files needs no append. Optional compaction checks the lock separately before it can create anything. A refusal leaves already reported skips out of the pending work.
 - **TO6 Also walk.** A folded output key only selects candidates. A different spelling needs a same-file check before the walk can omit it, including extra JSON files.
+
+## Note TS — Project planning and editing (main team, 2026-12-29)
+
+ARCHIVED (wording before the edit, superseded in part by Note TS, 2026-12-29)
+- **TS5** While the source type awaits a plan, including after failure, Copy settings skips its BC7 weighting with the existing wait reason. A complete pair in the document can differ from the displayed row.
+- **TS6** Recent and picker answers use the same deferred open as a dropped folder. All windows finish typing before the unsaved-edits check.
+
+ARCHIVED (withdrawn on review, bug-94 reopened, 2026-12-29)
+- **TS9** A stem table that belongs to one file now can name a pack before or after a rename. Replay automatic writes to that stem only on the same side of the rename, including when comparing with saved input names.

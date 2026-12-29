@@ -807,7 +807,7 @@ fn a_failed_no_set_pack_keeps_its_inputs_for_unrelated_shares() {
         let mut m = textures_fixture(
             d.path(),
             &["a.png", "b.png", "c.png", "c_n.png", "raw_roughness.png"],
-            "[files.\"c_n.png\"]\nsubtype = 'normal'\n",
+            "[files.\"c_n.png\"]\nsubtype = 'normal'\n[files.\"skin_f.png\"]\nresize = 'half'\n[files.\"missing.png\"]\nresize = 'half'\n",
         );
         ImageBuffer::from_pixel(32, 16, Luma([91u8]))
             .save(d.path().join("textures/skin_f.png"))
@@ -831,12 +831,25 @@ fn a_failed_no_set_pack_keeps_its_inputs_for_unrelated_shares() {
             .write_only()
             .unwrap()
             .contains(f.set_key.as_ref().unwrap()));
-        use engine::events::{new_batch_id, NullSink, Reporter};
-        let rep = Reporter::new(std::sync::Arc::new(NullSink), new_batch_id());
+        use engine::events::{new_batch_id, EventKind, Reporter, VecSink};
+        let events = std::sync::Arc::new(VecSink::default());
+        let rep = Reporter::new(events.clone(), new_batch_id());
         let plan = session()
             .engine()
             .plan(m.request().unwrap(), &rep, &Default::default())
             .unwrap();
+        assert!(plan.no_set_inputs.iter().any(|s| s.path == f.input));
+        let events = events.take();
+        let unmatched: Vec<_> = events
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EventKind::Warning(w) if w.code == engine::codes::Code::CfgFileUnmatched => {
+                    w.data["key"].as_str()
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(unmatched, ["missing.png"]);
         // Export skips also reserve their output paths for the old-name check.
         assert!(!plan.skipped.iter().any(|s| s.path == f.input));
         assert!(!plan

@@ -1858,6 +1858,8 @@ pub struct AppModel {
     after_export: Option<AfterExport>,
     /// A folder to open once every focused field has committed (`ui::actions::keys`); a newer one replaces it.
     wanted_folder: Option<PathBuf>,
+    /// A close or question owned by the shell, outside this model (Note TS6).
+    pub(crate) shell_blocks_open: bool,
     /// What the running export writes afterwards (the JSON and the vanilla copies).
     pending_json: Option<pbr_export::PendingJson>,
     /// Design §5: the CS PBR files the running export writes afterwards.
@@ -2290,6 +2292,7 @@ impl AppModel {
             continue_after_plan: None,
             after_export: None,
             wanted_folder: None,
+            shell_blocks_open: false,
             pending_json: None,
             pending_cs: None,
             pending_cm: None,
@@ -2423,6 +2426,7 @@ impl AppModel {
     /// `open_folder`; `list` puts `root` first in Recent. Cancel goes back without it: it has put Recent back itself,
     /// and the user may have removed that folder since (Note RJ6).
     fn open_folder_listed(&mut self, root: PathBuf, list: bool) {
+        self.cancel_opens("another folder opened");
         self.recent.opened(&root);
         self.drop_queued_overwrite(dropped::FOLDER);
         self.next_step_pending = true;
@@ -2430,7 +2434,6 @@ impl AppModel {
         // Whatever was pending for the previous folder no longer applies (spec §8).
         self.displaced = None;
         self.after_export = None;
-        self.wanted_folder = None;
         self.pending_json = None;
         self.pending_cs = None;
         self.pending_cm = None;
@@ -6127,9 +6130,14 @@ impl AppModel {
         // A question still unanswered when the export ends by itself is dropped, not assumed to be a yes: the window
         // stays, and the user sees the report.
         if matches!(self.dialog, Some(Dialog::ExportRunning(_))) {
+            if let Some(Dialog::ExportRunning(AfterExport::Open(root))) = self.dialog.take() {
+                self.open_skipped(&root, "the export finished before you answered");
+            }
             self.keep_open();
             // An answer to an earlier question goes too: left armed, it would act on the next export.
-            self.after_export = None;
+            if let Some(AfterExport::Open(root)) = self.after_export.take() {
+                self.open_skipped(&root, "the export finished before you answered");
+            }
             return false;
         }
         let action = self.after_export.take();
@@ -6141,7 +6149,7 @@ impl AppModel {
             }
             Some(AfterExport::Open(root)) => {
                 // Not opened here: text typed while the export stopped is still in a field.
-                self.wanted_folder = Some(root);
+                self.want_folder(root);
                 true
             }
         }
@@ -6168,8 +6176,9 @@ impl AppModel {
             self.after_export = None;
             return;
         }
-        // A newer answer replaces an older one; it never stacks.
-        self.after_export = Some(action);
+        if let Some(AfterExport::Open(root)) = self.after_export.replace(action) {
+            self.open_skipped(&root, "another request took priority");
+        }
         // Note FC2 (supersedes CL27 M2): there is no held pass to wait for; Stop cancels at the next file.
         if self.export.running.is_some() {
             self.cancel_export();
@@ -9755,7 +9764,13 @@ impl AppModel {
 
     /// Open `root`, or ask first when unsaved edits would be lost. True when the folder was opened.
     pub fn request_open(&mut self, root: PathBuf) -> bool {
-        if self.export.running.is_some() {
+        if self.shell_blocks_open || self.close_ready || self.pack.stops_for_close() {
+            self.open_skipped(&root, "the window is busy");
+            false
+        } else if self.dialog.is_some() || self.picker.busy() {
+            self.open_skipped(&root, "a dialog is open");
+            false
+        } else if self.export.running.is_some() {
             self.dialog = Some(Dialog::ExportRunning(AfterExport::Open(root)));
             false
         } else if self.unsaved() {
@@ -9792,7 +9807,38 @@ impl AppModel {
     /// `dropped` for a drop that the window has not committed its fields for.
     pub(crate) fn want_dropped(&mut self, paths: &[PathBuf]) {
         if let Some(root) = paths.iter().find_map(|p| Self::drop_folder(p)) {
-            self.wanted_folder = Some(root);
+            self.want_folder(root);
+        } else if let Some(path) = paths.first() {
+            self.open_skipped(path, "the dropped path could not be read");
+        }
+    }
+
+    pub(crate) fn open_skipped(&mut self, path: &std::path::Path, why: &str) {
+        self.messages.notify(
+            messages::Severity::Warning,
+            format!("Did not open {} because {why}.", path.display()),
+        );
+    }
+
+    fn want_folder(&mut self, root: PathBuf) {
+        self.cancel_wanted("another folder was requested");
+        self.wanted_folder = Some(root);
+    }
+
+    pub(crate) fn cancel_wanted(&mut self, why: &str) {
+        if let Some(root) = self.wanted_folder.take() {
+            self.open_skipped(&root, why);
+        }
+    }
+
+    fn cancel_opens(&mut self, why: &str) {
+        self.cancel_wanted(why);
+        self.cancel_recent_open(why);
+        if let Some(AfterExport::Open(root)) = self
+            .after_export
+            .take_if(|a| matches!(a, AfterExport::Open(_)))
+        {
+            self.open_skipped(&root, why);
         }
     }
 
@@ -9803,7 +9849,9 @@ impl AppModel {
 
     /// Opens the wanted folder through `request_open`. The window calls it after its fields committed.
     pub fn open_wanted(&mut self) {
-        if let Some(root) = self.wanted_folder.take() {
+        if self.after_export == Some(AfterExport::Close) {
+            self.cancel_wanted("the window was asked to close");
+        } else if let Some(root) = self.wanted_folder.take() {
             self.request_open(root);
         }
     }
@@ -9839,6 +9887,8 @@ impl AppModel {
     /// Note RD: the window was asked to close: nothing starts after the running export. Called before anything takes
     /// that export's end.
     pub(crate) fn closing(&mut self) {
+        self.picker.interrupt_folder_open();
+        self.cancel_opens("the window was asked to close");
         self.drop_queued_overwrite(dropped::CLOSING);
     }
 

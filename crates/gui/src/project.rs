@@ -424,13 +424,6 @@ pub struct AutoWrite {
     pub only_if: Option<Json>,
 }
 
-impl AutoWrite {
-    /// A stem private to this file can name a pack on the other side of a rename (Note TS9).
-    pub(crate) fn uses_stem(&self) -> bool {
-        self.key != self.table && self.key.to_lowercase() != self.table.to_lowercase()
-    }
-}
-
 /// Use the live editor's dotted fields and comment preservation on a history snapshot.
 pub fn apply_auto(text: &str, writes: &[AutoWrite]) -> String {
     apply_auto_beside(text, &Default::default(), writes)
@@ -582,6 +575,7 @@ fn files_append_at_end(text: &str) -> bool {
 
 #[cfg(test)]
 thread_local! {
+    pub(crate) static STATE_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(crate) static SKIPPED_IDS_COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     // Comments are placed by the text written and parsed, the reference of the comparison test.
     static INDEXED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -1022,6 +1016,8 @@ impl ProjectDoc {
 
     /// The document of an Undo state whose places that can't be used are `skipped`.
     pub(crate) fn from_state(text: &str, skipped: &SkipPaths) -> Option<Self> {
+        #[cfg(test)]
+        STATE_PARSES.set(STATE_PARSES.get() + 1);
         Some(Self {
             f: TomlFile {
                 doc: text.parse().ok()?,
@@ -1197,23 +1193,10 @@ impl ProjectDoc {
     }
 
     pub(crate) fn write_baselines(&mut self, writes: &[AutoWrite]) {
-        if let Some(text) = &self.f.before_switch {
-            self.f.before_switch = Some(self.patch_baseline(text, writes));
+        let switch = self.f.before_switch.iter_mut();
+        for text in switch.chain([&mut self.f.baseline_text]) {
+            *text = apply_auto_beside(text, &self.saved_skipped, writes);
         }
-        self.f.baseline_text = self.patch_baseline(&self.f.baseline_text, writes);
-    }
-
-    fn patch_baseline(&self, text: &str, writes: &[AutoWrite]) -> String {
-        let Some(mut saved) = Self::from_state(text, &self.saved_skipped) else {
-            return text.to_owned();
-        };
-        if writes.iter().any(AutoWrite::uses_stem) && saved.read_as_all() != self.read_as_all() {
-            let exact: Vec<_> = writes.iter().filter(|w| !w.uses_stem()).cloned().collect();
-            saved.apply_writes(&exact);
-        } else {
-            saved.apply_writes(writes);
-        }
-        saved.text()
     }
 
     /// Note RH3: Undo deleted the texture `key` names, so what the recorder put in the baselines for it (`fields`) goes
@@ -1272,7 +1255,8 @@ impl ProjectDoc {
         self.f
             .before_switch
             .get_or_insert_with(|| self.f.baseline_text.clone());
-        self.f.baseline_text = self.patch_baseline(&self.f.baseline_text, writes);
+        self.f.baseline_text =
+            apply_auto_beside(&self.f.baseline_text, &self.saved_skipped, writes);
         self.record_writes(writes);
     }
 

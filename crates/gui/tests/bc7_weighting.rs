@@ -847,3 +847,53 @@ fn a_failed_source_retype_cannot_copy_the_old_bc7_row() {
         );
     }
 }
+
+#[test]
+fn a_pending_weighting_edit_blocks_copy_on_either_end() {
+    const LEAF: &str = "landscape/leaf.png";
+    for key in [ROCK, LEAF] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = ready(d.path());
+        m.set_field(ROCK, WEIGHTING, json!("alpha16"));
+        idle(&mut m);
+        m.hold_plan_results = true;
+        m.set_field(key, WEIGHTING, json!("alpha4"));
+        let before = own(&m, LEAF);
+        m.apply_copy_settings(ROCK, &[LEAF.into()], &[WEIGHTING.into()]);
+        assert_eq!(own(&m, LEAF), before, "{key}");
+        assert!(m
+            .bulk
+            .report
+            .as_deref()
+            .unwrap()
+            .contains("plan is still running"));
+    }
+}
+
+#[test]
+fn a_failed_format_edit_blocks_copy_of_bc7_weighting() {
+    const LEAF: &str = "landscape/leaf.png";
+    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = ready(d.path());
+    m.set_field(ROCK, WEIGHTING, json!("alpha16"));
+    idle(&mut m);
+    m.hold_plan_results = true;
+    m.set_field(ROCK, "format", json!(["bc1", "srgb"]));
+    m.handle_held(WorkerMsg::Planned {
+        generation: m.generation(),
+        result: Err(PlanFailure {
+            message: "the plan failed".into(),
+            exit_code: 3,
+        }),
+    });
+    let before = own(&m, LEAF);
+    m.apply_copy_settings(ROCK, &[LEAF.into()], &[WEIGHTING.into()]);
+    assert_eq!(own(&m, LEAF), before);
+    assert!(m
+        .bulk
+        .report
+        .as_deref()
+        .unwrap()
+        .contains(sdc_gui::model::sets::PLAN_AGAIN));
+}

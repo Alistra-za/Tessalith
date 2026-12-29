@@ -212,8 +212,15 @@ impl AppModel {
         }
     }
 
+    pub(crate) fn cancel_recent_open(&mut self, why: &str) {
+        if let Some((_, path, _)) = self.recent.opening.take() {
+            self.open_skipped(&path, why);
+        }
+    }
+
     /// A click on a Recent folder: look into it, then open it or say why not.
     pub fn open_recent(&mut self, ctx: &egui::Context, p: PathBuf) {
+        self.cancel_recent_open("another folder was requested");
         let n = self.recent.look_into(ctx, &p);
         self.recent.opening = Some((n, p, Then::Open));
     }
@@ -244,13 +251,14 @@ impl AppModel {
                     matches!(&self.dialog, Some(Dialog::OpenUnsaved(q)) if *q == p)
                 }
             };
-            if !wanted {
+            if !wanted || self.shell_blocks_open {
+                self.open_skipped(&p, "another question or a close request took priority");
                 continue;
             }
             match (fault, then) {
                 (Some(f), _) => self.dialog = Some(Dialog::FolderFault(p, f)),
                 (None, Then::Open) => {
-                    self.wanted_folder = Some(p);
+                    self.want_folder(p);
                 }
                 (None, Then::Answered { save }) => self.resolve_open_unsaved(p, save),
             }

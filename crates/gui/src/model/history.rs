@@ -239,41 +239,11 @@ impl History {
             .filter(|(_, key)| writes.iter().any(|w| w.key == **key))
             .map(|(at, key)| (at, key.clone()))
             .collect();
-        // Note TS9: only the states between the nearest renames can assume the same reader for a stem.
-        let stems: Vec<_> = writes.iter().filter(|w| w.uses_stem()).collect();
-        let renamed = |c: &Command| {
-            let names = |s: &Snapshot| {
-                crate::project::ProjectDoc::from_snapshot(&s.sdc_toml).map(|p| p.read_as_all())
-            };
-            !c.set_moves.is_empty()
-                || !c.set_left.is_empty()
-                || (c.before.sdc_toml != c.after.sdc_toml && names(&c.before) != names(&c.after))
-        };
-        let same_names = if stems.is_empty() {
-            0..=usize::MAX
-        } else {
-            let start = self.undo.iter().rposition(renamed).map_or(0, |at| at + 1);
-            let ahead = self
-                .redo
-                .iter()
-                .rev()
-                .position(renamed)
-                .unwrap_or(self.redo.len());
-            start..=self.undo.len() + ahead
-        };
-        for (at, command) in self
-            .undo
-            .iter_mut()
-            .chain(self.redo.iter_mut().rev())
-            .enumerate()
-        {
+        for (at, command) in self.undo.iter_mut().chain(&mut self.redo).enumerate() {
             let states = [(&mut command.before, at), (&mut command.after, at + 1)];
             let removed = states.map(|(state, step)| {
                 let absent = made.iter().filter(|(made, _)| *made >= step);
-                let mut absent: BTreeSet<String> = absent.map(|(_, key)| key.clone()).collect();
-                if !same_names.contains(&step) {
-                    absent.extend(stems.iter().map(|w| w.key.clone()));
-                }
+                let absent: BTreeSet<String> = absent.map(|(_, key)| key.clone()).collect();
                 // shortcut: with a cube among the textures this reads the document for each state that has such places;
                 // keep it by the state too if that is ever slow.
                 let skipped = crate::project::with_faces(&state.sdc_toml, &state.skipped, cubes);
@@ -628,6 +598,93 @@ mod tests {
     use super::*;
     use crate::project::AutoWrite;
     use serde_json::json;
+
+    fn stem_step(before: String, after: String) -> Command {
+        let state = |sdc_toml| Snapshot {
+            sdc_toml,
+            ..Default::default()
+        };
+        Command {
+            label: "edit".into(),
+            before: state(before),
+            after: state(after),
+            merge: None,
+            created_file: None,
+            type_alpha: false,
+            normal_prunes: Default::default(),
+            follow: Vec::new(),
+            auto_fixed: Vec::new(),
+            set_moves: Vec::new(),
+            set_left: Vec::new(),
+            id: 0,
+        }
+    }
+
+    #[test]
+    fn a_round_trip_name_keeps_automatic_values_in_step_with_the_baseline() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("sdc.toml"),
+            "[files.\"a\"]\nresize = \"half\"\n",
+        )
+        .unwrap();
+        let mut p = crate::project::ProjectDoc::open(d.path());
+        let first = [p.auto_write("a.png", "subtype", json!("diffuse"), None)];
+        p.touch_auto(&first, &first);
+        let before = p.text();
+        assert_eq!(p.baseline(), before);
+        p.set_read_as("a.png", Some("b.png"));
+        let renamed = p.text();
+        p.set_read_as("a.png", None);
+        let mut history = History::default();
+        history.push(stem_step(before, renamed.clone()));
+        history.push(stem_step(renamed, p.text()));
+        let writes = [p.auto_write("a.png", "alpha.policy", json!("cutout"), None)];
+        assert_eq!(writes[0].table, "a");
+        p.touch_auto(&writes, &writes);
+        history.apply_auto(&writes, &[]);
+        history.undo_step();
+        p.restore_snapshot(&history.undo_step().unwrap().before.sdc_toml);
+        assert!(
+            !p.user_dirty(),
+            "undo {:?}, baseline {:?}",
+            p.text(),
+            p.baseline()
+        );
+        assert_eq!(p.text(), p.baseline());
+    }
+
+    #[test]
+    fn a_stem_write_to_new_entries_does_not_parse_a_whole_document_per_step() {
+        use crate::project::STATE_PARSES;
+        let mut history = History::default();
+        let many: String = (0..100)
+            .map(|i| format!("[files.\"x{i}.png\"]\nresize = \"half\"\n"))
+            .collect();
+        let text = |i| format!("{many}[files.\"b{i}.png\"]\nresize = \"half\"\n");
+        for n in 0..History::LIMIT {
+            history.push(stem_step(text(n), text(n + 1)));
+        }
+        for _ in 0..History::LIMIT / 2 {
+            history.undo_step();
+        }
+        let write = AutoWrite {
+            key: "fresh.png".into(),
+            table: "fresh".into(),
+            field: "subtype",
+            value: json!("diffuse"),
+            only_if: None,
+        };
+        let start = STATE_PARSES.get();
+        history.apply_auto(&[write], &[]);
+        let parses = STATE_PARSES.get() - start;
+        assert_eq!(parses, 1, "only the new entry needs formatting");
+        for c in history.undo.iter().chain(&history.redo) {
+            for s in [&c.before, &c.after] {
+                assert!(s.sdc_toml.contains("subtype = \"diffuse\""));
+            }
+        }
+    }
 
     #[test]
     fn sha256_of_matches_a_known_digest() {

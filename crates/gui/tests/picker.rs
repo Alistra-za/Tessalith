@@ -743,3 +743,33 @@ fn the_export_folder_is_per_project() {
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(m.export_root(), out_a);
 }
+
+#[test]
+fn a_close_cancels_an_open_picker_answer_even_if_the_window_stays() {
+    let d = tempfile::tempdir().unwrap();
+    let other = mod_folder(&d.path().join("other"));
+    let mut m = opened(&d.path().join("project"));
+    let root = m.root.clone();
+    m.set_json_name("Edited");
+    let (dialog, answer) = fake();
+    m.picker.set_backend(dialog.clone());
+    assert!(m.picker.request(
+        &egui::Context::default(),
+        PickerPurpose::OpenFolder,
+        None,
+        PickerSpec::folder()
+    ));
+    wait_dialog(&dialog);
+    assert!(!m.request_close());
+    m.dialog = None;
+    answer.send(Some(other.clone())).unwrap();
+    wait_closed(&m.picker);
+    m.poll();
+    m.open_wanted();
+    assert_eq!(m.dialog, None);
+    assert_eq!(m.root, root);
+    assert!(m
+        .messages
+        .entries()
+        .any(|e| e.text.contains(&other.display().to_string())));
+}

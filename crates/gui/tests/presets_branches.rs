@@ -784,3 +784,36 @@ fn a_tagless_bc7_rule_drops_the_preceding_hdr_rules_tag() {
     );
     plan_agrees(&mut m);
 }
+
+#[test]
+fn a_dropped_hdr_tag_cannot_block_a_branch_tag_edit() {
+    let text = r#"schema_version = 1
+id = "two"
+version = "1.0.0"
+base = "cs-quality"
+
+[[rules]]
+match = { suffix = "d", subtypes = ["pbr_albedo"] }
+overrides = { color = { tag = "unorm" } }
+
+[[rules]]
+match = { subtypes = ["pbr_albedo"] }
+overrides = { format = "bc6h_uf16", color = { tag = "n/a" } }
+
+[[rules]]
+match = { subtypes = ["pbr_albedo"] }
+overrides = { format = "bc7" }
+"#;
+    let (d, mut m) = open_two(text);
+    assert_eq!(
+        d_branch(&mut m).0.color.tag,
+        engine::config::ColorTag::Unorm
+    );
+    let pm = m.presets_model();
+    pm.set_branch_field(Subtype::PbrAlbedo, "d", "color.tag", json!("srgb"));
+    assert!(pm.dirty(), "{:?}", pm.error);
+    pm.save().unwrap();
+    assert_eq!(saved_two(&d), text.replace("unorm", "srgb"));
+    assert_eq!(d_branch(&mut m).0.color.tag, engine::config::ColorTag::Srgb);
+    plan_agrees(&mut m);
+}

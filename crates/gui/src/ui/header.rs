@@ -105,6 +105,9 @@ pub fn draw(
     model: &mut AppModel,
     mut scan: Option<&mut crate::model::meshes::MeshesModel>,
 ) {
+    if model.recent.opening().is_some() && super::presets::question_open(ui.ctx(), model) {
+        model.cancel_recent_open("a preset question is open");
+    }
     model.poll_recent();
     // Recent can answer after this frame's actions checked for a folder to open.
     if model.folder_wanted() {

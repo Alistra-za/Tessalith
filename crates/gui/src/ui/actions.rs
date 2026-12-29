@@ -772,6 +772,29 @@ fn act(a: &Action, model: &mut AppModel, ctx: &egui::Context) -> Option<&'static
     Some(a.id)
 }
 
+/// Keep the request in the model while fields commit. A deferred callback would run before the next
+/// frame checks which window owns the input (Notes FC8, TS6).
+pub(super) fn try_open(ctx: &egui::Context, model: &mut AppModel, blocked: bool) {
+    if !model.folder_wanted() {
+        return;
+    }
+    if blocked
+        || model.shell_blocks_open
+        || model.nav.palette.is_some()
+        || model.nav.sheet
+        || model.rename_set.is_some()
+        || super::presets::question_open(ctx, model)
+        || ctx.input(|i| i.viewport().close_requested())
+    {
+        model.cancel_wanted("another question or a close request took priority");
+    } else if ctx.egui_wants_keyboard_input() || super::centre_tabs::field_anywhere(ctx) {
+        super::centre_tabs::end_typing(ctx);
+        ctx.request_repaint();
+    } else {
+        model.open_wanted();
+    }
+}
+
 /// The keys of this frame. Called first thing in the frame, before any widget has seen the input: Ctrl+K must not
 /// reach a focused text field (egui's Ctrl+K deletes to the end of the line), and a key that runs an action is
 /// consumed so no widget acts on it too. Nothing fires while a dialog, a modal, a popup or a sets-column box
@@ -796,11 +819,6 @@ pub fn keys(
         modal,
     };
     ctx.data_mut(|d| d.insert_temp(at_start_id(), now));
-    // Here, once a frame in every view and before any field draws: a focused one commits this frame and the folder
-    // opens in the next (Note FC8).
-    if model.folder_wanted() {
-        super::after_commit(ctx, model, AppModel::open_wanted);
-    }
     let esc = ctx.input(|i| i.key_pressed(Key::Escape));
     let text = focused || before.focused && esc;
     let in_field = field || before.field && esc;
@@ -808,7 +826,8 @@ pub fn keys(
         || model.dialog.is_some()
         || egui::Popup::is_any_open(ctx)
         || super::columns::combo_menu_open(ctx);
-    if blocked {
+    try_open(ctx, model, blocked);
+    if blocked || model.dialog.is_some() {
         return None;
     }
     // Note FC8 (supersedes AG23 and AG32's refusal): Ctrl+S in a text field ends the edit, which commits on its focus
