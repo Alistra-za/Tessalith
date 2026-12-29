@@ -488,6 +488,87 @@ struct Half {
     waits: Option<String>,
 }
 
+/// An interrupted pair can leave the two newest texts unrelated. Only fall back when both
+/// would be refused. A newer standalone edit or a partner already in the document wins (SY2).
+fn choose_complete_pair(
+    halves: &mut [Option<Half>; 2],
+    sets: Option<&crate::sets_doc::SetsDoc>,
+    recovered_keys: &mut Vec<&'static str>,
+) {
+    use crate::crash_log::{Recovery, Seen};
+    let [Some(a), Some(b)] = halves else { return };
+    let (Some((_, first)), Some((_, second))) = (&a.found, &b.found) else {
+        return;
+    };
+    let parted = |partners: &[String], other: &Half, chosen: &str| {
+        let saved = engine::publish::sha256_hex(other.doc_text.as_bytes());
+        !partners.is_empty()
+            && partners
+                .iter()
+                .all(|p| !p.is_empty() && p != chosen && *p != saved && !other.nothing.contains(p))
+    };
+    if !a.missed.is_empty()
+        || !b.missed.is_empty()
+        || !parted(&first.partners, b, second.chosen_sha256())
+        || !parted(&second.partners, a, first.chosen_sha256())
+    {
+        return;
+    }
+
+    // Discovery's candidates are newest first and have already passed the age and hold checks.
+    // The partner list and the bytes must still belong to that very candidate.
+    fn eligible<'a>(
+        half: &'a Half,
+        rec: &'a crate::crash_log::RecoveryFound,
+    ) -> impl Iterator<Item = &'a Seen> {
+        rec.candidates.iter().filter_map(move |(path, sha)| {
+            half.seen
+                .iter()
+                .find(|s| s.path == *path && s.sha256 == *sha)
+        })
+    }
+    let pending = |half: &Half, candidate: &Seen, doc: Option<&crate::sets_doc::SetsDoc>| {
+        let raw = candidate.text.as_deref()?;
+        let (Recovery::Pending(text), keys) = recovery_kind(doc, raw, &half.path, &half.doc_text)
+        else {
+            return None;
+        };
+        let refused = if doc.is_some() {
+            crate::sets_doc::unrestorable(&text)
+        } else {
+            crate::project::not_toml(&text)
+        };
+        if refused.is_some() {
+            return None;
+        }
+        let mut rec = half.found.as_ref()?.1.clone();
+        raw.clone_into(&mut rec.text);
+        rec.chosen.clone_from(&candidate.path);
+        rec.partners.clone_from(&candidate.partners);
+        Some(((text, rec), keys))
+    };
+    let mut chosen = None;
+    'pairs: for left in eligible(a, first) {
+        for partner in eligible(b, second) {
+            if !left.partners.contains(&partner.sha256) || !partner.partners.contains(&left.sha256)
+            {
+                continue;
+            }
+            if let (Some((project, _)), Some((side, keys))) =
+                (pending(a, left, None), pending(b, partner, sets))
+            {
+                chosen = Some((project, side, keys));
+                break 'pairs;
+            }
+        }
+    }
+    if let Some((project, side, keys)) = chosen {
+        a.found = Some(project);
+        b.found = Some(side);
+        *recovered_keys = keys;
+    }
+}
+
 /// Note SY2: takes out of `halves` each recovery whose partner, the other file's text written with it, is neither
 /// restored beside it nor already in that file. `said` gets a warning for each.
 fn refuse_parted(halves: &mut [Option<Half>; 2], said: &mut Vec<String>, notes: &mut Vec<String>) {
@@ -7989,7 +8070,7 @@ impl AppModel {
             let mut next = first.found;
             // An empty recovery goes alone (FS-C105) and one that can't be restored is let go of (Note RS3), and discovery
             // runs again so the next older one is offered in this load.
-            while let Some(mut rec) = next.take() {
+            while let Some(rec) = next.take() {
                 let sets = self.sets_doc.as_ref().filter(|_| i == 1);
                 let (kind, keys) = recovery_kind(sets, &rec.text, &path, &half.doc_text);
                 if kind != Recovery::Empty {
@@ -8005,8 +8086,6 @@ impl AppModel {
                             _ => crate::sets_doc::unrestorable(&t),
                         };
                         let Some(why) = refused else {
-                            // The toast's Undo discards these: the text the user is shown, not the other candidates.
-                            rec.candidates.retain(|(p, _)| *p == rec.chosen);
                             half.found = Some((t, rec));
                             break;
                         };
@@ -8035,9 +8114,8 @@ impl AppModel {
             };
             let sets = self.sets_doc.as_ref().filter(|_| i == 1);
             let nothing = |s: &&crash_log::Seen| {
-                std::fs::read_to_string(&s.path).is_ok_and(|t| {
-                    engine::publish::sha256_hex(t.as_bytes()) == s.sha256
-                        && recovery_kind(sets, &t, &half.path, &half.doc_text).0 == Recovery::Empty
+                s.text.as_deref().is_some_and(|t| {
+                    recovery_kind(sets, t, &half.path, &half.doc_text).0 == Recovery::Empty
                 })
             };
             half.nothing = half
@@ -8047,6 +8125,7 @@ impl AppModel {
                 .map(|s| s.sha256.clone())
                 .collect();
         }
+        choose_complete_pair(&mut halves, self.sets_doc.as_ref(), &mut recovered_keys);
         refuse_parted(&mut halves, &mut unrestored, &mut notes);
         let kept = [0, 1].map(|i| {
             halves[i]
@@ -8092,7 +8171,11 @@ impl AppModel {
                 // not offer it.
                 self.held_recovery.remove(&path);
             }
-            *slot = half.found;
+            // The toast's Undo can discard only the recovery this load actually offered (SH3).
+            *slot = half.found.map(|(text, mut rec)| {
+                rec.candidates.retain(|(p, _)| *p == rec.chosen);
+                (text, rec)
+            });
         }
         for note in notes {
             self.messages.log(messages::Severity::Warning, note);

@@ -1240,6 +1240,8 @@ pub struct Discovery {
 /// One recorded recovery as a discovery saw it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Seen {
+    /// Bytes matched to this index entry, so pair selection never needs a second read (TR5).
+    pub(crate) text: Option<String>,
     pub sha256: String,
     pub path: PathBuf,
     /// Older than the document.
@@ -1289,6 +1291,7 @@ pub fn discover(file: &Path, held: Option<&str>, skip: &[PathBuf]) -> Discovery 
     let seen = all
         .iter()
         .map(|c| Seen {
+            text: std::str::from_utf8(&c.bytes).ok().map(str::to_owned),
             sha256: c.sha256.clone(),
             path: c.path.clone(),
             older: older(c),

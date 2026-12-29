@@ -345,6 +345,24 @@ fn a_recovery_written_alone_is_judged_alone() {
 }
 
 #[test]
+fn an_interrupted_pair_leaves_the_last_complete_pair_to_restore() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, toml, sets) = project(d.path());
+    crash_both(&toml, TOML_EDIT, &sets, SETS_EDIT);
+    let orphan = "# later\ntarget = \"cs\"\n";
+    crash_both(&toml, orphan, &sets, "[project]\njson_name = \"later\"\n");
+    std::fs::remove_file(crash_log::recovery_path(&sets)).unwrap();
+    let mut m = open(&root);
+    assert_eq!(texts(&m), [TOML_EDIT, SETS_EDIT], "{}", warned(&m));
+    assert!(warned(&m).contains("sdc.toml.recovery"), "{}", warned(&m));
+    m.save().unwrap();
+    assert_eq!(
+        std::fs::read_to_string(crash_log::recovery_path(&toml)).unwrap(),
+        orphan
+    );
+}
+
+#[test]
 fn of_two_windows_the_later_pair_comes_back() {
     let d = tempfile::tempdir().unwrap();
     let (root, toml, sets) = project(d.path());
