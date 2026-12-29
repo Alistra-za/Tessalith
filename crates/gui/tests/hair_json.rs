@@ -1244,6 +1244,26 @@ fn retype_to_complex(blocked: bool) {
     let hair = m.export.files.iter().filter(|f| f.kind == FileKind::Hair);
     let failed = hair.filter(|f| f.state == FileState::Failed).count();
     assert_eq!(failed, 0, "{:?}", m.export.files);
+
+    if !blocked {
+        let dds = json.with_extension("dds");
+        let kept = std::fs::read(&json).unwrap();
+        std::fs::write(&dds, b"another program's").unwrap();
+        let listed = lines(&m);
+        export(&mut m);
+        let hair: Vec<_> = m
+            .export
+            .files
+            .iter()
+            .filter(|f| f.kind == FileKind::Hair)
+            .collect();
+        assert_eq!(hair.len(), 1, "{:?}", m.export.files);
+        assert_eq!(hair[0].state, FileState::Failed);
+        assert_eq!(hair[0].path, json);
+        assert_eq!(std::fs::read(&json).unwrap(), kept);
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert_eq!(listed[0].path, json);
+    }
 }
 
 #[test]

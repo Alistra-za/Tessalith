@@ -430,7 +430,7 @@ pub(super) fn prepare(m: &AppModel, for_export: bool) -> Option<PendingHair> {
         // run, and Review must not promise it. With neither file left there is nothing to correct.
         if r.gone {
             r.expected = (!partial || was_packed(record_for(&shas, &r.json)))
-                && (r.json.exists() || r.normal.exists());
+                && (r.json.try_exists().unwrap_or(true) || r.normal.try_exists().unwrap_or(true));
         }
         r
     });
@@ -534,6 +534,15 @@ impl PendingHair {
         }
         let may = |r: &HairRow| {
             let last = record_for(shas, &r.json);
+            // A gone texture's DDS may have been replaced even where the recorded type would leave its JSON alone.
+            if r.gone
+                && !matches!(
+                    self.due(&mut |_| Ok(None), r, last, &mut vec![]),
+                    Due::Nothing
+                )
+            {
+                return true;
+            }
             // Whether the normal, and the flow, are the planned one.
             [(false, false), (false, true), (true, false), (true, true)]
                 .into_iter()
@@ -767,8 +776,9 @@ impl PendingHair {
             Ok(None) => {
                 // Beside another type of file that a gone texture left, the JSON is another kind's; with no JSON there is
                 // nothing left to correct.
-                let other =
-                    r.gone && (matches!(on_disk(&r.normal), Ok(Some(_))) || !r.json.exists());
+                let other = r.gone
+                    && (matches!(on_disk(&r.normal), Ok(Some(_)))
+                        || matches!(r.json.try_exists(), Ok(false)));
                 match r.expected && !other {
                     true => Due::Not(WHY.into()),
                     false => Due::Nothing,
