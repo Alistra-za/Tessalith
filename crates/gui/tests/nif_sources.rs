@@ -558,12 +558,11 @@ fn an_output_in_a_mod_of_the_load_order_is_refused() {
     assert!(run_set(&setting(&found, &lookup, &over)).is_err());
     let repo = m.path().join("repo");
     std::fs::create_dir_all(repo.join("meshes")).unwrap();
-    if junction(
+    junction(
         &m.path().join("mods").join("B").join("meshes"),
         &repo.join("meshes"),
-    ) {
-        assert!(run_set(&setting(&found, &lookup, &repo)).is_err());
-    }
+    );
+    assert!(run_set(&setting(&found, &lookup, &repo)).is_err());
     // A new mod beside them, and a file that wasn't looked up.
     assert!(run_set(&setting(&found, &lookup, &m.path().join("mods/New"))).is_ok());
     let own = put_at(m.path(), "own/a.nif", &mesh(1.0));
@@ -571,13 +570,16 @@ fn an_output_in_a_mod_of_the_load_order_is_refused() {
     assert!(r.is_ok(), "{r:?}");
 }
 
-fn junction(link: &Path, target: &Path) -> bool {
-    std::process::Command::new("cmd")
+fn junction(link: &Path, target: &Path) {
+    let made = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(link)
         .arg(target)
-        .output()
-        .is_ok_and(|o| o.status.success())
+        .output();
+    assert!(
+        made.as_ref().is_ok_and(|o| o.status.success()),
+        "mklink /J failed: {made:?}"
+    );
 }
 
 /// Mod managers deploy with links; one that leads back up ends.
@@ -591,16 +593,12 @@ fn a_linked_meshes_folder_is_walked() {
     put(d.path(), "third/d.nif", &mesh(1.0));
     // `mklink` takes no `/`.
     let at = |parts: &[&str]| d.path().join(parts.iter().collect::<PathBuf>());
-    let linked = junction(&at(&["Data", "meshes"]), &at(&["real"]))
-        && junction(&at(&["real", "sub", "up"]), &at(&["real"]))
-        && junction(&at(&["real", "more"]), &at(&["other"]))
-        && junction(&at(&["other", "back"]), &at(&["third"]))
-        && junction(&at(&["third", "on"]), &at(&["other"]))
-        && junction(&at(&["other", "home"]), &at(&["real"]));
-    if !linked {
-        eprintln!("skipped: no junction could be made here");
-        return;
-    }
+    junction(&at(&["Data", "meshes"]), &at(&["real"]));
+    junction(&at(&["real", "sub", "up"]), &at(&["real"]));
+    junction(&at(&["real", "more"]), &at(&["other"]));
+    junction(&at(&["other", "back"]), &at(&["third"]));
+    junction(&at(&["third", "on"]), &at(&["other"]));
+    junction(&at(&["other", "home"]), &at(&["real"]));
     let lookup = Lookup {
         data: vec![d.path().join("Data")],
         ..Lookup::default()

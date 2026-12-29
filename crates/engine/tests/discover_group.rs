@@ -451,7 +451,7 @@ fn link_dir(link: &Path, target: &Path) {
             .arg(target)
             .output()
             .unwrap();
-        assert!(ok.status.success(), "{ok:?}");
+        assert!(ok.status.success(), "mklink /J failed: {ok:?}");
     }
     #[cfg(unix)]
     std::os::unix::fs::symlink(target, link).unwrap();
@@ -553,34 +553,27 @@ fn game_path_of_a_textures_root_holding_mods_starts_at_the_mods_textures() {
     );
 }
 
-/// A directory link `link` -> `target`: a symlink, else (Windows, no privilege) a junction. `false` when neither can
-/// be made here.
-fn make_dir_link(link: &Path, target: &Path) -> bool {
+fn make_dir_link(link: &Path, target: &Path) {
     #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_dir(target, link).is_ok()
-            || std::process::Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(link)
-                .arg(target)
-                .output()
-                .is_ok_and(|o| o.status.success())
+    match std::os::windows::fs::symlink_dir(target, link) {
+        Ok(()) => return,
+        Err(e) => assert_eq!(
+            e.raw_os_error(),
+            Some(1314),
+            "cannot create directory symlink: {e}"
+        ),
     }
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(target, link).is_ok()
-    }
+    link_dir(link, target);
 }
 
-/// A file link `link` -> `target`. `false` when none can be made here.
-fn link_file(target: &Path, link: &Path) -> bool {
+fn link_file(target: &Path, link: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        std::os::windows::fs::symlink_file(target, link).is_ok()
+        std::os::windows::fs::symlink_file(target, link)
     }
     #[cfg(unix)]
     {
-        std::os::unix::fs::symlink(target, link).is_ok()
+        std::os::unix::fs::symlink(target, link)
     }
 }
 
@@ -592,8 +585,12 @@ fn a_file_link_into_the_output_folder_is_skipped() {
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(input.join("a.png"), b"x").unwrap();
     std::fs::write(out.join("b.dds"), b"x").unwrap();
-    if !link_file(&out.join("b.dds"), &input.join("link.dds")) {
-        eprintln!("skipped: cannot create a file symlink here (Windows without Developer Mode)");
+    if let Err(e) = link_file(&out.join("b.dds"), &input.join("link.dds")) {
+        assert!(
+            cfg!(windows) && e.raw_os_error() == Some(1314),
+            "cannot create symbolic link: {e}"
+        );
+        eprintln!("skipped: missing privilege to create a symbolic link ({e})");
         return;
     }
     let (files, skipped) =
@@ -613,8 +610,12 @@ fn an_in_place_run_still_reads_a_file_link() {
     std::fs::create_dir_all(input.join("sub")).unwrap();
     std::fs::write(input.join("a.png"), b"x").unwrap();
     std::fs::write(input.join("sub/b.dds"), b"x").unwrap();
-    if !link_file(&input.join("sub/b.dds"), &input.join("link.dds")) {
-        eprintln!("skipped: cannot create a file symlink here (Windows without Developer Mode)");
+    if let Err(e) = link_file(&input.join("sub/b.dds"), &input.join("link.dds")) {
+        assert!(
+            cfg!(windows) && e.raw_os_error() == Some(1314),
+            "cannot create symbolic link: {e}"
+        );
+        eprintln!("skipped: missing privilege to create a symbolic link ({e})");
         return;
     }
     // The link and its target are one file (BQ1 keeps the first seen).
@@ -640,10 +641,7 @@ fn recursive_discovery_follows_links_and_reports_a_loop() {
     std::fs::create_dir_all(&real).unwrap();
     std::fs::create_dir_all(&input).unwrap();
     std::fs::write(real.join("a.png"), b"x").unwrap();
-    if !make_dir_link(&input.join("link"), &real) {
-        eprintln!("SKIPPED: cannot create a directory link here (no privilege)");
-        return;
-    }
+    make_dir_link(&input.join("link"), &real);
     let (files, skipped) = discover_reporting(
         std::slice::from_ref(&input),
         &d.path().join("out"),
@@ -656,7 +654,7 @@ fn recursive_discovery_follows_links_and_reports_a_loop() {
     assert!(skipped.is_empty(), "{skipped:?}");
 
     // A link back up to its own ancestor is a loop: one warning line, and the walk ends.
-    assert!(make_dir_link(&real.join("up"), &input));
+    make_dir_link(&real.join("up"), &input);
     let (_, skipped) = discover_reporting(&[input], &d.path().join("out"), true, None).unwrap();
     assert!(!skipped.is_empty(), "a link loop was dropped silently");
 }
@@ -672,10 +670,7 @@ fn a_link_to_the_output_folder_is_not_read_back() {
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(input.join("a.png"), b"x").unwrap();
     std::fs::write(out.join("made.png"), b"x").unwrap();
-    if !make_dir_link(&input.join("back"), &out) {
-        eprintln!("SKIPPED: cannot create a directory link here (no privilege)");
-        return;
-    }
+    make_dir_link(&input.join("back"), &out);
     let (files, _) = discover_reporting(std::slice::from_ref(&input), &out, true, None).unwrap();
     let rels: Vec<_> = files.iter().map(|f| f.rel.clone()).collect();
     assert_eq!(rels, vec![Path::new("a.png")]);

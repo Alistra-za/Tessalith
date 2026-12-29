@@ -868,10 +868,10 @@ mod tests {
             .arg(out.join("armor"))
             .arg(&elsewhere)
             .output();
-        if !made.is_ok_and(|o| o.status.success()) {
-            eprintln!("skipped: a junction cannot be created here");
-            return;
-        }
+        assert!(
+            made.as_ref().is_ok_and(|o| o.status.success()),
+            "mklink /J failed: {made:?}"
+        );
         let segs = ["textures", "armor", "x.dds"];
         let why = mask_path(&out, &segs, 1, "x").unwrap_err();
         assert!(why.contains("link"), "{why}");

@@ -741,15 +741,20 @@ fn settings_save_refuses_a_link() {
     let bytes = b"broken = [";
     std::fs::write(&sentinel, bytes).unwrap();
     if let Err(e) = std::os::windows::fs::symlink_file(&sentinel, &p) {
+        assert_eq!(
+            e.raw_os_error(),
+            Some(1314),
+            "cannot create file symlink: {e}"
+        );
         let junction = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(&p)
             .arg(&target_dir)
             .output();
-        if !junction.as_ref().is_ok_and(|o| o.status.success()) {
-            eprintln!("skipped: file symlink unavailable ({e}); junction failed ({junction:?})");
-            return;
-        }
+        assert!(
+            junction.as_ref().is_ok_and(|o| o.status.success()),
+            "mklink /J failed: {junction:?}"
+        );
     }
     let linked_to = std::fs::read_link(&p).unwrap();
 

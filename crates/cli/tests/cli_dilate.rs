@@ -997,10 +997,10 @@ fn a_second_spelling_dropped_changes_no_winner() {
         .arg(&a)
         .arg(&z)
         .output();
-    if !made.is_ok_and(|o| o.status.success()) {
-        eprintln!("skipped: a junction cannot be created here");
-        return;
-    }
+    assert!(
+        made.as_ref().is_ok_and(|o| o.status.success()),
+        "mklink /J failed: {made:?}"
+    );
     let [zr, br, ar] = [&z, &b, &a].map(|f| s(&f.join("rock.png")));
     let (code, _, err) = run(&[&zr, &br, &ar, "--out", &s(&o), "--overwrite"]);
     assert_eq!(code, 1, "{err}");
@@ -1023,10 +1023,10 @@ fn an_image_found_over_two_junctions_is_one_input() {
             .arg(tex.join(way).join("shared"))
             .arg(tex.join("real"))
             .output();
-        if !made.is_ok_and(|o| o.status.success()) {
-            eprintln!("skipped: a junction cannot be created here");
-            return;
-        }
+        assert!(
+            made.as_ref().is_ok_and(|o| o.status.success()),
+            "mklink /J failed: {made:?}"
+        );
     }
     // Windows takes the `..` from the spelling: each junction is its own parent.
     let pattern = format!(r"{}\*\shared\*\..\rock.png", s(&tex));
@@ -1045,7 +1045,11 @@ fn a_link_to_an_image_is_no_second_copy() {
     write_mask(&b.join("rock_matid.png"), 4, 4, |x, _| x < 2);
     write_mask(&a.join("rock_matid.png"), 4, 4, |x, _| x < 2);
     if let Err(e) = std::os::windows::fs::symlink_file(b.join("rock.png"), a.join("rock.png")) {
-        eprintln!("skipped: no file link here ({e})");
+        assert!(
+            e.raw_os_error() == Some(1314),
+            "cannot create symbolic link: {e}"
+        );
+        eprintln!("skipped: missing privilege to create a symbolic link ({e})");
         return;
     }
     let [br, ar] = [&b, &a].map(|f| s(&f.join("rock.png")));
@@ -1089,7 +1093,11 @@ fn a_linked_mask_that_is_the_output_keeps_its_bytes() {
     let mask = out.join("rock.png");
     write_mask(&mask, 4, 4, |x, _| x < 2);
     if let Err(e) = std::os::windows::fs::symlink_file(&mask, src.join("rock_matid.png")) {
-        eprintln!("skipped: no file link here ({e})");
+        assert!(
+            e.raw_os_error() == Some(1314),
+            "cannot create symbolic link: {e}"
+        );
+        eprintln!("skipped: missing privilege to create a symbolic link ({e})");
         return;
     }
     let before = std::fs::read(&mask).unwrap();
@@ -1119,10 +1127,10 @@ fn a_junction_to_the_same_folder_is_no_second_output() {
         .arg(&way)
         .arg(&a)
         .output();
-    if !made.is_ok_and(|o| o.status.success()) {
-        eprintln!("skipped: a junction cannot be created here");
-        return;
-    }
+    assert!(
+        made.as_ref().is_ok_and(|o| o.status.success()),
+        "mklink /J failed: {made:?}"
+    );
     let (code, out, err) = run(&[
         &s(&a.join("rock.png")),
         &s(&way.join("rock.tga")),

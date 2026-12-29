@@ -899,10 +899,10 @@ fn a_refused_packed_or_cube_file_ends_every_source() {
         .arg(&out)
         .arg(&input)
         .output();
-    if !made.is_ok_and(|o| o.status.success()) {
-        eprintln!("skipped: no junction here");
-        return;
-    }
+    assert!(
+        made.as_ref().is_ok_and(|o| o.status.success()),
+        "mklink /J failed: {made:?}"
+    );
     let mut req = request(d.path(), Target::Cs, &["packing.prefer=raw"]);
     req.overrides
         .push(parse_set("file:**/sky_*.png.subtype=cubemap").unwrap());

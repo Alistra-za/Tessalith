@@ -202,10 +202,10 @@ mod tests {
             .arg(&way)
             .arg(&real)
             .output();
-        if !made.is_ok_and(|o| o.status.success()) {
-            eprintln!("skipped: a junction cannot be created here");
-            return;
-        }
+        assert!(
+            made.as_ref().is_ok_and(|o| o.status.success()),
+            "mklink /J failed: {made:?}"
+        );
         let src = Path::new("a.dds");
         std::fs::write(real.join("rock.png"), b"x").unwrap();
         let mut c = Claims::default();

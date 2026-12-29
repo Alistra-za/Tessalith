@@ -2095,17 +2095,16 @@ mod tests {
     use super::{folder_files, CancelToken};
     use std::path::Path;
 
-    /// The junction, or why `mklink /J` was refused (the test prints that and returns).
-    fn junction(link: &Path, target: &Path) -> Result<(), String> {
+    fn junction(link: &Path, target: &Path) {
         let made = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(link)
             .arg(target)
             .output();
-        match made {
-            Ok(o) if o.status.success() => Ok(()),
-            other => Err(format!("{other:?}")),
-        }
+        assert!(
+            made.as_ref().is_ok_and(|o| o.status.success()),
+            "mklink /J failed: {made:?}"
+        );
     }
 
     /// Two planned jobs can share a key: an output outside a relative output root keeps its whole spelling, which can
@@ -2217,12 +2216,8 @@ mod tests {
     fn folder_files_does_not_follow_a_junction() {
         let d = tempfile::tempdir().unwrap();
         let (top, outside) = tree(d.path());
-        let made =
-            junction(&top.join("loop"), &top).and_then(|()| junction(&top.join("out"), &outside));
-        if let Err(e) = made {
-            eprintln!("skipped: no junction here ({e})");
-            return;
-        }
+        junction(&top.join("loop"), &top);
+        junction(&top.join("out"), &outside);
         assert_eq!(walked(&top), ["a.dds", "sub\\b.dds"]);
     }
 
@@ -2231,7 +2226,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (top, outside) = tree(d.path());
         if let Err(e) = std::os::windows::fs::symlink_dir(&outside, top.join("linked")) {
-            eprintln!("skipped: no directory symlink here ({e})");
+            assert!(
+                e.raw_os_error() == Some(1314),
+                "cannot create symbolic link: {e}"
+            );
+            eprintln!("skipped: missing privilege to create a symbolic link ({e})");
             return;
         }
         assert_eq!(walked(&top), ["a.dds", "sub\\b.dds"]);
@@ -2264,7 +2263,7 @@ mod tests {
         if let Err(e) = std::os::windows::fs::symlink_file(&written, &link) {
             assert_eq!(e.raw_os_error(), Some(1314), "{e}");
             std::fs::create_dir(&written).unwrap();
-            junction(&link, &written).unwrap();
+            junction(&link, &written);
         } else {
             std::fs::write(&written, b"ours").unwrap();
         }
@@ -2329,10 +2328,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let (top, _) = tree(d.path());
         let root = d.path().join("root");
-        if let Err(e) = junction(&root, &top) {
-            eprintln!("skipped: no junction here ({e})");
-            return;
-        }
+        junction(&root, &top);
         assert_eq!(walked(&root), Vec::<String>::new());
     }
 }

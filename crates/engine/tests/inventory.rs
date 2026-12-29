@@ -403,15 +403,9 @@ fn what_is_in_the_way_is_said() {
     let folder = Failed("a folder has this name".into());
     assert_eq!(both(&req), [folder.clone(), folder]);
 
-    let junction = |link: &Path| {
+    for link in [&pbr, &van] {
         std::fs::remove_dir(link).unwrap();
-        let mut cmd = std::process::Command::new("cmd");
-        let made = cmd.args(["/C", "mklink", "/J"]).arg(link).arg(&m).output();
-        made.is_ok_and(|o| o.status.success())
-    };
-    if !(junction(&pbr) && junction(&van)) {
-        eprintln!("skipped: no junction here");
-        return;
+        dir_link(link, &m);
     }
     let link = Kept(NotWrittenReason::Link.to_string());
     assert_eq!(both(&req), [link.clone(), link]);
@@ -429,7 +423,11 @@ fn a_linked_file_has_the_runs_reason() {
     #[cfg(not(windows))]
     let link = std::os::unix::fs::symlink::<&PathBuf, PathBuf>;
     if let Err(e) = link(&theirs, out.join(CUP)) {
-        eprintln!("skipped: no file link here ({e})");
+        assert!(
+            cfg!(windows) && e.raw_os_error() == Some(1314),
+            "cannot create symbolic link: {e}"
+        );
+        eprintln!("skipped: missing privilege to create a symbolic link ({e})");
         return;
     }
     let req = request(&m, &out);

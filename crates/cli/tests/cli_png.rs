@@ -765,9 +765,8 @@ fn an_entry_that_cannot_be_looked_at_is_named() {
     let (gone, sub) = (d.path().join("gone"), tex.join("closed").join("sub"));
     std::fs::create_dir_all(&gone).unwrap();
     std::fs::create_dir_all(&sub).unwrap();
-    if junction(&tex.join("dangling"), &gone) {
-        std::fs::remove_dir(&gone).unwrap();
-    }
+    junction(&tex.join("dangling"), &gone);
+    std::fs::remove_dir(&gone).unwrap();
     let pattern = s(&tex.join("*").join("sub").join("*.dds"));
     let run_to = |out: &str| run(&[&pattern, "--out", &s(&d.path().join(out))]);
     let (code, _, err) = run_to("quiet");
@@ -901,7 +900,11 @@ fn an_output_never_replaces_an_input() {
     #[cfg(not(windows))]
     let made = std::os::unix::fs::symlink(&real, &link);
     if let Err(e) = made {
-        eprintln!("skipped: symbolic links cannot be made here ({e})");
+        assert!(
+            cfg!(windows) && e.raw_os_error() == Some(1314),
+            "cannot create symbolic link: {e}"
+        );
+        eprintln!("skipped: missing privilege to create a symbolic link ({e})");
         return;
     }
     let before = std::fs::read(&real).unwrap();
@@ -917,14 +920,16 @@ fn an_output_never_replaces_an_input() {
     }
 }
 
-/// A junction at `link` to `target`; false where none can be made.
-fn junction(link: &Path, target: &Path) -> bool {
+fn junction(link: &Path, target: &Path) {
     let made = std::process::Command::new("cmd")
         .args(["/C", "mklink", "/J"])
         .arg(link)
         .arg(target)
         .output();
-    made.is_ok_and(|o| o.status.success())
+    assert!(
+        made.as_ref().is_ok_and(|o| o.status.success()),
+        "mklink /J failed: {made:?}"
+    );
 }
 
 /// Catches a write that follows a junction below the output root, and one through a `png` folder that is one.
@@ -943,10 +948,8 @@ fn a_link_below_the_output_root_is_refused() {
     for n in ["iron.png", "rock.png"] {
         std::fs::write(away.join(n), b"theirs").unwrap();
     }
-    if !junction(&out.join("armor"), &away) || !junction(&tex.join("png"), &away) {
-        eprintln!("skipped: a junction cannot be created here");
-        return;
-    }
+    junction(&out.join("armor"), &away);
+    junction(&tex.join("png"), &away);
     let (code, text, err) = run(&[&s(&tex), "--recursive", "--overwrite", "--out", &s(&out)]);
     assert_eq!(code, 1, "{err}");
     assert!(
@@ -1164,12 +1167,8 @@ fn a_project_is_found_through_a_junction_either_way() {
     touch(proj.join("sdc.toml"));
     small(&store.join("rock.dds"), 1);
     small(&proj.join("own").join("iron.dds"), 1);
-    if !junction(&proj.join("textures"), &store)
-        || !junction(&d.path().join("way in"), &proj.join("own"))
-    {
-        eprintln!("skipped: a junction cannot be created here");
-        return;
-    }
+    junction(&proj.join("textures"), &store);
+    junction(&d.path().join("way in"), &proj.join("own"));
     for p in [
         proj.join("textures").join("rock.dds"),
         d.path().join("way in").join("iron.dds"),

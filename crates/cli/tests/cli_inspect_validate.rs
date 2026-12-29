@@ -584,10 +584,10 @@ fn inspect_verbose_without_images_names_unreadable_entries() {
         .arg(&target)
         .output();
     std::fs::remove_dir(&target).unwrap();
-    if !made.is_ok_and(|o| o.status.success()) {
-        eprintln!("skipped: a junction cannot be created here");
-        return;
-    }
+    assert!(
+        made.as_ref().is_ok_and(|o| o.status.success()),
+        "mklink /J failed: {made:?}"
+    );
     let run = |flag: &str| {
         let o = sdc().args(["inspect", flag]).arg(&dir).output().unwrap();
         assert_eq!(code(&o), 0, "{}", text(&o.stderr));
