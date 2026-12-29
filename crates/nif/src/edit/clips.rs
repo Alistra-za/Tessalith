@@ -644,7 +644,9 @@ impl Work<'_> {
     ) -> Result<(), Refused> {
         let name = label(&clip.name);
         let old = usize::try_from(s.text_keys).ok().filter(|_| was.is_some());
-        let old = old.and_then(|i| read_text_keys(self.h, self.b, i).ok());
+        let unread = |e| Refused::Clip(format!("{name}: its text keys can't be read ({e})"));
+        let old = old.map(|i| read_text_keys(self.h, self.b, i)).transpose();
+        let old = old.map_err(unread)?;
         let (title, old) = old.unwrap_or((-1, vec![]));
         let mut keys: Vec<(f32, i32)> = vec![];
         match (&clip.text_keys, was) {

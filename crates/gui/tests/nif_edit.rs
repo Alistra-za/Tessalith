@@ -15694,7 +15694,6 @@ fn a_type_change_off_11_clears_the_mlp_flag_in_the_same_undo_step() {
 /// A worklist fix selects the shape its warning is on, also from Root, and leaves no focus request behind.
 #[test]
 fn a_worklist_fix_selects_the_warned_shape() {
-    use sdc_gui::model::meshes::NifTab;
     let mut m = direct(scenes::reversed_owners("textures\\a.dds"));
     let shape = select(&mut m, "A");
     let e = m.edit.as_ref().unwrap();
@@ -15712,7 +15711,9 @@ fn a_worklist_fix_selects_the_warned_shape() {
         None,
     );
     m.select_edit(Selection::Root);
-    m.show_nif_tab("meshes/x.nif", NifTab::Shader, Some(Field::Slsf1));
+    let rows = m.nif_problems();
+    let row = rows.iter().find(|p| p.field == Some(Field::Slsf1)).unwrap();
+    m.show_nif_tab("meshes/x.nif", row.tab, row.field, row.target.as_ref());
     assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(shape));
 }
 
@@ -16892,7 +16893,8 @@ fn nif_warnings_are_problems() {
         },
     )
     .unwrap();
-    let freq = e.model.ctrls[&ctrl_at.block].frequency;
+    let ctrl = ctrl_at.block;
+    let freq = e.model.ctrls[&ctrl].frequency;
     let shader_at = nif::edit::anchor_role(&e.model, Some(sh), Role::Shader).unwrap();
     m.edit_push(
         vec![
@@ -16923,6 +16925,12 @@ fn nif_warnings_are_problems() {
                 text: nif::edit::validate::SKIN_TINT_TYPE.into(),
                 tab: NifTab::Shader,
                 field: Some(Field::Slsf1),
+                shape: None,
+                target: Some(Target::Field {
+                    block: shader,
+                    field: Field::Slsf1
+                }),
+                several: false,
             },
             NifProblem {
                 level: NifLevel::Warning,
@@ -16930,6 +16938,12 @@ fn nif_warnings_are_problems() {
                 text: "Frequency ≤ 0 freezes the controller".into(),
                 tab: NifTab::Controllers,
                 field: Some(Field::Frequency),
+                shape: None,
+                target: Some(Target::Field {
+                    block: ctrl,
+                    field: Field::Frequency
+                }),
+                several: false,
             },
         ],
         "one row each, the blocker once"
@@ -16966,7 +16980,12 @@ fn nif_warnings_are_problems() {
     // The worklist's fix: the row's tab and field. A lit shape is selected, so the Shader tab would show "Shader type".
     let (shape, _) = lit_shape(s.edit.as_ref().unwrap());
     s.select_edit(Selection::Shape(shape));
-    s.show_nif_tab("meshes/x.nif", NifTab::Alpha, Some(Field::AlphaThreshold));
+    s.show_nif_tab(
+        "meshes/x.nif",
+        NifTab::Alpha,
+        Some(Field::AlphaThreshold),
+        None,
+    );
     assert_eq!(
         s.nif_tab,
         Some((NifTab::Alpha, Some(Field::AlphaThreshold)))
@@ -17011,7 +17030,8 @@ fn show_nif_tab_focuses_each_field_kind() {
             "Emissive colour R",
         ),
     ] {
-        h.state_mut().show_nif_tab("meshes/x.nif", tab, Some(field));
+        h.state_mut()
+            .show_nif_tab("meshes/x.nif", tab, Some(field), None);
         h.run_steps(4);
         let n = h.get_by_role_and_label(role, label);
         assert!(
@@ -17028,7 +17048,7 @@ fn nif_tab_request_switches_to_the_meshes_view() {
     let (_d, mut h) = app_edit(1400.0, 900.0, false);
     sdc_gui::ui::header::set_meshes_view(&h.ctx, false);
     h.run_steps(4);
-    h.state_mut().model.nif_tab_request = Some(("meshes/x.nif".into(), NifTab::Alpha, None));
+    h.state_mut().model.nif_tab_request = Some(("meshes/x.nif".into(), NifTab::Alpha, None, None));
     h.run_steps(6);
     assert!(sdc_gui::ui::header::meshes_view_active(&h.ctx));
     assert!(h.state().model.nif_tab_request.is_none());
@@ -24325,12 +24345,225 @@ fn a_worklist_row_of_a_texture_slot_selects_its_shape() {
         (NifTab::Shader, None),
         "premise: {row:?}"
     );
-    m.show_nif_tab("meshes/x.nif", row.tab, row.field);
+    // the set is both shapes'
+    assert_eq!(row.shape.as_deref(), Some("A and 1 more"));
+    assert!(row.several);
+    m.show_nif_tab("meshes/x.nif", row.tab, row.field, row.target.as_ref());
     assert!(
         matches!(m.edit.as_ref().unwrap().selection, Selection::Shape(_)),
         "{:?}",
         m.edit.as_ref().unwrap().selection
     );
+}
+
+/// Two shapes named `a` and `b` under a root, each with its own BSLSP, the Skin Tint flag set on both: one warning
+/// twice.
+fn two_warned_shapes(a: &str, b: &str) -> (MeshesModel, [u32; 2]) {
+    let mut n = builder::Nif::new(100);
+    let (r, a, b) = (n.string("Root"), n.string(a), n.string(b));
+    n.block(
+        "NiNode",
+        scenes::avobj(builder::W::default().i32(r).u32(0).i32(-1))
+            .u32(2)
+            .i32(1)
+            .i32(2)
+            .u32(0)
+            .0,
+    );
+    n.block("BSTriShape", scenes::bstri_named(a, 4, -1));
+    n.block("BSTriShape", scenes::bstri_named(b, 5, -1));
+    n.block("BSShaderTextureSet", scenes::texset(&["textures\\a.dds"]));
+    for _ in 0..2 {
+        n.block("BSLightingShaderProperty", scenes::lsp(0, 3));
+    }
+    let mut m = direct(n.bytes());
+    let shapes = [1, 2];
+    for shape in shapes {
+        let e = m.edit.as_ref().unwrap();
+        let shader = e.model.shape(shape).unwrap().shader.unwrap();
+        let base = e.model.lighting[&shader].lighting.slsf1;
+        let at = nif::edit::anchor_role(&e.model, Some(shape), Role::Shader).unwrap();
+        m.edit_push(
+            vec![Op::SetBits {
+                at,
+                field: Field::Slsf1,
+                mask: 1 << 21,
+                value: 1 << 21,
+                base,
+            }],
+            None,
+        );
+    }
+    (m, shapes)
+}
+
+/// bug-163: the same warning on two shapes is two rows that say which shape, and a click selects that one.
+#[test]
+fn two_shapes_with_one_warning_have_rows_of_their_own() {
+    let (mut m, [a, b]) = two_warned_shapes("A", "B");
+    let rows = m.nif_problems();
+    let rows: Vec<_> = rows
+        .iter()
+        .filter(|p| p.field == Some(Field::Slsf1))
+        .cloned()
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_ne!(rows[0], rows[1]);
+    assert!(rows.iter().all(|p| p.several), "{rows:?}");
+    m.select_edit(Selection::Shape(a));
+    m.show_nif_tab(
+        "meshes/x.nif",
+        rows[1].tab,
+        rows[1].field,
+        rows[1].target.as_ref(),
+    );
+    assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(b));
+}
+
+/// bug-163: two shapes of one name are told apart by the number on their cards.
+#[test]
+fn two_shapes_of_one_name_are_told_apart_by_their_number() {
+    let (mut m, [a, b]) = two_warned_shapes("S", "S");
+    let rows = m.nif_problems();
+    let shapes: Vec<_> = rows
+        .iter()
+        .filter(|p| p.field == Some(Field::Slsf1))
+        .map(|p| p.shape.clone().unwrap())
+        .collect();
+    let number = |s| {
+        let e = m.edit.as_ref().unwrap();
+        format!("#{} S", e.model.index3d[&s])
+    };
+    assert_eq!(shapes, [number(a), number(b)]);
+    let row = rows.iter().find(|p| p.shape == Some(number(b))).unwrap();
+    m.select_edit(Selection::Root);
+    m.show_nif_tab("meshes/x.nif", row.tab, row.field, row.target.as_ref());
+    assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(b));
+}
+
+/// bug-163: a click on a row made before an undo, or whose block is gone, selects no other shape.
+#[test]
+fn a_stale_worklist_row_selects_no_other_shape() {
+    let (mut m, [a, b]) = two_warned_shapes("A", "B");
+    let rows = m.nif_problems();
+    let row = rows
+        .iter()
+        .find(|p| p.shape.as_deref() == Some("B"))
+        .unwrap();
+    assert!(m.undo_edit() && m.undo_edit());
+    m.select_edit(Selection::Shape(a));
+    let gone = Target::Block { block: 99 };
+    m.show_nif_tab("meshes/x.nif", row.tab, row.field, Some(&gone));
+    assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(a));
+    m.show_nif_tab("meshes/x.nif", row.tab, row.field, row.target.as_ref());
+    assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(b));
+}
+
+/// An edit of U offset on `block`'s shader whose base the file doesn't hold: its row is a conflict or "missing".
+fn stale_edit(m: &mut MeshesModel, shape: Option<&str>, block: u32) {
+    m.edit_push(
+        vec![Op::SetField {
+            at: Anchor {
+                block,
+                kind: "BSLightingShaderProperty".into(),
+                shape: shape.map(str::to_string),
+                role: Role::Shader,
+            },
+            field: Field::UvOffset(0),
+            value: Value::F32(1f32.to_bits()),
+            base: Value::F32(5f32.to_bits()),
+        }],
+        None,
+    );
+}
+
+fn shader_of(m: &MeshesModel, shape: u32) -> u32 {
+    m.edit
+        .as_ref()
+        .unwrap()
+        .model
+        .shape(shape)
+        .unwrap()
+        .shader
+        .unwrap()
+}
+
+fn rows_starting(m: &MeshesModel, start: &str) -> Vec<sdc_gui::model::meshes::NifProblem> {
+    let rows = m.nif_problems();
+    let rows = rows.iter().filter(|p| p.text.starts_with(start));
+    rows.cloned().collect()
+}
+
+/// Review R1: the recorded block of an edit whose shape is gone is a number of the old file.
+#[test]
+fn a_row_of_an_edit_whose_shape_is_gone_selects_no_shape() {
+    for (name, start) in [(Some("A"), "A: "), (None, "UV offset U")] {
+        let (mut m, [b, c]) = two_warned_shapes("B", "C");
+        let block = shader_of(&m, c);
+        stale_edit(&mut m, name, block);
+        let rows = rows_starting(&m, start);
+        assert_eq!(rows.len(), 1, "{:?}", m.nif_problems());
+        assert_eq!(rows[0].shape, None);
+        m.select_edit(Selection::Shape(b));
+        m.show_nif_tab("meshes/x.nif", rows[0].tab, None, rows[0].target.as_ref());
+        assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(b));
+    }
+}
+
+/// Review R2: the row of a conflicted extra data edit selects the shape that has the data.
+#[test]
+fn a_conflicted_extra_data_edit_selects_its_shape() {
+    let (mut m, [a, b]) = two_warned_shapes("A", "B");
+    for shape in [a, b] {
+        let e = m.edit.as_ref().unwrap();
+        let at = nif::edit::anchor_role(&e.model, Some(shape), Role::Shape).unwrap();
+        m.edit_push(
+            vec![Op::AddExtra {
+                at,
+                kind: "NiIntegerExtraData".into(),
+                name: "n".into(),
+                value: ExtraValue::Int(5),
+            }],
+            None,
+        );
+    }
+    let e = m.edit.as_ref().unwrap();
+    let role = Role::Extra {
+        on_root: false,
+        name: "n".into(),
+        kind: "NiIntegerExtraData".into(),
+        nth: 0,
+    };
+    let at = nif::edit::anchor_role(&e.model, Some(b), role).unwrap();
+    m.edit_push(
+        vec![Op::EditExtra {
+            at,
+            value: ExtraValue::Int(1),
+            base: ExtraValue::Int(2),
+        }],
+        None,
+    );
+    let rows = rows_starting(&m, "B: Edit extra data");
+    assert_eq!(rows.len(), 1, "{:?}", m.nif_problems());
+    m.select_edit(Selection::Shape(a));
+    m.show_nif_tab("meshes/x.nif", rows[0].tab, None, rows[0].target.as_ref());
+    assert_eq!(m.edit.as_ref().unwrap().selection, Selection::Shape(b));
+}
+
+/// Review R4: conflicts on two shapes of one name (or of none) say which.
+#[test]
+fn conflicts_on_two_shapes_of_one_name_are_told_apart() {
+    let (mut m, shapes) = two_warned_shapes("S", "S");
+    for shape in shapes {
+        let block = shader_of(&m, shape);
+        stale_edit(&mut m, Some("S"), block);
+    }
+    let told: Vec<_> = rows_starting(&m, "S: UV offset U")
+        .into_iter()
+        .map(|p| p.shape.unwrap_or_default())
+        .collect();
+    let number = |s| format!("#{}", m.edit.as_ref().unwrap().model.index3d[&s]);
+    assert_eq!(told, shapes.map(number));
 }
 
 /// Outside Edit, In game / Source is greyed while a scan runs, not silently dead.

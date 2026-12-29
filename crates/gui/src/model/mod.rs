@@ -1819,7 +1819,12 @@ pub struct AppModel {
     pub meshes_store: Option<std::path::PathBuf>,
     pub meshes_rows_loading: bool,
     /// A NIF worklist row's fix: (NIF path, tab, field); app.rs switches to the Meshes view (NIF team, Note GD1).
-    pub nif_tab_request: Option<(String, meshes::NifTab, Option<nif::fields::Field>)>,
+    pub nif_tab_request: Option<(
+        String,
+        meshes::NifTab,
+        Option<nif::fields::Field>,
+        Option<nif::edit::validate::Target>,
+    )>,
     /// Note FC1 (AM14): `Choose preset…` was clicked on this pass (`ctx.cumulative_pass_nr`); the header opens its
     /// Preset menu if it draws within two passes, and drops a stale request.
     pub choose_preset: Option<u64>,

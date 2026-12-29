@@ -272,6 +272,74 @@ fn nif(level: NifLevel, path: &str, text: &str, tab: NifTab) -> NifProblem {
         text: text.into(),
         tab,
         field: None,
+        shape: None,
+        target: None,
+        several: false,
+    }
+}
+
+/// bug-163: a row tells its shape in front of the text; its mark does not, so a mark set before that still holds.
+#[test]
+fn a_nif_rows_mark_does_not_depend_on_its_shape() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    let bare = nif(
+        NifLevel::Warning,
+        "meshes/a.nif",
+        "slot 5 is empty",
+        NifTab::Shader,
+    );
+    let mut shaped = bare.clone();
+    shaped.shape = Some("Blade".into());
+    let row = |m: &mut AppModel, p: NifProblem| {
+        m.set_nif_problems(Arc::new(vec![p]));
+        let rows = problems(m);
+        let row = rows.iter().find(|p| matches!(p.at, At::Nif(_))).unwrap();
+        (row.text.clone(), row.mark.clone())
+    };
+    let (old_text, old_mark) = row(&mut m, bare);
+    let (text, mark) = row(&mut m, shaped);
+    assert_eq!(old_text, "slot 5 is empty");
+    assert_eq!(text, "Blade: slot 5 is empty");
+    assert!(mark.is_some());
+    assert_eq!(mark, old_mark);
+}
+
+/// Review R6: one mark covers the warning on every shape, and the row's button says so when more than one has it.
+#[test]
+fn a_nif_mark_button_says_it_covers_every_shape() {
+    for several in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened(d.path());
+        let mut p = nif(
+            NifLevel::Warning,
+            "meshes/a.nif",
+            "slot 5 is empty",
+            NifTab::Shader,
+        );
+        p.several = several;
+        m.set_nif_problems(Arc::new(vec![p]));
+        let rows = problems(&m);
+        let row = rows.iter().find(|p| matches!(p.at, At::Nif(_))).unwrap();
+        assert_eq!(
+            row.detail.as_deref(),
+            several.then_some(bottom::ONE_MARK_EVERY_SHAPE)
+        );
+        m.show_tab(sdc_gui::model::bottom::BottomTab::Problems);
+        let mut h = harness(m);
+        h.run();
+        h.query_all_by_label_contains("Mark as intended: ")
+            .find(|b| {
+                let name = b.accesskit_node().label().unwrap_or_default();
+                name.ends_with("slot 5 is empty")
+            })
+            .expect("the row's mark button")
+            .hover();
+        h.run();
+        let said = h.query_by_label_contains(
+            "stops counting against Ready. Undo brings it back. One mark covers",
+        );
+        assert_eq!(said.is_some(), several);
     }
 }
 
@@ -346,6 +414,7 @@ fn nif_problems_map_to_rows() {
         Some(Fix::ShowNifTab(
             "meshes/a.nif".into(),
             NifTab::Controllers,
+            None,
             None
         ))
     );
@@ -361,7 +430,7 @@ fn nif_problems_map_to_rows() {
     h.run();
     assert_eq!(
         h.state().nif_tab_request,
-        Some(("meshes/b.nif".into(), NifTab::Shader, None))
+        Some(("meshes/b.nif".into(), NifTab::Shader, None, None))
     );
 }
 
