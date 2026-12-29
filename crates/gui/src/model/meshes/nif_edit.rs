@@ -5223,8 +5223,9 @@ impl MeshesModel {
                 _ => None,
             };
             if let Some(why) = why {
-                // Note OS: no file at the press, one there now and no answer for it: listed too.
-                if let (Some(f), None, Some(a)) = (r.foreign, r.answer, approved) {
+                // Note OS: no file at the press, one there now, no answer for it and no other block: listed too.
+                if let (None, Some(f), None, Some(a)) = (&r.blocked, r.foreign, r.answer, approved)
+                {
                     let path = self.session(&r.path).map(|e| e.export_path.clone());
                     if let Some(path) = path.filter(|p| a.absent.contains(p)) {
                         // kept until `take_nif_stale`, so a row listed again keeps being watched

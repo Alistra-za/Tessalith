@@ -24741,6 +24741,54 @@ fn a_listed_nif_row_stays_while_its_closed_edit_is_read_again() {
     assert_eq!(nif_rows_listed(&h).len(), 1, "gone with its file");
 }
 
+/// Note OS: a NIF something else blocks is not listed: its block is what Messages say.
+#[test]
+fn a_blocked_nif_made_during_the_run_is_not_listed() {
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, _) = nif_out(&h);
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut().model.export_from_review();
+    let (shape, _) = lit_shape(h.state().meshes.edit.as_ref().unwrap());
+    let block = shader_of(&h.state().meshes, shape);
+    stale_edit(&mut h.state_mut().meshes, None, block);
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, b"theirs"));
+    let line = nif_skip_line(&h);
+    assert!(line.contains("Resolve the conflicts first."), "{line}");
+    assert!(nif_rows_listed(&h).is_empty(), "{:?}", nif_rows_listed(&h));
+}
+
+/// Note OS: an approved NIF, deleted before Review's Export and made again during its run, has one row.
+#[test]
+fn an_approved_nif_made_again_during_the_run_is_listed_once() {
+    let (_t, _d, mut h) = review_app();
+    let (path, out_path, _) = nif_out(&h);
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.state_mut()
+        .model
+        .answer_review_nif(&path, true, sha(b"theirs"));
+    h.run_steps(4);
+    std::fs::remove_file(&out_path).unwrap();
+    h.state_mut().model.export_from_review();
+    assert!(
+        h.state().model.export.running.is_some(),
+        "guard: the run is going"
+    );
+    std::fs::write(&out_path, b"other").unwrap();
+    finish_reviews_export(&mut h);
+    assert!(holds(&out_path, b"other"));
+    assert_eq!(
+        nif_rows_listed(&h),
+        [(out_path, Some(sha256_hex(b"other")))]
+    );
+}
+
 /// A NIF that was there at the press, Tessalith's own, and replaced during the run is skipped as before: Messages
 /// only.
 #[test]

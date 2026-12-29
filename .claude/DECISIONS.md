@@ -5040,4 +5040,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 
 ## Note OS — A NIF made during the run is listed (NIF team, 2026-12-28)
 
-- **OS1 Not written for a NIF the press saw absent (bug-56, owner).** A NIF with no file at its export path when Review's Export was pressed, and a file there that Tessalith did not write when the write comes, is listed under Not written as well as named in Messages; the list's Overwrite approves it by that hash. Its row goes when the file is gone or no edit would write it. A file already there at the press is Review's question alone.
+- **OS1 Not written for a NIF the press saw absent (bug-56, owner).** A NIF with no file at its export path when Review's Export was pressed, and a file there that Tessalith did not write when the write comes, is listed under Not written as well as named in Messages, if nothing else blocks the edit (then the block is what Messages say, and the NIF is not listed); the list's Overwrite approves it by that hash. Its row goes when the file is gone or no edit would write it. A file already there at the press is Review's question alone.
