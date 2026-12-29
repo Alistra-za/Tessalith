@@ -33,7 +33,7 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | ff3157d7 | crates/engine/src/api.rs | The skin classification pre-pass misses sub-types named by rules. | Rules need the analysis, which runs later. | A rule names a skin sub-type. |
 | c2d81436 | crates/engine/src/api.rs | A file typed by a rule is invisible to this check. | The BV2 writer dedupe catches duplicates, so none writes twice. | A rule needs the pre-pass to see it. |
 | d3c90748 | crates/engine/src/api.rs | A fuzz map read as PBR fuzz counts by its raw name, though it writes <base>_f.dds. | Two that would write the same file are left to the BV2 writer dedupe. | The pre-pass must see the reading. |
-| 9522b585 | crates/engine/src/api.rs | A set whose only fuzz map is shared in gets neither Fuzz-1a nor the f output. | not stated | The shared fuzz map follow-up F10 lands. |
+| 713d1cf6 | crates/engine/src/api.rs | Only a member fuzz map can mark a set PBR. | Only a hand-written share can leave automatic Default without that map. The borrower gets a warning when the lender packs or converts it (TK1). | One input can have two jobs (F10). |
 | 40e78a38 | crates/engine/src/api.rs | Rule-named sub-types are not seen here. | Rules need the analysis, which runs later. | A rule names one. |
 | 5e0c2507 | crates/engine/src/api.rs | A set classified as skin solely by its chosen shader misses the _wet join unless it is shared. | not stated | Such a project needs its _wet joined. |
 | c006c4c9 | crates/engine/src/api.rs | A Landscape picked later from a mesh is not seen, so _detail_n needs an explicit shader. | plan_sets repeats the IN-DUPLICATE rule after the pick. | not stated |
