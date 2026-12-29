@@ -84,7 +84,8 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
                         )
                     });
                     if r.on_hover_text(
-                        "Pinned (locked): drops, slot commands and bulk edits leave this slot as it is",
+                        "Pinned (locked): drops, slot commands and bulk edits leave \
+                         this slot as it is",
                     )
                     .on_disabled_hover_text(&why)
                     .changed()
@@ -146,7 +147,10 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
                         if choice == 1 {
                             ui.add_enabled_ui(editable, |ui| {
                                 let edit = egui::TextEdit::singleline(&mut st.text[i]);
-                                let r = super::name_input(crate::look::text_box(ui, edit),&format!("Slot {n} path"));
+                                let r = super::name_input(
+                                    crate::look::text_box(ui, edit),
+                                    &format!("Slot {n} path"),
+                                );
                                 if r.changed() && st.waits[i].take().is_some() {
                                     st.error[i] = None;
                                 }
