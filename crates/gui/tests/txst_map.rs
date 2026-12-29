@@ -551,6 +551,19 @@ fn two_sets_on_one_record_path_are_a_collision() {
     let m = project_toml(d.path(), &["textures/s/a.png", "textures/s/b.png"], &toml);
     let rows = path_collisions(&m);
     assert!(rows.iter().any(|r| r.text.contains("same.dds")), "{rows:?}");
+    let advice = &rows
+        .iter()
+        .find(|r| r.text.contains("same.dds"))
+        .unwrap()
+        .toml;
+    assert!(
+        advice.contains("record mapping") && advice.contains("[sets.txst]"),
+        "{advice}"
+    );
+    assert!(
+        !advice.contains("rename") && !advice.contains("match1"),
+        "{advice}"
+    );
     assert!(
         export_blocks(&m)
             .iter()

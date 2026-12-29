@@ -46,6 +46,7 @@
 - Fixed: Tessalith checks recorded XPMF profiles and PGPatcher JSON files for edits when you return to the window, open Review or ask to export.
 - Fixed: Open export folder checks the folder again just before starting Explorer, even after the window has been minimized.
 - Fixed: After a crash interrupts the second recovery file, Tessalith offers the last complete pair of edits and names the unpaired file in Messages.
+- Fixed: When two outputs share a path set by a record mapping, `sdc export` points to the mapping that controls it.
 
 ## 3.7.0
 

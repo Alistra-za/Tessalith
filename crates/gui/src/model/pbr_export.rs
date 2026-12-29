@@ -815,16 +815,23 @@ pub fn path_collisions(m: &AppModel) -> Vec<ExportIssue> {
     let mut seen: BTreeMap<String, (String, OutputKey)> = BTreeMap::new();
     let mut out = vec![];
     // What moves a path differs by where it comes from: a record path wins over a stored `output_name` (Note HG).
-    let mut stored = BTreeSet::new();
-    if m.target == Target::Cs {
-        stored = add_stored_names(m, &views, &mut vec![]);
-        for (_, k, _) in record_entries(m, &views) {
-            stored.remove(&k);
+    let mapped: BTreeSet<_> = record_entries(m, &views)
+        .into_iter()
+        .map(|(_, k, _)| k)
+        .collect();
+    let stored = if m.target == Target::Cs {
+        add_stored_names(m, &views, &mut vec![])
+    } else {
+        BTreeSet::new()
+    };
+    let advice = |k: &OutputKey| {
+        if mapped.contains(k) {
+            "a different record mapping in [sets.txst] or remove that mapping".into()
+        } else if stored.contains(k) {
+            OTHER_PATH.replace("another rename", "another output_name")
+        } else {
+            OTHER_PATH.to_string()
         }
-    }
-    let advice = |k: &OutputKey| match stored.contains(k) {
-        true => OTHER_PATH.replace("another rename", "another output_name"),
-        false => OTHER_PATH.to_string(),
     };
     for (owner, k, p) in &candidates {
         match seen.get(&path_lower(p)) {
