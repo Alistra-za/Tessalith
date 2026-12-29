@@ -4524,6 +4524,10 @@ ARCHIVED (wording before the edit, superseded in part by Note TJ, 2026-12-28)
   - **Edits that can rewrite a share line wait for the plan** (PB9), on a chain or not. After a failed plan **Clear**, **From this set** and removing a dead share line go ahead, so a bad share can always be cleared.
   - **A project that already holds a chain through a set with its own file** changes on its next export with no line rewritten: PGPatcher slot strings and skin and XPMF references can name the other file, a Vanilla copy can get new bytes at its path, the file that is read can move to the prefix of its first PBR user (also one left out of the export), and roughness can bake from another normal. Opening the project moves no automatic `alpha.policy = "data"` from the displaced normal to the one that is read; JS7 acts on the user's edits only. The displaced file is still exported, and superseded DDS files stay on disk. No arm moves: the engine's bytes for given inputs are the same.
 
+ARCHIVED (wording before the edit, superseded in part by Note TJ, 2026-12-28)
+  - **Edits that can rewrite a share line wait for the plan** (PB9), on a chain or not. After a failed plan removing a dead share line still works. **Clear** and **From this set** can also drop a line unless passing a chain on needs a fresh plan (TJ4).
+- **TJ4 Clear after a failed plan (NS15, JN4).** Only a chain needs a decision about passing the slot on. Check the input list again and regroup with the current documents. If discovery is incomplete, the files differ, grouping fails or a changed member’s slot is uncertain, wait for a successful plan before changing the lines.
+
 ## Note TE — What follows a file or a name that moves (2026-12-28)
 
 ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)

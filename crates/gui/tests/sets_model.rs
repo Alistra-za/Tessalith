@@ -3972,27 +3972,29 @@ fn a_share_that_would_start_a_chain_waits_for_the_plan() {
     );
 }
 
-/// Note NS15: a plan that failed leaves nothing to wait for. Taking a file out of the chain is still refused, but Clear
-/// goes ahead: it is how the user breaks the chain.
+/// A different type can still occupy the same slot.
 #[test]
-fn a_clear_on_a_borrow_chain_goes_ahead_after_a_failed_plan() {
-    use sdc_gui::worker::{PlanFailure, WorkerMsg};
+fn clear_waits_after_a_failed_plan_changes_the_type_within_a_slot() {
     let d = tempfile::tempdir().unwrap();
     let mut m = displaced_normal_chain(d.path());
     let normal = key_of(&m, "rock01_normal.png");
     m.hold_plan_results = true;
-    m.edit_docs("t", None, true, |p, _| {
+    m.edit_docs("normal", None, true, |p, _| {
         p.set_file_value(&normal, "subtype", &json!("normal"))
     });
-    m.handle_held(WorkerMsg::Planned {
-        generation: m.generation(),
-        result: Err(PlanFailure {
-            message: "the plan failed".into(),
-            exit_code: 3,
-        }),
-    });
-    m.dialog = None;
-    assert!(!m.full_plan_pending(), "premise: no plan is out");
+    fail_the_plan(&mut m);
+    chain_waits(&mut m, ROCK, 2, SlotCommand::Clear);
+}
+
+/// Note NS15: with unchanged documents and inputs the landed plan still answers for the chain.
+#[test]
+fn a_clear_on_a_borrow_chain_goes_ahead_after_a_failed_plan() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    m.hold_plan_results = true;
+    m.replan();
+    fail_the_plan(&mut m);
     assert_eq!(
         m.choice_refused(&normal, "landscape/odd", DropChoice::Move)
             .as_deref(),
@@ -6539,7 +6541,7 @@ fn clear_waits_after_a_failed_retype_in_a_borrow_chain() {
     );
     assert_eq!(
         m.set_slot_command("landscape/rock01", 2, SlotCommand::Clear),
-        Err(PLAN_AGAIN.into())
+        Err(CHAIN_WAIT.into())
     );
     assert_eq!(
         borrow_of(&m, "landscape/rock01", 2).as_deref(),
@@ -6571,7 +6573,7 @@ fn clear_waits_after_undo_removed_a_copy_and_the_plan_failed() {
     assert_eq!(borrow_of(&m, "b", 2).as_deref(), Some("c"));
     assert_eq!(
         m.set_slot_command("b", 2, SlotCommand::Clear),
-        Err(PLAN_AGAIN.into())
+        Err(CHAIN_WAIT.into())
     );
     assert_eq!(borrow_of(&m, "b", 2).as_deref(), Some("c"));
 }
@@ -6590,7 +6592,7 @@ fn clear_waits_after_a_failed_plan_with_a_new_normal() {
     fail_the_plan(&mut m);
     assert_eq!(
         m.set_slot_command("landscape/rock01", 2, SlotCommand::FromSet),
-        Err(PLAN_AGAIN.into())
+        Err(CHAIN_WAIT.into())
     );
     assert_eq!(
         borrow_of(&m, "landscape/leaf", 2).as_deref(),
@@ -6612,9 +6614,7 @@ fn fail_the_plan(m: &mut sdc_gui::model::AppModel) {
     assert!(!m.full_plan_pending(), "premise: no plan is out");
 }
 
-/// Note JN4 (B2-12): after a failed plan the documents say which files rock01 has, not the plan before it. Its normal
-/// has gone to odd, to no set, or come back from odd: a Clear of rock01's line then passes leaf on only while rock01 has
-/// no normal of its own to lend.
+/// TJ4: after Move, Remove or Undo the borrower waits until the new membership lands.
 #[test]
 fn a_clear_after_a_failed_plan_passes_a_borrower_on_to_a_set_that_has_the_file() {
     type Edit = fn(&mut sdc_gui::model::AppModel, &str);
@@ -6643,6 +6643,7 @@ fn a_clear_after_a_failed_plan_passes_a_borrower_on_to_a_set_that_has_the_file()
         m.hold_plan_results = true;
         then(&mut m, &normal);
         fail_the_plan(&mut m);
+        wait_and_replan(&mut m, "landscape/rock01", SlotCommand::Clear);
         m.set_slot_command("landscape/rock01", 2, SlotCommand::Clear)
             .unwrap();
         assert_eq!(borrow_of(&m, "landscape/rock01", 2), None);
@@ -6662,8 +6663,7 @@ fn a_clear_after_a_failed_plan_passes_a_borrower_on_to_a_set_that_has_the_file()
     }
 }
 
-/// Note JN4 (B2-12): which files rock01 has after a failed plan goes by the names the files are read as and by the saved
-/// renames, not by the names on disk.
+/// A saved alias alone does not require a new plan. An unplanned Undo does.
 #[test]
 fn a_clear_after_a_failed_plan_reads_the_files_as_the_plan_does() {
     let odd_and_back = |m: &mut sdc_gui::model::AppModel, normal: &str| {
@@ -6722,6 +6722,9 @@ fn a_clear_after_a_failed_plan_reads_the_files_as_the_plan_does() {
                 m.replan();
             }
             fail_the_plan(&mut m);
+            if back {
+                wait_and_replan(&mut m, "a/rock01", cmd.clone());
+            }
             m.set_slot_command("a/rock01", 2, cmd.clone()).unwrap();
             assert_eq!(borrow_of(&m, "a/rock01", 2), None);
             let leaf = borrow_of(&m, "a/leaf", 2);
@@ -6769,6 +6772,19 @@ fn a_clear_of_a_wet_share_after_a_failed_plan_reads_the_files_as_the_plan_does()
             m.replan();
         }
         fail_the_plan(&mut m);
+        if back {
+            assert_eq!(
+                m.clear_slot_borrow("textures/x/b", 9),
+                Err(CHAIN_WAIT.into())
+            );
+            assert_eq!(
+                borrow_of(&m, "textures/x/b", 9).as_deref(),
+                Some("textures/x/a")
+            );
+            m.hold_plan_results = false;
+            m.replan();
+            idle(&mut m);
+        }
         m.clear_slot_borrow("textures/x/b", 9).unwrap();
         let leaf = borrow_of(&m, "textures/x/c", 9);
         assert_eq!(leaf.as_deref(), Some(lender), "{file}");
@@ -6998,6 +7014,7 @@ fn a_clear_after_a_failed_plan_reads_a_changed_input_name() {
         m.hold_plan_results = true;
         m.edit_docs("name", None, true, |p, _| p.set_read_as("a/x_n.png", after));
         fail_the_plan(&mut m);
+        wait_and_replan(&mut m, "a/rock01", SlotCommand::Clear);
         m.set_slot_command("a/rock01", 2, SlotCommand::Clear)
             .unwrap();
         let leaf = borrow_of(&m, "a/leaf", 2);
@@ -7028,6 +7045,7 @@ fn a_clear_after_a_failed_plan_reads_a_shortened_input_name() {
         p.set_read_as("rock01_n.png", None)
     });
     fail_the_plan(&mut m);
+    wait_and_replan(&mut m, "a/rock01", SlotCommand::Clear);
     m.set_slot_command("a/rock01", 2, SlotCommand::Clear)
         .unwrap();
     assert_eq!(borrow_of(&m, "a/leaf", 2).as_deref(), Some("a/rock02"));
@@ -7086,6 +7104,7 @@ fn a_clear_after_a_failed_plan_compares_the_names_below_the_project() {
             p.set_read_as(file, Some(&alias(then)))
         });
         fail_the_plan(&mut m);
+        wait_and_replan(&mut m, "textures/a/rock01", SlotCommand::Clear);
         m.set_slot_command("textures/a/rock01", 2, SlotCommand::Clear)
             .unwrap();
         let leaf = borrow_of(&m, "textures/a/leaf", 2);
@@ -7158,6 +7177,7 @@ fn clear_alias_then_borrow(mut m: sdc_gui::model::AppModel, file: &str, lender: 
         m.status_line
     );
     fail_the_plan(&mut m);
+    wait_and_replan(&mut m, "textures/a/rock01", SlotCommand::Clear);
     m.set_slot_command("textures/a/rock01", 2, SlotCommand::Clear)
         .unwrap();
     let leaf = borrow_of(&m, "textures/a/leaf", 2);
@@ -7635,4 +7655,103 @@ fn check_skipped_follow(m: &mut sdc_gui::model::AppModel, ty: &str, slot: u8) {
     assert_eq!(borrow_of(m, "landscape/leaf", 2).as_deref(), Some(ROCK));
     assert_eq!(lost_lines(m), [LEAF_LOST]);
     replay_follow(m, &before, &project);
+}
+
+fn wait_and_replan(m: &mut sdc_gui::model::AppModel, id: &str, cmd: SlotCommand) {
+    chain_waits(m, id, 2, cmd);
+    m.hold_plan_results = false;
+    m.replan();
+    idle(m);
+}
+
+const CHAIN_WAIT: &str =
+    "Another set shares this slot through yours. Fix the planning error and reopen the folder, then try again.";
+
+fn chain_waits(m: &mut sdc_gui::model::AppModel, id: &str, slot: u8, cmd: SlotCommand) {
+    let before = m.sets_doc.as_ref().unwrap().text();
+    assert_eq!(m.set_slot_command(id, slot, cmd), Err(CHAIN_WAIT.into()));
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+}
+
+#[test]
+fn clear_waits_after_a_failed_plan_loses_a_pack() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock02_opened(d.path(), true, false);
+    m.edit_docs("chain", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 6, Some(ROCK));
+        s.set_borrow(ROCK, 6, Some("landscape/rock02"));
+    });
+    idle(&mut m);
+    m.remove_member(ROCK, "landscape/rock01_roughness.png")
+        .unwrap();
+    idle(&mut m);
+    assert!(view(&set_views(&m), ROCK)
+        .members
+        .iter()
+        .any(|k| k.ends_with("_rmaos")));
+    m.hold_plan_results = true;
+    m.remove_member(ROCK, "landscape/rock01_ao.png").unwrap();
+    fail_the_plan(&mut m);
+    chain_waits(&mut m, ROCK, 6, SlotCommand::Clear);
+}
+
+#[test]
+fn clear_waits_after_a_failed_plan_changes_a_helper_role() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let normal = key_of(&m, "rock01_normal.png");
+    m.edit_docs("normal", None, true, |p, _| {
+        p.set_file_value(&normal, "subtype", &json!("normal"))
+    });
+    idle(&mut m);
+    m.hold_plan_results = true;
+    m.edit_docs("helper", None, true, |p, _| {
+        p.set_file_value(&normal, "helper.role", &json!("ao"))
+    });
+    fail_the_plan(&mut m);
+    chain_waits(&mut m, ROCK, 2, SlotCommand::FromSet);
+}
+
+#[test]
+fn clear_waits_after_a_failed_plan_stops_reencoding() {
+    let d = tempfile::tempdir().unwrap();
+    bc1_dds(&d.path().join("textures/b_n.dds"));
+    let mut m = textures_fixture(d.path(), &["a.png", "b.png", "c.png", "c_n.png"],
+        "[files.'b_n.dds']\nreencode = true\nsubtype = 'normal'\n[files.'c_n.png']\nsubtype = 'normal'\n");
+    m.edit_docs("chain", None, true, |_, s| {
+        s.set_borrow("a", 2, Some("b"));
+        s.set_borrow("b", 2, Some("c"));
+    });
+    idle(&mut m);
+    assert!(m.reencode_on("b_n.dds"));
+    m.hold_plan_results = true;
+    m.set_reencode(&["b_n.dds".into()], false);
+    assert!(!m.reencode_on("b_n.dds"));
+    fail_the_plan(&mut m);
+    chain_waits(&mut m, "b", 2, SlotCommand::Clear);
+}
+
+#[test]
+fn clear_after_a_failed_plan_counts_all_cube_faces() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = displaced_normal_chain(d.path());
+    let sky = d.path().join("textures/sky");
+    std::fs::create_dir_all(&sky).unwrap();
+    m.edit_docs("cube", None, true, |p, _| {
+        for f in ["px", "nx", "py", "ny", "pz", "nz"] {
+            let name = format!("env_{f}.png");
+            image::RgbImage::from_pixel(16, 16, image::Rgb([5, 6, 7]))
+                .save(sky.join(&name))
+                .unwrap();
+            p.set_file_value(&format!("sky/{name}"), "subtype", &json!("cubemap"));
+        }
+    });
+    idle(&mut m);
+    assert!(m.items.iter().any(|i| i.name.ends_with("(6 faces)")));
+    m.hold_plan_results = true;
+    m.replan();
+    fail_the_plan(&mut m);
+    m.set_slot_command(ROCK, 2, SlotCommand::Clear).unwrap();
+    assert_eq!(borrow_of(&m, ROCK, 2), None);
+    assert_eq!(borrow_of(&m, "landscape/leaf", 2).as_deref(), Some(ROCK));
 }

@@ -3586,12 +3586,14 @@ fn leaves_locked_slot(v: &SetView, item: &str) -> Result<(), String> {
 
 /// Why an edit that reads the plan is off when the last plan failed and none runs.
 pub const PLAN_AGAIN: &str = "The plan must run again first.";
+const CHAIN_WAIT: &str =
+    "Another set shares this slot through yours. Fix the planning error and reopen the folder, then try again.";
 /// Why an edit that reads the plan is off while a plan or a scan-database read is out.
 const STILL_PLANNING: &str = "Tessalith is still planning. Try again in a moment.";
 
 /// Whether a slot command was refused with `why` only because the plan was not there yet (Note RG4).
 pub fn is_plan_wait(why: &str) -> bool {
-    [STILL_PLANNING, PLAN_AGAIN].contains(&why)
+    [STILL_PLANNING, PLAN_AGAIN, CHAIN_WAIT].contains(&why)
 }
 
 /// Note RG4: why a slot takes no file of the project.
@@ -4651,68 +4653,60 @@ impl AppModel {
     /// slot number `n`: the sets sharing that slot from `v` read the file through that line, so dropping it passes
     /// them on there. `None` when `v` owns a file in that slot number or has no such line.
     fn passed_on(&self, v: &SetView, n: u8) -> Result<Option<String>, String> {
-        let owns = if self.plan_failed {
-            let entries = self.sets_doc.as_ref().ok_or(PLAN_AGAIN)?.entries();
-            if !entries
-                .iter()
-                .any(|e| e.borrow.get(&n).is_some_and(|id| same_id(id, &v.id)))
-            {
+        if self.plan_failed {
+            let entries = self.sets_doc.as_ref().ok_or(CHAIN_WAIT)?.entries();
+            if !first_entries(&entries).any(|e| {
+                !same_id(&e.id, &v.id) && e.borrow.get(&n).is_some_and(|id| same_id(id, &v.id))
+            }) {
                 return Ok(None);
             }
-            self.owns_by_documents(v, n).ok_or(PLAN_AGAIN)?
-        } else {
-            self.own_slot_numbers(v).contains(&n)
-        };
-        Ok((!owns).then(|| self.borrow_line(&v.id, n)).flatten())
+            self.check_chain_plan()?;
+        }
+        Ok((!self.own_slot_numbers(v).contains(&n))
+            .then(|| self.borrow_line(&v.id, n))
+            .flatten())
     }
 
-    /// TJ4: after a failed plan, regrouping can account for moves and aliases, but its file
-    /// list and resolved types are still the last plan's. A chain must wait if either changed.
-    fn owns_by_documents(&self, v: &SetView, n: u8) -> Option<bool> {
-        let req = self.request()?;
-        let found = self.session.as_ref()?.engine().find_inputs(&req).ok()?;
-        let files: HashSet<_> = self
-            .items
-            .iter()
-            .filter(|i| i.kind != ItemKind::Packed)
-            .map(|i| &i.input)
-            .collect();
+    pub(super) fn document_signatures(&self) -> [u64; 2] {
+        [
+            self.project.as_ref().map_or(0, |p| p.text_sig()),
+            self.sets_doc.as_ref().map_or(0, SetsDoc::text_sig),
+        ]
+    }
+
+    /// TJ4: only the same documents and inputs can use the landed plan's ownership.
+    fn check_chain_plan(&self) -> Result<(), String> {
+        let mut req = self.request().ok_or(CHAIN_WAIT)?;
+        req.plan_only = true;
+        if self.landed_sig != Some(req.sig_without_files())
+            || self.landed_docs != Some(self.document_signatures())
+        {
+            return Err(CHAIN_WAIT.into());
+        }
+        let found = self
+            .session
+            .as_ref()
+            .ok_or(CHAIN_WAIT)?
+            .engine()
+            .find_inputs(&req)
+            .map_err(|_| CHAIN_WAIT)?;
+        let mut files = HashSet::new();
+        for item in &self.items {
+            if item.kind != ItemKind::Packed {
+                files.insert(item.input.as_path());
+            }
+            files.extend(super::planned_sources(item).map(|(path, _)| path));
+        }
         if !found.unreadable().is_empty()
             || files.len() != found.files.len()
-            || found.files.iter().any(|f| !files.contains(&f.path))
+            || found
+                .files
+                .iter()
+                .any(|f| !files.contains(f.path.as_path()))
         {
-            return None;
+            return Err(CHAIN_WAIT.into());
         }
-        let now = self
-            .regrouped(self.project.as_ref(), self.sets_doc.as_ref(), &[])
-            .ok()?;
-        let set = now.sets.iter().find(|(id, _)| same_id(id, &v.id));
-        let members = set.into_iter().flat_map(|(_, s)| &s.members);
-        // A failed reply retires the pending edit sequence, but only a successful
-        // full plan clears the changed file keys.
-        let dirty: HashSet<_> = self.dirty_keys.iter().map(|k| k.to_lowercase()).collect();
-        for &index in members {
-            let key = &now.files[index];
-            let item = self.item(key)?;
-            let slot = slot_of(item).and_then(SlotKind::slot_number);
-            if !dirty.is_empty() {
-                let (full, stem) = key_forms(key);
-                if dirty.contains(&full) || stem.is_some_and(|s| dirty.contains(&s)) {
-                    let value = self.project.as_ref()?.effective_value(key, "subtype")?;
-                    let ty = serde_json::from_value(value).ok()?;
-                    if slot_kind(ty).and_then(SlotKind::slot_number) != slot {
-                        return None;
-                    }
-                }
-            }
-            if slot == Some(n) {
-                return Some(true);
-            }
-        }
-        // Packed outputs have no entry in the input grouping.
-        Some(v.members.iter().filter_map(|k| self.item(k)).any(|i| {
-            i.kind == ItemKind::Packed && slot_of(i).and_then(SlotKind::slot_number) == Some(n)
-        }))
+        Ok(())
     }
 
     /// The set that set `id`'s own share line for slot `n` names.

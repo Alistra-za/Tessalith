@@ -1994,6 +1994,9 @@ pub struct AppModel {
     plan_sig: (u64, u64),
     /// The request signature of the last landed full plan: a partial is sent only while the request still has it.
     landed_sig: Option<u64>,
+    /// TJ4 also needs [files] and edits to the sets document outside the plan request.
+    plan_docs: [u64; 2],
+    landed_docs: Option<[u64; 2]>,
     /// Tests: `Partial` and `Planned` messages are parked (`take_held`) instead of handled, so a test can deliver
     /// them in the order it wants.
     #[cfg(feature = "test-hooks")]
@@ -2395,6 +2398,8 @@ impl AppModel {
             plan_files: Default::default(),
             plan_sig: (0, 0),
             landed_sig: None,
+            plan_docs: [0; 2],
+            landed_docs: None,
             #[cfg(feature = "test-hooks")]
             hold_plan_results: false,
             #[cfg(feature = "test-hooks")]
@@ -2480,6 +2485,7 @@ impl AppModel {
         self.dirty_keys.clear();
         self.plan_files.clear();
         self.landed_sig = None;
+        self.landed_docs = None;
         self.partial_pending = false;
         // Another folder's item keys can be the same strings: its list must not show here.
         self.used_by.current = None;
@@ -3259,6 +3265,7 @@ impl AppModel {
         self.plan_files = files;
         let sig = req.sig_without_files();
         self.plan_sig = (self.edit_seq, sig);
+        self.plan_docs = self.document_signatures();
         if !files_edit || self.landed_sig != Some(sig) || self.dirty_keys.is_empty() {
             return;
         }
@@ -3322,6 +3329,7 @@ impl AppModel {
                     && !shared
                 {
                     self.applied_seq = seq;
+                    self.landed_docs = (seq == self.plan_sig.0).then_some(self.plan_docs);
                     self.land_recipes_of(&view.items, &view.recipes);
                     let shared = self.shares_now();
                     self.apply_partial(view, &scope, &new);
@@ -3704,6 +3712,7 @@ impl AppModel {
                     Ok(view) => {
                         self.preview.resume_encodes();
                         self.landed_sig = Some(self.plan_sig.1);
+                        self.landed_docs = Some(self.plan_docs);
                         if let Some(inputs) = &self.last_inputs {
                             self.landed_membership.clone_from(&inputs.set_edits);
                         }

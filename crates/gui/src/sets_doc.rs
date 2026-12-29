@@ -1834,6 +1834,10 @@ impl SetsDoc {
         self.f.rev
     }
 
+    pub(crate) fn text_sig(&self) -> u64 {
+        self.f.text_sig()
+    }
+
     /// The text last loaded or saved (`TomlFile::saved_text`): it changes on every save and reload (Note JS5, N-26).
     pub fn saved_text(&self) -> &str {
         &self.f.saved_text
