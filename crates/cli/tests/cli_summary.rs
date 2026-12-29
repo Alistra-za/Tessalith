@@ -76,10 +76,11 @@ const MORE: &str = "Add --verbose for a line per file, or --json for every event
 const BODY: &str = "\
 mod: 510 files, 110 sets (100 pbr, 10 default)
 
-blocking SUG-LOW-CONFIDENCE (10): The type or alpha is not confirmed - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions
+blocking SUG-LOW-CONFIDENCE (10): Set subtype or alpha.policy in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions
   textures/misc/odd0_bump.png: unknown suffix: assign a type with --set file:<path>.subtype=<type> or a [files] entry
   textures/misc/odd1_bump.png
   textures/misc/odd2_bump.png
+  Example for the first file:\n    --set file:'textures/misc/odd0_bump.png'.subtype=diffuse
 warning PACK-DEFAULTED (100): A packed channel had no input and got a default - add the missing map
   textures/pbr/armor/set000/set000_roughness.png: set000_rmaos.dds A: no specular source; neutral default 1
   textures/pbr/armor/set001/set001_roughness.png
@@ -609,7 +610,7 @@ fn fix_sentences_hold_where_the_engine_says_the_code() {
         (
             "guess",
             &["--allow", "SUG-LOW-CONFIDENCE"][..],
-            "warning SUG-LOW-CONFIDENCE (1): The type or alpha is not confirmed - set it in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions",
+            "warning SUG-LOW-CONFIDENCE (1): Set subtype or alpha.policy in sdc.toml or with --set; --accept-suggestions high takes the sure suggestions",
         ),
         (
             "leaf",
@@ -1843,4 +1844,149 @@ fn inspect_says_why_a_fixed_green_is_refused() {
     let want = "helper x_roughness.png: rmaos.g not filled: the set packs _rfaos, whose G is fuzz, not metallic; use rfaos.g for fuzz, or set the packing recipe to rmaos for metallic\n";
     assert!(t.starts_with(want), "{t}");
     assert_eq!(t.matches("not filled").count(), 1, "{t}");
+}
+
+fn copy_example(name: &str, args: &[&str], alpha: Option<u8>, code: &str, field: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let folder = "mod/textures/fur & $hair";
+    std::fs::create_dir_all(dir.join(folder)).unwrap();
+    for name in [name, "wings"] {
+        let path = format!("{folder}/{name}.png");
+        if let Some(a) = alpha {
+            image::RgbaImage::from_fn(16, 16, |x, _| {
+                image::Rgba([100, 70, 20, if x < 8 { a } else { 255 }])
+            })
+            .save(dir.join(path))
+            .unwrap();
+        } else {
+            png(dir, &path, [100, 70, 20]);
+        }
+    }
+    let base = [&["convert", "mod", "--recursive", "-o", "out"][..], args].concat();
+    let msg = said(dir, &base, 1);
+    assert!(msg.contains(code), "{msg}");
+    let examples: Vec<_> = msg
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("--set "))
+        .collect();
+    assert_eq!(examples.len(), 1, "{msg}");
+    if field == "alpha.policy=remove" {
+        assert!(msg.contains("only if you intend to discard"), "{msg}");
+    }
+    let arg = examples[0].replace('\'', "");
+    let retry = [&base[..], &["--set", &arg]].concat();
+    let second = said(dir, &retry, 1);
+    let out = dir.join("out/textures/fur & $hair");
+    assert!(out.join(format!("{name}.dds")).is_file(), "{second}");
+    assert!(!out.join("wings.dds").exists(), "{second}");
+    assert_eq!(
+        examples[0],
+        format!(
+            "file:'textures/fur & $hair/{}.png'.{field}",
+            name.replace('=', "[=]")
+        )
+    );
+}
+
+#[test]
+fn copy_hint_for_type() {
+    copy_example(
+        "feathers=white",
+        &[],
+        None,
+        "SUG-LOW-CONFIDENCE",
+        "subtype=diffuse",
+    );
+}
+
+#[test]
+fn copy_hint_for_alpha() {
+    for (alpha, policy) in [(0, "cutout"), (109, "blend")] {
+        copy_example(
+            "feathers",
+            &["--accept-suggestions", "high"],
+            Some(alpha),
+            "SUG-LOW-CONFIDENCE",
+            &format!("alpha.policy={policy}"),
+        );
+    }
+}
+
+#[test]
+fn copy_hint_for_alpha_loss() {
+    copy_example(
+        "feathers",
+        &[
+            "--accept-suggestions",
+            "high",
+            "--set",
+            "alpha.policy=data",
+            "--set",
+            "format=bc1",
+        ],
+        Some(90),
+        "LOSS-ALPHA-DATA",
+        "format=bc7",
+    );
+}
+
+#[test]
+fn copy_hint_for_inferred_alpha_loss() {
+    for (name, field) in [
+        ("feathers_g", "alpha.policy=data"),
+        ("feathers_p", "alpha.policy=remove"),
+    ] {
+        copy_example(
+            name,
+            &["--accept-suggestions", "high"],
+            Some(90),
+            "LOSS-ALPHA-DATA",
+            field,
+        );
+    }
+}
+
+#[test]
+fn copy_hint_for_field_prefix() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "mod/a.png", [70, 110, 200]);
+    for (word, fields) in [
+        ("alpha", &["alpha.policy", "alpha.threshold"][..]),
+        ("alpha.po", &["alpha.policy"]),
+        ("alp", &["alpha.policy"]),
+        ("reen", &["reencode"]),
+    ] {
+        let flag = format!("file:a[=]x.png.{word}=cutout");
+        let o = run(d.path(), &["convert", "mod", "--set", &flag, "--json"]);
+        assert_eq!(code(&o), 2);
+        let msg = text(&o.stderr);
+        let obj: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        for field in fields {
+            assert!(
+                msg.contains(field) && obj["message"].as_str().unwrap().contains(field),
+                "{msg}"
+            );
+        }
+    }
+}
+
+#[test]
+fn copy_hint_keeps_sdc_out_of_the_mod() {
+    let d = tempfile::tempdir().unwrap();
+    let o = run(d.path(), &["convert", "--help"]);
+    assert_eq!(code(&o), 0);
+    let help = text(&o.stdout);
+    let output = help
+        .split_once("--output")
+        .unwrap()
+        .1
+        .split("--jobs")
+        .next()
+        .unwrap();
+    let words = output.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        words.contains("_sdc") && words.contains("out of the mod"),
+        "{words}"
+    );
 }

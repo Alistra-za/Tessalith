@@ -51,9 +51,9 @@ fn hint(line: &str) -> String {
         named("unknown code '", "'").or_else(|| named("--allow ", ": unknown code"))
     {
         did_you_mean(x, codes())
-    } else if let Some(set) = named("--set 'file:", "': expected file:<glob>.<field>") {
+    } else if let Some(set) = named("--set '", "': expected file:<glob>.<field>") {
         // Where the glob ends is unknown, since it can hold dots too, so each `.` is tried.
-        let key = set.split_once('=').map_or(set, |(key, _)| key);
+        let key = engine::overrides::split_set(set).map_or(set, |(key, _)| key);
         let tail = field_tail(key);
         tail.match_indices('.')
             .map(|(at, _)| did_you_mean(&tail[at + 1..], fields()))

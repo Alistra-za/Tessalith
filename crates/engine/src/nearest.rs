@@ -40,12 +40,24 @@ pub fn nearest<'a>(word: &str, known: impl IntoIterator<Item = &'a str>) -> Opti
     }
 }
 
-/// `; did you mean 'x'?` for [`nearest`]'s name, or nothing. Never for a short word, where a hint is mostly wrong.
+/// Completing a field prefix takes precedence over spelling correction. Only spelling needs the length guard.
 pub fn did_you_mean<'a>(word: &str, known: impl IntoIterator<Item = &'a str>) -> String {
-    if word.chars().take(SHORT).count() < SHORT {
+    if word.is_empty() {
         return String::new();
     }
-    nearest(word, known).map_or_else(String::new, |name| format!("; did you mean '{name}'?"))
+    let mut completions = Vec::new();
+    let names = known.into_iter().inspect(|&name| {
+        if name != word && name.starts_with(word) && fields().any(|field| field == name) {
+            completions.push(name);
+        }
+    });
+    let closest = nearest(word, names);
+    if !completions.is_empty() {
+        return format!("; did you mean '{}'?", completions.join("', '"));
+    }
+    closest
+        .filter(|_| word.chars().take(SHORT).count() == SHORT)
+        .map_or_else(String::new, |name| format!("; did you mean '{name}'?"))
 }
 
 /// The largest distance at which a word of `chars` chars still means a name.
@@ -113,12 +125,15 @@ mod tests {
             "resize_reference",
             "garbage",
             "weights",
-            "alpha",
             "tag",
             // Four edits, and 15 chars allow three.
             "encoder.effxxxx",
         ] {
             assert_eq!(did_you_mean(word, fields()), "", "{word}");
+        }
+        let hint = did_you_mean("alpha", fields());
+        for field in fields().filter(|f| f.starts_with("alpha.")) {
+            assert!(hint.contains(field), "{hint}");
         }
         for (word, name) in [
             ("nrmal", "normal"),

@@ -233,7 +233,7 @@ fn each_line() -> HumanSink {
 }
 
 fn summary_of(project: &Path) -> Summary {
-    Summary::new(&[project.into()], true).wording(words)
+    Summary::new(&[project.into()], true).for_export(words)
 }
 
 /// A question can quote the engine's message, behind the name of its file.

@@ -208,8 +208,8 @@ fn converts_text_is_unchanged() {
         err,
         format!(
             "in: 2 files, 2 sets (2 default)\n\n\
-             blocking SUG-LOW-CONFIDENCE (1): The type or alpha is not confirmed - set it in sdc.toml or with --set; \
-             --accept-suggestions high takes the sure suggestions\n  textures/a/odd_zork.png: {warning}\n\
+             blocking SUG-LOW-CONFIDENCE (1): Set subtype or alpha.policy in sdc.toml or with --set; \
+             --accept-suggestions high takes the sure suggestions\n  textures/a/odd_zork.png: {warning}\n  Example for the first file:\n    --set file:'textures/a/odd_zork.png'.subtype=diffuse\n\
              warning SHADER-MISSING-MAP (3): This set lacks a map its shader needs - add it or change the shader\n  \
              textures/a/odd_zork: the default shader needs diffuse; none {LACKS}\n  textures/a/wall\n\
              warning SHADER-EXTRA-MAP (1): This set has a map its shader doesn't read - remove it or change the shader\n  \

@@ -590,10 +590,20 @@ pub(crate) fn non_finite(v: &Value) -> bool {
     }
 }
 
+/// Split a flag for both parsing and field hints. A file glob can spell a literal equals sign as [=].
+pub fn split_set(s: &str) -> Option<(&str, &str)> {
+    if !s.starts_with("file:") {
+        return s.split_once('=');
+    }
+    s.match_indices('=').find_map(|(i, _)| {
+        let (key, value) = (&s[..i], &s[i + 1..]);
+        (!(key.ends_with('[') && value.starts_with(']'))).then_some((key, value))
+    })
+}
+
 pub fn parse_set(s: &str) -> Result<SetOverride, String> {
-    let (key, raw) = s
-        .split_once('=')
-        .ok_or_else(|| format!("--set '{s}': expected <field>=<value>"))?;
+    let (key, raw) =
+        split_set(s).ok_or_else(|| format!("--set '{s}': expected <field>=<value>"))?;
     let mut value = parse_value(raw.trim());
     if non_finite(&value) {
         return Err(format!("--set '{s}': not a finite number"));

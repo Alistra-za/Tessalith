@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: `sdc convert` names the setting for skipped types and alpha, gives one copyable `--set` example, suggests completions for partial field names and explains where to keep `_sdc` in `-o` help.
 - Fixed: Clearing an input alias lets a normal leave its automatic PBR type. A type you chose stays, and one Undo restores the alias and type.
 - Fixed: With a PBR fuzz map and a kept DDS, the extra-map warning points to the unused texture even when two files share an output name.
 - Fixed: `sdc export` stops before writing when a mesh makes a set a landscape and neither competing detail map can be read.
