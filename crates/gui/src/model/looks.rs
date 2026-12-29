@@ -267,6 +267,8 @@ pub struct SourceLooks {
     /// The folders whose look has not answered: one each at most. `Some` holds a window to wake: it was returned to
     /// while the look was out, so another follows it.
     out: HashMap<PathBuf, Option<egui::Context>>,
+    /// A matching answer can still precede the full plan that clears its marks (TR2).
+    after_plan: Option<(PathBuf, egui::Context)>,
     tx: Sender<Sources>,
     rx: Receiver<Sources>,
     look: SourceLook,
@@ -282,6 +284,7 @@ impl Default for SourceLooks {
         let (tx, rx) = channel();
         SourceLooks {
             out: HashMap::new(),
+            after_plan: None,
             tx,
             rx,
             look: Arc::new(SourceStamp::of),
@@ -341,8 +344,12 @@ impl AppModel {
             return;
         };
         if self.items.is_empty() {
+            if self.planning.is_some() {
+                self.source_looks.after_plan = Some((root, ctx.clone()));
+            }
             return;
         }
+        self.source_looks.after_plan = None;
         if let Some(again) = self.source_looks.out.get_mut(&root) {
             *again = Some(ctx.clone());
             return;
@@ -422,9 +429,22 @@ impl AppModel {
             if fits {
                 self.flag_changed(|p| a.stamps.get(p).copied());
             }
-            // The files can have changed after this look read them.
-            if let Some(ctx) = again.or_else(|| (!fits).then_some(a.ctx)) {
+            if let Some(ctx) = again {
                 self.look_at_sources(&ctx);
+            } else if self.planning.is_some() {
+                self.source_looks.after_plan = Some((a.root, a.ctx));
+            } else if !fits {
+                self.look_at_sources(&a.ctx);
+            }
+        }
+    }
+
+    pub(super) fn recheck_after_plan(&mut self) {
+        if self.planning.is_none() {
+            if let Some((root, ctx)) = self.source_looks.after_plan.take() {
+                if self.root.as_ref() == Some(&root) {
+                    self.look_at_sources(&ctx);
+                }
             }
         }
     }

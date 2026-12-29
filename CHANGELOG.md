@@ -42,6 +42,7 @@
 - A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.
 - Planning a large project does less work: after one edit, after Cancel, and with many opacity maps, unused raw maps or renamed sets.
 - Fixed: If Tessalith has never been able to read a recorded XPMF profile or PGPatcher JSON, Export names the file before a PBR normal can lose its blue channel.
+- Fixed: Returning to the window while Tessalith plans keeps the Changed on disk marks for files edited after the plan read them.
 
 ## 3.7.0
 

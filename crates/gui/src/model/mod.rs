@@ -3609,6 +3609,7 @@ impl AppModel {
         changed |= self.poll_old_names();
         changed |= self.poll_slot_look();
         changed |= self.deliver_looked();
+        self.recheck_after_plan();
         changed
     }
 
