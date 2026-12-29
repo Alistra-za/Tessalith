@@ -780,12 +780,23 @@ fn shared_request(d: &TempDir) -> BatchRequest {
 
 #[test]
 fn a_fuzz_share_alone_warns_the_borrower_once_without_marking_it_pbr() {
-    let d = fixture(&["a.png", "a_fuzz.png", "b.png"], "");
+    for config in ["", "[files.'a_fuzz.png']\nsubtype = 'pbr_fuzz'\n"] {
+        check_fuzz_share(config);
+    }
+}
+
+fn fuzz_share(config: &str) -> (TempDir, BatchRequest) {
+    let d = fixture(&["a.png", "a_fuzz.png", "b.png"], config);
     let mut r = request(&d);
     r.set_edits.push(engine::sets::SetEdit::Share {
         file: "a_fuzz.png".into(),
         to: "b".into(),
     });
+    (d, r)
+}
+
+fn check_fuzz_share(config: &str) {
+    let (d, mut r) = fuzz_share(config);
     let (p, w) = warnings_for(r.clone(), "b.png");
     let b = job(&p, "b.png");
     assert_eq!(p.shaders[&b.set_key].shader, Shader::Default);
@@ -799,6 +810,23 @@ fn a_fuzz_share_alone_warns_the_borrower_once_without_marking_it_pbr() {
     assert_eq!(notes[0].code, Code::PackUnusedInput);
     patched_equals_fresh(&r, "b.png");
 
+    put(d.path(), "b_roughness.png");
+    r.set_shaders.insert("b".into(), Shader::AdvancedSkin);
+    let (p, w) = warnings_for(r, "b.png");
+    let mask = packed(&p, "b_rfaos.dds").unwrap();
+    assert_eq!(*g(mask), ChannelSource::Default { value: 0.0 });
+    let codes: Vec<_> = w
+        .iter()
+        .chain(&mask.warnings)
+        .filter(|w| w.message.contains("a_fuzz.png"))
+        .map(|w| w.code)
+        .collect();
+    assert_eq!(codes, [Code::PackDefaulted]);
+}
+
+#[test]
+fn a_fuzz_share_alone_only_warns_when_the_lender_uses_it_and_the_borrower_is_auto() {
+    let (d, mut r) = fuzz_share("");
     r.set_shaders.insert("a".into(), Shader::Glow);
     let (p, w) = warnings_for(r.clone(), "b.png");
     assert!(unused_reason(&p, "a_fuzz.png").contains("set b"));

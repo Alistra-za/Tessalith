@@ -5659,9 +5659,9 @@ impl Engine {
                             .chain(spec.optional)
                             .any(|role| role.matches(Some("f"), Some(Subtype::PbrFuzz)))
                     };
+                    // A typed pbr_fuzz share has no raw "fuzz" suffix after drop_typed_roles.
                     if !set.shares.is_empty()
                         && target == Target::Cs
-                        && pack::plan::has_fuzz_map(set)
                         && !read.suffixes.contains("f")
                     {
                         let alone = !pbr
