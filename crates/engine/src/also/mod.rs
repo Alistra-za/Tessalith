@@ -732,18 +732,6 @@ impl EventSink for NoBatchWarnings {
     }
 }
 
-/// Adds the `skipped_lines` of `helpers` for each helper and target that `lines` don't name yet, whatever the reason.
-fn add_skipped(lines: &mut Vec<String>, helpers: &[crate::helper::report::HelperReport]) {
-    let named = |l: &str| {
-        l.split_once(" not filled: ")
-            .map_or(l, |(n, _)| n)
-            .to_string()
-    };
-    let mut seen: BTreeSet<String> = lines.iter().map(|l| named(l)).collect();
-    let new = crate::helper::report::skipped_lines(helpers).into_iter();
-    lines.extend(new.filter(|l| seen.insert(named(l))));
-}
-
 /// Drops from `unmade` each unreadable entry whose path is in `seen`, and adds the others to it. `unread` gives the
 /// path of an entry's text: the text holds a reason too, which can be another one the next time, and a path can hold
 /// `: `.
@@ -1635,7 +1623,8 @@ fn run_phases(
     let pbr_plan = engine.plan_checked(pbr_checked, rep, cancel, cache)?;
     // Note SQ: the later folders are made from this one's files, so it alone is compared with what Review showed.
     pbr_plan.check_shown(cancel)?;
-    s.helper_lines = crate::helper::report::skipped_lines(&pbr_plan.helpers);
+    let mut skipped = crate::helper::report::SkippedTargets::default();
+    s.helper_lines = skipped.add(&pbr_plan.helpers);
     let mut unmatched = Unmatched {
         keys: pbr_plan.unmatched_keys.clone(),
         notices: pbr_plan.notices.clone(),
@@ -1753,7 +1742,7 @@ fn run_phases(
     keep_new_unread(&vplan.unread, &mut vunmade, &mut unread);
     vplan.unmade = vunmade;
     // Note NW4: a hand-set target this folder alone has no job for is said too.
-    add_skipped(&mut s.helper_lines, &vplan.helpers);
+    s.helper_lines = skipped.add(&vplan.helpers);
     drop_used(&mut s.phases, &vplan);
     unmatched.keep(&vplan);
     if !want_cm || sets.is_empty() {
@@ -2012,6 +2001,7 @@ fn run_phases(
         list.note_claims(Phase::Cm, &cplan);
     }
     s.sets.append(&mut cplan.lost_sets);
+    s.helper_lines = skipped.add(&cplan.helpers);
     unmatched.keep(&cplan);
     unmatched.report(&mut s);
     let members: BTreeSet<&Path> = sets
@@ -2033,7 +2023,6 @@ fn run_phases(
     cunmade.retain(|u| u.why == Why::Unreadable);
     keep_new_unread(&cplan.unread, &mut cunmade, &mut unread);
     cplan.unmade = cunmade;
-    add_skipped(&mut s.helper_lines, &cplan.helpers);
     drop_used(&mut s.phases, &cplan);
     let paths: BTreeSet<String> = members
         .iter()

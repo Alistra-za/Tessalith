@@ -4313,6 +4313,30 @@ fn two_unreadable_folders_are_listed_once_each() {
     assert_eq!(listed.len(), 2, "{listed:#?}");
 }
 
+#[test]
+fn skipped_helper_targets_distinguish_folders() {
+    let (_d, m, loc) = project(|m| {
+        let mut config = String::new();
+        for name in ["a", "b"] {
+            let folder = m.join("textures").join(name);
+            gradient(&folder.join("cup.png"));
+            png(&folder.join("cup_mask.png"), 16, 16, [90, 90, 90, 255]);
+            config.push_str(&format!(
+                "[files.\"textures/{name}/cup_mask\"]\nhelper.role = \"specular\"\nhelper.fills = [\"diffuse.a\", \"rmaos.a\"]\n"
+            ));
+        }
+        std::fs::write(m.join("sdc.toml"), config).unwrap();
+    });
+    let s = also(request(&m, &loc), &spec(&loc, BOTH)).0.unwrap();
+    assert!(s.error.is_none(), "{s:#?}");
+    let lines = s.helper_lines;
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    for name in ["a", "b"] {
+        let target = format!("{name}/cup_mask.png: rmaos.a not filled:");
+        assert!(lines.iter().any(|l| l.contains(&target)), "{lines:?}");
+    }
+}
+
 /// Note NW4: a hand-set fill target that only the Vanilla plan has no job for is said once, as the PBR plan's are.
 #[test]
 fn a_fill_target_the_vanilla_phase_skips_is_named() {
