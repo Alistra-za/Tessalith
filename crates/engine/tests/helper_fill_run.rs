@@ -2025,6 +2025,7 @@ fn a_float_normal_out_of_range_keeps_its_direction_when_enlarged() {
     const REBUILD: &str = "file:**/x_n.tif.channels.reconstruct_z=true";
     for (px, set, want, clamped) in [
         ([1.5, 0.75, 0.9], Some(REBUILD), [242, 185], 1),
+        ([0.75, 1.5, 0.9], Some(REBUILD), [185, 242], 1),
         ([-0.5, 0.75, 0.9], Some(REBUILD), [13, 185], 1),
         ([1.5, 0.75, 0.9], None, [244, 157], 0),
     ] {

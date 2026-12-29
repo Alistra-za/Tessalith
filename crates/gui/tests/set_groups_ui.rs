@@ -330,6 +330,16 @@ fn a_set_in_two_groups_belongs_to_the_first_and_the_counts_follow_edits() {
     h.run();
     assert_eq!(header_label(&h, "A"), "Group A, 3 sets, ready, collapsed");
     assert!(header_opt(&h, "B").is_none());
+
+    // A new plan can lose an automatic set without changing the groups document.
+    let m = h.state_mut();
+    let rev = m.sets_doc.as_ref().unwrap().rev();
+    let key = m.item("g/c.png").unwrap().set_key.clone().unwrap();
+    m.sets.retain(|s| s.key != key);
+    m.invalidate_views();
+    h.run();
+    assert_eq!(h.state().sets_doc.as_ref().unwrap().rev(), rev);
+    assert_eq!(header_label(&h, "A"), "Group A, 2 sets, ready, collapsed");
 }
 
 #[test]

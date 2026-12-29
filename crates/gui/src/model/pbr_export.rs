@@ -1422,6 +1422,8 @@ pub(super) fn key_look() {
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static KEY_LOOKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Omitted entries seen by json_text on this thread and how many it collected for the report.
+    pub static OMITTED_ENTRIES: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
 }
 
 /// Tests: the job keys folded on this thread so far, and the rows of a dry run gone past.
@@ -1701,6 +1703,11 @@ pub(super) fn json_text(
             }
             Err(why) => {
                 notes.push(left_out(id, why));
+                #[cfg(feature = "test-hooks")]
+                OMITTED_ENTRIES.with(|counts| {
+                    let (seen, collected) = counts.get();
+                    counts.set((seen + 1, collected + usize::from(omitted.is_some())));
+                });
                 if let Some(o) = omitted.as_deref_mut() {
                     o.push(Omission {
                         kind: FileKind::PgPatcher,

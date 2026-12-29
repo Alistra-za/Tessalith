@@ -4666,3 +4666,10 @@ ARCHIVED (wording before the edit, superseded in part by Note TE, 2026-12-28)
 ARCHIVED (wording before the edit, superseded in part by Note TO, 2026-12-28)
 - **TO2 Record preflight.** A queued encode or check in place needs the lock before dispatch. Vanilla copies check independently before the first publication attempt, including an equal-byte refresh. A phase with only skips or current files needs no append. Optional compaction checks the lock separately before it can create anything. A refusal leaves already reported skips out of the pending work.
 - **TO6 Also walk.** A folded output key only selects candidates. A different spelling needs a same-file check before the walk can omit it, including extra JSON files.
+
+ARCHIVED (wording before the edit, superseded in part by Note TQ, 2026-12-29)
+- **SX2 A `true` left behind is told, never changed.** When an export turns a normal the manifest had as packed into another normal type, and a JSON without a record beside it says `normal_flow: true`, the export details say so. It comes once: the next export finds no packed record.
+
+ARCHIVED (wording before the review edits to Note TQ, 2026-12-29)
+- **TQ1 Recorded hair JSON (PP10).** When a normal changes case and more than one writer matches by file identity, prefer the one in the recorded folder. A hard link in another folder can belong to a set outside the run.
+- **TQ2 Stale flags (SX2).** Match the previous layout at the spelling the run writes first, then by the JSON’s file identity. A stale packed spelling cannot trigger a second warning once the exact record says ordinary.

@@ -852,3 +852,54 @@ fn outcome_data_costs_nothing_where_there_is_none() {
     // The CS PBR files meet the PGPatcher JSON; the complex material and hair finishers add none.
     assert_eq!(hot_calls(Hot::OutcomesIndexed) - indexed, 1);
 }
+
+#[test]
+fn a_refused_vanilla_profile_omits_only_the_copy() {
+    use crate::xpmf_export::{opened_pbr_dir, PBR_ID};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened_pbr_dir(d.path());
+    // Only the Vanilla copy reads specularMult.
+    let block = json!({"pbr":true,"specularMult":11}).as_object().cloned();
+    m.sets_doc.as_mut().unwrap().set_xpmf(PBR_ID, block);
+    m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
+    idle_long(&mut m);
+    let [pbr, vanilla, _] = m.also_folders();
+    export(&mut m);
+    let rel = "SKSE/Plugins/XPMF/tessalith_rock01.json";
+    assert_eq!(said(&m, &pbr.join(rel)).2, FileState::Created);
+    assert!(!vanilla.join(rel).exists());
+    let refused: Vec<_> = m
+        .export
+        .omissions
+        .iter()
+        .filter(|o| o.kind == FileKind::Xpmf)
+        .collect();
+    assert_eq!(refused.len(), 1, "{:?}", m.export.omissions);
+    let o = refused[0];
+    assert!(
+        o.failure
+            && o.set == PBR_ID
+            && o.why.starts_with("Vanilla folder: ")
+            && o.why.contains("specularMult"),
+        "{o:?}"
+    );
+}
+
+#[test]
+fn only_export_collects_pgpatcher_omissions() {
+    use sdc_gui::model::pbr_export::OMITTED_ENTRIES;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = excluded(pbr_ready(d.path()), ROCK);
+    idle_long(&mut m);
+    m.expire_review_json();
+    OMITTED_ENTRIES.set((0, 0));
+    m.review_writes();
+    assert_eq!(OMITTED_ENTRIES.get(), (1, 0));
+    export(&mut m);
+    assert_eq!(OMITTED_ENTRIES.get().1, 1);
+    assert!(m
+        .export
+        .omissions
+        .iter()
+        .any(|o| o.kind == FileKind::PgPatcher && o.set == ROCK));
+}
