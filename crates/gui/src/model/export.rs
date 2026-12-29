@@ -1,5 +1,5 @@
 //! Export and its report (M3a spec §2.5, §2.6, §5.5).
-use super::bottom::{open_export_warnings, rows_with_open_warnings};
+use super::bottom::{has_open_warning, rows_with_open_warnings};
 use super::export_scope::ExportScope;
 use super::review::JsonKind;
 use super::AppModel;
@@ -1438,9 +1438,9 @@ impl FileFilter {
         self.failed_only || self.has_warnings
     }
 
-    pub fn matches(self, m: &AppModel, r: &Row) -> bool {
-        (!self.failed_only || r.state.is_failed())
-            && (!self.has_warnings || open_export_warnings(m, r) > 0)
+    pub fn matches(self, m: &AppModel) -> impl Fn(&Row) -> bool + '_ {
+        let open = has_open_warning(m);
+        move |r| (!self.failed_only || r.state.is_failed()) && (!self.has_warnings || open(r))
     }
 }
 
@@ -1470,8 +1470,9 @@ impl FilesIndex {
         if self.key != Some(key) {
             self.computed += 1;
             self.indices.clear();
+            let matches = f.matches(m);
             self.indices
-                .extend((0..m.export.rows.len()).filter(|&i| f.matches(m, &m.export.rows[i])));
+                .extend((0..m.export.rows.len()).filter(|&i| matches(&m.export.rows[i])));
             self.key = Some(key);
         }
         self.indices.len()

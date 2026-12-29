@@ -1163,8 +1163,8 @@ fn the_edid_picker_keeps_scan_suggestions_on_every_statics_mode() {
             set_key(&v).unwrap(),
             Ok(SetFacts {
                 plugins_unread: false,
-                txst_edids: vec!["ScanRock".to_string()],
-                statics: vec![],
+                txst_edids: vec!["ScanRock".to_string()].into(),
+                statics: vec![].into(),
             }),
         );
         let mut h = harness(m, |ui, m| {

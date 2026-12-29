@@ -239,13 +239,22 @@ impl AppModel {
             t
         };
         let mut own = (self.project.as_ref()).map_or_else(Vec::new, |p| tables(p, key));
-        let inputs = input_matches(self);
-        own.retain(|t| {
-            matches!(
-                inputs.get(&t.to_lowercase()),
-                Some(InputMatch::Full(_) | InputMatch::Stem | InputMatch::Packed)
-            )
-        });
+        // For a landed input each matching table names at least that file. A missing
+        // or virtual key also needs the distinction between no match and one match.
+        if self
+            .item(key)
+            .is_some_and(|i| i.kind != super::ItemKind::Packed)
+        {
+            own.retain(|t| self.alone(t));
+        } else {
+            let inputs = input_matches(self);
+            own.retain(|t| {
+                matches!(
+                    inputs.get(&t.to_lowercase()),
+                    Some(InputMatch::Full(_) | InputMatch::Stem | InputMatch::Packed)
+                )
+            });
+        }
         self.edit("Helper role", move |p| {
             let is_flow = |p: &ProjectDoc| {
                 let mut roles = tables(p, &k).into_iter().rev();

@@ -154,8 +154,8 @@ fn the_pgpatcher_box_stores_statics_and_drives_the_badge() {
         key,
         Ok(SetFacts {
             plugins_unread: false,
-            txst_edids: vec![],
-            statics: vec![],
+            txst_edids: vec![].into(),
+            statics: vec![].into(),
         }),
     );
     h.run();

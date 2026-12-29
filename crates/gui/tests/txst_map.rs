@@ -2420,7 +2420,7 @@ fn restore_is_refused_on_a_pinned_slot_and_a_read_only_file() {
 use eframe::egui::accesskit::Role;
 use sdc_gui::model::bottom::{At, Fix, Level};
 use sdc_gui::model::known_paths::{KnownPaths, TxstRecord};
-use sdc_gui::model::txst_map::filter_records;
+use sdc_gui::model::txst_map::{pick_hits, TargetPick};
 
 const ARCH: &str = "Arch_skinbody_elf";
 
@@ -2480,24 +2480,51 @@ fn rows(m: &AppModel) -> Vec<sdc_gui::model::bottom::Problem> {
 
 #[test]
 fn the_filter_matches_every_word() {
-    let list = vec![
-        arch(),
-        trec("Arch_skinbody_human", "Arch_Resources.esp", "0x900", &[]),
-        trec("Other", "Elf.esp", "0x1", &[(1, "textures/o/Skin\\x.dds")]),
+    use sdc_gui::model::target_mod::{FileBase, MeshPath};
+    let list = [
+        TargetPick::Record(arch()),
+        TargetPick::Record(trec(
+            "Arch_skinbody_human",
+            "Arch_Resources.esp",
+            "0x900",
+            &[],
+        )),
+        TargetPick::Record(trec(
+            "Other",
+            "Elf.esp",
+            "0x1",
+            &[(1, "textures/o/Skin\\x.dds")],
+        )),
+        TargetPick::Mesh(MeshPath {
+            base: "textures/boots/iron".into(),
+            slots: Default::default(),
+            meshes: 1,
+        }),
+        TargetPick::Files(FileBase {
+            base: "textures/boots/steel".into(),
+            slots: Default::default(),
+            more: vec![],
+        }),
     ];
     let hit = |q: &str| -> Vec<&str> {
-        filter_records(&list, q)
-            .iter()
-            .map(|r| r.edid.as_str())
+        pick_hits(&list, q)
+            .into_iter()
+            .map(|i| match &list[i] {
+                TargetPick::Record(r) => r.edid.as_str(),
+                TargetPick::Mesh(m) => m.base.as_str(),
+                TargetPick::Files(f) => f.base.as_str(),
+            })
             .collect()
     };
+    assert_eq!(hit("BOOTS iron"), ["textures/boots/iron"]);
+    assert_eq!(hit("steel boots"), ["textures/boots/steel"]);
     assert_eq!(hit("skinbody elf"), [ARCH]);
     assert_eq!(hit("SKINBODY   ELF"), [ARCH]);
     assert_eq!(hit("elf.esp"), ["Other"], "plugin");
     assert_eq!(hit("0x814"), [ARCH], "formid");
     assert_eq!(hit("o/skin"), ["Other"], "colour path, either slash");
     assert_eq!(hit("o\\skin"), ["Other"]);
-    assert_eq!(hit("").len(), 3);
+    assert_eq!(hit("").len(), 5);
     assert!(hit("skinbody zzz").is_empty());
 }
 

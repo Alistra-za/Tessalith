@@ -376,6 +376,8 @@ fn live_items<'a>(
         let index = live.get_or_init(|| {
             let mut by: HashMap<&str, Option<&items::TextureItem>> = HashMap::new();
             for i in &m.items {
+                #[cfg(feature = "test-hooks")]
+                super::hot(super::Hot::WarningVisits);
                 by.entry(&i.job_key)
                     .and_modify(|e| *e = None)
                     .or_insert(Some(i));
@@ -418,7 +420,7 @@ fn marked_on(
 }
 
 /// Plan 3c Task 17a (F3): how many of a last-export row's warnings are not marked as intended
-/// (`export_warning_marked`): the Files row's "n warnings" and the Has warnings filter.
+/// (`export_warning_marked`): the Files row's "n warnings".
 pub fn open_export_warnings(m: &AppModel, r: &crate::model::export::Row) -> usize {
     r.warnings
         .iter()
@@ -426,15 +428,18 @@ pub fn open_export_warnings(m: &AppModel, r: &crate::model::export::Row) -> usiz
         .count()
 }
 
-/// Note RJ2: how many last-export rows have an open warning (`open_export_warnings`), and how many of them failed. It runs at every change of the
-/// export's rows, so the items are indexed once, and only when a warning can be marked.
-pub(super) fn rows_with_open_warnings(m: &AppModel) -> (usize, usize) {
+pub(super) fn has_open_warning(m: &AppModel) -> impl Fn(&super::export::Row) -> bool + '_ {
     let live_of = live_items(m);
-    let open = |r: &crate::model::export::Row| {
+    move |r| {
         r.warnings
             .iter()
             .any(|w| !(has_mark_of(m, w.code) && marked_on(m, live_of(r), r, w)))
-    };
+    }
+}
+
+/// Note RJ2: how many last-export rows have an open warning, and how many of them failed.
+pub(super) fn rows_with_open_warnings(m: &AppModel) -> (usize, usize) {
+    let open = has_open_warning(m);
     let mut n = (0, 0);
     for r in m.export.rows.iter().filter(|r| open(r)) {
         n.0 += 1;
@@ -776,7 +781,12 @@ pub(super) fn problems_inner(m: &AppModel) -> super::ProblemsKey {
         m.project
             .as_ref()
             .map_or(0, crate::project::ProjectDoc::rev),
-        m.export.revision,
+        // File rows count only once the export has ended.
+        if m.export.running.is_some() {
+            0
+        } else {
+            m.export.revision
+        },
         m.export.running.is_some(),
         // Note FC3: an `Undo` fix is built only while its step is the top one.
         m.history.pushes,
@@ -2048,7 +2058,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         }
     }
     // Note HL6: missing links are Info rows and still export; conflicts stay Warning.
-    for v in views.iter() {
+    for (v, replaced) in views.iter().zip(m.target_replaces(&views)) {
         let at = || set_at(&v.key, &v.id);
         // `v.json` ignores the target (a PBR pick with a filled slot); `pgp_written` is the export's own test.
         if m.pgp_written(v) {
@@ -2076,7 +2086,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         {
             out.push(row(Level::Info, at(), NO_TXST_USES.into(), None));
         }
-        for f in m.target_replaces(v) {
+        for f in replaced {
             out.push(row(
                 Level::Info,
                 at(),

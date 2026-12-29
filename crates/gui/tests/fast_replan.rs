@@ -3356,3 +3356,34 @@ fn an_unreadable_map_is_not_missing_after_a_partial_either() {
     finish(&mut m, full);
     assert_eq!(missing(&m), 0, "after the full plan");
 }
+
+#[test]
+fn a_share_follows_the_document_while_the_lenders_rename_waits() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = open(d.path(), wall);
+    m.hold_plan_results = false;
+    m.edit_docs("borrow", None, true, |_, s| {
+        s.set_borrow("landscape/leaf", 2, Some("landscape/wall"));
+    });
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    m.hold_plan_results = true;
+    let new = "landscape/wall2";
+    m.rename_set("landscape/wall", new).unwrap();
+    assert!(m.full_plan_pending());
+    let entries = m.sets_doc.as_ref().unwrap().entries();
+    let leaf = entries.iter().find(|e| e.id == "landscape/leaf").unwrap();
+    assert_eq!(leaf.borrow[&2], new);
+    let check = |m: &AppModel| {
+        assert_eq!(
+            view_of(m, "landscape/leaf").slots[&SlotKind::Normal],
+            SlotFill::Borrowed {
+                from: new.into(),
+                item: WALL_N.into()
+            }
+        );
+    };
+    check(&m);
+    m.hold_plan_results = false;
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    check(&m);
+}

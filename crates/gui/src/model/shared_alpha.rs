@@ -10,7 +10,9 @@
 //! Note row.
 use super::bottom::{problems, At, Fix};
 use super::normal_follow::tangent;
-use super::sets::{lock_refusal, own_fills, slot_of, views, SetView, SlotFill, SlotKind};
+use super::sets::{
+    key_forms, lock_refusal, own_fills, slot_of, views, SetView, SlotFill, SlotKind,
+};
 use super::AppModel;
 use crate::project::ProjectDoc;
 use crate::sets_doc::SetsDoc;
@@ -271,7 +273,7 @@ pub(super) enum InputMatch {
 pub(super) fn input_matches(m: &AppModel) -> HashMap<String, InputMatch> {
     let mut matches = HashMap::new();
     let mut add = |key: &str, full_kind, stem_kind| {
-        let (full, stem) = forms(key);
+        let (full, stem) = key_forms(key);
         for (form, kind) in [(full, full_kind)]
             .into_iter()
             .chain(stem.map(|s| (s, stem_kind)))
@@ -368,7 +370,7 @@ fn single_input(
 
 /// Use the existing table Reset reads, including its stem fallback. Create a full key only for an unconfigured file.
 fn keep_table(key: &str, spelled: impl Fn(&str) -> Vec<String>) -> Result<String, String> {
-    let (full, stem) = forms(key);
+    let (full, stem) = key_forms(key);
     let at = spelled(&full);
     match at.as_slice() {
         [] => {
@@ -625,26 +627,9 @@ fn already_data(f: &Facts, pre: Option<&Option<Value>>, tables: &Tables, k: &str
     }
 }
 
-/// The forms a `[files]` key is compared with for project-relative path `rel`, as `engine::overrides::KeyForms` makes
-/// them (its fields are the engine's own): the path lower-cased, and lower-cased without the last extension of its
-/// file name when that leaves a non-empty stem. A key names the file when its lower-cased spelling is one of them.
-fn forms(rel: &str) -> (String, Option<String>) {
-    let full = rel.to_lowercase();
-    let (dir, name) = full.rsplit_once('/').unwrap_or(("", full.as_str()));
-    let stem = match name.rsplit_once('.') {
-        Some((stem, _)) if !stem.is_empty() => Some(if dir.is_empty() {
-            stem.to_string()
-        } else {
-            format!("{dir}/{stem}")
-        }),
-        _ => None,
-    };
-    (full, stem)
-}
-
 /// N8-j: the `[files]` tables of one document state, built in one pass over its keys: each table's spelling with its
 /// `alpha.policy` and `subtype`, indexed by the lower-cased spelling. A file's matching tables are then two lookups (its
-/// two `forms`), never a walk over every key.
+/// two `key_forms`), never a walk over every key.
 pub(super) struct Tables {
     rows: rows::Rows,
     by_lower: HashMap<String, Vec<usize>>,
@@ -705,7 +690,7 @@ impl Tables {
 
     /// The tables that match file `key` as the engine matches them, in `[files]` order.
     fn matching(&self, key: &str) -> Vec<&Row> {
-        let (full, stem) = forms(key);
+        let (full, stem) = key_forms(key);
         let mut at: Vec<usize> = std::iter::once(full)
             .chain(stem)
             .filter_map(|f| self.by_lower.get(&f))
@@ -721,7 +706,7 @@ impl Tables {
     /// `key`, else the first (in `[files]` order) spelled as the full name in another case, else the first spelled as
     /// the extension-less stem, as `find_key` picks it.
     fn resolved_row(&self, key: &str) -> Option<&Row> {
-        let (full, stem) = forms(key);
+        let (full, stem) = key_forms(key);
         let first = |f: &String| self.by_lower.get(f)?.first().copied();
         let exact = self
             .by_lower
@@ -810,7 +795,7 @@ fn all_forms(items: &BTreeSet<String>) -> HashSet<String> {
     items
         .iter()
         .flat_map(|i| {
-            let (full, stem) = forms(i);
+            let (full, stem) = key_forms(i);
             std::iter::once(full).chain(stem)
         })
         .collect()
@@ -1144,48 +1129,6 @@ mod tests {
             keep_table("pbr/ärz_n.png", |f| tables.spelled(f)).unwrap(),
             "PBR/Ärz_N.PNG"
         );
-    }
-
-    /// `forms` gives exactly the keys `engine::overrides::path_key_matches` accepts.
-    #[test]
-    fn forms_match_as_the_engine_matches() {
-        let rels = [
-            "pbr/iron_n.png",
-            "PBR/Ärz_N.PNG",
-            "iron_n.png",
-            "a/.hidden",
-            "a/b.c.png",
-            "noext",
-            "a/b/",
-        ];
-        let keys = [
-            "pbr/iron_n.png",
-            "PBR/IRON_N.PNG",
-            "pbr/iron_n",
-            "pbr/iron",
-            "pbr\\iron_n.png",
-            "pbr/ärz_n.png",
-            "pbr/ärz_n",
-            "iron_n",
-            "a/.hidden",
-            "a/",
-            "a/b.c",
-            "a/b",
-            "noext",
-            "a/b/",
-        ];
-        for rel in rels {
-            let (full, stem) = forms(rel);
-            for key in keys {
-                let k = key.to_lowercase();
-                let ours = k == full || stem.as_deref() == Some(k.as_str());
-                assert_eq!(
-                    ours,
-                    engine::overrides::path_key_matches(key, rel),
-                    "{key} vs {rel}"
-                );
-            }
-        }
     }
 
     /// N8-r: `membership` reads every field of the sets document that changes which files a set holds (the fields

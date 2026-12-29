@@ -96,6 +96,14 @@ pub fn record_entries(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey
         .collect()
 }
 
+fn first_by_id<'a, T>(rows: impl Iterator<Item = (&'a str, T)>) -> HashMap<String, T> {
+    let mut first = HashMap::with_capacity(rows.size_hint().0);
+    for (id, row) in rows {
+        first.entry(fold_id(id)).or_insert(row);
+    }
+    first
+}
+
 /// Keep the record's game path beside its installation path through output selection.
 pub(super) fn record_outputs(
     m: &AppModel,
@@ -106,7 +114,10 @@ pub(super) fn record_outputs(
     };
     let mut out = vec![];
     let entries = doc.entries();
-    // Once per pass, and only when a base mapping needs the files' default names.
+    if !entries.iter().any(|e| e.txst.is_some()) {
+        return out;
+    }
+    let by_id = first_by_id(views.iter().map(|v| (v.id.as_str(), v)));
     let defaults = entries
         .iter()
         .any(|e| e.txst.as_ref().is_some_and(TxstMap::is_base))
@@ -116,7 +127,7 @@ pub(super) fn record_outputs(
     let mut prefix = None;
     for e in first_entries(&entries) {
         let Some(txst) = &e.txst else { continue };
-        let Some(v) = views.iter().find(|v| same_id(&v.id, &e.id)) else {
+        let Some(&v) = by_id.get(&fold_id(&e.id)) else {
             continue;
         };
         if m.record_ignored(v) {
@@ -190,14 +201,14 @@ fn pbr_on_cs(m: &AppModel, slots: &BTreeMap<SlotKind, SlotFill>) -> bool {
 /// Where each set's own files are written: game path (`game_key`) → (set id, item key). A
 /// file in a slot its set's record names is at the record's path, else at its last plan's `job_key`. The first writer
 /// in display order keeps a path two sets write (that is the duplicate row's business).
-fn written_index<'a>(
+fn written_index<'a, 'b>(
     m: &AppModel,
-    entries: &[SetEntry],
+    entry: impl Fn(&str) -> Option<&'b SetEntry>,
     sets: impl Iterator<Item = (&'a str, &'a BTreeMap<SlotKind, SlotFill>)>,
 ) -> HashMap<String, (String, String)> {
     let mut out = HashMap::new();
     for (id, slots) in sets {
-        let txst = entry_of(entries, id)
+        let txst = entry(id)
             .and_then(|e| e.txst.as_ref())
             .filter(|_| !pbr_on_cs(m, slots));
         for item in slots.values().filter_map(|f| match f {
@@ -304,24 +315,17 @@ fn slot_taken(v: &SetView, e: &SetEntry, n: u8) -> bool {
 /// Note HG: empty record slots of each mapped set borrow from the set that writes that path, or count as supplied.
 /// Runs after `entry_view`, so an explicit borrow, a `slotN` and a pin are already there to win. `own_slots` are the
 /// sets' own files by id, as the plan has them (before any borrow).
-pub(super) fn fill_from_records(
+pub(super) fn fill_from_records<'a>(
     m: &AppModel,
     views: &mut [SetView],
-    entries: &[SetEntry],
     own_slots: &[(String, BTreeMap<SlotKind, SlotFill>)],
+    entry: impl Fn(&str) -> Option<&'a SetEntry>,
 ) {
-    if !entries.iter().any(|e| e.txst.is_some()) {
-        return;
-    }
-    let written = written_index(m, entries, own_slots.iter().map(|(i, s)| (i.as_str(), s)));
-    let host_slots = |id: &str| {
-        own_slots
-            .iter()
-            .find(|(i, _)| same_id(i, id))
-            .map(|(_, s)| s)
-    };
+    let written = written_index(m, &entry, own_slots.iter().map(|(i, s)| (i.as_str(), s)));
+    let hosts = first_by_id(own_slots.iter().map(|(id, slots)| (id.as_str(), slots)));
+    let host_slots = |id: &str| hosts.get(&fold_id(id)).copied();
     for v in views.iter_mut() {
-        let Some(e) = entry_of(entries, &v.id) else {
+        let Some(e) = entry(&v.id) else {
             continue;
         };
         let Some(txst) = &e.txst else { continue };
@@ -904,7 +908,7 @@ pub(super) fn record_shared_sets(m: &AppModel, views: &[SetView]) -> Vec<String>
                 .iter()
                 .filter(|w| !same_id(&w.id, &v.id))
                 .map(|w| (w.id.as_str(), &w.slots));
-            let written = written_index(m, &entries, others);
+            let written = written_index(m, |id| entry_of(&entries, id), others);
             let (writer, _) = written.get(&record_key(m, v, path)?)?;
             let w = views.iter().find(|w| same_id(&w.id, writer))?;
             w.skin.then(|| e.id.clone())
@@ -940,21 +944,8 @@ pub fn defining_plugin(local: u32, own: &str, masters: &[String]) -> String {
         .map_or_else(|| own.to_string(), Clone::clone)
 }
 
-/// The records of `list` that contain every word of `query` (case-insensitive, `\` read as `/`) in their EDID, plugin,
-/// winning plugin, FormID or colour path.
-pub fn filter_records<'a>(list: &'a [TxstRecord], query: &str) -> Vec<&'a TxstRecord> {
-    record_hits(list, query)
-        .into_iter()
-        .map(|i| &list[i])
-        .collect()
-}
-
-/// [`filter_records`] as indexes into `list`, for a picker that keeps its hits between frames.
-pub fn record_hits(list: &[TxstRecord], query: &str) -> Vec<usize> {
-    hits(list, query, record_hay)
-}
-
-/// [`record_hits`] over the Map to target… rows: a record by the same fields, a mesh path or file base by its base.
+/// Map to target… rows matching every word. Records match by EDID, defining or winning plugin,
+/// FormID or colour path. Mesh paths and file bases match by base name.
 pub fn pick_hits(rows: &[TargetPick], query: &str) -> Vec<usize> {
     hits(rows, query, |p| match p {
         TargetPick::Record(r) => record_hay(r),
@@ -1056,14 +1047,7 @@ impl AppModel {
             return Err(format!("no set {set}"));
         };
         let stored = self
-            .sets_doc
-            .as_ref()
-            .and_then(|d| {
-                d.entries()
-                    .iter()
-                    .find(|e| same_id(&e.id, &id))
-                    .and_then(|e| e.txst.clone())
-            })
+            .stored_txst(&id)
             .ok_or_else(|| format!("{id} is not mapped to a texture set record"))?;
         let map = self
             .record_of(&stored)
@@ -1113,42 +1097,59 @@ impl AppModel {
         slots
     }
 
-    /// The written output paths of set `v` (`game_key`: lower case, from `textures`) that the target mod already
-    /// ships as texture files. Empty without a target mod.
-    pub fn target_replaces(&self, v: &SetView) -> Vec<String> {
+    /// In view order, the written paths each set replaces in the target mod. All empty without a target.
+    pub fn target_replaces(&self, views: &[SetView]) -> Vec<Vec<String>> {
         let (Some(t), Some(root)) = (self.target(), self.root.as_deref()) else {
-            return vec![];
+            return vec![vec![]; views.len()];
         };
-        let txst = self.stored_txst(&v.id).filter(|_| !self.record_ignored(v));
-        let defaults = txst
+        // A pending rename can put the document's new mapping on a view with the old id.
+        let entries = self
+            .sets_doc
             .as_ref()
-            .is_some_and(TxstMap::is_base)
-            .then(|| DefaultOutputs::new(self))
-            .flatten();
+            .map(|d| d.entries())
+            .unwrap_or_default();
+        let by_id = first_by_id(entries.iter().map(|e| (e.id.as_str(), e)));
+        let defaults = std::cell::OnceCell::new();
         // The key of a file beside the plan's output root is its whole path (Note RL8), and a folder above the export can
         // be named `textures` too.
         let (out, prefix) = (self.output_root(), self.plan_prefix());
         let at = |rel: &str| game_key(&output_key(&out, &prefix.join(rel)));
-        let mut out: Vec<String> =
-            v.members
-                .iter()
-                .filter_map(|k| self.item(k))
-                .filter_map(|item| {
-                    let mapped = txst.as_ref().and_then(|t| {
-                        let base = t.base.as_deref().zip(defaults.as_ref());
-                        member_write(root, v, item, &t.slots, base).map(|(_, _, rel)| rel)
-                    });
-                    match mapped {
-                        Some(rel) => Some(at(&rel.to_string_lossy())),
-                        None => (item.job.is_some() && !item.job_key.is_empty())
-                            .then(|| at(&item.job_key)),
-                    }
-                })
-                .filter(|p| t.textures.contains(p))
-                .collect();
-        out.sort();
-        out.dedup();
-        out
+        views
+            .iter()
+            .map(|v| {
+                let txst = by_id
+                    .get(&fold_id(&v.id))
+                    .and_then(|e| e.txst.as_ref())
+                    .filter(|_| !self.record_ignored(v));
+                let base = txst.and_then(|t| t.base.as_deref()).and_then(|path| {
+                    Some((
+                        path,
+                        defaults
+                            .get_or_init(|| DefaultOutputs::new(self))
+                            .as_ref()?,
+                    ))
+                });
+                let mut out: Vec<String> = v
+                    .members
+                    .iter()
+                    .filter_map(|k| self.item(k))
+                    .filter_map(|item| {
+                        let mapped = txst.and_then(|t| {
+                            member_write(root, v, item, &t.slots, base).map(|(_, _, rel)| rel)
+                        });
+                        match mapped {
+                            Some(rel) => Some(at(&rel.to_string_lossy())),
+                            None => (item.job.is_some() && !item.job_key.is_empty())
+                                .then(|| at(&item.job_key)),
+                        }
+                    })
+                    .filter(|p| t.textures.contains(p))
+                    .collect();
+                out.sort();
+                out.dedup();
+                out
+            })
+            .collect()
     }
 
     /// Map set `set` to a texture set record. A re-plan follows; inside `batch_edit` it joins the batch.
@@ -1208,11 +1209,7 @@ impl AppModel {
     }
 
     fn stored_txst(&self, id: &str) -> Option<TxstMap> {
-        self.sets_doc
-            .as_ref()?
-            .entries()
-            .iter()
-            .find(|e| same_id(&e.id, id))?
+        entry_of(&self.sets_doc.as_ref()?.entries(), id)?
             .txst
             .clone()
     }
@@ -1220,12 +1217,7 @@ impl AppModel {
     fn stored_no_fill(&self, id: &str) -> Vec<u8> {
         self.sets_doc
             .as_ref()
-            .and_then(|d| {
-                d.entries()
-                    .iter()
-                    .find(|e| same_id(&e.id, id))
-                    .map(|e| e.no_fill.iter().copied().collect())
-            })
+            .and_then(|d| entry_of(&d.entries(), id).map(|e| e.no_fill.iter().copied().collect()))
             .unwrap_or_default()
     }
 

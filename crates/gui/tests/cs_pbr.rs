@@ -167,7 +167,9 @@ fn adding_a_texture_set_block_moves_the_sets_own_mapped_values_into_it() {
     assert_eq!(e.settings["roughness_scale"], json!(0.3));
     assert_eq!(e.settings["hair"], json!(true));
     assert!(!s.text().contains("roughness_scale"), "moved, not copied");
+    let before = (s.text(), s.rev());
     s.add_cs_block("a/one", Kind::Txst);
+    assert_eq!(before, (s.text(), s.rev()));
     assert_eq!(
         s.entries()[0].cs_txst.as_ref().unwrap().values["roughnessScale"],
         json!(0.3),
@@ -353,7 +355,7 @@ fn landscape(d: &std::path::Path, statics: &[&str]) -> AppModel {
         key,
         Ok(SetFacts {
             plugins_unread: false,
-            txst_edids: vec![],
+            txst_edids: vec![].into(),
             statics: statics.iter().map(|s| s.to_string()).collect(),
         }),
     );
@@ -397,9 +399,9 @@ fn statics_using_the_diffuse_get_the_entry_with_the_blocks_values() {
     let v = rock(&m);
     assert_eq!(
         m.statics_status(&v),
-        Some(StaticsStatus::Used(vec![
-            "meshes/landscape/rocks/rock01.nif".into()
-        ]))
+        Some(StaticsStatus::Used(
+            vec!["meshes/landscape/rocks/rock01.nif".into()].into()
+        ))
     );
     assert_eq!(
         statics_text(&m.statics_status(&v).unwrap()),
@@ -493,8 +495,8 @@ fn scan_reads_are_cached_until_the_database_file_changes() {
     assert!(m.scan_records().is_err());
     let sentinel = SetFacts {
         plugins_unread: false,
-        txst_edids: vec!["Cached".into()],
-        statics: vec![],
+        txst_edids: vec!["Cached".into()].into(),
+        statics: vec![].into(),
     };
     m.cs_pbr
         .facts
@@ -576,8 +578,8 @@ fn export_blocks_follow_a_rescan_both_ways() {
     let used = || {
         Ok(SetFacts {
             plugins_unread: false,
-            txst_edids: vec![],
-            statics: vec!["meshes/landscape/rocks/rock01.nif".into()],
+            txst_edids: vec![].into(),
+            statics: vec!["meshes/landscape/rocks/rock01.nif".into()].into(),
         })
     };
     // Scan 1: a mesh uses the set, so its bad slot blocks.
@@ -802,8 +804,8 @@ fn the_cards_edid_buttons_write_the_block() {
         set_key(&rock(&m)).unwrap(),
         Ok(SetFacts {
             plugins_unread: false,
-            txst_edids: vec!["ScanRock".to_string()],
-            statics: vec![],
+            txst_edids: vec!["ScanRock".to_string()].into(),
+            statics: vec![].into(),
         }),
     );
     *m.cs_pbr.records.borrow_mut() = Some(Ok(std::sync::Arc::new(ScanRecords {
@@ -889,8 +891,8 @@ fn a_scan_suggestion_is_off_where_edids_takes_no_list() {
         set_key(&rock(&m)).unwrap(),
         Ok(SetFacts {
             plugins_unread: false,
-            txst_edids: vec!["ScanRock".to_string()],
-            statics: vec![],
+            txst_edids: vec!["ScanRock".to_string()].into(),
+            statics: vec![].into(),
         }),
     );
     let h = edid_card(m);

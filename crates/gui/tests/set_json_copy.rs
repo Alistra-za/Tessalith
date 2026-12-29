@@ -2034,3 +2034,40 @@ fn a_copied_emissive_colour_is_the_writers_value() {
         Some(&json!([10.0, 0.5, 0.0, 1.0]))
     );
 }
+
+#[test]
+fn copying_cs_rows_parses_the_sets_a_fixed_number_of_times() {
+    use sdc_gui::sets_doc::entry_parses;
+    let counts = [10, 20].map(|n| {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = three_sets(d.path());
+        let targets: Vec<_> = (0..n).map(|i| format!("copy{i}")).collect();
+        m.edit_docs("Prepare CS blocks", None, true, |_, doc| {
+            for id in targets.iter().map(String::as_str).chain([ROCK]) {
+                doc.add_cs_block(id, Kind::Txst);
+                doc.add_cs_block(id, Kind::Mato);
+            }
+        });
+        m.set_cs_value(ROCK, Kind::Txst, "fuzzWeight", Some(json!(0.5)));
+        m.set_cs_value(ROCK, Kind::Mato, "roughness", Some(json!(0.4)));
+        idle(&mut m);
+        let mut rows = m.json_rows(ROCK);
+        rows.retain(|r| matches!(r.group, JsonGroup::CsTxst | JsonGroup::CsMato));
+        assert_eq!(rows.len(), 2);
+        let undo = m.history.undo.len();
+        let before = entry_parses();
+        m.apply_copy_set_json("rock", true, &targets, &rows);
+        let parses = entry_parses() - before;
+        eprintln!("paste to {n} sets: {parses} whole parses");
+        assert!(m.busy());
+        assert_eq!(m.history.undo.len(), undo + 1);
+        for id in targets {
+            let e = entry(&m, &id).unwrap();
+            assert_eq!(e.cs_txst.unwrap().values["fuzzWeight"], json!(0.5));
+            assert_eq!(e.cs_mato.unwrap().values["roughness"], json!(0.4));
+        }
+        idle(&mut m);
+        parses
+    });
+    assert_eq!(counts[0], counts[1]);
+}

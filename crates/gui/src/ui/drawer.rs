@@ -599,9 +599,9 @@ fn files(
                     }
                     ui.label(r.state.label());
                     if !r.warnings.is_empty() {
-                        // shortcut: every visible warning scans the intended keys each frame. A marked code
-                        // costs up to two item scans. Has warnings pays the same per row on an index rebuild.
-                        // Cache the open counts in FilesIndex if a profile shows it.
+                        // shortcut: the drawer scans the marks per visible warning. A marked code can
+                        // cost two item scans, but scrolling draws only the visible rows. Cache these
+                        // counts in FilesIndex if a profile shows the scans slowing scrolling.
                         let n = open_export_warnings(model, r);
                         let label = if n > 0 {
                             ui.label(counted(n, "warning", "warnings"))

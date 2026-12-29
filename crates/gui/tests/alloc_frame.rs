@@ -1483,10 +1483,8 @@ const PACK_LINES_CALLS: u64 = 2_300;
 /// PBR sets, every one of them in `[export] skip`, in the Review tests.
 const SKIPPED_PBR_SETS: usize = 300;
 
-// Measured 2026-12-23, 3 runs: 1388611 calls each time. 1388611 * 1.01 = 1402497, rounded up to five significant figures.
-// The 650 calls that collect the sets of 300 files fit in that room: `file_outcomes::a_preview_collects_no_outcome_data`
-// catches those.
-const EXPIRED_JSON_CALLS: u64 = 1_402_500;
+// 2026-12-29, five runs at 47,694 calls. Add 1% and round up to five significant figures.
+const EXPIRED_JSON_CALLS: u64 = 48_171;
 
 /// H02 (Note PJ3): Review draws its "Recipe settings…" link by whether a PBR set exists, not by building the set the
 /// link would open, which searches the skip list for a set that is not skipped.
@@ -2709,4 +2707,91 @@ fn a_landing_indexes_ten_thousand_sets_with_shares() {
     assert_eq!(read, shares);
     eprintln!("landing over {read} shares: {calls} allocation calls");
     assert!(calls <= 150_000, "{calls} calls for {read} shares");
+}
+
+#[test]
+fn mapped_views_join_records_through_an_index() {
+    // 2026-12-29, largest of five plus 10%. Views 9,898 / 19,702 (69,597 / 259,101
+    // with scans), outputs 4,118 / 8,220 (33,817 / 127,619 with scans).
+    for (n, view_budget, output_budget) in [(100, 10_888, 4_530), (200, 21_673, 9_042)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let _redirect = redirected_app_data(tmp.path());
+        let mut m = support::many_sets(tmp.path(), n);
+        let views = sdc_gui::model::sets::views(&m);
+        let doc = m.sets_doc.as_mut().unwrap();
+        for v in views.iter() {
+            doc.create_set(&v.id);
+        }
+        let map = sdc_gui::sets_doc::TxstMap {
+            plugin: "Skyrim.esm".into(),
+            formid: "000800".into(),
+            edid: "MyBody".into(),
+            slots: [(1, "textures/a/b.dds".into())].into(),
+            base: None,
+        };
+        doc.set_txst(&views[0].id, Some(&map));
+        m.invalidate_views();
+        let (rebuilt, calls, _) = counted(|| sdc_gui::model::sets::views(&m));
+        assert_eq!(rebuilt.len(), n);
+        eprintln!("mapped views {n}: {calls} calls");
+        let doc = m.sets_doc.as_mut().unwrap();
+        for v in views.iter().skip(1) {
+            doc.set_txst(&v.id, Some(&map));
+        }
+        doc.entries();
+        let (_, outputs, _) = counted(|| sdc_gui::model::txst_map::record_entries(&m, &views));
+        eprintln!("mapped outputs {n}: {outputs} calls");
+        assert!(calls <= view_budget, "{calls} allocations for {n} views");
+        assert!(
+            outputs <= output_budget,
+            "{outputs} allocations for {n} mappings"
+        );
+    }
+}
+
+#[test]
+fn review_checks_grass_without_reading_all_groups_again() {
+    use sdc_gui::model::set_groups::GroupTarget;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = pbr_landscape_sets(tmp.path(), SKIPPED_PBR_SETS, "");
+    m.set_shader("landscape/p0000", Some(engine::shader::Shader::PbrGrass));
+    support::idle(&mut m);
+    assert!(m.also_grass());
+    let ids: Vec<_> = sdc_gui::model::sets::views(&m)
+        .iter()
+        .map(|v| v.id.clone())
+        .collect();
+    m.move_to_group(&ids, GroupTarget::New("Big".into()))
+        .unwrap();
+    m.set_group_excluded("Big", true).unwrap();
+    assert!(!m.also_grass());
+    let (grass, calls, _) = counted(|| m.also_grass());
+    assert!(!grass);
+    eprintln!("grouped Review grass check: {calls} allocation calls");
+    assert_eq!(calls, 0);
+}
+
+#[test]
+fn cached_scan_facts_share_the_meshes_and_record_names() {
+    use sdc_gui::model::cs_pbr::{set_key, SetFacts};
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let m = support::pbr_opened(tmp.path());
+    let views = sdc_gui::model::sets::views(&m);
+    let rock = views.iter().find(|v| v.id == "landscape/rock01").unwrap();
+    let key = set_key(rock).unwrap();
+    let _ = m.scan_facts(&key);
+    m.cs_pbr.facts.borrow_mut().insert(
+        key.clone(),
+        Ok(SetFacts {
+            plugins_unread: false,
+            txst_edids: (0..10).map(|i| format!("Rock{i}")).collect(),
+            statics: (0..1000).map(|i| format!("meshes/rock{i}.nif")).collect(),
+        }),
+    );
+    let (facts, calls, _) = counted(|| m.scan_facts(&key).unwrap());
+    assert_eq!(facts.statics.len(), 1000);
+    assert_eq!(facts.txst_edids.len(), 10);
+    assert_eq!(calls, 0);
 }

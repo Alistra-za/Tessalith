@@ -453,6 +453,10 @@ pub enum Hot {
     WalkListReads,
     /// Recorded-reader checks sent to a worker.
     ProfileChecks,
+    /// Builds of the project's default output names.
+    DefaultBuilds,
+    /// Files visited to find the live owner of an export warning.
+    WarningVisits,
     /// Not a counter: how many there are. Keep it last.
     Count,
 }
@@ -1080,7 +1084,7 @@ fn read_only_banner(project: &ProjectDoc, planned: bool) -> Option<String> {
     Some(format!("{error}{sep}{then}"))
 }
 
-/// `(evidence_rev, project.rev(), export.revision, export running, history.pushes, scan_stamp, scan_store_unsettled,
+/// `(evidence_rev, project.rev(), export.revision (zero during export), export running, history.pushes, scan_stamp, scan_store_unsettled,
 /// scan_running, records_unknown, slot_look.rev)`.
 type ProblemsKey = (
     u64,

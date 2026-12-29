@@ -1808,7 +1808,12 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
             entry_view(m, &by_key, v, e, &own, &lender_borrow, &mut lent);
         }
     }
-    fill_from_records(m, &mut views, &entries, &own_slots);
+    // A record still names the view id while a rename waits for its plan.
+    if entries.iter().any(|e| e.txst.is_some()) {
+        fill_from_records(m, &mut views, &own_slots, |id| {
+            first_of.get(&fold_id(id)).map(|&i| &entries[i])
+        });
+    }
     for v in &mut views {
         finish_view(m, v, None);
     }
@@ -3079,6 +3084,8 @@ impl<'a> DefaultOutputs<'a> {
     pub fn new(m: &'a AppModel) -> Option<Self> {
         use engine::discover::{apply_read_as, canonicalise_outputs, InputFile};
         let (root, out_root) = (m.root.as_deref()?, m.sets_root.as_deref()?);
+        #[cfg(feature = "test-hooks")]
+        super::hot(super::Hot::DefaultBuilds);
         let (keys, mut list): (Vec<&str>, Vec<InputFile>) = m
             .items
             .iter()
@@ -4015,8 +4022,8 @@ fn hand_over(s: &mut SetsDoc, h: &Handoff) {
 
 /// The two forms a `[files]`-style key is compared with (Note N2): `rel` lower-cased, and that without the last
 /// extension of its file name when a stem is left. `engine::overrides::KeyForms` keeps its fields private, so this
-/// repeats it for `is_no_set` and `ItemsByKey`; `is_no_set_agrees_with_the_engine_rule` holds the two together.
-fn key_forms(rel: &str) -> (String, Option<String>) {
+/// uses one GUI copy for no-set, member and shared-alpha lookups; `is_no_set_agrees_with_the_engine_rule` holds the two together.
+pub(super) fn key_forms(rel: &str) -> (String, Option<String>) {
     let full = rel.to_lowercase();
     let (dir, name) = full.rsplit_once('/').unwrap_or(("", full.as_str()));
     let stem = match name.rsplit_once('.') {
@@ -4171,6 +4178,10 @@ impl AppModel {
         if !v.borrows_slot(n) {
             return Err(format!("slot {n} of {} borrows nothing", v.id));
         }
+        self.clear_borrow(v, n)
+    }
+
+    fn clear_borrow(&mut self, v: SetView, n: u8) -> Result<(), String> {
         // Note HG: a record fill is turned off; there is no borrow line to drop.
         let fill = v.filled.contains_key(&n);
         let to = if fill { None } else { self.passed_on(&v, n)? };
@@ -4184,6 +4195,10 @@ impl AppModel {
                     s.set_no_fill(&id, n, true);
                 } else {
                     s.set_borrow(&id, n, None);
+                    // Only a game slot can also have a PGPatcher command.
+                    if n <= LAST_GAME_SLOT {
+                        s.set_value(&id, &format!("slot{n}"), None);
+                    }
                     // Note JN4 (B2-12): a line that passed a chain on passes its sharing sets on, in this step.
                     if let Some(x) = &to {
                         s.retarget_slot_borrows(&id, n, x);
@@ -6905,38 +6920,12 @@ impl AppModel {
             // A link asks with the menu's own words (`member_game_path`); a command without a path needs no plan.
             self.slot_write_wait()?;
         }
-        let key = format!("slot{slot}");
         // Note HC7: `slotN` alone leaves a borrow in the slot. The plan reads borrows (the bake), so this one re-plans.
         let borrower = self.view_of(set).filter(|v| v.borrows_slot(slot));
         if let (Some(v), SlotCommand::FromSet | SlotCommand::Clear) = (borrower, &cmd) {
-            // Note HG: a record fill is turned off, not written as a setting (`slotN = ""` is a PGPatcher command).
-            if v.filled.contains_key(&slot) {
-                let id = v.id;
-                self.edit_docs(
-                    &format!("Clear slot {slot} of {id}"),
-                    None,
-                    true,
-                    move |_, d| d.set_no_fill(&id, slot, true),
-                );
-                return Ok(());
-            }
-            let to = self.passed_on(&v, slot)?;
-            let id = v.id;
-            self.edit_docs(
-                &format!("Clear slot {slot} of {id}"),
-                None,
-                true,
-                move |_, d| {
-                    d.set_borrow(&id, slot, None);
-                    d.set_value(&id, &key, None);
-                    // Note JN4 (B2-12): a line that passed a chain on passes its sharing sets on, in this step.
-                    if let Some(x) = &to {
-                        d.retarget_slot_borrows(&id, slot, x);
-                    }
-                },
-            );
-            return Ok(());
+            return self.clear_borrow(v, slot);
         }
+        let key = format!("slot{slot}");
         // Removing a slot key can uncover a record-derived normal used by the engine.
         let replan = matches!(cmd, SlotCommand::RemoveSlotKey);
         let mut source = None;
@@ -7465,6 +7454,48 @@ mod lost_share_tests {
 #[cfg(test)]
 mod items_by_key_tests {
     use super::*;
+
+    /// `key_forms` gives exactly the keys `engine::overrides::path_key_matches` accepts.
+    #[test]
+    fn forms_match_as_the_engine_matches() {
+        let rels = [
+            "pbr/iron_n.png",
+            "PBR/Ärz_N.PNG",
+            "iron_n.png",
+            "a/.hidden",
+            "a/b.c.png",
+            "noext",
+            "a/b/",
+        ];
+        let keys = [
+            "pbr/iron_n.png",
+            "PBR/IRON_N.PNG",
+            "pbr/iron_n",
+            "pbr/iron",
+            "pbr\\iron_n.png",
+            "pbr/ärz_n.png",
+            "pbr/ärz_n",
+            "iron_n",
+            "a/.hidden",
+            "a/",
+            "a/b.c",
+            "a/b",
+            "noext",
+            "a/b/",
+        ];
+        for rel in rels {
+            let (full, stem) = key_forms(rel);
+            for key in keys {
+                let k = key.to_lowercase();
+                let ours = k == full || stem.as_deref() == Some(k.as_str());
+                assert_eq!(
+                    ours,
+                    engine::overrides::path_key_matches(key, rel),
+                    "{key} vs {rel}"
+                );
+            }
+        }
+    }
 
     fn items(keys: &[&str]) -> Vec<TextureItem> {
         keys.iter()
