@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Copy settings checks the DDS tag and format against the selected Mode when it also changes texture type.
 - Fixed: After a failed Mode switch, the bulk Undecided card offers and applies texture types for the selected Mode.
 - Fixed: A delayed packing recipe change only reports a name clash when two sets claim the name.
 - Fixed: Large projects respond faster when you edit mapped sets, paste CS PBR settings across sets or filter exported files by warnings.
