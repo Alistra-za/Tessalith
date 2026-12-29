@@ -2504,3 +2504,33 @@ fn a_shared_landscape_height_is_looked_up_not_walked() {
     let seen = visits::get(Row::HeightOwners);
     assert!(seen > 0 && seen <= 4 * packed, "{seen}");
 }
+
+#[test]
+fn refused_unfolded_set_has_its_own_failure_key() {
+    let d = tempfile::tempdir().unwrap();
+    let inputs = d.path().join("in");
+    for dir in ["textures/pbr/weapons", "textures/weapons"] {
+        steel(&inputs, dir, Some([100, 200, 250, 255]), false);
+    }
+    let (summary, events) = plan_and_run(DeriveMode::Vanilla, &inputs, d.path(), |r, _| {
+        r.set_shaders
+            .insert("textures/weapons/steel".into(), Shader::Pbr);
+    });
+    let mut done = BTreeSet::new();
+    let mut failed = BTreeSet::new();
+    for e in events {
+        match e.kind {
+            EventKind::FileDone { .. } => {
+                done.insert(e.job.unwrap());
+            }
+            EventKind::FileFailed { .. } => {
+                failed.insert(e.job.unwrap());
+            }
+            _ => {}
+        }
+    }
+    assert!(done.contains("textures/weapons/steel.dds"), "{done:?}");
+    assert_eq!(summary.failed, 2);
+    assert_eq!(failed.len(), 2);
+    assert!(failed.is_disjoint(&done), "{failed:?} vs {done:?}");
+}

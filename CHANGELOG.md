@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: When two sets derive the same file, the failure belongs to the refused set in the export results and `--json`.
 - Fixed: A project with a nested `textures` folder warns once when files outside it export without `textures\`.
 - Fixed: `sdc convert` refuses folders with different game path prefixes before writing any files.
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
