@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: DDS tiles load from the selected mip without reading the rest of a large mip chain.
 - Fixed: Opening another folder or reloading stops the old DDS tile workers after the current file.
 - Fixed: Loading DDS tile images no longer rebuilds the Sets list or searches every texture for each image.
 - Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.

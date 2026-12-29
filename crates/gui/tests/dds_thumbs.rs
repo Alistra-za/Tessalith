@@ -174,6 +174,132 @@ fn bc2_dds(path: &Path, size: u32, levels: usize) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// A full read of face zero, slice zero. Each mip and surface has different bytes.
+#[test]
+fn dds_tiles_match_full_reads_in_every_supported_layout() {
+    use engine::dds::{header_bytes_with, read_dds, DdsPixelFormat as P};
+    use engine::image::{Rgba32F, SourceInfo};
+    use engine::session::{first_level_within, make_thumbnail, THUMB_MAX};
+    use sdc_gui::model::preview::is_hdr_dds;
+
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("tile.dds");
+    let check = |format: P, header, cube, slices: u32, size, levels| {
+        let desc = DdsDesc {
+            width: size,
+            height: if cube { size } else { size / 2 },
+            format: if format == P::Rgb8 {
+                Format::Rgb8
+            } else {
+                Format::Rgba8
+            },
+            srgb: false,
+            header,
+        };
+        let mut bytes = header_bytes_with(&desc, levels, cube).unwrap();
+        if header == ResolvedHeader::Dx10 {
+            bytes[128..132].copy_from_slice(&format.dxgi().to_le_bytes());
+            bytes[140..144].copy_from_slice(&slices.to_le_bytes());
+        } else if matches!(format, P::R16 | P::La8) {
+            let masks = if format == P::R16 {
+                [16u32, 65535, 0, 0, 0]
+            } else {
+                [16, 255, 0, 0, 65280]
+            };
+            bytes[88..108].copy_from_slice(&masks.map(u32::to_le_bytes).concat());
+        }
+        for face in 0..slices * if cube { 6 } else { 1 } {
+            for mip in 0..levels {
+                let n = format.level_size((size >> mip).max(1), (desc.height >> mip).max(1));
+                let seed = 17 + face * 13 + mip * 23;
+                bytes.extend((0..n).map(|i| (seed + i as u32 * 37 + (i as u32 >> 8)) as u8));
+            }
+        }
+        let full = read_dds(&bytes).unwrap();
+        assert_eq!(full.format, format);
+        let dims: Vec<_> = full.levels.iter().map(|(w, h, _)| (*w, *h)).collect();
+        let (width, height, range) = full.levels[first_level_within(&dims, THUMB_MAX)].clone();
+        let px =
+            engine::decode::decode_level_rgba(format, width, height, &full.data[range]).unwrap();
+        let want = make_thumbnail(
+            &Rgba32F { width, height, px },
+            &SourceInfo {
+                bit_depth: 8,
+                channels: 4,
+                has_alpha: true,
+                is_float: is_hdr_dds(format),
+                stored_half: false,
+                reread: false,
+            },
+        );
+        std::fs::write(&path, &bytes).unwrap();
+        let got = dds_thumbnail(&path).unwrap();
+        assert!(
+            got == want,
+            "{format:?} {header:?} cube={cube} slices={slices} size={size}"
+        );
+
+        // Even damage beyond the selected mip or in the last slice must still refuse the file.
+        bytes.pop();
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            dds_thumbnail(&path).unwrap_err(),
+            read_dds(&bytes).unwrap_err().to_string()
+        );
+    };
+    use ResolvedHeader::{Dx10, Legacy};
+    let bgra = P::Bgra8 { srgb: false };
+    for header in [Legacy, Dx10] {
+        check(bgra, header, false, 1, 512, 10);
+        check(bgra, header, true, 1, 256, 9);
+    }
+    for format in [P::Rgb8, P::La8, P::R16] {
+        check(format, Legacy, false, 1, 256, 9);
+    }
+    for dxgi in [
+        2, 10, 28, 29, 49, 61, 71, 72, 77, 78, 80, 83, 87, 88, 91, 95, 98, 99,
+    ] {
+        let format = engine::dds::from_dxgi(dxgi).unwrap();
+        check(format, Dx10, false, 2, 256, 4);
+        check(format, Dx10, true, 2, 32, 3);
+    }
+    check(bgra, Legacy, false, 1, 2, 1);
+    check(bgra, Legacy, false, 1, 64, 1);
+    check(bgra, Legacy, false, 1, 512, 1);
+}
+
+#[test]
+fn dds_tiles_refuse_bc2_and_signed_bc6h_after_checking_the_whole_chain() {
+    use engine::dds::{header_bytes, read_dds};
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("unsupported.dds");
+    bc2_dds(&path, 256, 9);
+    let desc = DdsDesc {
+        width: 4,
+        height: 4,
+        format: Format::Bc6hUf16,
+        srgb: false,
+        header: ResolvedHeader::Dx10,
+    };
+    let mut signed = header_bytes(&desc, 1).unwrap();
+    signed[128..132].copy_from_slice(&96u32.to_le_bytes());
+    signed.extend([0; 16]);
+    for mut bytes in [std::fs::read(&path).unwrap(), signed] {
+        let fmt = read_dds(&bytes).unwrap().format;
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            dds_thumbnail(&path).unwrap_err(),
+            format!("{fmt:?} cannot be previewed (BC2 and signed BC6H are not supported)")
+        );
+        bytes.pop();
+        std::fs::write(&path, &bytes).unwrap();
+        assert_eq!(
+            dds_thumbnail(&path).unwrap_err(),
+            read_dds(&bytes).unwrap_err().to_string()
+        );
+    }
+}
+
 #[test]
 fn a_refused_dds_is_read_once_until_it_changes() {
     let d = tempfile::tempdir().unwrap();
