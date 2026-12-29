@@ -20,9 +20,7 @@ use crate::pgp::writer::{document, entry_node};
 use engine::api::CancelToken;
 use engine::config::{stores_two_channels, Format, Subtype};
 use engine::dds::{
-    dds_bytes, dxgi_format, read_dds, resolve_header, DdsDesc, DDPF_FOURCC, DDSCAPS_COMPLEX,
-    DDSCAPS_MIPMAP, DDSCAPS_TEXTURE, DDSD_CAPS, DDSD_HEIGHT, DDSD_MIPMAPCOUNT, DDSD_PITCH,
-    DDSD_PIXELFORMAT, DDSD_WIDTH,
+    dds_bytes, dxgi_format, header_bytes, read_dds, resolve_header, DdsDesc, ResolvedHeader,
 };
 use engine::decode::decode_level_rgba;
 use engine::image::Rgba32F;
@@ -571,33 +569,21 @@ fn as_sampled(mut levels: Vec<Rgba32F>, format: Format) -> Vec<Rgba32F> {
 }
 
 /// An uncompressed DX10 DDS of `levels` (mip 0 first, tightly packed): `R8G8B8A8_UNORM[_SRGB]`, or
-/// `R16G16B16A16_FLOAT` when `hdr`. The engine only writes BCn, so this is the preview's own writer.
+/// `R16G16B16A16_FLOAT` when `hdr`.
 pub fn uncompressed_dds(levels: &[Rgba32F], hdr: bool, srgb: bool) -> Result<Vec<u8>, String> {
     let first = levels.first().ok_or("no levels to write")?;
-    let (w, h, mips) = (first.width, first.height, levels.len() as u32);
-    let bpp: u32 = if hdr { 8 } else { 4 };
-    let dxgi: u32 = match (hdr, srgb) {
-        (true, _) => 10,
-        (false, false) => 28,
-        (false, true) => 29,
+    let desc = DdsDesc {
+        width: first.width,
+        height: first.height,
+        format: if hdr { Format::Rgba16f } else { Format::Rgba8 },
+        srgb: srgb && !hdr,
+        header: ResolvedHeader::Dx10,
     };
-    let mut hd = [0u32; 31];
-    hd[0] = 124;
-    hd[1] = DDSD_CAPS | DDSD_HEIGHT | DDSD_WIDTH | DDSD_PIXELFORMAT | DDSD_PITCH;
-    if mips > 1 {
-        hd[1] |= DDSD_MIPMAPCOUNT;
-    }
-    (hd[2], hd[3], hd[4], hd[5], hd[6]) = (h, w, w * bpp, 1, mips);
-    (hd[18], hd[19], hd[20]) = (32, DDPF_FOURCC, u32::from_le_bytes(*b"DX10"));
-    hd[26] = DDSCAPS_TEXTURE
-        | if mips > 1 {
-            DDSCAPS_COMPLEX | DDSCAPS_MIPMAP
-        } else {
-            0
-        };
-    let mut out = b"DDS ".to_vec();
-    for v in hd.into_iter().chain([dxgi, 3, 0, 1, 0]) {
-        out.extend_from_slice(&v.to_le_bytes());
+    let mut out = header_bytes(&desc, levels.len() as u32).map_err(|e| e.to_string())?;
+    if !hdr {
+        // Format::Rgba8 exports BGRA (Note S4). The preview stores RGBA, so only DX10's format word differs.
+        let dxgi = engine::dds::DdsPixelFormat::Rgba8 { srgb }.dxgi();
+        out[128..132].copy_from_slice(&dxgi.to_le_bytes());
     }
     for l in levels {
         for c in l.px.iter().flatten() {
@@ -3209,6 +3195,31 @@ mod tests {
             rdo_skipped: false,
             rebuilt: Some((id + 1, Arc::new(vec![id as u8 + 1]))),
         })
+    }
+
+    #[test]
+    fn source_headers_match_the_engine_except_for_rgba_byte_order() {
+        use engine::dds::{header_bytes, ResolvedHeader};
+        let levels = [Rgba32F::new(6, 4, [0.25; 4]), Rgba32F::new(3, 2, [0.5; 4])];
+        for (format, srgb, dxgi) in [
+            (Format::Rgba8, false, 28u32),
+            (Format::Rgba8, true, 29),
+            (Format::Rgba16f, false, 10),
+        ] {
+            let desc = DdsDesc {
+                width: 6,
+                height: 4,
+                format,
+                srgb,
+                header: ResolvedHeader::Dx10,
+            };
+            for n in 1..=2 {
+                let bytes = uncompressed_dds(&levels[..n], format.is_hdr(), srgb).unwrap();
+                let mut expected = header_bytes(&desc, n as u32).unwrap();
+                expected[128..132].copy_from_slice(&dxgi.to_le_bytes());
+                assert_eq!(&bytes[..148], expected);
+            }
+        }
     }
 
     fn four_due(now: Instant, other: bool) -> Encoder {
