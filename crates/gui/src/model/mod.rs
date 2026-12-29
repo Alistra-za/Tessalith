@@ -690,26 +690,6 @@ impl AppModel {
             &self.views
         }
     }
-
-    pub(super) fn warm_views(&self) -> Option<Arc<Vec<sets::SetView>>> {
-        let cache = self.view_cache().borrow();
-        let k = cache.key.as_ref()?;
-        let (project, sets_read_only, fallback) = cache.root_inputs.as_ref()?;
-        let current = *project == self.project.as_ref().map(|p| (p.rev(), p.read_only()))
-            && *sets_read_only == self.sets_doc.as_ref().map(|d| d.read_only())
-            && fallback.as_deref() == self.settings.export_folder.as_deref()
-            && k.items == self.items_rev
-            && k.inputs == self.inputs_rev
-            && k.doc == self.sets_doc.as_ref().map_or(0, |d| d.rev())
-            && k.root.as_deref() == self.root.as_deref()
-            && k.target == self.target
-            && k.scan_db.as_deref() == self.scan_db.as_deref()
-            && k.scan == self.scan_stamp
-            && k.known_rev == self.known_rev
-            && k.target_mod_rev == self.target_mod_rev
-            && k.scope == self.view_scope_rev();
-        current.then(|| cache.views.clone()).flatten()
-    }
 }
 
 pub use auto_record::FUZZ_SWITCH_HOVER;
@@ -978,8 +958,6 @@ pub(crate) type CachedReasons = (
     Option<Arc<bottom::Problem>>,
 );
 
-type RootInputs = (Option<(u64, bool)>, Option<bool>, Option<PathBuf>);
-
 /// The cached set views, export blocks and delete-section hits, valid for `key` only.
 #[derive(Default)]
 pub(crate) struct ViewCache {
@@ -988,7 +966,6 @@ pub(crate) struct ViewCache {
     active: Option<Arc<ResolvedSelection>>,
     /// The texture [`AppModel::owner_index`] was last asked for that is not the selection, and its answer.
     owner: Option<(String, Option<usize>)>,
-    root_inputs: Option<RootInputs>,
     /// Note HF1: the set keys whose files are all in no set.
     pub no_set_sets: Option<Arc<std::collections::HashSet<String>>>,
     /// Note HF9: the set keys of the excluded groups.
