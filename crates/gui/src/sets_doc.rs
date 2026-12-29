@@ -1410,6 +1410,7 @@ thread_local! {
 
 #[cfg(feature = "test-hooks")]
 thread_local! {
+    static ENTRY_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LIST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LIST_WRITES: std::cell::Cell<[usize; 6]> = const { std::cell::Cell::new([0; 6]) };
 }
@@ -1419,6 +1420,12 @@ thread_local! {
 #[cfg(feature = "test-hooks")]
 pub fn list_reads() -> usize {
     LIST_READS.with(std::cell::Cell::get)
+}
+
+/// Whole-document set parses on this thread.
+#[cfg(feature = "test-hooks")]
+pub fn entry_parses() -> usize {
+    ENTRY_PARSES.with(std::cell::Cell::get)
 }
 
 fn list_read() {
@@ -3108,6 +3115,8 @@ impl SetsDoc {
 
     /// The entries as the document holds them now. Mutators use this: mid-edit the revision is not bumped yet.
     fn parse_entries(&self) -> Vec<SetEntry> {
+        #[cfg(feature = "test-hooks")]
+        ENTRY_PARSES.with(|c| c.set(c.get() + 1));
         self.f
             .doc
             .get("sets")
@@ -3208,6 +3217,10 @@ impl SetsDoc {
         tables.iter().find(|t| is_id(t, &lower))
     }
 
+    fn entry(&self, id: &str) -> Option<SetEntry> {
+        entry_of(self.table(id)?)
+    }
+
     /// The table of set `id`, created at the end when missing (ids compare case-insensitively). An edit that only takes
     /// something off a set asks `table` first, so a set without an entry gets none.
     fn table_mut(&mut self, id: &str) -> &mut Table {
@@ -3245,7 +3258,7 @@ impl SetsDoc {
             return;
         }
         let lower = fold_id(id);
-        if self.parse_entries().iter().any(|e| fold_id(&e.id) == lower) {
+        if self.table(id).is_some() {
             if let Some(tables) = self
                 .f
                 .doc
@@ -3831,11 +3844,7 @@ impl SetsDoc {
         if self.read_only() {
             return;
         }
-        let now = self
-            .parse_entries()
-            .into_iter()
-            .find(|e| same_id(&e.id, id))
-            .and_then(|e| e.txst);
+        let now = self.entry(id).and_then(|e| e.txst);
         if now.as_ref() == map {
             return;
         }
@@ -4151,11 +4160,7 @@ impl SetsDoc {
         if self.read_only() {
             return;
         }
-        let now = self
-            .parse_entries()
-            .into_iter()
-            .find(|e| same_id(&e.id, set))
-            .and_then(|e| e.xpmf);
+        let now = self.entry(set).and_then(|e| e.xpmf);
         // The values as TOML holds them: what a reread gives, so `null` and anything TOML cannot hold drop out.
         let wanted = block.map(|b| {
             b.into_iter()
@@ -4216,16 +4221,11 @@ impl SetsDoc {
         if self.read_only() {
             return;
         }
-        let own = self
-            .parse_entries()
-            .into_iter()
-            .find(|e| same_id(&e.id, id))
-            .map(|e| e.settings)
-            .unwrap_or_default();
-        let t = self.table_mut(id);
-        if t.contains_key(kind.key()) {
+        if self.table(id).is_some_and(|t| t.contains_key(kind.key())) {
             return;
         }
+        let own = self.entry(id).map(|e| e.settings).unwrap_or_default();
+        let t = self.table_mut(id);
         let Some(b) = sub_table(t, kind.key(), || Item::Table(Table::new())) else {
             return;
         };
@@ -4249,11 +4249,7 @@ impl SetsDoc {
         }
         // Mirrors `add_cs_block`: the PGPatcher values the block took over move back to the set (design §5.1).
         let back = (kind == Kind::Txst)
-            .then(|| {
-                self.parse_entries()
-                    .into_iter()
-                    .find(|e| same_id(&e.id, id))
-            })
+            .then(|| self.entry(id))
             .flatten()
             .and_then(|e| e.cs_txst)
             .map(|b| cs_pbr::cs_to_pgp(&b.values))

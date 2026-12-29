@@ -167,7 +167,9 @@ fn adding_a_texture_set_block_moves_the_sets_own_mapped_values_into_it() {
     assert_eq!(e.settings["roughness_scale"], json!(0.3));
     assert_eq!(e.settings["hair"], json!(true));
     assert!(!s.text().contains("roughness_scale"), "moved, not copied");
+    let before = (s.text(), s.rev());
     s.add_cs_block("a/one", Kind::Txst);
+    assert_eq!(before, (s.text(), s.rev()));
     assert_eq!(
         s.entries()[0].cs_txst.as_ref().unwrap().values["roughnessScale"],
         json!(0.3),

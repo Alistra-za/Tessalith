@@ -477,6 +477,10 @@ impl AppModel {
             return;
         }
         let s = set.to_string();
+        // A changed batch plans once at its end.
+        if self.batch {
+            return self.edit_docs(label, merge, false, move |_, d| f(d, &s));
+        }
         let never = |m: &Self| {
             let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
             let block = entries.iter().find(|e| same_id(&e.id, set));
