@@ -8,7 +8,7 @@
 //! Picking `_rfaos` also moves the set to Advanced skin, but only through the engine: with the recipe resolved to
 //! `rfaos` it suggests `skin_albedo` and `skin_sk` for the members whose sub-type is inferred, so nothing else is
 //! written and a member the user set stays put.
-use super::file_tables::{table_value, unusable, RowTables};
+use super::file_tables::{place, table_value, unusable, RowTables};
 use super::items::{key_of, ItemKind};
 use super::sets::views;
 use super::AppModel;
@@ -814,12 +814,13 @@ impl AppModel {
             channel,
         };
         let same = |t: &FillTarget| t.named_for(kind.suffix()) == target;
-        let mut writes: Vec<(String, Vec<FillTarget>)> = vec![];
-        for (key, ..) in channel_helpers(self, packed_key) {
-            let Some(h) = self.item(&key).and_then(|i| i.helper.clone()) else {
+        let helpers = channel_helpers(self, packed_key);
+        let mut writes = vec![];
+        for (key, ..) in &helpers {
+            let Some(h) = self.item(key).and_then(|i| i.helper.as_ref()) else {
                 continue;
             };
-            let mut list = self.current_fills(&key, &h);
+            let mut list = self.current_fills(key, h);
             let held = list.iter().any(same);
             list.retain(|t| !same(t));
             if helper == Some(key.as_str()) {
@@ -827,7 +828,7 @@ impl AppModel {
             } else if !held {
                 continue;
             }
-            writes.push((key, list));
+            writes.push((key.as_str(), self.row_tables(key, FILLS_FIELD), list));
         }
         // The file that feeds the channel without a list that says so: its own list may be the one that can't be used. Its
         // key comes from the path, because not every source has a helper report.
@@ -835,32 +836,34 @@ impl AppModel {
             (Some(ChannelSource::Source { path, .. }), Some(root)) => Some(key_of(root, path)),
             _ => None,
         };
-        let unlisted = feeds.filter(|k| helper != Some(k) && !writes.iter().any(|(w, _)| w == k));
+        let unlisted = feeds.filter(|k| helper != Some(k) && !writes.iter().any(|(w, ..)| *w == k));
         let off = self.project.as_ref().and_then(|p| {
-            let listed = writes.iter().find_map(|(k, _)| {
-                let tables = RowTables::Key(k.as_str().into());
+            let listed = writes.iter().find_map(|(k, tables, _)| {
                 let other = || {
                     let place = tables.skipped(p, FILLS_FIELD)?;
-                    (helper != Some(k.as_str())).then(|| unusable(&place))
+                    (helper != Some(*k)).then(|| unusable(&place))
                 };
                 let why = tables.why(p, FILLS_FIELD).map(|w| w.to_string());
-                Some((k.clone(), why.or_else(other)?))
+                Some(((*k).to_owned(), why.or_else(other)?))
             });
             listed.or_else(|| {
                 let k = unlisted?;
-                let place = RowTables::Key(k.as_str().into()).skipped(p, FILLS_FIELD)?;
+                // A refused pack's source can have no writable table. Its unusable
+                // list still matters even though this edit never writes to that source.
+                let place = p
+                    .matching_file_keys(&k)
+                    .iter()
+                    .find_map(|t| p.skipped_at(&place(t, FILLS_FIELD)))?;
                 Some((k, unusable(&place)))
             })
         });
         if let Some((key, why)) = off {
             return self.refuse(&key, FILLS_FIELD, &why);
         }
-        let helper = helper.map(str::to_owned);
         self.edit("Channel source", move |p| {
-            for (k, list) in writes {
+            for (k, tables, list) in writes {
                 let ids = json!(list.iter().map(FillTarget::id).collect::<Vec<_>>());
-                let tables = RowTables::Key(k.as_str().into());
-                if helper.as_ref() == Some(&k) {
+                if helper == Some(k) {
                     tables.set(p, FILLS_FIELD, &ids);
                 } else {
                     tables.set_beside(p, FILLS_FIELD, &ids);

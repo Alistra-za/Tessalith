@@ -513,6 +513,38 @@ fn a_deleted_shared_file_clears_with_info() {
 }
 
 #[test]
+fn channel_pick_leaves_the_shared_stem_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(
+        d.path(),
+        &["x_roughness.png", "x_ao.png", "x_ao.tga"],
+        "[files.x_ao]\nhelper.invert = true\n",
+    );
+    let source = |m: &AppModel, name: &str| {
+        let ch = &m
+            .item("x_rmaos")
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .pack
+            .as_ref()
+            .unwrap()
+            .channels[2];
+        assert!(
+            matches!(ch, ChannelSource::Source { path, .. } if path.ends_with(name)),
+            "{ch:?}"
+        );
+    };
+    source(&m, "x_ao.png");
+    m.set_channel_helper("x_rmaos", 2, Some("x_ao.tga"));
+    idle(&mut m);
+    let p = m.project.as_ref().unwrap();
+    assert_eq!(p.file_value("x_ao", "helper.fills"), None, "{}", p.text());
+    source(&m, "x_ao.tga");
+}
+
+#[test]
 fn the_picker_offers_a_shared_helper() {
     let d = tempfile::tempdir().unwrap();
     let mut m = ab(d.path());

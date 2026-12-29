@@ -392,15 +392,13 @@ impl FileTables {
 /// Where the rows of one texture read, write and reset, as the document stood when it was asked for.
 pub(crate) enum RowTables<'a> {
     /// The tables `ProjectDoc::own_tables` finds by the key, where no item of the plan has it.
-    // shortcut: nothing tells whether such a table names another texture too; upgrade the callers that build it from an
-    // item's key to `AppModel::row_tables`.
     Key(Cow<'a, str>),
     Own(FileTables),
 }
 
 impl RowTables<'_> {
     /// The texture's own tables, in the order the engine applies them.
-    fn own(&self, doc: &ProjectDoc) -> Cow<'_, [String]> {
+    pub(super) fn own(&self, doc: &ProjectDoc) -> Cow<'_, [String]> {
         match self {
             RowTables::Key(k) => doc.own_tables(k).into(),
             RowTables::Own(FileTables { loose: Some(l), .. }) => l.own(doc).into(),
@@ -420,7 +418,7 @@ impl RowTables<'_> {
     }
 
     /// `deciding` for the field `f`, or `None` where every row of the texture writes one table (`FileTables::write`).
-    fn decide(&self, doc: &ProjectDoc, f: &str) -> Option<Result<String, Off>> {
+    pub(super) fn decide(&self, doc: &ProjectDoc, f: &str) -> Option<Result<String, Off>> {
         match self {
             RowTables::Key(k) => Some(deciding(doc, k, f, false)),
             RowTables::Own(t) => t.loose(f).map(|l| l.decide(doc, f)),

@@ -13,7 +13,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - Analysis and alpha: A, E, L, M, S, T, U, X, Y, AH, AK, BC, CL, CN, DQ, DS, DU, DV, DW, DZ, FC, FM, GY, HR, HV, JE, JO, JQ, JS, JY, LM, LZ, NC, NQ, NW, NX, PB, PC, PP, PQ, PR, SD
 - Mips and resize: E, R, S, W, X, Y, CL, FM, HR, JS, LA, LX, LZ, NQ, NR, NS, NU, NX, PA, PP, PQ, PR, PS, PU, RC, RM, SD, SR
 - Encoders: F, O, S, T, BZ, CB, CP, FE, FF, FJ, FM, FQ, FZ, HW, HX, HY, HZ, JB, JC, JT, JZ, LI, LN, LO, LT, LR, LU, NF, NC, NE, NH, LP, LY, NG, NK, NM, NL, NN, NR, NS, PC, PD, PO, PP, PR
-- Packing and helpers: B, H, I, M, R, W, AL, BB, BP, BQ, BV, CN, DR, DY, FB, FM, FQ, FV, HC, HE, HG, GV, GW, HL, HF, HH, HR, HS, JE, JQ, JR, JS, JW, LM, NS, NW, PB, PP, PQ, PR, PV, PW, PY, PZ, RU, TE
+- Packing and helpers: B, H, I, M, R, W, AL, BB, BP, BQ, BV, CN, DR, DY, FB, FM, FQ, FV, HC, HE, HG, GV, GW, HL, HF, HH, HR, HS, JE, JQ, JR, JS, JW, LM, NS, NW, PB, PP, PQ, PR, PV, PW, PY, PZ, RU, TE, TJ
 - Bake: E, M, R, W, Y, AL, BP, CL, CO, DP, FM, FN, FO, FV, HD, GV, GW, JS, LA, LE, NU, PR, PS, PU, RM
 - Cubemaps: DL, DN, DS, DT, FA, FC, FM, FO, FQ, FT, FY, GU, HX, JY, LY, NU, PB, RM
 - Presets and config: G, N, S, T, X, AE, AL, AM, AP, AS, AV, AZ, BC, BJ, BO, BQ, BR, BV, CN, CV, FB, FL, FM, FQ, FX, FY, GU, HB, GV, GW, IA, IB, HY, JG, JT, JR, JS, JY, LA, LM, LI, LS, LR, LX, NB, NF, NC, LY, NH, LP, NG, NI, NK, NO, NQ, NR, NS, NU, NW, NX, PP, PQ, PR, PT, PU, PV, PX, RB, RC, RG, RS, SD, RN, SE, SG, SU
@@ -4993,3 +4993,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 ## Note TJ — Set edits and automatic choices (builder, 2026-12-28)
 
 - **TJ1 Rename.** The HS11 check uses the engine’s automatic set IDs before membership edits, including preset aliases and joined detail maps. A rename that needs this check waits if grouping is unavailable.
+- **TJ2 Shared tables.** Channel picks and both directions of Re-encode check and write the file’s own tables. A shared stem keeps its value for the other file, even when Stop needs a full-name `false` to override it.
