@@ -8,7 +8,7 @@ use engine::config::{Format, Subtype};
 use engine::events::{NullSink, Reporter};
 use sdc_gui::model::panel_groups::{self, PanelGroup};
 use sdc_gui::model::preview::{EncodedState, DEBOUNCE};
-use sdc_gui::model::set_preview::{member_slots, EncState, Encoder, DEFAULT_CAP};
+use sdc_gui::model::set_preview::{member_slots, EncState, Encoder};
 use sdc_gui::model::AppModel;
 use std::path::Path;
 use std::time::Duration;
@@ -593,7 +593,7 @@ fn set_preview_skips_rdo_with_the_label() {
         .find(|slots| slots.iter().any(|slot| slot.item == key))
         .expect("fixture set has the diffuse");
     let kind = slots.iter().find(|slot| slot.item == key).unwrap().kind;
-    let mut encoder = Encoder::new(DEFAULT_CAP);
+    let mut encoder = Encoder::default();
     encoder.sync(&m, slots, Instant::now(), true);
     let start = Instant::now();
     while !encoder.settled() && start.elapsed() < Duration::from_secs(120) {

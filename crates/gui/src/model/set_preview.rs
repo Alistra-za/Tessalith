@@ -91,8 +91,8 @@ pub fn variant_of(m: PreviewMode) -> Variant {
     }
 }
 
-pub fn cap_text(cap: u32) -> String {
-    format!("Preview at {cap} px, export writes full size")
+pub fn cap_text() -> String {
+    format!("Preview at {DEFAULT_CAP} px, export writes full size")
 }
 
 /// The canonical render path (`textures/…`, lower case, `/`) of a texture path in any form.
@@ -370,12 +370,9 @@ pub struct Member {
     due: Option<Instant>,
     /// The live encode's generation; 0 = none (every change that supersedes an encode zeroes it).
     token: u64,
-    /// The cap the live encode runs at, and the cap the shown bytes were made at.
-    cap: u32,
-    /// The mode of the live encode, and of the shown bytes (as `cap`).
     mode: PreviewMode,
     cancel: Option<CancelToken>,
-    /// A/B: the other mode's Fresh bytes at the current cap and signature (a DDS input: the same bytes).
+    /// A/B: the other mode's Fresh bytes for the current signature (a DDS input: the same bytes).
     alt: Option<Arc<Encoded>>,
     /// The other mode's background encode: its generation (0 = none) and cancel, and whether it failed (not retried
     /// until the member changes).
@@ -387,7 +384,6 @@ pub struct Member {
 struct EncDone {
     kind: SlotKind,
     token: u64,
-    cap: u32,
     mode: PreviewMode,
     result: Result<Encoded, String>,
 }
@@ -397,7 +393,6 @@ struct EncDone {
 struct Run {
     kind: SlotKind,
     token: u64,
-    cap: u32,
     mode: PreviewMode,
 }
 
@@ -414,7 +409,7 @@ fn spawn_encode(
         move || {
             let _running = running;
             let t0 = Instant::now();
-            let result = encode_member(&session, &source, run.cap, run.mode, &cancel).and_then(
+            let result = encode_member(&session, &source, DEFAULT_CAP, run.mode, &cancel).and_then(
                 |(mut dds, rdo_skipped)| {
                     // Note PP: blue and alpha hold the flow, and no shader of the preview reads them so.
                     if holds_hair_flow(&source) {
@@ -429,7 +424,6 @@ fn spawn_encode(
             EncDone {
                 kind: run.kind,
                 token: run.token,
-                cap: run.cap,
                 mode: run.mode,
                 result,
             }
@@ -437,7 +431,6 @@ fn spawn_encode(
         move |e| EncDone {
             kind: run.kind,
             token: run.token,
-            cap: run.cap,
             mode: run.mode,
             result: Err(format!("internal error in a preview encode: {e}")),
         },
@@ -451,7 +444,7 @@ impl Member {
         }
     }
 
-    /// The other mode's copy and encode are void (source, settings or cap changed).
+    /// The other mode's copy and encode are void (source or settings changed).
     fn clear_alt(&mut self) {
         if let Some(c) = self.alt_cancel.take() {
             c.cancel();
@@ -464,7 +457,7 @@ impl Member {
     /// The mode flips. The other copy is Fresh: swap the two states, no work. Otherwise as before the A/B (the
     /// member goes stale, old bytes on show, encodes again), except that the old Fresh bytes are kept as the other
     /// copy and an other-mode encode already running becomes the live one.
-    fn flip(&mut self, mode: PreviewMode, cap: u32, now: Instant) {
+    fn flip(&mut self, mode: PreviewMode, now: Instant) {
         if let Some(alt) = self.alt.take() {
             if let Some(c) = self.cancel.take() {
                 c.cancel();
@@ -477,7 +470,6 @@ impl Member {
                 _ => None,
             };
             self.mode = mode;
-            self.cap = cap;
             return;
         }
         let kept = match &self.state {
@@ -492,7 +484,6 @@ impl Member {
             return;
         }
         let shown = self.state.shown().cloned();
-        self.cap = cap;
         self.mode = mode;
         if self.alt_token != 0 {
             self.token = std::mem::take(&mut self.alt_token);
@@ -511,7 +502,6 @@ impl Member {
 /// The selected set's encodes, one per filled slot.
 pub struct Encoder {
     pub members: BTreeMap<SlotKind, Member>,
-    pub cap: u32,
     mode: PreviewMode,
     /// An export is running (02 §2.3), or `sdc.toml` can't be used (Note PV): nothing starts.
     pub paused: bool,
@@ -785,12 +775,11 @@ fn same_bytes(a: &MemberSlot, b: &MemberSlot) -> bool {
     a.item == b.item && a.job_key == b.job_key && a.status == b.status && a.sig == b.sig
 }
 
-impl Encoder {
-    pub fn new(cap: u32) -> Encoder {
+impl Default for Encoder {
+    fn default() -> Self {
         let (tx, rx) = channel();
         Encoder {
             members: BTreeMap::new(),
-            cap,
             mode: PreviewMode::default(),
             paused: false,
             next_token: 0,
@@ -803,7 +792,9 @@ impl Encoder {
             rx,
         }
     }
+}
 
+impl Encoder {
     pub fn mode(&self) -> PreviewMode {
         self.mode
     }
@@ -822,7 +813,7 @@ impl Encoder {
                 mem.mode = mode;
                 continue;
             }
-            mem.flip(mode, self.cap, now);
+            mem.flip(mode, now);
         }
     }
 
@@ -857,14 +848,8 @@ impl Encoder {
 
     /// Test seam: delivers a completion as a worker would, so tests control the order.
     #[cfg(feature = "test-hooks")]
-    pub fn inject(
-        &self,
-        kind: SlotKind,
-        token: u64,
-        cap: u32,
-        result: Result<(Vec<u8>, f64), String>,
-    ) {
-        self.inject_as(kind, token, cap, self.mode, result);
+    pub fn inject(&self, kind: SlotKind, token: u64, result: Result<(Vec<u8>, f64), String>) {
+        self.inject_as(kind, token, self.mode, result);
     }
 
     /// Test seam: [`Encoder::inject`] for a completion produced under `mode`.
@@ -873,14 +858,12 @@ impl Encoder {
         &self,
         kind: SlotKind,
         token: u64,
-        cap: u32,
         mode: PreviewMode,
         result: Result<(Vec<u8>, f64), String>,
     ) {
         let _ = self.tx.send(EncDone {
             kind,
             token,
-            cap,
             mode,
             result: result.map(|(dds, ms)| Encoded::new(dds, ms, false, None)),
         });
@@ -944,11 +927,7 @@ impl Encoder {
                 _ => None,
             };
             match self.members.get_mut(&slot.kind) {
-                Some(mem)
-                    if same_bytes(&mem.slot, &slot)
-                        && mem.cap == self.cap
-                        && mem.mode == self.mode =>
-                {
+                Some(mem) if same_bytes(&mem.slot, &slot) && mem.mode == self.mode => {
                     mem.slot = slot
                 }
                 Some(mem) => {
@@ -961,7 +940,6 @@ impl Encoder {
                     }
                     mem.token = 0;
                     mem.clear_alt();
-                    mem.cap = self.cap;
                     mem.mode = self.mode;
                     mem.state = match blocked {
                         Some(w) => EncState::Blocked(w),
@@ -981,7 +959,6 @@ impl Encoder {
                             due: blocked.is_none().then_some(due),
                             source,
                             token: 0,
-                            cap: self.cap,
                             mode: self.mode,
                             cancel: None,
                             alt: None,
@@ -1025,7 +1002,6 @@ impl Encoder {
             self.next_token += 1;
             let token = self.next_token;
             mem.token = token;
-            mem.cap = self.cap;
             mem.mode = self.mode;
             let cancel = CancelToken::default();
             mem.cancel = Some(cancel.clone());
@@ -1037,7 +1013,6 @@ impl Encoder {
             let run = Run {
                 kind: *kind,
                 token,
-                cap: self.cap,
                 mode: self.mode,
             };
             spawn_encode(
@@ -1078,7 +1053,6 @@ impl Encoder {
             let run = Run {
                 kind: *kind,
                 token,
-                cap: self.cap,
                 mode: other,
             };
             spawn_encode(
@@ -1100,7 +1074,6 @@ impl Encoder {
         while let Ok(EncDone {
             kind,
             token,
-            cap,
             mode,
             result,
         }) = self.rx.try_recv()
@@ -1113,25 +1086,22 @@ impl Encoder {
                 mem.alt_cancel = None;
                 mem.alt_token = 0;
                 match result {
-                    Ok(e) if cap == self.cap && mode != self.mode => {
+                    Ok(e) if mode != self.mode => {
                         mem.alt = Some(Arc::new(e));
                     }
-                    Ok(_) => {} // made at another cap or mode than now: the next pump encodes it again
+                    Ok(_) => {}
                     Err(_) => mem.alt_err = true,
                 }
                 continue;
             }
-            // Superseded: a newer edit, a block, a cap change (all zero or replace the token).
             if mem.token == 0 || mem.token != token {
                 continue;
             }
-            // The live encode ran at another cap or mode than the current one: useless, schedule it again.
-            if cap != self.cap || mode != self.mode {
+            if mode != self.mode {
                 if let Some(c) = mem.cancel.take() {
                     c.cancel();
                 }
                 mem.token = 0;
-                mem.cap = self.cap;
                 mem.mode = self.mode;
                 mem.state = EncState::Stale(mem.state.shown().cloned());
                 mem.due = Some(Instant::now());
@@ -2015,7 +1985,7 @@ pub struct SetPreview {
 impl Default for SetPreview {
     /// No IO and no threads: no store path, disabled.
     fn default() -> SetPreview {
-        let mut s = SetPreview::new(None, DEFAULT_CAP);
+        let mut s = SetPreview::from_settings(None);
         s.enabled = false;
         s
     }
@@ -2023,7 +1993,7 @@ impl Default for SetPreview {
 
 impl SetPreview {
     /// `store_path`: the scan DB. Opens nothing until shown.
-    pub fn new(store_path: Option<PathBuf>, cap: u32) -> SetPreview {
+    pub fn from_settings(store_path: Option<PathBuf>) -> SetPreview {
         let (tx, rx) = channel();
         SetPreview {
             v3: {
@@ -2031,7 +2001,7 @@ impl SetPreview {
                 v.panel = "set_preview";
                 v
             },
-            enc: Encoder::new(cap),
+            enc: Encoder::default(),
             enabled: true,
             store_path,
             fp: None,
@@ -3267,9 +3237,10 @@ impl SetPreview {
 }
 
 impl SetPreview {
-    /// The app's instance: the scan DB path and the D5 cap. No IO.
-    pub fn from_settings(store_path: Option<PathBuf>) -> SetPreview {
-        SetPreview::new(store_path, DEFAULT_CAP)
+    #[cfg(feature = "test-hooks")]
+    pub fn new(store_path: Option<PathBuf>, cap: u32) -> SetPreview {
+        assert_eq!(cap, DEFAULT_CAP);
+        Self::from_settings(store_path)
     }
 }
 
@@ -3305,8 +3276,10 @@ mod tests {
     }
 
     fn four_due(now: Instant, other: bool) -> Encoder {
-        let mut enc = Encoder::new(DEFAULT_CAP);
-        enc.ab = other;
+        let mut enc = Encoder {
+            ab: other,
+            ..Default::default()
+        };
         for kind in SlotKind::ALL.into_iter().take(4) {
             enc.members.insert(
                 kind,
@@ -3327,7 +3300,6 @@ mod tests {
                     source: Source::Blocked("no"),
                     due: (!other).then_some(now),
                     token: 0,
-                    cap: DEFAULT_CAP,
                     mode: PreviewMode::Encoded,
                     cancel: None,
                     alt: None,
@@ -3428,7 +3400,7 @@ mod tests {
             sig: "s".into(),
             paths: vec![N.into()],
         };
-        let mut s = SetPreview::new(None, DEFAULT_CAP);
+        let mut s = SetPreview::from_settings(None);
         s.entry = Some(entry_node(&entry).to_value());
         s.fp = Some(SetFingerprint {
             set_key: "k".into(),
@@ -3463,7 +3435,6 @@ mod tests {
                 source: Source::Blocked("not encoded in this test"),
                 due: None,
                 token: 0,
-                cap: DEFAULT_CAP,
                 mode: PreviewMode::Encoded,
                 cancel: None,
                 alt: Some(encoded(20)),
@@ -3510,7 +3481,7 @@ mod tests {
             br#"{"format":"CommunityShaders.SkinMaterial","version":1,"textures":{"wet":"textures/w.dds"}}"#,
         )
         .unwrap();
-        let s = SetPreview::new(None, DEFAULT_CAP);
+        let s = SetPreview::from_settings(None);
         let json = "textures/pbr/x/rock_n.csskin.json";
         s.vfs_cache.borrow_mut().extend([
             (json.to_string(), Some(FileSource::Loose(file))),
@@ -3718,7 +3689,6 @@ mod tests {
             source: normal.source.clone(),
             due: None,
             token: 0,
-            cap: normal.cap,
             mode: normal.mode,
             cancel: None,
             alt: Some(stored(40)),

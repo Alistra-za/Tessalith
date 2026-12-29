@@ -18,7 +18,7 @@ use support::*;
 fn preview_follow_polls_the_second_borrowers_fingerprint() {
     let d = tempfile::tempdir().unwrap();
     let (m, expected) = preview_borrower(d.path());
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     s.shown = true;
     s.poll_at(&m, Instant::now());
     assert_eq!(
@@ -34,7 +34,7 @@ fn an_enabled_material_layer_reuses_its_owner_between_checks() {
     let mut m = pbr_opened(d.path());
     m.select_item("landscape/rock01.png");
     m.add_cs_block("landscape/rock01", sdc_gui::model::cs_pbr::Kind::Mato);
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     s.set_mato_layer(true);
     let now = Instant::now();
     s.shown = true;
@@ -215,7 +215,7 @@ fn an_unresolved_link_uses_the_game_texture_in_the_preview_scene() {
     m.select_set(&key);
     let local = member_game_path(&m, "arch/leaf_n.png").unwrap();
     m.set_json_value("arch/wall", "slot2", Some(serde_json::json!(local)));
-    let mut preview = SetPreview::new(Some(bsa_db(d.path())), DEFAULT_CAP);
+    let mut preview = SetPreview::from_settings(Some(bsa_db(d.path())));
     run(&mut preview, &m);
     let Some(Content::Builtin { textures, .. }) = preview.v3.content() else {
         panic!("expected the built-in preview");
@@ -258,7 +258,7 @@ fn a_link_with_no_preview_row_contributes_no_local_bytes() {
     assert_eq!(v.linked[&5].item.as_deref(), Some("arch/wall_n.png"));
     assert!(v.linked[&5].row.is_none());
     assert_eq!(entry.slots[&5], local);
-    let mut enc = Encoder::new(DEFAULT_CAP);
+    let mut enc = Encoder::default();
     enc.sync(&m, member_slots(&m, &v, Some(&entry)), Instant::now(), true);
     settle(&mut enc, &m);
     let sources = enc.memory_sources();
@@ -339,7 +339,7 @@ fn syncing_an_unchanged_linked_set_twice_resets_no_member() {
         item: "arch/wall_n.png".into(),
     });
     let slots = leaf_slots(&m);
-    let mut enc = Encoder::new(DEFAULT_CAP);
+    let mut enc = Encoder::default();
     enc.sync(&m, slots.clone(), Instant::now(), true);
     settle(&mut enc, &m);
     let first = enc.members[&SlotKind::Normal].state.shown().unwrap().id;
@@ -400,7 +400,7 @@ fn encodes_become_dds_bytes_served_as_memory_sources() {
     let d = tempfile::tempdir().unwrap();
     let m = pbr_opened(d.path());
     let (v, e) = rock(&m);
-    let mut enc = Encoder::new(DEFAULT_CAP);
+    let mut enc = Encoder::default();
     enc.sync(&m, member_slots(&m, &v, Some(&e)), Instant::now(), true);
     assert!(!enc.settled());
     settle(&mut enc, &m);
@@ -423,7 +423,7 @@ fn a_changed_member_goes_stale_keeps_its_bytes_and_re_encodes_after_the_debounce
     let d = tempfile::tempdir().unwrap();
     let m = pbr_opened(d.path());
     let (v, e) = rock(&m);
-    let mut enc = Encoder::new(DEFAULT_CAP);
+    let mut enc = Encoder::default();
     let mut slots = member_slots(&m, &v, Some(&e));
     enc.sync(&m, slots.clone(), Instant::now(), true);
     settle(&mut enc, &m);
@@ -478,7 +478,7 @@ fn nothing_encodes_while_an_export_runs() {
     let d = tempfile::tempdir().unwrap();
     let m = pbr_opened(d.path());
     let (v, e) = rock(&m);
-    let mut enc = Encoder::new(DEFAULT_CAP);
+    let mut enc = Encoder::default();
     enc.sync(&m, member_slots(&m, &v, Some(&e)), Instant::now(), true);
     enc.pump(m.session.as_ref(), Instant::now(), true);
     assert!(enc.paused);
@@ -523,7 +523,7 @@ fn started() -> (
     let d = tempfile::tempdir().unwrap();
     let m = pbr_opened(d.path());
     let (v, e) = rock(&m);
-    let mut enc = Encoder::new(DEFAULT_CAP);
+    let mut enc = Encoder::default();
     enc.hold_workers(true);
     let slots = member_slots(&m, &v, Some(&e));
     (d, m, enc, slots)
@@ -590,7 +590,7 @@ fn a_completion_of_a_superseded_encode_never_lands_not_in_the_debounce_nor_late(
     // Edit while encoding: the old completion arrives during the debounce.
     edit(&mut slots);
     enc.sync(&m, slots.clone(), t, false);
-    enc.inject(SlotKind::Diffuse, t1, DEFAULT_CAP, fake());
+    enc.inject(SlotKind::Diffuse, t1, fake());
     assert!(!enc.poll());
     assert!(matches!(
         enc.members[&SlotKind::Diffuse].state,
@@ -600,21 +600,21 @@ fn a_completion_of_a_superseded_encode_never_lands_not_in_the_debounce_nor_late(
     enc.pump(m.session.as_ref(), t + DEBOUNCE, false);
     let t2 = enc.token_of(SlotKind::Diffuse);
     assert_ne!(t1, t2);
-    enc.inject(SlotKind::Diffuse, t1, DEFAULT_CAP, fake());
+    enc.inject(SlotKind::Diffuse, t1, fake());
     assert!(!enc.poll());
     assert!(matches!(
         enc.members[&SlotKind::Diffuse].state,
         EncState::Encoding(None)
     ));
-    enc.inject(SlotKind::Diffuse, t2, DEFAULT_CAP, fake());
+    enc.inject(SlotKind::Diffuse, t2, fake());
     assert!(enc.poll());
     let id = enc.members[&SlotKind::Diffuse].state.shown().unwrap().id;
-    enc.inject(SlotKind::Diffuse, t1, DEFAULT_CAP, Err("x".into()));
+    enc.inject(SlotKind::Diffuse, t1, Err("x".into()));
     assert!(!enc.poll());
     let st = &enc.members[&SlotKind::Diffuse].state;
     assert!(matches!(st, EncState::Fresh(e) if e.id == id), "{st:?}");
     // A completion for a finished encode (token spent) is dropped too.
-    enc.inject(SlotKind::Diffuse, t2, DEFAULT_CAP, fake());
+    enc.inject(SlotKind::Diffuse, t2, fake());
     assert!(!enc.poll());
 }
 
@@ -639,76 +639,12 @@ fn a_member_that_becomes_blocked_while_encoding_stays_blocked() {
         enc.members[&SlotKind::Diffuse].state,
         EncState::Blocked(_)
     ));
-    enc.inject(SlotKind::Diffuse, t1, DEFAULT_CAP, fake());
-    enc.inject(SlotKind::Diffuse, t1, DEFAULT_CAP, Err("late".into()));
+    enc.inject(SlotKind::Diffuse, t1, fake());
+    enc.inject(SlotKind::Diffuse, t1, Err("late".into()));
     assert!(!enc.poll());
     assert!(matches!(
         enc.members[&SlotKind::Diffuse].state,
         EncState::Blocked(_)
-    ));
-}
-
-#[test]
-fn a_cap_change_while_encoding_rejects_that_completion_and_schedules_again() {
-    let (_d, m, mut enc, slots) = started();
-    let t = Instant::now();
-    enc.sync(&m, slots.clone(), t, true);
-    enc.pump(m.session.as_ref(), t, false);
-    let t1 = enc.token_of(SlotKind::Diffuse);
-    assert_ne!(t1, 0);
-    recap(&mut enc, &m, 32, t);
-    assert!(enc
-        .members
-        .values()
-        .all(|x| matches!(x.state, EncState::Stale(None))));
-    assert_eq!(enc.token_of(SlotKind::Diffuse), 0);
-    enc.inject(SlotKind::Diffuse, t1, DEFAULT_CAP, fake());
-    assert!(!enc.poll());
-    enc.pump(m.session.as_ref(), t, false);
-    let t2 = enc.token_of(SlotKind::Diffuse);
-    assert!(matches!(
-        enc.members[&SlotKind::Diffuse].state,
-        EncState::Encoding(None)
-    ));
-    enc.inject(SlotKind::Diffuse, t2, 32, fake());
-    assert!(enc.poll());
-    assert!(matches!(
-        enc.members[&SlotKind::Diffuse].state,
-        EncState::Fresh(_)
-    ));
-    // A directly mutated cap is caught by sync too: the fresh member goes stale with its bytes on show.
-    enc.cap = 64;
-    enc.sync(&m, slots, Instant::now(), true);
-    assert!(matches!(
-        enc.members[&SlotKind::Diffuse].state,
-        EncState::Stale(Some(_))
-    ));
-}
-
-#[test]
-fn a_cap_assigned_away_and_back_does_not_strand_an_encoding_member() {
-    let (_d, m, mut enc, slots) = started();
-    let t = Instant::now();
-    enc.sync(&m, slots.clone(), t, true);
-    enc.pump(m.session.as_ref(), t, false);
-    let t1 = enc.token_of(SlotKind::Diffuse);
-    enc.cap = 32;
-    enc.inject(SlotKind::Diffuse, t1, DEFAULT_CAP, fake());
-    enc.poll(); // rejected: the encode is useless now, the member is scheduled again
-    enc.cap = DEFAULT_CAP;
-    enc.sync(&m, slots, t, false);
-    enc.pump(m.session.as_ref(), t + DEBOUNCE, false);
-    let t2 = enc.token_of(SlotKind::Diffuse);
-    assert!(matches!(
-        enc.members[&SlotKind::Diffuse].state,
-        EncState::Encoding(None)
-    ));
-    assert_ne!(t2, t1, "re-encoded, not the stranded generation");
-    enc.inject(SlotKind::Diffuse, t2, DEFAULT_CAP, fake());
-    assert!(enc.poll());
-    assert!(matches!(
-        enc.members[&SlotKind::Diffuse].state,
-        EncState::Fresh(_)
     ));
 }
 
@@ -724,7 +660,7 @@ fn another_source_with_the_same_stamp_is_another_signature_and_ids_are_process_w
     let mut other = item.clone();
     other.job.as_mut().unwrap().input = std::path::PathBuf::from("elsewhere/other.png");
     assert_ne!(signature(item), signature(&other));
-    let mut b = Encoder::new(DEFAULT_CAP);
+    let mut b = Encoder::default();
     a.sync(&m, slots.clone(), Instant::now(), true);
     b.sync(&m, slots, Instant::now(), true);
     settle(&mut a, &m);
@@ -820,7 +756,7 @@ fn a_shader_pick_leaves_the_a1_route_and_the_member() {
         Bc7Route::Nm,
         "premise: the PBR pick weights it"
     );
-    let mut enc = Encoder::new(DEFAULT_CAP);
+    let mut enc = Encoder::default();
     enc.sync(&m, vec![normal(&m)], Instant::now(), true);
     settle(&mut enc, &m);
     let first = enc.members[&SlotKind::Normal].state.shown().unwrap().id;
@@ -1188,7 +1124,7 @@ fn without_a_scan_db_the_set_shows_patched_on_the_sphere_and_json_edits_encode_n
     let mut m = pbr_opened_plain(dir.path());
     let key = rock(&m).0.key;
     m.select_set(&key);
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     run(&mut s, &m);
     assert_eq!(s.candidates, Candidates::NoStore(NO_SCAN.into()));
     let Some(Content::Builtin {
@@ -1229,7 +1165,7 @@ fn a_crashing_json_makes_the_set_preview_red_and_unpatched() {
     let key = rock(&m).0.key;
     let mut m = m;
     m.select_set(&key);
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     run(&mut s, &m);
     let line = r"In game: PGPatcher 2.3 crashes on this JSON: match_diffuse is not a string (PBRNifPatcher\z.json).";
     s.set_crashes(vec![line.to_string()]);
@@ -1318,7 +1254,7 @@ fn exists_accepts_sdc_outputs_and_any_vfs_winner_including_bsa_only_textures() {
         s.set_textures(&[(pid, (bsa, 1))].into_iter().collect())
             .unwrap();
     }
-    let mut s = SetPreview::new(Some(db), DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(Some(db));
     run(&mut s, &m);
     assert!(
         s.exists(r"textures\clutter\vanilla_m.dds"),
@@ -1357,7 +1293,7 @@ fn a_linked_file_on_a_slot_without_a_row_is_there_for_the_preview() {
     assert_ne!(now, old, "premise: it moved");
     m.select_target(sdc_gui::model::SetTarget::Id(HELM.into()));
     let db = scan_db(dir.path(), &[r"textures\other\rock.dds"]);
-    let mut s = SetPreview::new(Some(db), DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(Some(db));
     run(&mut s, &m);
     let entry = s.fp.as_ref().and_then(|f| f.entry.as_ref()).unwrap();
     assert_eq!(entry.slots.get(&5), Some(&now), "premise");
@@ -1377,7 +1313,7 @@ fn a_scanned_mesh_is_listed_and_an_unreadable_one_falls_back_to_the_sphere() {
     let key = rock(&m).0.key;
     m.select_set(&key);
     let db = scan_db(dir.path(), &[r"textures\landscape\rock01.dds"]);
-    let mut s = SetPreview::new(Some(db), DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(Some(db));
     run(&mut s, &m);
     let Candidates::Ready(list) = &s.candidates else {
         panic!("{:?}", s.candidates)
@@ -1440,7 +1376,7 @@ fn job_source(m: &AppModel) -> Source {
 #[test]
 fn default_mode_is_encoded() {
     assert_eq!(PreviewMode::default(), PreviewMode::Encoded);
-    assert_eq!(Encoder::new(DEFAULT_CAP).mode(), PreviewMode::Encoded);
+    assert_eq!(Encoder::default().mode(), PreviewMode::Encoded);
     assert_eq!(SetPreview::default().mode(), PreviewMode::Encoded);
 }
 
@@ -1535,7 +1471,7 @@ fn switching_mode_marks_members_stale_and_reencodes() {
     let d = tempfile::tempdir().unwrap();
     let m = pbr_opened(d.path());
     let (v, e) = rock(&m);
-    let mut enc = Encoder::new(DEFAULT_CAP);
+    let mut enc = Encoder::default();
     enc.sync(&m, member_slots(&m, &v, Some(&e)), Instant::now(), true);
     settle(&mut enc, &m);
     let old = match &enc.members[&SlotKind::Diffuse].state {
@@ -1570,25 +1506,13 @@ fn a_completion_from_the_old_mode_is_rejected() {
     assert_ne!(t1, 0);
     enc.set_mode(PreviewMode::Source, t);
     assert_eq!(enc.token_of(SlotKind::Diffuse), 0);
-    enc.inject_as(
-        SlotKind::Diffuse,
-        t1,
-        DEFAULT_CAP,
-        PreviewMode::Encoded,
-        fake(),
-    );
+    enc.inject_as(SlotKind::Diffuse, t1, PreviewMode::Encoded, fake());
     assert!(!enc.poll());
     enc.pump(m.session.as_ref(), t, false);
     let t2 = enc.token_of(SlotKind::Diffuse);
     assert_ne!(t2, t1);
     // Same token, but produced under the other mode: rejected and scheduled again under Source.
-    enc.inject_as(
-        SlotKind::Diffuse,
-        t2,
-        DEFAULT_CAP,
-        PreviewMode::Encoded,
-        fake(),
-    );
+    enc.inject_as(SlotKind::Diffuse, t2, PreviewMode::Encoded, fake());
     assert!(enc.poll());
     assert!(matches!(
         enc.members[&SlotKind::Diffuse].state,
@@ -1596,7 +1520,7 @@ fn a_completion_from_the_old_mode_is_rejected() {
     ));
     enc.pump(m.session.as_ref(), Instant::now(), false);
     let t3 = enc.token_of(SlotKind::Diffuse);
-    enc.inject(SlotKind::Diffuse, t3, DEFAULT_CAP, fake());
+    enc.inject(SlotKind::Diffuse, t3, fake());
     assert!(enc.poll());
     assert!(matches!(
         enc.members[&SlotKind::Diffuse].state,
@@ -1673,7 +1597,7 @@ fn a_finished_scan_queries_the_meshes_and_textures_again() {
     let key = rock(&m).0.key;
     m.select_set(&key);
     // The path bsa_db writes to; there is no file yet.
-    let mut s = SetPreview::new(Some(dir.path().join("scan.db")), DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(Some(dir.path().join("scan.db")));
     run(&mut s, &m);
     assert_eq!(s.candidates, Candidates::NoStore(NO_SCAN.into()), "premise");
     assert!(!s.exists(VANILLA), "premise: the miss is cached");
@@ -1696,7 +1620,7 @@ fn a_shape_keeping_a_bsa_only_slot_is_patched_not_skipped_with_the_panels_exists
     let mut m = pbr_opened(dir.path());
     let key = rock(&m).0.key;
     m.select_set(&key);
-    let mut s = SetPreview::new(Some(bsa_db(dir.path())), DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(Some(bsa_db(dir.path())));
     run(&mut s, &m);
     let d = default_block();
     let e = entry_node(&rock(&m).1).to_value();
@@ -1726,7 +1650,7 @@ fn a_store_error_never_reads_as_a_missing_texture() {
     m.select_set(&key);
     let bad = dir.path().join("scan.db");
     std::fs::write(&bad, b"this is not a database, just text to break sqlite").unwrap();
-    let mut s = SetPreview::new(Some(bad), DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(Some(bad));
     run(&mut s, &m);
     assert!(
         s.exists(r"textures\clutter\vanilla_m.dds"),
@@ -1746,7 +1670,7 @@ fn an_unchanged_frame_within_the_throttle_does_no_work() {
     let mut m = pbr_opened(dir.path());
     let key = rock(&m).0.key;
     m.select_set(&key);
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     run(&mut s, &m);
     let checks = s.checks;
     let content = s.v3.content().cloned();
@@ -1774,7 +1698,7 @@ fn stale_query_and_nif_results_are_dropped() {
     let key = rock(&m).0.key;
     m.select_set(&key);
     let db = scan_db(dir.path(), &[r"textures\landscape\rock01.dds"]);
-    let mut s = SetPreview::new(Some(db), DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(Some(db));
     s.shown = true;
     s.input = true;
     s.poll(&m);
@@ -1800,7 +1724,7 @@ fn a_vanished_set_clears_the_scene_and_settles() {
     let mut m = pbr_opened(dir.path());
     let key = rock(&m).0.key;
     m.select_set(&key);
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     run(&mut s, &m);
     assert!(s.v3.content().is_some());
     m.select_set("no/such/set");
@@ -1822,7 +1746,7 @@ fn only_le_meshes_say_why_the_sphere_is_shown() {
     let key = rock(&m).0.key;
     m.select_set(&key);
     let db = scan_db_with(dir.path(), &[r"textures\landscape\rock01.dds"], true);
-    let mut s = SetPreview::new(Some(db), DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(Some(db));
     run(&mut s, &m);
     assert!(matches!(
         s.v3.content(),
@@ -1844,7 +1768,7 @@ fn a_hidden_panel_with_a_debounced_encode_goes_idle_and_encodes_when_shown_again
     let key = v.key.clone();
     let mut m = m;
     m.select_set(&key);
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     run(&mut s, &m);
     let before = shown_ids(&s);
     // An edit marks a member Stale, due DEBOUNCE ahead; the user switches view before then.
@@ -1888,7 +1812,7 @@ fn a_material_edit_naming_a_new_slot_path_pushes_the_scene_instead_of_set_materi
     let mut m = pbr_opened(dir.path());
     let key = rock(&m).0.key;
     m.select_set(&key);
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     run(&mut s, &m);
     let cmds = s.v3.attach_test_thread();
     s.v3.request_frame(64, 64);
@@ -1947,7 +1871,7 @@ fn started_ab() -> (tempfile::TempDir, AppModel, Encoder) {
     for k in enc.members.keys().copied().collect::<Vec<_>>() {
         let tok = enc.token_of(k);
         assert_ne!(tok, 0);
-        enc.inject(k, tok, DEFAULT_CAP, fake());
+        enc.inject(k, tok, fake());
     }
     assert!(enc.poll());
     assert!(enc.settled());
@@ -1982,7 +1906,7 @@ fn the_first_flip_keeps_the_old_bytes_for_the_way_back_and_the_second_flip_is_fr
     for k in kinds_of(&enc) {
         let tok = enc.token_of(k);
         assert_ne!(tok, 0);
-        enc.inject(k, tok, DEFAULT_CAP, fake());
+        enc.inject(k, tok, fake());
     }
     assert!(enc.poll());
     for k in kinds_of(&enc) {
@@ -2027,13 +1951,14 @@ fn the_first_flip_keeps_the_old_bytes_for_the_way_back_and_the_second_flip_is_fr
 }
 
 #[test]
-fn a_cap_change_drops_both_variants_and_the_other_one_encodes_after_the_shown_one_is_fresh() {
+fn editing_all_members_drops_both_variants_and_the_other_one_encodes_after_the_shown_one_is_fresh()
+{
     let (_d, m, mut enc) = started_ab();
     let t = Instant::now();
     enc.set_mode(PreviewMode::Source, t); // A/B in use; Encoded kept as the other copy
-    recap(&mut enc, &m, 1024, t);
+    edit_all(&mut enc, &m, t);
     for k in kinds_of(&enc) {
-        assert!(!enc.has_alt(k), "the other copy was made at the old cap");
+        assert!(!enc.has_alt(k), "the other copy predates the edit");
         assert_eq!(enc.alt_token_of(k), 0);
     }
     enc.pump(m.session.as_ref(), t, false);
@@ -2041,7 +1966,7 @@ fn a_cap_change_drops_both_variants_and_the_other_one_encodes_after_the_shown_on
         let tok = enc.token_of(k);
         assert_ne!(tok, 0);
         assert_eq!(enc.alt_token_of(k), 0, "the shown mode first");
-        enc.inject(k, tok, 1024, fake());
+        enc.inject(k, tok, fake());
     }
     assert!(enc.poll());
     enc.pump(m.session.as_ref(), t, false);
@@ -2056,7 +1981,7 @@ fn a_cap_change_drops_both_variants_and_the_other_one_encodes_after_the_shown_on
         .collect();
     for k in kinds_of(&enc) {
         let at = enc.alt_token_of(k);
-        enc.inject_as(k, at, 1024, PreviewMode::Encoded, fake());
+        enc.inject_as(k, at, PreviewMode::Encoded, fake());
     }
     assert!(
         !enc.poll(),
@@ -2075,7 +2000,7 @@ fn a_cap_change_drops_both_variants_and_the_other_one_encodes_after_the_shown_on
     );
     // A late result of the superseded other-mode encode never lands.
     let k = kinds_of(&enc)[0];
-    enc.inject_as(k, 1, 1024, PreviewMode::Encoded, fake());
+    enc.inject_as(k, 1, PreviewMode::Encoded, fake());
     assert!(!enc.poll());
 }
 
@@ -2087,7 +2012,7 @@ fn a_source_change_clears_the_other_variant_and_nothing_encodes_before_the_first
     enc.pump(m.session.as_ref(), t, false);
     for k in kinds_of(&enc) {
         let tok = enc.token_of(k);
-        enc.inject(k, tok, DEFAULT_CAP, fake());
+        enc.inject(k, tok, fake());
     }
     assert!(enc.poll());
     enc.pump(m.session.as_ref(), t, false);
@@ -2142,20 +2067,25 @@ fn kinds(s: &SetPreview) -> Vec<SlotKind> {
     s.enc.members.keys().copied().collect()
 }
 
-/// A new size cap as the encoder sees it: every member goes stale (old bytes on show), in-flight work is cancelled and
-/// its late result dropped. The encoder takes the cap at construction only; this assigns it and syncs, as sync does.
-fn recap(enc: &mut Encoder, m: &AppModel, cap: u32, now: Instant) {
-    enc.cap = cap;
-    let slots = enc.members.values().map(|x| x.slot.clone()).collect();
+fn edit_all(enc: &mut Encoder, m: &AppModel, now: Instant) {
+    let slots = enc
+        .members
+        .values()
+        .map(|x| {
+            let mut slot = x.slot.clone();
+            slot.sig.push_str(":edited");
+            slot
+        })
+        .collect();
     enc.sync(m, slots, now, true);
 }
 
 /// The workers are held: the test finishes every member's pending encode with a fake DDS.
-fn finish(s: &mut SetPreview, cap: u32) {
+fn finish(s: &mut SetPreview) {
     for k in kinds(s) {
         let t = s.enc.token_of(k);
         assert_ne!(t, 0, "{k:?} has an encode to finish");
-        s.enc.inject(k, t, cap, fake());
+        s.enc.inject(k, t, fake());
     }
 }
 
@@ -2165,11 +2095,11 @@ fn live() -> Live {
     let mut m = pbr_opened(dir.path());
     let key = rock(&m).0.key;
     m.select_set(&key);
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     s.enc.hold_workers(true);
     poll_once(&mut s, &m); // the pump hands every member a held encode
     let cmds = s.v3.attach_test_thread();
-    finish(&mut s, DEFAULT_CAP);
+    finish(&mut s);
     poll_once(&mut s, &m); // Fresh → the scene is pushed
     s.v3.request_frame(64, 64);
     let id = cmds
@@ -2247,14 +2177,13 @@ fn an_encode_completion_on_loaded_content_swaps_the_texture_and_pushes_no_scene(
     let mut t = live();
     drain(&t);
     let key0 = builtin_key(&t.s);
-    // A new size cap re-encodes every member; the old bytes stay on show meanwhile.
-    recap(&mut t.s.enc, &t.m, 1024, Instant::now());
+    edit_all(&mut t.s.enc, &t.m, Instant::now());
     poll_once(&mut t.s, &t.m);
     assert!(
         drain(&t).is_empty(),
         "nothing to send while the encodes run"
     );
-    finish(&mut t.s, 1024);
+    finish(&mut t.s);
     poll_once(&mut t.s, &t.m);
     let c = drain(&t);
     assert_eq!(swaps(&c, Variant::Encoded), n_paths(&t.s));
@@ -2310,7 +2239,7 @@ fn a_member_format_edit_swaps_its_texture_and_pushes_no_scene() {
     t.s.poll_at(&t.m, now + DEBOUNCE);
     let tok = t.s.enc.token_of(SlotKind::Diffuse);
     assert_ne!(tok, 0, "the edited member encodes");
-    t.s.enc.inject(SlotKind::Diffuse, tok, DEFAULT_CAP, fake());
+    t.s.enc.inject(SlotKind::Diffuse, tok, fake());
     t.s.shown = true;
     t.s.poll_at(&t.m, now + DEBOUNCE);
     t.s.shown = true;
@@ -2395,7 +2324,7 @@ fn a_member_that_stops_being_blocked_pushes_the_scene_and_clears_the_skip() {
     t.s.poll_at(&t.m, now + DEBOUNCE);
     let tok = t.s.enc.token_of(SlotKind::Diffuse);
     assert_ne!(tok, 0, "the member encodes again");
-    t.s.enc.inject(SlotKind::Diffuse, tok, DEFAULT_CAP, fake());
+    t.s.enc.inject(SlotKind::Diffuse, tok, fake());
     t.s.shown = true;
     t.s.poll_at(&t.m, now + DEBOUNCE);
     t.s.shown = true;
@@ -2420,11 +2349,11 @@ fn a_failed_encode_still_pushes_the_scene_so_the_games_texture_comes_back() {
     let mut t = live();
     drain(&t);
     let key0 = builtin_key(&t.s);
-    recap(&mut t.s.enc, &t.m, 1024, Instant::now());
+    edit_all(&mut t.s.enc, &t.m, Instant::now());
     poll_once(&mut t.s, &t.m);
     for k in kinds(&t.s) {
         let tok = t.s.enc.token_of(k);
-        t.s.enc.inject(k, tok, 1024, Err("boom".into()));
+        t.s.enc.inject(k, tok, Err("boom".into()));
     }
     poll_once(&mut t.s, &t.m);
     poll_once(&mut t.s, &t.m);
@@ -2441,7 +2370,7 @@ fn flipping_the_mode_with_both_variants_sends_only_a_variant_flip_and_starts_no_
     assert!(t.s.enc.ab_active());
     assert!(drain(&t).is_empty(), "nothing Fresh to send yet");
     poll_once(&mut t.s, &t.m);
-    finish(&mut t.s, DEFAULT_CAP);
+    finish(&mut t.s);
     poll_once(&mut t.s, &t.m);
     let c = drain(&t);
     assert_eq!(swaps(&c, Variant::Source), n);
@@ -2470,18 +2399,18 @@ fn a_source_change_voids_both_variants_and_the_inactive_one_follows_the_active()
     let mut t = live();
     t.s.set_mode(PreviewMode::Source);
     poll_once(&mut t.s, &t.m);
-    finish(&mut t.s, DEFAULT_CAP);
+    finish(&mut t.s);
     poll_once(&mut t.s, &t.m);
     drain(&t);
     let n = n_paths(&t.s);
-    recap(&mut t.s.enc, &t.m, 1024, Instant::now()); // a settings change as the encoder sees it
+    edit_all(&mut t.s.enc, &t.m, Instant::now()); // a settings change as the encoder sees it
     for k in kinds(&t.s) {
         assert!(!t.s.enc.has_alt(k));
     }
     poll_once(&mut t.s, &t.m); // the renderer's stale Encoded copy is dropped
     let c = drain(&t);
     assert_eq!(drops(&c, Variant::Encoded), n);
-    finish(&mut t.s, 1024); // the shown (Source) mode
+    finish(&mut t.s); // the shown (Source) mode
     poll_once(&mut t.s, &t.m);
     let c = drain(&t);
     assert_eq!(swaps(&c, Variant::Source), n);
@@ -2490,7 +2419,7 @@ fn a_source_change_voids_both_variants_and_the_inactive_one_follows_the_active()
     }
     for k in kinds(&t.s) {
         let at = t.s.enc.alt_token_of(k);
-        t.s.enc.inject_as(k, at, 1024, PreviewMode::Encoded, fake());
+        t.s.enc.inject_as(k, at, PreviewMode::Encoded, fake());
     }
     poll_once(&mut t.s, &t.m);
     let c = drain(&t);
@@ -2507,7 +2436,7 @@ fn a_source_change_voids_both_variants_and_the_inactive_one_follows_the_active()
 fn a_flip_before_the_other_variant_exists_falls_back_to_the_re_encode() {
     let mut t = live();
     drain(&t);
-    recap(&mut t.s.enc, &t.m, 1024, Instant::now()); // everything stale: no Fresh bytes to keep
+    edit_all(&mut t.s.enc, &t.m, Instant::now()); // everything stale: no Fresh bytes to keep
     t.s.set_mode(PreviewMode::Source);
     poll_once(&mut t.s, &t.m);
     for k in kinds(&t.s) {
@@ -2525,16 +2454,15 @@ fn members_sharing_a_path_with_one_other_copy_do_not_swap_and_drop_every_frame()
     let ks = kinds(&t.s);
     let shared = t.s.enc.members[&ks[0]].slot.paths.clone();
     t.s.enc.members.get_mut(&ks[1]).unwrap().slot.paths = shared;
-    recap(&mut t.s.enc, &t.m, 1024, Instant::now()); // no other copies anywhere
+    edit_all(&mut t.s.enc, &t.m, Instant::now()); // no other copies anywhere
     t.s.set_mode(PreviewMode::Source);
     poll_once(&mut t.s, &t.m);
-    finish(&mut t.s, 1024);
+    finish(&mut t.s);
     poll_once(&mut t.s, &t.m);
     poll_once(&mut t.s, &t.m); // the other-mode encodes are started
     let at = t.s.enc.alt_token_of(ks[0]);
     assert_ne!(at, 0);
-    t.s.enc
-        .inject_as(ks[0], at, 1024, PreviewMode::Encoded, fake());
+    t.s.enc.inject_as(ks[0], at, PreviewMode::Encoded, fake());
     for _ in 0..3 {
         poll_once(&mut t.s, &t.m);
     }
@@ -2552,7 +2480,7 @@ fn members_sharing_a_path_with_one_other_copy_do_not_swap_and_drop_every_frame()
 
 #[test]
 fn the_set_preview_tags_its_viewport() {
-    assert_eq!(SetPreview::new(None, DEFAULT_CAP).v3.panel, "set_preview");
+    assert_eq!(SetPreview::from_settings(None).v3.panel, "set_preview");
 }
 
 /// Note AO9 (owner, 2026-10-15): the Mesh list puts loose meshes before BSA ones, and ground models (`gnd` in the
@@ -2590,7 +2518,7 @@ fn mesh_candidates_prefer_loose_then_leave_ground_and_first_person_last() {
     let mut m = pbr_opened_plain(dir.path());
     let key = rock(&m).0.key;
     m.select_set(&key);
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     run(&mut s, &m);
     s.candidates = Candidates::Ready(list);
     assert_eq!(s.choice(), MeshChoice::Auto);
@@ -2632,7 +2560,7 @@ fn a_texture_set_block_locks_the_plane_and_tiling_multiplies_after_pgpsim() {
     m.select_set(&key);
     m.set_json_value("landscape/rock01", "uv_scale", Some(json!(2.0)));
     m.add_cs_block("landscape/rock01", Kind::Txst);
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     run(&mut s, &m);
     let uv = |s: &SetPreview| match s.v3.content() {
         Some(Content::Builtin {
@@ -2701,7 +2629,7 @@ fn an_input_name_moves_the_match_key_and_the_meshes_follow() {
     );
     m.select_set(&v.key);
     let db = scan_db(dir.path(), &[r"textures\landscape\rock02.dds"]);
-    let mut s = SetPreview::new(Some(db), DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(Some(db));
     run(&mut s, &m);
     let Candidates::Ready(list) = &s.candidates else {
         panic!("{:?}", s.candidates)
@@ -2900,7 +2828,7 @@ fn a_two_channel_normal_gets_its_blue_back() {
             };
             idle_for(&mut m);
             select(&mut m, "arch/wall");
-            let mut s = SetPreview::new(None, DEFAULT_CAP);
+            let mut s = SetPreview::from_settings(None);
             for mode in [PreviewMode::Encoded, PreviewMode::Source] {
                 s.set_mode(mode);
                 run(&mut s, &m);
@@ -2944,7 +2872,7 @@ fn a_regular_set_reads_the_stored_blue_of_a_borrowed_pbr_normal() {
     });
     idle_for(&mut m);
     select(&mut m, "arch/wall");
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     run(&mut s, &m);
     let e = s.enc.members[&SlotKind::Normal]
         .state
@@ -2980,7 +2908,7 @@ fn a_set_with_no_pick_reads_the_stored_blue() {
     let v = views.iter().find(|v| v.id == id).unwrap();
     assert!(v.shader.is_none(), "premise: no pick, {:?}", v.shader);
     select(&mut m, id);
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     run(&mut s, &m);
     assert!(!s.fp.as_ref().unwrap().rebuilds_z);
     let member = &s.enc.members[&SlotKind::Normal];
@@ -3086,7 +3014,7 @@ fn a_format_change_drops_and_restores_the_rebuilt_copies() {
         let d = tempfile::tempdir().unwrap();
         let mut m = tilted_pair(d.path(), Format::Bc5);
         select(&mut m, "arch/wall");
-        let mut s = SetPreview::new(None, DEFAULT_CAP);
+        let mut s = SetPreview::from_settings(None);
         let cmds = s.v3.attach_test_thread();
         let mut t = Live { _d: d, m, s, cmds };
         poll_once(&mut t.s, &t.m);
@@ -3164,7 +3092,7 @@ fn other_formats_are_passed_on_unchanged() {
     let d = tempfile::tempdir().unwrap();
     let mut m = tilted_pair(d.path(), Format::Rgba8);
     select(&mut m, "arch/wall");
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     run(&mut s, &m);
     let normal = |s: &SetPreview| {
         s.enc.members[&SlotKind::Normal]
@@ -3277,7 +3205,7 @@ fn an_edit_that_flips_data_alpha_moves_the_members_route_and_bytes() {
     }
     assert!(m.wait_idle(Duration::from_secs(60)));
     // One encoder for all three observations: its member has to follow each edit, as the app's does.
-    let mut enc = Encoder::new(DEFAULT_CAP);
+    let mut enc = Encoder::default();
     let mut shown = |m: &AppModel| {
         let job = m.item(RM).unwrap().job.clone().unwrap();
         let (v, e) = rock_named(m, "test/wall");
@@ -3377,7 +3305,7 @@ fn a_packed_normal_previews_with_blue_rebuilt() {
         m.select_target(sdc_gui::model::SetTarget::view(v));
         let chosen = m.selection.clone();
         let sig = |s: &SetPreview| s.enc.members[&SlotKind::Normal].slot.sig.clone();
-        let mut s = SetPreview::new(None, DEFAULT_CAP);
+        let mut s = SetPreview::from_settings(None);
         for mode in [PreviewMode::Encoded, PreviewMode::Source] {
             s.set_mode(mode);
             run(&mut s, &m);
@@ -3435,7 +3363,7 @@ fn a_packed_normal_linked_into_another_slot_has_its_blue_rebuilt() {
     let job = m.item(LEAF_N).unwrap().job.as_ref().unwrap();
     assert_eq!(job.profile.subtype, Subtype::HairNormalFlow, "premise");
     select(&mut m, "arch/wall");
-    let mut s = SetPreview::new(None, DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(None);
     for mode in [PreviewMode::Encoded, PreviewMode::Source] {
         s.set_mode(mode);
         run(&mut s, &m);
@@ -3522,7 +3450,7 @@ fn answers_from_before_a_scan_change_nothing_after_it() {
     let mut m = pbr_opened_plain(dir.path());
     let key = rock(&m).0.key;
     m.select_set(&key);
-    let mut s = SetPreview::new(Some(bsa_db(dir.path())), DEFAULT_CAP);
+    let mut s = SetPreview::from_settings(Some(bsa_db(dir.path())));
     s.shown = true;
     s.poll(&m);
     m.scan_finished(true, false);
