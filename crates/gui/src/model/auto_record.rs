@@ -449,8 +449,8 @@ impl AppModel {
         let listing = std::cell::OnceCell::new();
         let mut into_pbr = HashSet::new();
         let spared = super::file_tables::spared(self);
-        // shortcut: an automatic pick leaving PBR never reverts its own PBR normal (itself PBR evidence).
-        // Revisit if a set stays in PBR after its other PBR maps are removed.
+        // shortcut: an automatic pick alone keeps a recorded PBR normal. It is itself PBR evidence, and an explicit
+        // shader or input name change can release it (TY3). Revisit if removing the other PBR maps strands a set.
         if let Some(s) = sets.filter(|_| self.target == Target::Cs) {
             let locked = super::sets::locked_items(self);
             for v in super::sets::views(self)

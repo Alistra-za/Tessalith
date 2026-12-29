@@ -1150,10 +1150,31 @@ impl AppModel {
         packed: &[EntryMove],
     ) {
         // `with_names` has asked the same before the first write.
-        let Ok(edits) = self.alias_edits(&names.collect()) else {
+        let names = names.collect();
+        let Ok(edits) = self.alias_edits(&names) else {
             return;
         };
+        // An automatic PBR normal is itself PBR evidence. Let the new name's set decide without it (TY3).
+        let normals: Vec<_> = {
+            let safe = super::shared_alpha::safe_subtype_write(self);
+            names
+                .into_iter()
+                .filter(|&(key, new)| {
+                    self.untouched_normal(key) == Some(engine::config::Subtype::PbrNormal)
+                        && self.applied_name(key).as_deref().unwrap_or(key) != new
+                        && safe(key)
+                })
+                .map(|(key, _)| key.to_owned())
+                .collect()
+        };
+        for key in &normals {
+            self.history.normal_followed.remove(key);
+        }
         self.edit_docs(label, None, true, |p, d| {
+            // A listing without its matching word owns nothing. The recorder can update it in place (JS5).
+            for key in &normals {
+                p.clear_file_value(key, "subtype");
+            }
             move_marks(d, packed);
             p.move_file_entries(packed);
             p.edit_aliases(&edits);

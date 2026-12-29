@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: Clearing an input alias lets a normal leave its automatic PBR type. A type you chose stays, and one Undo restores the alias and type.
 - Fixed: With a PBR fuzz map and a kept DDS, the extra-map warning points to the unused texture even when two files share an output name.
 - Fixed: `sdc export` stops before writing when a mesh makes a set a landscape and neither competing detail map can be read.
 - Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
