@@ -130,7 +130,7 @@ pub(super) fn spared(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
         let Some(doc) = m.project.as_ref().filter(|d| d.has_skipped(&["files"])) else {
             return false;
         };
-        let tables = m.row_tables(key, "format");
+        let tables = m.row_tables(key);
         let bad = |t: &str| doc.has_skipped(&["files", t]).then_some(());
         // Under both names of a loose texture: a reset takes a setting from the one that has it.
         let own = match &tables {
@@ -820,7 +820,7 @@ impl AppModel {
     }
 
     /// The one lookup of a texture's settings (Note PU11): where the rows of `item` read, write and reset.
-    pub(crate) fn row_tables<'a>(&self, item: &'a str, _field: &str) -> RowTables<'a> {
+    pub(crate) fn row_tables<'a>(&self, item: &'a str) -> RowTables<'a> {
         match self.item(item) {
             Some(_) => RowTables::Own(self.file_tables(item)),
             None => RowTables::Key(item.into()),
@@ -837,7 +837,7 @@ impl AppModel {
     /// has the last word (Note PX).
     pub(super) fn hand_table(&self, item: &str, f: &str) -> String {
         let table = self.project.as_ref().and_then(|doc| {
-            let tables = self.row_tables(item, f);
+            let tables = self.row_tables(item);
             match tables.why(doc, f) {
                 Some(Off::Shared(t)) => Some(t),
                 _ => tables.table(doc, f),
@@ -849,14 +849,14 @@ impl AppModel {
     /// Why the row `field` of `item` takes no edit (`RowTables::why`), naming the entry in the way.
     pub(super) fn row_off(&self, item: &str, field: &str) -> Option<String> {
         let doc = self.project.as_ref()?;
-        let why = self.row_tables(item, field).why(doc, field)?;
+        let why = self.row_tables(item).why(doc, field)?;
         Some(why.to_string())
     }
 
     /// Why a reset of the row `field` of `item` has nothing to clear: only a table that names another texture too sets it.
     pub(super) fn clear_off(&self, item: &str, field: &str) -> Option<String> {
         let doc = self.project.as_ref()?;
-        let tables = self.row_tables(item, field);
+        let tables = self.row_tables(item);
         if tables.owns(doc, field) || tables.skipped(doc, field).is_some() {
             return None;
         }

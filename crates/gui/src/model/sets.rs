@@ -6245,7 +6245,7 @@ impl AppModel {
             if let Some(to) = f.to {
                 m.edit_subtype("Shader", &f.item, Some(to));
             }
-            let tables = m.row_tables(&f.item, "subtype");
+            let tables = m.row_tables(&f.item);
             m.edit_docs("Shader", None, true, |p, s| {
                 if f.clear {
                     tables.clear(p, &["subtype"]);
@@ -6522,7 +6522,7 @@ impl AppModel {
                 .or((!stored).then_some(NO_RECORD))
                 .map(String::from)
                 .or_else(|| {
-                    let tables = self.row_tables(item, "subtype");
+                    let tables = self.row_tables(item);
                     let place = tables.skipped(self.project.as_ref()?, "subtype")?;
                     Some(super::file_tables::unusable(&place))
                 })

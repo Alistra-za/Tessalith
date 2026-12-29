@@ -142,7 +142,7 @@ impl AppModel {
                 continue;
             }
             let earlier = fixed.get(&judged.0);
-            let tables = self.row_tables(&i.key, "format");
+            let tables = self.row_tables(&i.key);
             let ex = tables.owns(doc, "format");
             if round == 2 && (earlier.is_none_or(|f| f.pinned) || ex) {
                 continue;

@@ -47,7 +47,7 @@ impl AppModel {
         if self.packed_job(key).is_some() {
             return None;
         }
-        let tables = self.row_tables(key, "subtype");
+        let tables = self.row_tables(key);
         tables.value(self.project.as_ref()?, "subtype")
     }
 

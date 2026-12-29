@@ -7792,7 +7792,7 @@ impl AppModel {
         if let Some(why) = self.row_off(item_key, row) {
             return self.refuse(item_key, row, &why);
         }
-        let tables = self.row_tables(item_key, row);
+        let tables = self.row_tables(item_key);
         let label = format!("Change {}", bulk::field_label(row));
         self.edit(&label, move |p| {
             let own_p = tables.value(p, "encoder.perceptual");
@@ -7937,7 +7937,7 @@ impl AppModel {
                         let l = label
                             .get_or_insert_with(|| field_step_label("Reset", "format"))
                             .clone();
-                        let tables = self.row_tables(k, fields::BC1_WEIGHTING);
+                        let tables = self.row_tables(k);
                         self.edit_docs(&l, None, false, move |p, _| {
                             tables.clear(p, &[fields::BC1_WEIGHTING])
                         });
@@ -8733,7 +8733,7 @@ impl AppModel {
         if let Some(why) = self.row_off(item, "format") {
             return self.refuse(item, "format", &why);
         }
-        let tables = self.row_tables(item, "format");
+        let tables = self.row_tables(item);
         self.edit("Format", move |p| {
             tables.set(p, "format", &json!(f));
             tables.set_beside(p, "color.tag", &json!(tag));
@@ -8759,16 +8759,17 @@ impl AppModel {
                 return *own;
             }
         }
-        let tables = self.file_tables(item);
+        let tables = self.row_tables(item);
+        let size = match &tables {
+            RowTables::Own(t) => t,
+            RowTables::Key(_) => &file_tables::FileTables::default(),
+        };
         let mut own = RowOwn {
-            resize: tables.own.iter().any(|t| out_size::sizes(doc, t)),
-            size_off: out_size::size_write(doc, &tables).err(),
-            alpha: self
-                .row_tables(item, "alpha.policy")
-                .owns(doc, "alpha.policy"),
+            resize: size.own.iter().any(|t| out_size::sizes(doc, t)),
+            size_off: out_size::size_write(doc, size).err(),
+            alpha: tables.owns(doc, "alpha.policy"),
             ..Default::default()
         };
-        let tables = RowTables::Own(tables);
         let state = |f: &str| TableState {
             own: tables.owns(doc, f),
             off: tables.off(doc, f),
@@ -8843,13 +8844,13 @@ impl AppModel {
         if p == AlphaPolicy::Data && self.data_pick_unlists("Alpha", item) {
             return;
         }
-        let tables = self.row_tables(item, "alpha.policy");
+        let tables = self.row_tables(item);
         self.edit("Alpha", move |d| tables.set(d, "alpha.policy", &json!(p)));
     }
 
     /// Note JI5: the slot row's reset: drop the item's own `alpha.policy`, so the preset's or the proposal applies.
     pub fn clear_alpha(&mut self, item: &str) {
-        let tables = self.row_tables(item, "alpha.policy");
+        let tables = self.row_tables(item);
         self.edit("Alpha", move |d| tables.reset(d, "alpha.policy", &[]));
     }
 
@@ -8904,7 +8905,7 @@ impl AppModel {
             else {
                 return;
             };
-            let tables = self.row_tables(item_key, field);
+            let tables = self.row_tables(item_key);
             return self.edit("Change Effort", move |p| {
                 tables.set(p, "encoder.bc1_search", &json!(bc1));
                 tables.set(p, "encoder.bc45_search_radius", &json!(radius));
@@ -8921,7 +8922,7 @@ impl AppModel {
         {
             return;
         }
-        let tables = self.row_tables(item_key, field);
+        let tables = self.row_tables(item_key);
         self.edit(&field_step_label("Change", field), move |p| {
             tables.set(p, field, &value);
             // Task 6g: the guard's A is one setting under two names; the entry keeps the one the row writes, so a
@@ -8935,7 +8936,7 @@ impl AppModel {
     /// A pick in the cubemap section, written at the click (Note SI2). Nothing is written only where there is no own
     /// value and `value` is what applies now, which no pending plan may still change.
     pub fn set_cube_field(&mut self, item_key: &str, field: &str, value: serde_json::Value) {
-        let tables = self.row_tables(item_key, field);
+        let tables = self.row_tables(item_key);
         let own = (self.project.as_ref()).is_some_and(|p| tables.own_value(p, field).is_some());
         let job = self.item(item_key).and_then(|i| i.job.as_ref());
         let applies = job
@@ -8959,7 +8960,7 @@ impl AppModel {
         if field == "subtype" {
             return self.edit_subtype("Reset type", item_key, None);
         }
-        let tables = self.row_tables(item_key, field);
+        let tables = self.row_tables(item_key);
         // Note JI4: the BC3 Effort row's ↺ clears both search fields, as one step.
         if field == fields::BC3_SEARCH {
             return self.edit("Reset Effort", move |p| {
@@ -9007,7 +9008,7 @@ impl AppModel {
             Answer::Alpha(a) => ("alpha.policy", json!(a)),
             Answer::Green(g) => ("channels.green_convention", json!(g)),
             Answer::Acknowledge(c) => {
-                let tables = self.row_tables(item_key, "allow");
+                let tables = self.row_tables(item_key);
                 let doc = self.project.as_ref();
                 if let Some(why) = doc.and_then(|d| tables.acknowledge_off(d)) {
                     return self.refuse(item_key, "allow", why);
@@ -9019,7 +9020,7 @@ impl AppModel {
         if let Some(why) = self.row_off(item_key, field) {
             return self.refuse(item_key, field, &why);
         }
-        let tables = self.row_tables(item_key, field);
+        let tables = self.row_tables(item_key);
         self.edit("Decide", move |p| tables.set(p, field, &value));
     }
 

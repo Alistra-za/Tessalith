@@ -1065,7 +1065,7 @@ fn plan_edit(
             let job = m.item(k).and_then(|i| i.job.as_ref());
             let view = job.and_then(|j| field_view(target, j, field));
             let wait = waits.then(|| m.type_wait(&dirty, k)).flatten();
-            let tables = m.row_tables(k, field);
+            let tables = m.row_tables(k);
             let off = table_off(m, wait, job, &tables, field, *op == BulkOp::Clear);
             let change = skip_of(
                 job,
@@ -1396,9 +1396,7 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
                 && bake_limit_in_range(limit.unwrap_or(j.profile.mips.bake_clamp));
         }
         let facts = facts_of(m, k);
-        // Once per texture, not once per row; the bake rows of a loose one have a rule of their own.
-        let tables = m.row_tables(k, "");
-        let bake_tables = std::cell::LazyCell::new(|| m.row_tables(k, VARIANCE_BAKE));
+        let tables = &m.row_tables(k);
         // One profile serialisation per texture, not one per row.
         let views = job.map_or_else(Vec::new, |j| views_of(&fields, target, j));
         for (n, row) in rows.iter_mut().enumerate() {
@@ -1412,11 +1410,6 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
             } else {
                 other = job.and_then(|j| field_view(target, j, row.field));
                 other.as_ref()
-            };
-            let bake = is_bake(row.field);
-            let tables = match &tables {
-                RowTables::Key(_) if bake => &*bake_tables,
-                t => t,
             };
             let slot = locked.get(k).map(String::as_str);
             let off = table_off(m, type_wait, job, tables, row.field, false);
@@ -2346,7 +2339,7 @@ impl AppModel {
         self.batch_edit(&format!("Copy settings from {name}"), |m| {
             let entries = |m: &AppModel| -> Vec<_> {
                 let p = m.project.as_ref();
-                (to.iter().map(|k| p.map(|p| m.row_tables(k, "").fields(p)))).collect()
+                (to.iter().map(|k| p.map(|p| m.row_tables(k).fields(p)))).collect()
             };
             let before = entries(m);
             for (f, v, plan) in writes.iter().filter(|w| !is_weighting(&w.0)) {
@@ -2426,7 +2419,7 @@ impl AppModel {
         for k in &present {
             // A packed output's `subtype` is no setting: its recipe decides the type.
             let shared = || {
-                let tables = self.row_tables(k, "");
+                let tables = self.row_tables(k);
                 let keep: &[&str] = match self.packed_job(k) {
                     Some(_) => &["allow", "subtype"],
                     None => &["allow"],
@@ -2447,10 +2440,10 @@ impl AppModel {
                 // Note PP: what a packed flow decides is off in the panel, so this reset does not take it unseen.
                 let packed = (m.item(k).and_then(|i| i.job.as_ref()))
                     .is_some_and(|j| super::helpers::packed_flow(j).is_some());
-                let tables = m.row_tables(k, "");
+                let tables = m.row_tables(k);
                 // A type this reset can take away: not a shared table's.
                 let typed = (m.project.as_ref())
-                    .is_some_and(|p| m.row_tables(k, "subtype").own_value(p, "subtype").is_some())
+                    .is_some_and(|p| tables.own_value(p, "subtype").is_some())
                     && m.packed_job(k).is_none();
                 if !packed && typed {
                     m.clear_type_along("Reset all settings", k);

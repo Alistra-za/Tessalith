@@ -552,7 +552,7 @@ impl AppModel {
                 return self.refuse(packed_key, &field, &why);
             }
         }
-        let tables = self.row_tables(packed_key, &field);
+        let tables = self.row_tables(packed_key);
         self.dropped_fills.remove(packed_key);
         self.edit_docs("Fill value", None, true, move |p, _| {
             for f in fill_fields(role).skip(1) {
@@ -896,7 +896,7 @@ impl AppModel {
             } else if !held {
                 continue;
             }
-            writes.push((key.as_str(), self.row_tables(key, FILLS_FIELD), list));
+            writes.push((key.as_str(), self.row_tables(key), list));
         }
         // The file that feeds the channel without a list that says so: its own list may be the one that can't be used. Its
         // key comes from the path, because not every source has a helper report.
