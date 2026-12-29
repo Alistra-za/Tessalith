@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: The incomplete-scan warning stays until both mesh evidence and known paths have been read, even if an edit interrupts the refresh.
 - Fixed: After a failed switch to Vanilla, the set editor’s **Format** menu no longer lets you pick an sRGB format.
 - Fixed: After a failed plan, stepping a fill away and back with the arrow keys and leaving the box applies the displayed value. Esc cancels.
 - Fixed: After resetting **Enable parallax** on a loose complex material, the reset button disappears even if planning fails.

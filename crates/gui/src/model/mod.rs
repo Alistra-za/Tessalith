@@ -3045,8 +3045,7 @@ impl AppModel {
             self.scans_finished += 1;
             self.scan_stamp = cs_pbr::stamp(self.scan_db.as_deref(), self.scans_finished);
             self.cs_pbr.scan_ended(self.scan_stamp, true);
-            self.refresh_mesh_votes(false);
-            self.refresh_known_paths();
+            self.refresh_scan_evidence();
             self.refresh_target_mod();
         } else if self.scan_store_unsettled {
             self.cs_pbr.scan_ended(self.scan_stamp, false);
@@ -3150,7 +3149,7 @@ impl AppModel {
         let inputs = self.votes_inputs.take();
         // Keeping the previous values while a scan runs does not repair a failed read.
         if inputs.is_some() {
-            self.cs_pbr.votes_failed = result.is_err();
+            self.cs_pbr.votes_stale = result.is_err();
         }
         self.votes_read = result.is_ok().then_some(inputs).flatten();
         let changed = match result {
@@ -3655,7 +3654,7 @@ impl AppModel {
     }
 
     pub fn busy(&self) -> bool {
-        self.working() || self.slot_look.out()
+        self.working() || self.slot_look.out() || (self.known_pending && self.cs_pbr.paths_stale)
     }
 
     /// `busy`, apart from a look at the slot paths: a disk that hangs may never let that one end.
@@ -11304,8 +11303,43 @@ mod tests {
         for _ in 0..4 {
             m.poll();
         }
+        assert!(m.wait_idle(Duration::from_secs(30)));
         assert!(!m.records_unknown());
         assert_eq!((m.votes_gen, m.known_gen), (before.0 + 1, before.1 + 1));
+    }
+
+    #[test]
+    fn a_scan_warning_waits_for_both_reads_even_if_a_plan_drops_one() {
+        let d = tempfile::tempdir().unwrap();
+        let db = d.path().join("scan.db");
+        let mut m = bare_model();
+        m.scan_db = Some(db.clone());
+        drop(modscan::store::Store::open(&db).unwrap());
+        m.scan_stamp = cs_pbr::stamp(Some(&db), 0);
+        m.refresh_mesh_votes(false);
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        // Another window finished at the same checkpoint before this one reported Busy.
+        m.scan_started();
+        m.scan_finished(false, false);
+        m.reread_once_the_scan_is_whole();
+        assert!(m.known_pending && m.votes_pending.is_some());
+        let pending = m.records_unknown();
+        m.known_paths_landed(m.known_gen, Ok(Default::default()));
+        m.drop_pending_votes();
+        m.no_plan_lands();
+        let dropped = m.records_unknown();
+        m.refresh_mesh_votes(true);
+        let retried = m.votes_pending.is_some();
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(!m.records_unknown());
+
+        m.scan_started();
+        m.scan_finished(true, false);
+        m.votes_landed(m.votes_gen, Ok(Default::default()));
+        let paths_only = m.records_unknown();
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(!m.records_unknown());
+        assert_eq!([pending, dropped, retried, paths_only], [true; 4]);
     }
 
     #[test]
@@ -11395,6 +11429,7 @@ mod tests {
         m.scan_finished(true, false);
         let reads = (m.votes_gen, m.known_gen);
         m.poll();
+        assert!(m.wait_idle(Duration::from_secs(30)));
         assert!(!m.records_unknown());
         assert_eq!((m.votes_gen, m.known_gen), reads);
     }
