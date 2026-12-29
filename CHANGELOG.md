@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: `sdc export --dry-run` flags a blocked record for new hair and CS skin JSON and for a borrowed copy whose source will be encoded again.
 - Fixed: If Windows cannot start a scan, texture filters keep working with the last settled scan.
 - Fixed: If Windows cannot start a texture lookup for one locked slot, other slots keep loading.
 - Fixed: A failed Advanced Skin pack in No set no longer hides its fuzz map or stops you clearing a share in another set.
