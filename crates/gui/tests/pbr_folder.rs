@@ -687,7 +687,7 @@ fn the_old_vanilla_and_cm_files_are_copied_kept_and_listed() {
     m.set_json_value(WALL, "rename", Some(json!(r"old\b\wall")));
     idle_long(&mut m);
     export(&mut m);
-    let [_, vanilla, cm] = m.also_folders();
+    let [pbr, vanilla, cm] = m.also_folders();
     let old = |f: &str| format!("textures/old/b/{f}.dds");
     let new = |f: &str| format!("textures/b/{f}.dds");
     assert_eq!(dds_in(&vanilla), [old("wall"), old("wall_n")], "premise");
@@ -706,7 +706,36 @@ fn the_old_vanilla_and_cm_files_are_copied_kept_and_listed() {
     let kept = m.export.notes.iter();
     let kept = kept.filter(|n| n.contains("not written by this export"));
     assert_eq!(kept.count(), 6, "{:?}", m.export.notes);
-    assert_eq!(m.old_names.rows.len(), 6);
+    let pair = |folder: &std::path::Path, stem: &str, to: &str| {
+        let path = folder.join(to);
+        let rel = path.strip_prefix(m.export_root()).unwrap_or(&path);
+        (
+            folder.join(old(stem)),
+            format!("now {}", rel.to_string_lossy().replace('\\', "/")),
+        )
+    };
+    let mut want = [
+        pair(&pbr, "wall", "textures/pbr/b/wall.dds"),
+        pair(&pbr, "wall_n", "textures/pbr/b/wall_n.dds"),
+        pair(&pbr, "wall_rmaos", "textures/pbr/b/wall_rmaos.dds"),
+        pair(&vanilla, "wall", &new("wall")),
+        pair(&vanilla, "wall_n", &new("wall_n")),
+        pair(&cm, "wall_m", &new("wall_m")),
+    ];
+    let mut got: Vec<_> = m
+        .old_names
+        .rows
+        .iter()
+        .map(|r| {
+            (
+                r.path.clone(),
+                r.now.split(" · ").next().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
 }
 
 /// The slot row's own path of the set's RMAOS, typed by hand at the normal place, is offered the new one.
