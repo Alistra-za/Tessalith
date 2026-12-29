@@ -131,7 +131,10 @@ def write_doc(p, lines, nl):
     p.parent.mkdir(parents=True, exist_ok=True)
     data = "\n".join(lines).replace("\n", nl).encode("utf-8")
     if not p.exists() or p.read_bytes() != data:
-        staged = p.with_name(p.name + ".new")
+        # A name of its own: a fixed one could be somebody's file.
+        fd, name = tempfile.mkstemp(prefix=p.name + ".", dir=p.parent)
+        os.close(fd)
+        staged = pathlib.Path(name)
         try:
             staged.write_bytes(data)
             os.replace(staged, p)
