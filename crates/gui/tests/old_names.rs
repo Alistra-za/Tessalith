@@ -846,6 +846,33 @@ fn without_textures_an_xpmf_profile_still_names_the_old_file() {
     assert!(rows(&h).is_empty(), "{:?}", rows(&h));
 }
 
+/// The export folder can itself be the game's `textures` folder or lie in it.
+#[test]
+fn an_export_into_a_textures_folder_still_reads_explicit_slots() {
+    for (folder, slot) in [
+        ("mod/textures", r"textures\\g\\A.dds"),
+        ("mod/textures/armor", r"armor\\g\\a.dds"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("project");
+        colour(&root.join("g/a.png"), 40);
+        let mut m = opened_as_the_app(root, d.path().join(folder));
+        export_and_wait(&mut m);
+        rename(&mut m, "a", "head");
+        assert_eq!(export_and_wait(&mut m).copied, 1);
+        let json = m.output_root().join("PBRNIFPatcher/mine.json");
+        let mut h = open(m);
+        assert_eq!(rows(&h), ["g/a.dds: now head.dds"], "{folder}");
+        std::fs::create_dir_all(json.parent().unwrap()).unwrap();
+        std::fs::write(&json, r#"[{"slot1": "other\\g\\a.dds"}]"#).unwrap();
+        look_again(&mut h);
+        assert_eq!(rows(&h).len(), 1, "{folder}: another texture's path");
+        std::fs::write(&json, format!(r#"[{{"slot1": "{slot}"}}]"#)).unwrap();
+        look_again(&mut h);
+        assert!(rows(&h).is_empty(), "{folder}: {:?}", rows(&h));
+    }
+}
+
 #[test]
 fn old_names_read_explicit_pgp_slots_as_written() {
     let d = tempfile::tempdir().unwrap();

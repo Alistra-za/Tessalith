@@ -235,6 +235,15 @@ impl Names {
         }
         let mut game = txst_map::game_rel(&rel).replace('/', "\\");
         game.make_ascii_lowercase();
+        if !game.starts_with("textures\\") {
+            // The output folder can be the game's `textures` folder or lie in it.
+            let mut whole = file.to_string_lossy().replace('/', "\\");
+            whole.make_ascii_lowercase();
+            let Some(at) = whole.rfind("\\textures\\") else {
+                return false;
+            };
+            game = whole.split_off(at + 1);
+        }
         self.slots.contains(&game)
     }
 }
