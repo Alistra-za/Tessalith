@@ -451,6 +451,8 @@ pub enum Hot {
     TailWalks,
     /// The JSON files read again for an Also export's walk.
     WalkListReads,
+    /// Full builds of the complex material JSON targets.
+    CmTargets,
     /// Recorded-reader checks sent to a worker.
     ProfileChecks,
     /// Builds of the project's default output names.
@@ -1160,6 +1162,7 @@ pub(crate) struct ViewCache {
     pub json_due: Option<((u64, u64), bool)>,
     /// The keys `bottom::set_ready` looks up; reset with every `problems` build.
     pub flagged: Option<Arc<bottom::Flagged>>,
+    cm_targets: Option<(String, Arc<Vec<cm_json::CmTarget>>)>,
     /// Note GI: the XPMF card's values of one set (by id), `xpmf_json::card_values`.
     pub xpmf_card: Option<(String, Arc<xpmf_json::CardValues>)>,
     /// `cs_skin_json::skin_json_plan`'s plan.

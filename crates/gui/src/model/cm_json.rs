@@ -236,10 +236,34 @@ pub fn clashes<'a>(rels: impl Iterator<Item = &'a str>) -> BTreeSet<String> {
         .collect()
 }
 
+pub(crate) fn card_targets(m: &AppModel, id: &str) -> std::sync::Arc<Vec<CmTarget>> {
+    super::cached(
+        m,
+        |c| {
+            c.cm_targets
+                .as_ref()
+                .filter(|(set, _)| set == id)
+                .map(|(_, ts)| ts.clone())
+        },
+        |c, t| c.cm_targets = Some((id.to_owned(), t)),
+        || {
+            // Clashes depend on all exporting sets, even when only one card is open.
+            std::sync::Arc::new(
+                targets(m)
+                    .into_iter()
+                    .filter(|t| same_id(&t.set, id))
+                    .collect(),
+            )
+        },
+    )
+}
+
 /// Every card set's members with their JSON path: the job's output with `.json` (so `_em`, `_envmask`, renames
 /// and packed complex `_m` follow). The output is not `item.job_key`, which is case-folded. Members of exporting sets
 /// that share a path are refused.
 pub fn targets(m: &AppModel) -> Vec<CmTarget> {
+    #[cfg(feature = "test-hooks")]
+    super::hot(super::Hot::CmTargets);
     let root = m.output_root();
     let mut out = vec![];
     for v in views(m).iter() {
@@ -589,7 +613,7 @@ fn env_written(m: &AppModel, key: &str) -> bool {
 }
 
 /// The card's amber lines (design §5), in order: wrong-typed keys, then per member its env-mask or alpha case and
-/// its refusal. `ts` is `targets(m)`, computed once by the caller (ruling C5).
+/// its refusal. `ts` includes this set’s targets after checking project-wide clashes (C5).
 pub fn card_warnings(m: &AppModel, v: &SetView, ts: &[CmTarget]) -> Vec<String> {
     let mut out: Vec<String> = m
         .cm_block(&v.id)
