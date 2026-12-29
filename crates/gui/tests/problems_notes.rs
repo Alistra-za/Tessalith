@@ -6942,3 +6942,40 @@ fn an_also_warning_and_a_primary_file_keep_two_marks_and_two_report_entries() {
     assert_eq!(open_export_warnings(&m, &m.export.rows[0]), 0);
     assert_eq!(open_export_warnings(&m, &m.export.rows[1]), 2);
 }
+
+#[test]
+fn fix_path_reports_the_missing_set_when_another_set_takes_its_key() {
+    const OLD: &str = "landscape/rock01";
+    const OTHER: &str = "sub/textures/landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut m = pbr_opened(d.path());
+    choose_export(&mut m, d.path().join("out/textures/sub"));
+    m.set_json_value(OLD, "rename", Some(serde_json::json!("bad?")));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    let key = rock01(&m).key;
+    m.open_problems(None);
+    let mut h = harness(m);
+    h.run();
+    crate::support::focus_button(&mut h, "Fix path");
+    crate::support::press_in_one_frame(&mut h, egui::Key::Enter);
+    let m = h.state_mut();
+    assert!(!m.after_commit.is_empty());
+    assert!(m.delete_set(OLD));
+    assert!(m.wait_idle(std::time::Duration::from_secs(60)));
+    m.rename_set("landscape/leaf", OTHER).unwrap();
+    choose_export(m, d.path().join("out"));
+    let views = sdc_gui::model::sets::views(m);
+    assert!(
+        views.iter().any(|v| v.key == key && v.id == OTHER),
+        "{views:?}"
+    );
+    assert!(views.iter().all(|v| v.id != OLD));
+    m.selection = sdc_gui::model::Selection::None;
+    h.run_steps(4);
+    assert!(h
+        .state()
+        .messages
+        .entries()
+        .any(|e| e.text == "landscape/rock01 is gone"));
+    assert!(h.state().resolved_selection().view().is_none());
+}

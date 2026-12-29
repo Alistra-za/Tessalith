@@ -1452,7 +1452,15 @@ pub(super) fn run_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: A
                 .find(|v| target.matches(v))
                 .map(super::set_editor::SetRef::of);
             super::navigate(ctx, model, move |ctx, m| {
-                let target = set.and_then(|s| s.now(m)).unwrap_or(target);
+                let target = match set {
+                    Some(s) => {
+                        let Some(now) = s.resolve_or_notify(m) else {
+                            return;
+                        };
+                        now
+                    }
+                    None => target,
+                };
                 apply_fix(ctx, m, Fix::FixPath(target, field), at);
             });
         }

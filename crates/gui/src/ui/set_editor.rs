@@ -404,6 +404,22 @@ impl SetRef {
     pub(super) fn now(&self, model: &AppModel) -> Option<SetTarget> {
         model.set_again(&self.id, &self.files)
     }
+
+    pub(super) fn resolve_or_notify(&self, model: &mut AppModel) -> Option<SetTarget> {
+        let target = self.now(model);
+        if target.is_none() {
+            // A toast: the status line is the next plan's.
+            let name = if self.id.is_empty() {
+                "Unnamed set"
+            } else {
+                &self.id
+            };
+            model
+                .messages
+                .notify(Severity::Info, format!("{name} is gone"));
+        }
+        target
+    }
 }
 
 /// **Go to set** waits a frame for a field to commit, and the set is looked up again then (`set_again`).
@@ -414,14 +430,8 @@ pub(super) fn go_to_set(
     slot: Option<SlotTarget>,
 ) {
     super::navigate(ctx, model, move |_, m| {
-        match set.now(m) {
-            Some(target) => m.go_to_target(target, slot),
-            // A toast: the status line is the next plan's.
-            None => {
-                let name = Some(set.id.as_str()).filter(|id| !id.is_empty());
-                let text = format!("{} is gone", name.unwrap_or("Unnamed set"));
-                m.messages.notify(Severity::Info, text);
-            }
+        if let Some(target) = set.resolve_or_notify(m) {
+            m.go_to_target(target, slot);
         }
     });
 }
