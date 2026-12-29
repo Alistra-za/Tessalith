@@ -4779,3 +4779,6 @@ ARCHIVED (wording before the edit, superseded in part by Note VD, 2026-12-29)
 - **VD4 Fill steps (TW6).** After a failed plan, leaving a fill box commits a final Up or Down step even at the displayed value. A later text edit must parse. Esc cancels.
 - **VD5 Format (TW6).** The set editor’s format list, source check and the texture write guard use the explicit target in the document. An invalid current pair stays visible but disabled in the list.
 - **VD7 Permissions during export (TX3).** Clearing a project file’s read-only flag leaves the documents in place and preserves approvals and queued Overwrite. Only an actual reload request invokes the reload guard.
+
+ARCHIVED (wording before the edit, superseded in part by Note VH, 2026-12-29)
+- **VD4 Fill steps (TW6).** After a failed plan a step counts only if the number changed. Stepping away and back still counts. A caret move or invalid draft writes nothing. Forget the edit on commit, drag release, a good plan or Esc.

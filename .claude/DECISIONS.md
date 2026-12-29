@@ -5181,7 +5181,7 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **VD1 Packed names (PY7).** For recipe edits, two sets claiming a name leave it to neither, even when the plan refuses one recipe. A switch onto the other set’s name or a disputed name keeps both sets’ fills and reports the same refusal on a direct or delayed switch. A refused recipe counts as a claim only for recipe edits.
 - **VD2 Pending recipes (TV2).** Match the live settings against the original packed file name, including its extension, when the plan lands. A dormant entry cannot take precedence over a new active fill.
 - **VD3 Parallax (TW6).** For loose and packed complex materials the reset follows the document’s own entry, so it disappears as soon as the entry is cleared.
-- **VD4 Fill steps (TW6).** After a failed plan a step counts only if the number changed. Stepping away and back still counts. A caret move or invalid draft writes nothing. Forget the edit on commit, drag release, a good plan or Esc.
+- **VD4 Fill steps (TW6).** After a failed plan a step counts only if the number changed. Stepping away and back still counts. A caret move or invalid draft writes nothing. Forget the edit on commit, drag release or Esc (VH3).
 - **VD5 Format (TW6).** The set editor, texture panel and bulk edits judge format and DDS tag choices and writes by the explicit Mode in the document. An invalid current pair stays visible but disabled in the single-texture and set lists.
 - **VD6 Scan evidence (TW1).** A scan refresh keeps each answer stale until its own read succeeds. A cancelled mesh read invalidates reuse even at the same checkpoint. Keep polling while the scan’s paths are outstanding.
 - **VD7 Read-only flag (FC10 item 27, TX3).** Clear the attribute only on the selected project file. Retry loading the documents only when the banner reports that file could not be used, there are no unsaved edits and no work or export is running or queued. Otherwise confirm the change and keep Undo, Review, queued exports and approvals. With unsaved edits, prompt the user to Save.
@@ -5192,3 +5192,5 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **VH1 Recipe notices (VD1).** A delayed switch reports a disputed name only when two sets claim it. A single refused pack keeps its own error.
 
 - **VH2 Mode (VD5).** Panel choices, counts and edits use the document’s explicit Mode even after a failed plan. The last plan still supplies the jobs.
+
+- **VH3 Fill boxes (VD4).** A successful plan ends the extra check for a change back to the displayed value. Keep an uncommitted number until the gesture ends. Use the last parse on blur, including an edit in the same frame as Enter.

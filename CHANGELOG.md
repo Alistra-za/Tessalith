@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: A fill box keeps your number when planning finishes and checks the last keystroke when you press Enter.
 - Fixed: After a failed Mode switch, the bulk **Relative to** list uses the same slot names as the **Size** heading.
 - Fixed: Copy settings checks the DDS tag and format against the selected Mode when it also changes texture type.
 - Fixed: After a failed Mode switch, the bulk Undecided card offers and applies texture types for the selected Mode.

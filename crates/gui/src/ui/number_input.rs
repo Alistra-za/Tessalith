@@ -56,8 +56,8 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
     let edited = id.with("edited");
     // DragValue consumes Up/Down and discards even an invalid draft before the parser sees it.
     let draft = ui.data_mut(|d| d.remove_temp::<bool>(edited));
-    if !failed && draft.is_some() {
-        // A step away from the landed value also has an unsent number in held.
+    if !failed && draft == Some(false) {
+        // A good plan ends the failed-plan check, but a valid number still belongs to the gesture.
         ui.data_mut(|d| d.remove::<(f64, bool)>(id));
     }
     if failed && draft == Some(false) && ui.memory(|m| m.has_focus(ui.next_auto_id())) {
@@ -99,11 +99,11 @@ pub(super) fn settled_drag<T: egui::emath::Numeric>(
         return false;
     }
     if r.drag_stopped() || r.lost_focus() || out.is_some() {
-        if draft == Some(false) {
+        if parsed.get().or(draft) == Some(false) {
             ui.data_mut(|d| d.remove::<(f64, bool)>(id));
             return false;
         }
-        return out.is_some() || r.drag_stopped() || draft == Some(true);
+        return out.is_some() || r.drag_stopped() || draft.is_some();
     }
     if r.has_focus() {
         let edit = parsed
@@ -427,8 +427,54 @@ mod tests {
         });
         assert_eq!(
             edits,
-            [vec![], vec![], vec![], vec![93], vec![], vec![], vec![]]
+            [vec![], vec![], vec![], vec![93], vec![], vec![94], vec![]]
         );
+    }
+
+    #[test]
+    fn a_failed_fill_uses_the_last_keystroke_on_blur() {
+        use egui::{Event, Key, Modifiers};
+        use egui_kittest::kittest::Queryable as _;
+        let edits = [
+            ("x", "74", Key::Enter),
+            ("74", "x", Key::Enter),
+            ("74", "85", Key::Escape),
+        ]
+        .map(|(first, last, key)| {
+            let mut h = egui_kittest::Harness::builder()
+                .with_context_setup(|ctx| {
+                    crate::fonts::install_system_fonts(ctx).expect("system fonts");
+                })
+                .build_ui_state(
+                    |ui, commits: &mut Vec<u8>| {
+                        let mut v = 93;
+                        if settled_drag(ui, &mut v, true, 0..=255, "fill", false, "t") {
+                            commits.push(v);
+                        }
+                    },
+                    vec![],
+                );
+            h.run();
+            h.get_by_role(Role::SpinButton).click();
+            h.run();
+            h.event(Event::Text(first.into()));
+            h.run();
+            h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+            h.run();
+            h.input_mut().events.extend([
+                Event::Text(last.into()),
+                Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            h.run_steps(4);
+            h.state().clone()
+        });
+        assert_eq!(edits, [vec![74], vec![], vec![]]);
     }
 
     fn slider_box(ui: &mut egui::Ui, s: &mut St) {
