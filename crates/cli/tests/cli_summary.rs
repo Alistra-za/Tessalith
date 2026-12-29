@@ -1164,6 +1164,7 @@ fn an_export_stopped_by_an_error_ends_with_one_object() {
                 "{message}"
             );
             assert!(!e.contains("\nsdc: "), "{e}");
+            let message = message.replacen(phase, folder, 1);
             if verbose {
                 let line = format!("error ALSO-PHASE-FAILED {message}");
                 assert_eq!(e.lines().filter(|l| *l == line).count(), 1, "{e}");

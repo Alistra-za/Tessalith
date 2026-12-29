@@ -214,7 +214,7 @@ const WORDS: [(Option<Code>, &str, &str); 9] = [
 const ALLOW: &str = "acknowledge with --allow <code>";
 
 fn words(code: Option<Code>, text: &str) -> Cow<'_, str> {
-    let mut said = Cow::Borrowed(text);
+    let mut said = crate::human::words(code, text);
     for (of, theirs, ours) in WORDS {
         if (of.is_none() || of == code) && said.contains(theirs) {
             said = Cow::Owned(said.replace(theirs, ours));

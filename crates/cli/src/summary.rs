@@ -1,6 +1,6 @@
 //! The short text of a run (Note PT): problems counted by code from the events, and the lists of what was not made from
 //! the run's result. No file that failed or was left out is missing from both its list and the list's `and N more`.
-use crate::human::{as_it_is, done_line, shown, skip_line, Words};
+use crate::human::{done_line, shown, skip_line, words, Words};
 use engine::also::{SetNote, NOT_WRITTEN, NO_PBR_SETS, SKIPPED_SET};
 use engine::api::{progress_every, progress_point, progress_written, BatchSummary};
 use engine::codes::{Code, Severity, Warning};
@@ -243,7 +243,7 @@ impl Summary {
         Summary {
             inputs: inputs.to_vec(),
             recursive,
-            words: as_it_is,
+            words,
             export: false,
             counts: Mutex::default(),
         }
