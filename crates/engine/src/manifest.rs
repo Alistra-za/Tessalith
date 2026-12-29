@@ -872,7 +872,7 @@ impl Manifest {
 
     /// `Err`: no record could be appended here (the lock file's place holds a folder, or a file that can't be opened
     /// for writing), so nothing must be published into this folder (Note SK2). Asked by what is about to publish and
-    /// by the list of it, never by a reader. It creates nothing, and a lock another process holds passes.
+    /// by the inventory and before optional compaction. It creates nothing, and a lock another process holds passes.
     pub(crate) fn check_appendable(&self) -> io::Result<()> {
         let lock = self.dir().join("manifest.lock");
         let why = match std::fs::symlink_metadata(&lock) {
@@ -910,7 +910,10 @@ impl Manifest {
             return Ok(BTreeMap::new());
         };
         // A lock that is not free at once, or cannot be taken at all, skips compaction this time: a plain read follows.
-        if compact_above.is_some_and(|min| metadata.len() > min) {
+        // Loading can precede the run's work queue. Check before even trying to create the
+        // compaction lock: following a dangling file link with create could make its target.
+        if compact_above.is_some_and(|min| metadata.len() > min) && self.check_appendable().is_ok()
+        {
             if let Ok(Some(map)) = with_locks(self.dir(), Duration::ZERO, || self.compact()) {
                 return map;
             }
@@ -1964,6 +1967,11 @@ mod tests {
         assert!(std::fs::symlink_metadata(&lock).is_ok());
         assert!(std::fs::metadata(&lock).is_err());
         assert!(m.check_appendable().is_err());
+        let bytes = compactable(b"");
+        write_manifest(&m, &bytes);
+        assert_eq!(m.load_above(TEST_MIN).unwrap().len(), 4);
+        assert_eq!(std::fs::read(m.path()).unwrap(), bytes);
+        assert!(!missing.exists());
     }
 
     /// FS-C21: a lock file that cannot be opened at all (a folder at its path) is not contention. `load` skips the

@@ -361,13 +361,13 @@ impl Plan {
         out
     }
 
-    /// Adds what a run that stops before its first file leaves: each ready output, and each file cancelled while
-    /// planning, once.
-    pub(crate) fn add_not_run(&self, out: &mut Vec<Unmade>) {
-        out.extend(
-            self.ready_jobs()
-                .map(|j| Unmade::not_run(&j.input, Some(&j.output), "not started")),
-        );
+    /// Adds the ready outputs still pending when the run stops, and each file cancelled while planning, once.
+    pub(crate) fn add_not_run<'a>(
+        &self,
+        out: &mut Vec<Unmade>,
+        pending: impl Iterator<Item = &'a ResolvedJob>,
+    ) {
+        out.extend(pending.map(|j| Unmade::not_run(&j.input, Some(&j.output), "not started")));
         let cancelled: BTreeSet<_> = cancelled_files(&self.cancelled, &self.cancelled_to)
             .into_iter()
             .collect();
@@ -381,7 +381,7 @@ impl Plan {
     /// The list of a plan that never reaches `run`, as a run that stops before its first file gives it.
     pub fn not_run(&self) -> Vec<Unmade> {
         let mut out = self.not_made(&self.reported_skips());
-        self.add_not_run(&mut out);
+        self.add_not_run(&mut out, self.ready_jobs());
         out
     }
 }

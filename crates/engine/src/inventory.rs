@@ -126,6 +126,8 @@ pub fn inventory(
 #[derive(Default)]
 pub(crate) struct Listing {
     rows: Vec<PlannedOutput>,
+    /// Vanilla copies that require an append, including a refresh reported as current.
+    copy_records: Vec<usize>,
     /// The outputs of the PBR folder this run writes; `None` without Also folders, which alone ask.
     pbr_writes: Option<HashSet<PathBuf>>,
     /// Who wants each path that some owner lost in the phase at hand, by `path_key`.
@@ -308,16 +310,21 @@ impl Listing {
         self.pbr_writes.as_ref().is_some_and(|w| w.contains(twin))
     }
 
+    /// Mark the next copy row before it is added. A lock error must leave the skips alone.
+    pub(crate) fn copy_record(&mut self) {
+        self.copy_records.push(self.rows.len());
+    }
+
     /// The Vanilla `job`, whose PBR file `twin` this run writes and copies when it can. A missing file is written either
     /// way, as a copy or an encode, and what stops the one stops the other. `stands`: the copy's record would still fit
-    /// the PBR file written again, so the run would keep the copy without opening it. Returns whether a record is due.
+    /// the PBR file written again, so the run would keep the copy without opening it.
     pub(crate) fn await_twin(
         &mut self,
         req: &BatchRequest,
         job: &ResolvedJob,
         twin: &Path,
         stands: impl FnOnce() -> bool,
-    ) -> bool {
+    ) {
         let output = &job.output;
         let can_stand = matches!(
             req.on_existing,
@@ -344,8 +351,10 @@ impl Listing {
             state => state,
         };
         let skipped = req.on_existing == OnExisting::Skip && matches!(state, OutputState::Kept(_));
+        if !skipped && !can_stand {
+            self.copy_record();
+        }
         self.job(Phase::Vanilla, req, job, Some(twin), state);
-        !skipped && !can_stand
     }
 
     /// Every output of `plan`. `false`: the run would end with this folder, as in [`Listing::judge`] or because the
@@ -362,7 +371,7 @@ impl Listing {
         }
         let manifest = Manifest::at(&plan.request.output_root);
         match manifest.read() {
-            Ok(existing) => self.judge(engine, phase, plan, &existing, false, cancel),
+            Ok(existing) => self.judge(engine, phase, plan, &existing, cancel),
             Err(e) => {
                 let text = format!("manifest {}: {e}", manifest.path().display());
                 self.unreadable(phase, plan, EngineError::Fatal(text))?;
@@ -379,7 +388,6 @@ impl Listing {
         phase: Phase,
         plan: &Plan,
         existing: &BTreeMap<String, ManifestEntry>,
-        copy_record: bool,
         cancel: &CancelToken,
     ) -> Result<bool, EngineError> {
         let req = &plan.request;
@@ -398,20 +406,18 @@ impl Listing {
             | PreviewVerdict::ChangedSinceApproved => true,
             _ => false,
         };
-        if copy_record || judged.iter().any(needs_record) {
+        let copies = std::mem::take(&mut self.copy_records);
+        if !copies.is_empty() || judged.iter().any(needs_record) {
             let manifest = Manifest::at(root);
             if let Err(e) = manifest.check_appendable() {
                 let text = format!("manifest {}: {e}", manifest.path().display());
-                // Copies have already left the Vanilla plan, including equal-byte record refreshes.
-                if copy_record {
-                    for row in self.rows.iter_mut().filter(|r| r.phase == phase) {
-                        row.state = OutputState::Failed(text.clone());
-                    }
+                for &index in &copies {
+                    self.rows[index].state = OutputState::Failed(text.clone());
                 }
                 for j in &judged {
                     // A copy failure stops the phase before the encode run. Otherwise the run already
                     // reported its skips before asking for the lock.
-                    let state = if copy_record || needs_record(j) {
+                    let state = if !copies.is_empty() || needs_record(j) {
                         OutputState::Failed(text.clone())
                     } else {
                         ready_state(req, j)

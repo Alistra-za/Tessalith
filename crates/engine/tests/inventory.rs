@@ -1730,6 +1730,34 @@ fn a_validation_record_also_requires_a_writable_lock() {
     assert!(error.to_string().contains("manifest.lock"), "{error}");
 }
 
+#[cfg(windows)]
+#[test]
+fn a_read_only_lock_does_not_fail_a_copy_already_skipped() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let req = request(&m, &loc);
+    export(&req, Some(&sp));
+    let van = loc.join("Mod Vanilla");
+    std::fs::remove_file(van.join(CUP_N)).unwrap();
+    let lock = van.join("_sdc/manifest.lock");
+    let mut permissions = std::fs::metadata(&lock).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(lock, permissions).unwrap();
+    let rows = look(&req, Some(&sp)).unwrap();
+    let (sum, events) = also(req, &sp);
+    assert!(sum.unwrap().error.is_some());
+    assert!(!van.join(CUP_N).exists());
+    let key = format!("Mod Vanilla/{CUP}");
+    assert!(events
+        .iter()
+        .any(|e| e.job.as_ref() == Some(&key) && did(&e.kind) == Some("current")));
+    assert_eq!(state(&rows, &format!("Vanilla {CUP}")), Current);
+    assert!(matches!(
+        state(&rows, &format!("Vanilla {CUP_N}")),
+        Failed(_)
+    ));
+}
+
 /// A read-only lock file keeps every record from being written too, in a Vanilla folder before its first copy.
 #[cfg(windows)]
 #[test]
@@ -1775,9 +1803,16 @@ fn a_read_only_lock_file_stops_the_export_before_it_writes() {
     let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
     let (engine, cancel) = (Engine::new().unwrap(), CancelToken::default());
     let plan = engine.plan(req, &rep, &cancel).unwrap();
-    let stopped = engine.run(plan, &rep, &cancel);
+    let stopped = engine.run_listed(plan, &rep, &cancel).unwrap_err();
     assert!(tree(&out) == before, "written: {stopped:?}");
-    assert!(stopped.is_err(), "{stopped:?}");
+    let pending = |path: &Path| {
+        stopped
+            .unmade
+            .iter()
+            .any(|u| u.output.as_deref() == Some(path))
+    };
+    assert!(pending(&out.join(CUP)), "{stopped:?}");
+    assert!(!pending(&out.join(CUP_N)), "{stopped:?}");
     assert_eq!(
         state(
             &look(&request(&m, &out), None).unwrap(),

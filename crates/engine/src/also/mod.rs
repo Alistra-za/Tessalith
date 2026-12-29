@@ -1075,7 +1075,7 @@ fn copy_state(
     encoders: &EncoderVersions,
     req: &BatchRequest,
     cancel: &CancelToken,
-    copy_record: &mut bool,
+    list: &mut Listing,
 ) -> Result<OutputState, EngineError> {
     let output = &c.job.output;
     let mine = planned_record(existing, req, output);
@@ -1085,7 +1085,7 @@ fn copy_state(
         CopyLook::UpToDate => return Ok(OutputState::Current),
         CopyLook::Write { refresh } => refresh,
     };
-    *copy_record = true;
+    list.copy_record();
     let twin = match read_twin(c) {
         // A recorded hash was proved just now.
         Ok((bytes, _)) => match &c.twin.output_sha256 {
@@ -1568,7 +1568,7 @@ fn run_phases(
         |i: usize, mode: DeriveMode, sets: &[DeriveSet], drop: &[PathBuf], left_out: &LeftOut| {
             let mut r = pbr_req.clone();
             r.target = Some(Target::Vanilla);
-            r.output_root = roots[i].clone();
+            r.output_root.clone_from(&roots[i]);
             r.export_root = (roots[i] != folders[i]).then(|| folders[i].clone());
             if r.own_exports.is_empty() && r.export_root.is_some() {
                 r.own_exports.push(spec.location.clone());
@@ -1797,7 +1797,6 @@ fn run_phases(
             })
     };
     let mut copies = vec![];
-    let mut copy_record = false;
     let mut keep = vec![];
     for j in std::mem::take(&mut vplan.jobs) {
         // Note HF9: a set outside the run is neither copied nor written (`run` drops its jobs too), and its twin vouches
@@ -1828,7 +1827,7 @@ fn run_phases(
                 if own_stands(&j) {
                     keep.push(j);
                 } else {
-                    copy_record |= list.await_twin(&vreq, &j, &t.output, || {
+                    list.await_twin(&vreq, &j, &t.output, || {
                         let Some(mine) = planned_record(&van_records, &vreq, &j.output) else {
                             return false;
                         };
@@ -1905,17 +1904,10 @@ fn run_phases(
             if cancel.is_cancelled() {
                 return Err(cancelled().into());
             }
-            let state = copy_state(c, &van_records, &encoders, &vreq, cancel, &mut copy_record)?;
+            let state = copy_state(c, &van_records, &encoders, &vreq, cancel, list)?;
             list.job(Phase::Vanilla, &vreq, &c.job, Some(&c.twin_output), state);
         }
-        if !list.judge(
-            engine,
-            Phase::Vanilla,
-            &vplan,
-            &van_records,
-            copy_record,
-            cancel,
-        )? {
+        if !list.judge(engine, Phase::Vanilla, &vplan, &van_records, cancel)? {
             return Ok(s);
         }
     }
@@ -1937,9 +1929,13 @@ fn run_phases(
     s.copied = match copied {
         Ok(n) => n,
         Err(e) => {
-            vplan.jobs.extend(copies.into_iter().map(|c| c.job));
+            let skipped = (vsum.up_to_date + vsum.skipped_intentional) as usize;
+            vplan
+                .jobs
+                .extend(copies.into_iter().skip(skipped).map(|c| c.job));
             failed(&mut s, Phase::Vanilla, e, &[]);
             s.unmade = vplan.not_run();
+            s.unmade.extend(vsum.unmade);
             return Ok(s);
         }
     };

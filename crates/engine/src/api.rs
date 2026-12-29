@@ -6179,7 +6179,7 @@ impl Engine {
             Ok(ready) => ready,
             Err(error) => {
                 let mut unmade = std::mem::take(&mut summary.unmade);
-                plan.add_not_run(&mut unmade);
+                plan.add_not_run(&mut unmade, plan.ready_jobs());
                 return Err(Stopped {
                     error,
                     unmade,
@@ -6357,10 +6357,20 @@ impl Engine {
 
         // Both a validation in place and a publication append a record. No worker has started yet.
         if !todo.is_empty() {
-            manifest.check_appendable().map_err(|e| Stopped {
-                error: EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display())),
-                unmade: plan.not_run(),
-                lines: vec![],
+            manifest.check_appendable().map_err(|e| {
+                let pending = todo.iter().map(|work| match work {
+                    Work::Encode(job, ..) | Work::Check(job, ..) => *job,
+                });
+                let mut unmade = std::mem::take(&mut summary.unmade);
+                plan.add_not_run(&mut unmade, pending);
+                Stopped {
+                    error: EngineError::Fatal(format!(
+                        "manifest {}: {e}",
+                        manifest.path().display()
+                    )),
+                    unmade,
+                    lines: vec![],
+                }
             })?;
         }
 

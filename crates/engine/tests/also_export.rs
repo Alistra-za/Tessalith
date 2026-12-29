@@ -4396,15 +4396,17 @@ fn two_unreadable_folders_are_listed_once_each() {
 
 #[test]
 fn skipped_helper_targets_distinguish_folders() {
+    use std::fmt::Write as _;
     let (_d, m, loc) = project(|m| {
         let mut config = String::new();
         for name in ["a", "b"] {
             let folder = m.join("textures").join(name);
             gradient(&folder.join("cup.png"));
             png(&folder.join("cup_mask.png"), 16, 16, [90, 90, 90, 255]);
-            config.push_str(&format!(
-                "[files.\"textures/{name}/cup_mask\"]\nhelper.role = \"specular\"\nhelper.fills = [\"diffuse.a\", \"rmaos.a\"]\n"
-            ));
+            writeln!(
+                config,
+                "[files.\"textures/{name}/cup_mask\"]\nhelper.role = \"specular\"\nhelper.fills = [\"diffuse.a\", \"rmaos.a\"]"
+            ).unwrap();
         }
         std::fs::write(m.join("sdc.toml"), config).unwrap();
     });
