@@ -368,17 +368,26 @@ pub struct Member {
     source: Source,
     /// Still set while Encoding waits for a slot.
     due: Option<Instant>,
-    /// The live encode's generation; 0 = none (every change that supersedes an encode zeroes it).
-    token: u64,
     mode: PreviewMode,
-    cancel: Option<CancelToken>,
+    active: Option<Active>,
     /// A/B: the other mode's Fresh bytes for the current signature (a DDS input: the same bytes).
     alt: Option<Arc<Encoded>>,
-    /// The other mode's background encode: its generation (0 = none) and cancel, and whether it failed (not retried
-    /// until the member changes).
-    alt_token: u64,
-    alt_cancel: Option<CancelToken>,
+    background: Option<Active>,
+    /// A failed background encode waits for a member change before retrying.
     alt_err: bool,
+}
+
+#[derive(Debug)]
+struct Active {
+    token: u64,
+    cancel: CancelToken,
+}
+
+impl Drop for Active {
+    fn drop(&mut self) {
+        // A worker can outlive its member or even the encoder.
+        self.cancel.cancel();
+    }
 }
 
 struct EncDone {
@@ -438,31 +447,25 @@ fn spawn_encode(
 }
 
 impl Member {
-    fn cancel_all(&self) {
-        for c in [&self.cancel, &self.alt_cancel].into_iter().flatten() {
-            c.cancel();
-        }
+    fn clear_alt(&mut self) {
+        self.background = None;
+        self.alt = None;
+        self.alt_err = false;
     }
 
-    /// The other mode's copy and encode are void (source or settings changed).
-    fn clear_alt(&mut self) {
-        if let Some(c) = self.alt_cancel.take() {
-            c.cancel();
-        }
-        self.alt = None;
-        self.alt_token = 0;
-        self.alt_err = false;
+    fn needs_alt(&self) -> bool {
+        self.alt.is_none()
+            && !self.alt_err
+            && matches!(self.state, EncState::Fresh(_))
+            && !matches!(self.source, Source::Dds(_))
     }
 
     /// The mode flips. The other copy is Fresh: swap the two states, no work. Otherwise as before the A/B (the
     /// member goes stale, old bytes on show, encodes again), except that the old Fresh bytes are kept as the other
     /// copy and an other-mode encode already running becomes the live one.
     fn flip(&mut self, mode: PreviewMode, now: Instant) {
+        self.active = None;
         if let Some(alt) = self.alt.take() {
-            if let Some(c) = self.cancel.take() {
-                c.cancel();
-            }
-            self.token = 0;
             self.due = None;
             let old = std::mem::replace(&mut self.state, EncState::Fresh(alt));
             self.alt = match old {
@@ -476,18 +479,13 @@ impl Member {
             EncState::Fresh(e) => Some(e.clone()),
             _ => None,
         };
-        if let Some(c) = self.cancel.take() {
-            c.cancel();
-        }
-        self.token = 0;
         if matches!(self.state, EncState::Blocked(_)) {
             return;
         }
         let shown = self.state.shown().cloned();
         self.mode = mode;
-        if self.alt_token != 0 {
-            self.token = std::mem::take(&mut self.alt_token);
-            self.cancel = self.alt_cancel.take();
+        self.active = self.background.take();
+        if self.active.is_some() {
             self.due = None;
             self.state = EncState::Encoding(shown);
         } else {
@@ -831,13 +829,19 @@ impl Encoder {
     /// Test seam: the generation of `kind`'s other-mode background encode (0 = none).
     #[cfg(feature = "test-hooks")]
     pub fn alt_token_of(&self, kind: SlotKind) -> u64 {
-        self.members.get(&kind).map_or(0, |m| m.alt_token)
+        self.members
+            .get(&kind)
+            .and_then(|m| m.background.as_ref())
+            .map_or(0, |r| r.token)
     }
 
     /// Test seam: the generation of `kind`'s live encode (0 = none).
     #[cfg(feature = "test-hooks")]
     pub fn token_of(&self, kind: SlotKind) -> u64 {
-        self.members.get(&kind).map_or(0, |m| m.token)
+        self.members
+            .get(&kind)
+            .and_then(|m| m.active.as_ref())
+            .map_or(0, |r| r.token)
     }
 
     /// Test seam: while held, `pump` does its bookkeeping but starts no worker, so every completion is `inject`ed.
@@ -872,15 +876,11 @@ impl Encoder {
     /// Note PV: `sdc.toml` can't be used: every running encode stops, its old bytes stay on show, and it is due again.
     pub fn stop(&mut self, now: Instant) {
         for mem in self.members.values_mut() {
-            if mem.token != 0 || matches!(mem.state, EncState::Encoding(_)) {
-                if let Some(c) = mem.cancel.take() {
-                    c.cancel();
-                }
-                mem.token = 0;
+            if mem.active.take().is_some() || matches!(mem.state, EncState::Encoding(_)) {
                 mem.state = EncState::Stale(mem.state.shown().cloned());
                 mem.due = Some(now);
             }
-            if mem.alt_token != 0 {
+            if mem.background.is_some() {
                 mem.clear_alt();
             }
         }
@@ -888,34 +888,15 @@ impl Encoder {
 
     /// Another set: cancel and forget every member.
     pub fn reset(&mut self) {
-        for m in self.members.values() {
-            m.cancel_all();
-        }
         self.members.clear();
     }
-}
 
-impl Drop for Encoder {
-    fn drop(&mut self) {
-        for m in self.members.values() {
-            m.cancel_all();
-        }
-    }
-}
-
-impl Encoder {
     /// The set's members now. A new member, or one whose item, status or signature changed, is encoded again: at
     /// once when `immediate` (a new selection), else after [`DEBOUNCE`] (an edit, 02 §2.4), with its old bytes still
     /// on show. A path-only change keeps the bytes. Members that left are cancelled.
     pub fn sync(&mut self, m: &AppModel, slots: Vec<MemberSlot>, now: Instant, immediate: bool) {
         let keep: Vec<SlotKind> = slots.iter().map(|s| s.kind).collect();
-        self.members.retain(|k, mem| {
-            let stay = keep.contains(k);
-            if !stay {
-                mem.cancel_all();
-            }
-            stay
-        });
+        self.members.retain(|k, _| keep.contains(k));
         let due = if immediate { now } else { now + DEBOUNCE };
         for slot in slots {
             let source = m
@@ -935,10 +916,7 @@ impl Encoder {
                     if blocked.is_some() != matches!(mem.state, EncState::Blocked(_)) {
                         self.scene_dirty = true;
                     }
-                    if let Some(c) = mem.cancel.take() {
-                        c.cancel();
-                    }
-                    mem.token = 0;
+                    mem.active = None;
                     mem.clear_alt();
                     mem.mode = self.mode;
                     mem.state = match blocked {
@@ -958,12 +936,10 @@ impl Encoder {
                             state: blocked.map_or(EncState::NotEncoded, EncState::Blocked),
                             due: blocked.is_none().then_some(due),
                             source,
-                            token: 0,
+                            active: None,
                             mode: self.mode,
-                            cancel: None,
                             alt: None,
-                            alt_token: 0,
-                            alt_cancel: None,
+                            background: None,
                             alt_err: false,
                         },
                     );
@@ -987,79 +963,53 @@ impl Encoder {
         if self.hold {
             free = usize::MAX; // Injected completions have no worker.
         }
-        for (kind, mem) in self.members.iter_mut() {
-            if mem.due.is_none_or(|d| d > now) {
-                continue;
-            }
-            if free == 0 {
+        let background = self.ab && self.settled();
+        let mode = if background {
+            self.mode.other()
+        } else {
+            self.mode
+        };
+        for (&kind, mem) in &mut self.members {
+            let slot = if background {
+                if free == 0 {
+                    break;
+                }
+                if mem.background.is_some() || !mem.needs_alt() {
+                    continue;
+                }
+                &mut mem.background
+            } else {
+                if mem.due.is_none_or(|d| d > now) {
+                    continue;
+                }
+                // Waiting must not show a stale warning or move the frame on an A/B flip.
                 if !matches!(mem.state, EncState::Encoding(_)) {
                     mem.state = EncState::Encoding(mem.state.shown().cloned());
                 }
-                continue;
-            }
+                if free == 0 {
+                    continue;
+                }
+                mem.due = None;
+                mem.mode = mode;
+                &mut mem.active
+            };
             free -= 1;
-            mem.due = None;
             self.next_token += 1;
             let token = self.next_token;
-            mem.token = token;
-            mem.mode = self.mode;
             let cancel = CancelToken::default();
-            mem.cancel = Some(cancel.clone());
-            mem.state = EncState::Encoding(mem.state.shown().cloned());
+            *slot = Some(Active {
+                token,
+                cancel: cancel.clone(),
+            });
             #[cfg(feature = "test-hooks")]
             if self.hold {
                 continue;
             }
-            let run = Run {
-                kind: *kind,
-                token,
-                mode: self.mode,
-            };
             spawn_encode(
                 self.tx.clone(),
                 session.clone(),
                 mem.source.clone(),
-                run,
-                cancel,
-                self.running.clone(),
-            );
-        }
-        if !self.ab || !self.members.values().all(|m| m.state.settled()) {
-            return;
-        }
-        let other = self.mode.other();
-        for (kind, mem) in self.members.iter_mut() {
-            if mem.alt.is_some()
-                || mem.alt_token != 0
-                || mem.alt_err
-                || !matches!(mem.state, EncState::Fresh(_))
-                || matches!(mem.source, Source::Dds(_))
-            {
-                continue;
-            }
-            if free == 0 {
-                break;
-            }
-            free -= 1;
-            self.next_token += 1;
-            let token = self.next_token;
-            mem.alt_token = token;
-            let cancel = CancelToken::default();
-            mem.alt_cancel = Some(cancel.clone());
-            #[cfg(feature = "test-hooks")]
-            if self.hold {
-                continue;
-            }
-            let run = Run {
-                kind: *kind,
-                token,
-                mode: other,
-            };
-            spawn_encode(
-                self.tx.clone(),
-                session.clone(),
-                mem.source.clone(),
-                run,
+                Run { kind, token, mode },
                 cancel,
                 self.running.clone(),
             );
@@ -1081,10 +1031,8 @@ impl Encoder {
             let Some(mem) = self.members.get_mut(&kind) else {
                 continue;
             };
-            // The other mode's background encode.
-            if token != 0 && mem.alt_token == token {
-                mem.alt_cancel = None;
-                mem.alt_token = 0;
+            if mem.background.as_ref().is_some_and(|r| r.token == token) {
+                mem.background = None;
                 match result {
                     Ok(e) if mode != self.mode => {
                         mem.alt = Some(Arc::new(e));
@@ -1094,22 +1042,17 @@ impl Encoder {
                 }
                 continue;
             }
-            if mem.token == 0 || mem.token != token {
+            if mem.active.as_ref().is_none_or(|r| r.token != token) {
                 continue;
             }
+            mem.active = None;
             if mode != self.mode {
-                if let Some(c) = mem.cancel.take() {
-                    c.cancel();
-                }
-                mem.token = 0;
                 mem.mode = self.mode;
                 mem.state = EncState::Stale(mem.state.shown().cloned());
                 mem.due = Some(Instant::now());
                 changed = true;
                 continue;
             }
-            mem.cancel = None;
-            mem.token = 0;
             mem.state = match result {
                 Ok(e) => {
                     let e = Arc::new(e);
@@ -1141,14 +1084,7 @@ impl Encoder {
 
     /// An other-mode copy is running or still to be started.
     fn alt_pending(&self) -> bool {
-        self.ab
-            && self.members.values().any(|m| {
-                m.alt_token != 0
-                    || (m.alt.is_none()
-                        && !m.alt_err
-                        && matches!(m.state, EncState::Fresh(_))
-                        && !matches!(m.source, Source::Dds(_)))
-            })
+        self.ab && self.members.values().any(Member::needs_alt)
     }
 
     /// An encode is running (its completion is still to drain).
@@ -1157,7 +1093,7 @@ impl Encoder {
             && self
                 .members
                 .values()
-                .any(|m| m.token != 0 || m.alt_token != 0)
+                .any(|m| m.active.is_some() || m.background.is_some())
     }
 
     /// Whether sdc will produce `norm` for this set (a member that can be encoded serves it): PGPatcher's
@@ -3299,12 +3235,10 @@ mod tests {
                     },
                     source: Source::Blocked("no"),
                     due: (!other).then_some(now),
-                    token: 0,
+                    active: None,
                     mode: PreviewMode::Encoded,
-                    cancel: None,
                     alt: None,
-                    alt_token: 0,
-                    alt_cancel: None,
+                    background: None,
                     alt_err: false,
                 },
             );
@@ -3340,12 +3274,15 @@ mod tests {
         let session = Arc::new(Session::new().unwrap());
         let (_first, second) = (enc.running.clone(), enc.running.clone());
         enc.pump(Some(&session), now, false);
-        assert!(enc.members.values().all(|m| m.token == 0
+        assert!(enc.members.values().all(|m| m.active.is_none()
             && m.due == Some(now)
             && matches!(m.state, EncState::Encoding(_))));
         drop(second);
         enc.pump(Some(&session), now, false);
-        assert_eq!(enc.members.values().filter(|m| m.token != 0).count(), 1);
+        assert_eq!(
+            enc.members.values().filter(|m| m.active.is_some()).count(),
+            1
+        );
         enc.stop(now);
         assert!(enc
             .members
@@ -3358,7 +3295,13 @@ mod tests {
         let now = Instant::now();
         let mut enc = four_due(now, true);
         enc.pump(Some(&Arc::new(Session::new().unwrap())), now, false);
-        assert_eq!(enc.members.values().filter(|m| m.alt_token != 0).count(), 2);
+        assert_eq!(
+            enc.members
+                .values()
+                .filter(|m| m.background.is_some())
+                .count(),
+            2
+        );
         assert!(enc.busy());
     }
 
@@ -3434,12 +3377,10 @@ mod tests {
                 state: EncState::Fresh(encoded(10)),
                 source: Source::Blocked("not encoded in this test"),
                 due: None,
-                token: 0,
+                active: None,
                 mode: PreviewMode::Encoded,
-                cancel: None,
                 alt: Some(encoded(20)),
-                alt_token: 0,
-                alt_cancel: None,
+                background: None,
                 alt_err: false,
             },
         );
@@ -3688,12 +3629,10 @@ mod tests {
             state: EncState::Fresh(stored(30)),
             source: normal.source.clone(),
             due: None,
-            token: 0,
+            active: None,
             mode: normal.mode,
-            cancel: None,
             alt: Some(stored(40)),
-            alt_token: 0,
-            alt_cancel: None,
+            background: None,
             alt_err: false,
         };
         s.enc.members.insert(SlotKind::Height, height);
