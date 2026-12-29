@@ -142,8 +142,8 @@ fn counted<R>(f: impl FnOnce() -> R) -> (R, u64, u64) {
 // figures.
 const FRAME_CALLS: u64 = 3_100;
 
-// Measured 2026-12-29: 3,057 calls per frame reading the profile fields directly, plus 10 calls (Note PN2).
-const PRESET_FRAME_CALLS: u64 = 3_067;
+// Measured 2026-12-29: 3,008 calls per frame with two or 50 rules, plus 10 calls (Note PN2).
+const PRESET_FRAME_CALLS: u64 = 3_018;
 // Measured 2026-12-24: 662 calls more with the 12 rows of the categories open, 908 when each frame made their options and
 // labels. The same margin of 10 calls.
 const CATEGORY_ROWS_CALLS: u64 = 672;
@@ -245,6 +245,11 @@ fn the_rdo_notice_does_not_add_allocations_to_the_3d_status_text() {
 
 #[test]
 fn a_settled_preset_frame_reuses_the_effort_hint() {
+    preset_frame(0);
+    preset_frame(48);
+}
+
+fn preset_frame(extra: usize) {
     use sdc_gui::{model::AppModel, settings::GuiSettings};
 
     let dir = tempfile::tempdir().unwrap();
@@ -262,7 +267,7 @@ overrides = { encoder = { effort = 'ultrafast' } }
 [[rules]]
 match = { suffix = 'd' }
 overrides = { encoder = { effort = 'max' } }
-"#,
+"#.to_string() + &"[[rules]]\nmatch = { suffix = 'n' }\noverrides = { encoder = { effort = 'max' } }\n".repeat(extra),
     )
     .unwrap();
     let mut model = AppModel::placeholder(GuiSettings::default());
@@ -283,10 +288,13 @@ overrides = { encoder = { effort = 'max' } }
     h.get_by_label_contains("_d — ").click();
     h.run();
     h.get_by_label_contains("inherits: Max\nSet here: Ultra fast");
+    h.get_by_label(&format!("Other rules ({}, read-only)", extra + 1));
 
     let calls = std::array::from_fn::<_, 5, _>(|_| counted(|| h.step()).1);
     let largest = *calls.iter().max().unwrap();
-    eprintln!("settled preset frame: calls {calls:?}, largest {largest} calls");
+    eprintln!(
+        "settled preset frame with {extra} extra rules: calls {calls:?}, largest {largest} calls"
+    );
     assert!(
         largest <= PRESET_FRAME_CALLS,
         "the preset frame made {largest} allocation calls, budget {PRESET_FRAME_CALLS}"

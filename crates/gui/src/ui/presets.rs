@@ -480,13 +480,12 @@ fn body(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
     let ro = pm.draft.as_ref().is_some_and(|d| d.read_only);
     left_out(ui, pm);
     // AP4: rules the creator does not own are kept as they are and shown read-only.
-    let hand = pm.hand_rules();
-    if !hand.is_empty() {
-        egui::CollapsingHeader::new(format!("Other rules ({}, read-only)", hand.len()))
+    if pm.hand_rule_count > 0 {
+        egui::CollapsingHeader::new(format!("Other rules ({}, read-only)", pm.hand_rule_count))
             .id_salt("preset-hand-rules")
             .show(ui, |ui| {
                 ui.weak("Kept as written. Every matching rule applies in file order; the suffix branches come after these, so they win on the fields they set.");
-                for r in hand {
+                for r in pm.hand_rules() {
                     ui.label(egui::RichText::new(r).monospace());
                     ui.separator();
                 }
