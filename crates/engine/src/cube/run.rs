@@ -123,13 +123,7 @@ pub(crate) fn prepare(
     tracker.stage.set(Stage::Mipmaps);
     // DS24: no copy at blur 0, and the pre-blur cube is freed before the mip chain.
     let blur = p.cubemap.blur.unwrap_or(0.0);
-    let cube = if blur > 0.0 {
-        let blurred = sample::blur(&cube, blur);
-        drop(cube);
-        blurred
-    } else {
-        cube
-    };
+    let cube = sample::blur(cube, blur);
     let levels = crate::mips::level_count(n, n, &p.mips.levels) as usize;
     let mut chain = sample::mip_chain(cube, levels);
     if gamma {

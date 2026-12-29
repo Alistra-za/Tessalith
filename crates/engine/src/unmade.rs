@@ -264,7 +264,7 @@ fn due_output(job: &ResolvedJob) -> PathBuf {
 
 impl Plan {
     /// Note HF9: whether a skip or failure of `set` is in the run; one with no set is a project-wide fact.
-    fn lists(&self, set: Option<&String>) -> bool {
+    pub(crate) fn lists(&self, set: Option<&String>) -> bool {
         let only = self.request.write_only.as_ref();
         only.is_none_or(|only| set.is_none_or(|s| only.contains(s)))
     }

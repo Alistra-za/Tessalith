@@ -608,25 +608,16 @@ fn rock_with(keys: &[(&str, serde_json::Value)]) -> Harness<'static, AppModel> {
     }
     let mut h = harness(m);
     h.run();
-    // Layout v2 A3: the selector is the first row of the Subsurface group, which is closed while Subsurface is off.
-    if subsurface_combo(&h).is_none() {
-        reveal(&mut h, "Subsurface");
-        h.get_by_label("Subsurface").click();
-        h.run();
-    }
     h
 }
 
-/// The Subsurface selector (AG101): a combo box named by its value.
-fn subsurface_combo<'a>(h: &'a Harness<'static, AppModel>) -> Option<egui_kittest::Node<'a>> {
-    let names = ["Off", "Standard", "Foliage"];
-    h.query_all_by_role(eframe::egui::accesskit::Role::ComboBox)
-        .find(|n| n.value().is_some_and(|v| names.contains(&v.as_str())))
-}
-
 fn disabled(h: &Harness<'static, AppModel>, label: &str) -> bool {
+    // The Subsurface group's title reads the same as its tick.
     if label == "Subsurface" {
-        return subsurface_combo(h).unwrap().accesskit_node().is_disabled();
+        return h
+            .get_by_role_and_label(eframe::egui::accesskit::Role::CheckBox, label)
+            .accesskit_node()
+            .is_disabled();
     }
     h.get_by_label(label).accesskit_node().is_disabled()
 }
@@ -1611,7 +1602,7 @@ fn a_slot_the_json_overrides_shows_no_conflict_as_export_has_none() {
 }
 
 /// PBR grass design §4.3: a pbr_grass panel has no emissive, parallax, hair, coat, glint or fuzz switch, keeps the
-/// grass keys, and the Subsurface selector's Off removes the stored key (no grass default since AS8).
+/// grass keys, and unticking Subsurface removes the stored key (no grass default since AS8).
 #[test]
 fn a_pbr_grass_panel_shows_only_the_grass_keys() {
     let d = tempfile::tempdir().unwrap();
@@ -1648,13 +1639,9 @@ fn a_pbr_grass_panel_shows_only_the_grass_keys() {
         eframe::egui::accesskit::Role::SpinButton,
         "Specular level",
     );
-    // DECISIONS AS8: main's selector replaces the checkbox; without an `_s` nothing turns it back on, so Off removes it.
-    h.query_all_by_role(eframe::egui::accesskit::Role::ComboBox)
-        .find(|n| n.value().as_deref() == Some("Standard"))
-        .unwrap()
+    // DECISIONS AS8: without an `_s` nothing turns it back on, so unticking removes the key.
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::CheckBox, "Subsurface")
         .click();
-    h.run();
-    h.get_by_label("Off").click();
     h.run();
     assert!(!rock_settings(&h).contains_key("subsurface"));
 }

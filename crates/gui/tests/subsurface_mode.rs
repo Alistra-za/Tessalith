@@ -1,4 +1,4 @@
-//! DECISIONS AG101-AG104: the Subsurface Off / Standard / Foliage selector, its auto mode and its pitfalls.
+//! DECISIONS AG101-AG104: the Subsurface tick and Type row (Note TA), its auto mode and its pitfalls.
 use crate::support;
 use sdc_gui::model::auto_flags::{auto_flags_for, resolved_for, SsHint};
 use sdc_gui::model::meshes::mesh_evidence;
@@ -269,6 +269,40 @@ fn a_selector_change_is_one_undo_step() {
     );
 }
 
+/// The tick writes a key and its colour and opacity: one undo takes all of them back.
+#[test]
+fn ticking_subsurface_is_one_undo_step() {
+    use egui_kittest::kittest::Queryable;
+    const SET: &str = "landscape/rock01";
+    let d = tempfile::tempdir().unwrap();
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(eframe::egui::vec2(700.0, 1100.0))
+        .build_ui_state(
+            |ui, m: &mut sdc_gui::model::AppModel| sdc_gui::ui::pgp_fields::panel(ui, m, SET),
+            support::pbr_opened(d.path()),
+        );
+    h.run();
+    let settings = |h: &egui_kittest::Harness<'_, sdc_gui::model::AppModel>| {
+        h.state()
+            .sets_doc
+            .as_ref()
+            .unwrap()
+            .entries()
+            .iter()
+            .find(|&e| e.id == SET)
+            .map_or(0, |e| e.settings.len())
+    };
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::CheckBox, "Subsurface")
+        .click();
+    h.run();
+    assert_eq!(settings(&h), 3, "the key, the colour and the opacity");
+    h.state_mut().undo();
+    assert_eq!(settings(&h), 0);
+}
+
 #[test]
 fn choosing_the_auto_mode_pins_it() {
     use egui_kittest::kittest::{NodeT, Queryable};
@@ -313,9 +347,7 @@ fn choosing_the_auto_mode_pins_it() {
             .map(|(_, v)| v)
     };
     assert_eq!(stored(&h), None);
-    h.query_all_by_role(eframe::egui::accesskit::Role::ComboBox)
-        .find(|n| n.value().as_deref() == Some("Standard"))
-        .unwrap()
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Subsurface type")
         .click();
     h.run();
     // Layout v2 A3: the group header also reads "Standard"; the menu entry is not a plain label.

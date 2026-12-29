@@ -2314,6 +2314,29 @@ fn plugin_overrides_say_when_no_record_uses_the_mesh() {
     h.get_by_label("No plugin record of the latest scan uses this mesh.");
 }
 
+/// After a restart, as after a scan whose plugin pass was cancelled: no line says no record uses the mesh.
+#[test]
+fn plugin_overrides_of_a_cancelled_plugin_pass_claim_no_absence() {
+    let d = instance("+A\n");
+    put(d.path(), "mods/A/meshes/x.nif", None);
+    let db = crate::target_mod::cancelled_plugin_scan(d.path());
+    let mut m = scan_model(db);
+    m.activate_with(None);
+    let a_id = m.mods.iter().find(|r| r.name == "A").unwrap().id;
+    m.select_mod(a_id);
+    let copy = m.nifs[0].copy_id;
+    m.select_nif(copy);
+    assert_eq!(m.error, None);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label_contains("Plugin overrides").click();
+    h.run();
+    assert!(h
+        .query_by_label("No plugin record of the latest scan uses this mesh.")
+        .is_none());
+    h.get_by_label(sdc_gui::model::known_paths::PLUGINS_UNREAD);
+}
+
 /// 2.0 debloat (Note GJ7, owner 2026-11-02 "drop Show inert"): a STAT no reference places (once hidden as "not
 /// placed") is listed next to a MISC (a type never judged), both in the count, with no Show inert control.
 #[test]

@@ -90,30 +90,30 @@ pub fn specular_chain_with(base: &Cube, dir: DirFn) -> Vec<Cube> {
 /// `sample::mip_chain` as its source, which also takes a size that is no power of two. Alpha goes through the same
 /// lobe as colour (an `rgba8` cube may carry data in it). Roughness 0 (or NaN) returns the base. The source mips sum
 /// f32 taps, so values must stay far below `f32::MAX` (the engine clamps every cube channel to ±2^123 first, Note NU6). Note NU4.
-pub fn prefilter_cube(base: &Cube, roughness: f32) -> Cube {
+pub fn prefilter_cube(base: Cube, roughness: f32) -> Cube {
     prefilter_cube_with(base, roughness, 1.0)
 }
 
 /// [`prefilter_cube`] with the source-mip bias (CS adds 1 to the mip its PDF picks).
-pub(crate) fn prefilter_cube_with(base: &Cube, roughness: f32, lod_bias: f64) -> Cube {
+pub(crate) fn prefilter_cube_with(base: Cube, roughness: f32, lod_bias: f64) -> Cube {
     if roughness.is_nan() || roughness <= 0.0 {
-        return base.clone();
+        return base;
     }
-    let levels = crate::dds::full_chain_len(base.size, base.size);
-    let src = sample::mip_chain(base.clone(), levels);
-    let wt = 4.0 * std::f64::consts::PI / (6 * base.size as u64 * base.size as u64) as f64;
+    let size = base.size;
+    let src = sample::mip_chain(base, crate::dds::full_chain_len(size, size));
+    let wt = 4.0 * std::f64::consts::PI / (6 * size as u64 * size as u64) as f64;
     // A tap closer than half a thousandth of the smallest texel (a third of the mean angle) to the texel's centre
     // reads that texel exactly, and blends into the true tap by a thousandth: the f32 direction lookup is off-centre
     // by up to about 1e-4 texel, which an exposed neighbour turns into a visible error at a blur far narrower than a
     // texel.
-    let snap = 1e-3 * std::f64::consts::FRAC_PI_2 / base.size as f64 / 3.0;
+    let snap = 1e-3 * std::f64::consts::FRAC_PI_2 / size as f64 / 3.0;
     let taps = lobe_taps(roughness as f64, wt, lod_bias, snap);
-    sample::build(base.size, |f, x, y| {
+    sample::build(size, |f, x, y| {
         lobe(
             &src,
-            cube_dir(f, x, y, base.size),
+            cube_dir(f, x, y, size),
             &taps,
-            base.faces[f].at(x, y),
+            src[0].faces[f].at(x, y),
         )
     })
 }
@@ -419,7 +419,7 @@ mod tests {
 
     #[test]
     fn prefilter_cube_takes_any_face_size_and_keeps_a_constant() {
-        let out = prefilter_cube(&seeded(6, |_, _, _| C), 0.3);
+        let out = prefilter_cube(seeded(6, |_, _, _| C), 0.3);
         assert_eq!(out.size, 6);
         for p in out.faces.iter().flat_map(|f| &f.px) {
             for k in 0..3 {
@@ -438,7 +438,7 @@ mod tests {
     #[test]
     fn prefilter_cube_at_a_roughness_is_that_level_of_the_specular_chain() {
         let c = smooth(8);
-        let a = prefilter_cube(&c, 1.0 / 3.0);
+        let a = prefilter_cube(c.clone(), 1.0 / 3.0);
         let chain = specular_chain(&c);
         assert_eq!(chain.len(), 4);
         let b = &chain[1];
@@ -469,10 +469,10 @@ mod tests {
         let c = seeded(16, |f, x, y| {
             std::array::from_fn(|k| hash(f, x, y, k as u32))
         });
-        assert_eq!(prefilter_cube(&c, 0.0), c);
+        assert_eq!(prefilter_cube(c.clone(), 0.0), c);
         // roughness^4 underflows f32 at 1e-12; the result is still finite and at the source.
         for (r, tol) in [(0.01, 2e-2), (1e-4, 1e-3), (1e-12, 1e-3)] {
-            let out = prefilter_cube(&c, r);
+            let out = prefilter_cube(c.clone(), r);
             for (p, q) in out
                 .faces
                 .iter()
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn prefilter_cube_keeps_a_constant_alpha() {
         let k = [0.25, 0.5, 0.75, 64.0 / 255.0];
-        let out = prefilter_cube(&seeded(8, |_, _, _| k), 0.3);
+        let out = prefilter_cube(seeded(8, |_, _, _| k), 0.3);
         for p in out.faces.iter().flat_map(|f| &f.px) {
             assert!((p[3] - k[3]).abs() < 1e-6, "{p:?}");
         }

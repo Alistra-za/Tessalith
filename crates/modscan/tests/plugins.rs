@@ -673,6 +673,25 @@ fn cancel_during_the_plugin_pass_is_a_noted_ok() {
     );
     assert!(r.plugins.is_none());
     assert!(r.phase_ms.iter().all(|x| x.0 != "plugins"));
+    assert!(store.plugins_unread().unwrap());
+    // A later scan cancelled before the plugin pass leaves every origin disabled and the winners still empty.
+    assert!(matches!(
+        run(&src, &mut store, &cancel, &|_| {}, &|| vec![]),
+        Err(modscan::ScanError::Cancelled)
+    ));
+    assert!(store.plugins_unread().unwrap(), "after an earlier cancel");
+    let unscanned = Store::open(&d.path().join("new.db")).unwrap();
+    assert!(!unscanned.plugins_unread().unwrap(), "no scan at all");
+    full_run(
+        &mut store,
+        Source::Mo2(Instance::load(d.path(), None).unwrap()),
+    );
+    assert!(!store.plugins_unread().unwrap(), "the pass finished");
+    full_run(&mut store, Source::Folder(d.path().join("mods")));
+    assert!(
+        !store.plugins_unread().unwrap(),
+        "a Folder has no load order"
+    );
 }
 
 /// The owner's full load order (spec §1, §6). Read-only; the store is a temp file.

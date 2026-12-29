@@ -104,7 +104,7 @@ fn helpers_group_sits_below_tiles() {
 fn helpers_is_not_a_pill() {
     let d = tempfile::tempdir().unwrap();
     let h = app(support::flat_fixture(d.path(), &XSET, ""));
-    assert_eq!(h.state().filter_counts().helpers, 2);
+    assert_eq!(h.state().visible_helpers_shared().len(), 2);
     assert_eq!(
         h.query_all_by_label("Helpers filter").count(),
         0,

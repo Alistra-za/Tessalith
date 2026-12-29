@@ -54,6 +54,8 @@ pub enum Row {
     DonorBuilds,
     /// `reuse::Donors::find`: records looked at.
     DonorVisits,
+    /// `pack::plan::plan_packing`: output paths folded while indexing the writers and looking up an explicit packed path.
+    PackOutputs,
     /// `discover::find`: walks of the inputs.
     Discoveries,
     /// `derive::plan::plan_derived`: owners of a kept height examined for a packed job.

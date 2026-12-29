@@ -6,6 +6,7 @@
 //! `[files]` entries (DECISIONS N2) → `--set` (unscoped, then sub-type-scoped, then file-scoped, each in
 //! command-line order).
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
 use crate::analyse::{Analysis, NORMAL_LEN_TOL};
 use crate::codes::{Code, Severity, Warning};
@@ -2905,12 +2906,25 @@ pub fn allowed_encodings(st: Subtype, target: Target) -> Vec<(Format, ColorTag)>
     if availability(target, st) != Availability::Available {
         return vec![];
     }
-    let tags = [ColorTag::Srgb, ColorTag::Unorm, ColorTag::NotApplicable];
-    Format::ALL
-        .into_iter()
-        .flat_map(|f| tags.map(|t| (f, t)))
-        .filter(|&(f, t)| pair_allowed(st, target, f, t, true))
-        .collect()
+    // Pickers ask per texture and per option, and a list depends on (type, target) alone: a rule that reads anything
+    // else ends this table.
+    type List = OnceLock<Vec<(Format, ColorTag)>>;
+    static LISTS: [[List; Subtype::ALL.len()]; 2] =
+        [const { [const { OnceLock::new() }; Subtype::ALL.len()] }; 2];
+    let of_target = match target {
+        Target::Cs => &LISTS[0],
+        Target::Vanilla => &LISTS[1],
+    };
+    of_target[st as usize]
+        .get_or_init(|| {
+            let tags = [ColorTag::Srgb, ColorTag::Unorm, ColorTag::NotApplicable];
+            Format::ALL
+                .into_iter()
+                .flat_map(|f| tags.map(|t| (f, t)))
+                .filter(|&(f, t)| pair_allowed(st, target, f, t, true))
+                .collect()
+        })
+        .clone()
 }
 
 /// Whether `allowed_encodings` lists `(f, t)` for an available `st`. `alpha_removed` is whether the texture's alpha is
@@ -4196,6 +4210,28 @@ pub fn may_retype(ctx: &ResolveCtx, job: &ResolvedJob) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pickers' lists, in order (`format_rule::pair_for` takes a format's first pair). Twice: the second sweep
+    /// reads the stored lists.
+    #[test]
+    fn allowed_encodings_lists_the_allowed_pairs_in_order() {
+        let tags = [ColorTag::Srgb, ColorTag::Unorm, ColorTag::NotApplicable];
+        for _ in 0..2 {
+            for target in [Target::Cs, Target::Vanilla] {
+                for st in Subtype::ALL {
+                    let mut want = vec![];
+                    for f in Format::ALL {
+                        for t in tags {
+                            if pair_allowed(st, target, f, t, true) {
+                                want.push((f, t));
+                            }
+                        }
+                    }
+                    assert_eq!(allowed_encodings(st, target), want, "{st:?} {target:?}");
+                }
+            }
+        }
+    }
 
     /// Pin of existing behaviour: `stores_alpha` for BC1 is 1-bit alpha under `cutout`, `blend` or `cutout_blend`
     /// (Note FM), whatever way it is spelt, over every policy x `bc1_alpha` x format.

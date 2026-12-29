@@ -336,17 +336,10 @@ pub(crate) fn group_only_with(
             .into_owned();
         let SuffixSplit { base, suffix, .. } = split_suffix_with(&stem, aliases);
         let dir = f.output.parent().map(fold).unwrap_or_default();
-        // As `sets::set_key`: the path of a drive or a share ends in a separator.
-        let dir = dir.trim_end_matches('/');
-        let key = format!("{dir}/{}", base.to_lowercase());
+        let key = join_key(&dir, &base.to_lowercase());
         if suffix.is_none() {
             if let Some(d) = split_detail(&stem) {
-                details.push((
-                    i,
-                    key.clone(),
-                    format!("{dir}/{}", d.base.to_lowercase()),
-                    d,
-                ));
+                details.push((i, key.clone(), join_key(&dir, &d.base.to_lowercase()), d));
             }
         }
         let set = sets.entry(key.clone()).or_insert_with(|| TextureSet {
@@ -384,6 +377,11 @@ pub(crate) fn group_only_with(
         set.suffixes.insert(d.spelling.to_string());
     }
     sets.into_values().collect()
+}
+
+/// A set key: `name` in the folder `dir`, both folded. The path of a drive or a share ends in a separator.
+pub(crate) fn join_key(dir: &str, name: &str) -> String {
+    format!("{}/{name}", dir.trim_end_matches('/'))
 }
 
 /// Note GW1: the two spellings of the detail map that are no §6.1 suffix (`_detail_n` is [`SKIN_DETAIL`]).
@@ -432,12 +430,8 @@ fn wet_split(stem: &str, set_key: &str) -> Option<SuffixSplit> {
 
 /// `x_<suffix>` -> base `x`, that suffix, whatever set it is in. `suffix` is ASCII lower-case.
 fn tail_split(stem: &str, suffix: &str) -> Option<SuffixSplit> {
-    let tail = format!("_{suffix}");
-    let lower = stem.to_ascii_lowercase();
-    lower.strip_suffix(&tail).filter(|b| !b.is_empty())?;
-    Some(SuffixSplit {
-        // The tail is ASCII, so the cut falls on a char boundary.
-        base: stem[..stem.len() - tail.len()].to_string(),
+    cut_tail(stem, suffix).map(|base| SuffixSplit {
+        base: base.to_string(),
         suffix: Some(suffix.to_string()),
         alias: None,
     })

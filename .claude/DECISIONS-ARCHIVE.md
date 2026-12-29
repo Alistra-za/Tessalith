@@ -446,6 +446,9 @@ ARCHIVED (wording before the edit; superseded in part by Note OI, 2026-12-27)
 
   - **The feature.** `sdc-gui` has a `test-hooks` feature, off by default; it also turns on the `render3d`, `modscan` and `pgpsim` hooks (Note GJ2). Its own dev-dependency (`sdc-gui = { path = ".", features = ["test-hooks"] }`, the engine's pattern, Note K) turns it on for `cargo test` and `--all-targets`; `cargo build --release` never enables it (resolver 2). `#[doc(hidden)]` is not used in `crates/gui/src`.
 
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+  - **Subsurface and NiAlphaProperty stay listed.** Both hold their own switch: Subsurface's Off / Standard / Foliage selector and NiAlphaProperty's flag, threshold, create and delete boxes are inside the group, and the Features group has no tick for either, so hiding them would leave no way to turn them on. Neither expands into nothing while off (the selector and the boxes show). Subsurface follows the kept rule for its colour and opacity (open, "kept, not used"); NiAlphaProperty's keys are its own switches, so a stored key is always in use and the group reads "set". Hair has no group.
+
 ## Note HA — README encoder charts: NVTT back as a reference, GPU-decoder scoring (main team, 2026-11-04)
 
 ARCHIVED (wording before the edit; superseded in part by Note HA3, 2026-11-04)
@@ -810,6 +813,9 @@ ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
 
 ARCHIVED (wording before the edit; superseded in part by Note LY, 2026-12-01)
 - Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW
+
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+- GUI Settings panel: S, V, X, Z, AF, AG, AJ, AN, AS, AW, BM, BS, CC, CL, CV, FB, FC, FM, FS, FT, FY, GU, GV, GW, HP, IA, IB, HI, HJ, HV, HY, JF, JG, JI, JL, JO, JR, JT, JU, JS, JY, LA, LM, LG, LI, LN, LQ, LR, NA, NF, NC, IL, LY, NH, LP, NK, IP, NP, IR, NQ, NR, NS, NW, NX, NZ, PA, PB, PG, PJ, PM, PN, PP, PQ, IZ, PS, PU, PV, RB, PY, RC, PZ, RJ, RH, RG, RT, RO, RS, RZ, SI, SM, SO, SR, SN
 
 ## Digest
 
@@ -1379,6 +1385,12 @@ ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
 ARCHIVED (wording before the edit; superseded in part by Note OG, 2026-12-27)
 
 - `extraction_matches_capture` prints, never asserts; `trace_values_match_unit_functions` counts a trace only where replay depth is within 2 D24 steps of SV_POSITION.z. The perf gate uses fresh frames; the GUI cannot see which permutation was drawn. [CJ13, CJ14, CJ20]
+
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+- A group header carries a value only where the state shows nowhere else (JR6): Coat, Emissive, Glint and Fuzz say no on/off (their tick shows the state when Features is open and the key is available); Subsurface says its mode (Off / Standard / Foliage) only while closed; NiAlphaProperty set/off, closed at start; an enabled but blocked feature's group reads `{state}, blocked by {feature}` in amber whether it is open or closed. Off-state title "PGPatcher JSON settings (not written)"; titles "Coat", "Subsurface", "CS PBR records". [CC8, CC10, CC11, CC22, CC13, JR6, LQ3]
+
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+- Subsurface mode selector with an auto mode that can be pinned. [AG101, AG102, AG110]
 
 ## Note GQ — NIF trace-debug fixes (NIF team, 2026-11-04)
 
@@ -2650,6 +2662,9 @@ ARCHIVED (wording before the edit; superseded in part by Note RI, 2026-12-25)
 
 ARCHIVED (wording before the edit; superseded in part by Note RA11, 2026-12-25)
 - **JR5 Floors and card titles (E24).** An expanded texture's floor holds only while the Selection tab is in front (`ui::centre_floor`: `PREVIEW_MIN` 480 + the open settings' 280 + 16 = 776 px in a window 1280 px or wider, where the settings start open; 480 + the 24 px strip + 16 = 520 px below). Everything else, a set included, has the floor `CENTRE_MIN` (360, RI1), so the side columns keep their widths behind a centre tab, and Selection in front of a docked JSON editor keeps its floor (controller ruling, 2026-11-18, for the preview's floor). This supersedes in part (1.x) FC8's "from 1280 the centre's floor is `PREVIEW_MIN + SETTINGS_WIDTH + 16` (776)" and CE15's 520 px floor: both hold only while Selection is in front. The 3D settings window reads the front tab after the centre is drawn, so it never draws a frame over a tab (AG132). Card titles keep the set's unique tail (JR2): the middle forms are used only when they end with it, the last form is `…/<tail>` only when it shortens the id, otherwise the whole id, a title that does not fit beside the status pill takes its own line, and it wraps only when that last form does not fit on its own line either (HN6, HP7; controller ruling, 2026-11-18).
+
+ARCHIVED (wording before the edit; superseded in part by Note TA, 2026-12-28)
+- **JR6 A feature's state shows once (C14).** The four feature groups with a Features tick (Coat, Emissive, Glint, Fuzz) carry no on/off word in their header: the tick shows the state when the Features group is expanded and the key is available. Grass filters unsupported keys and their groups. A group whose state shows only in a control inside its own body (Subsurface's mode selector, the XPMF card's checkbox) says that state in its header while the group is closed and nothing while it is open; "closed" is the real collapse state (`group::group_closed_value`), not the default. A feature that is on but blocked keeps its amber reason. Subsurface in Off mode has no blocked header. An active blocked header reads `{state}, blocked by {feature}`, open or closed (CC10). This narrows "a closed header is never silent" to headers whose state shows nowhere else (controller ruling, 2026-11-18). FM33's kept group follows it. This supersedes in part (1.x) CC8's header values (Subsurface "Off, Standard, Foliage"; Coat, Emissive, Parallax, Glint, Fuzz "on" or "off"), FB2's "A feature's state shows once, in its own group header ("on" / "off")" and AJ4's kept Coat group "reading "off"".
 
 ## Note HH — Sets share a helper (main team, 2026-11-09)
 
@@ -4517,3 +4532,6 @@ ARCHIVED (wording before the edit; superseded in part by Note OP, 2026-12-28)
 
 ARCHIVED (wording before the edit; superseded in part by Note OP, 2026-12-28)
 - **OP1 The window's thread looks at no disk for the Archives page: a thread does, never joined, and `poll` takes its answer.** An answer is dropped when what it was asked about has changed. A choice of the Mod folder (Choose…, a drop on Create, the export folder link) is pending from the moment it is made until its answer, or a look that couldn't start: Create is off ("Checking the folder…") meanwhile, the last choice wins (of two dropped archives too), and only another choice or a new draft replaces it, not an open or a dismissed result. A drop on Create counts as such a choice before it is known to hold a folder. A Leave out a file… pick holds Create off the same way. Pack and Create wait, with a Cancel, until every handle they let go of is closed (NW1). A look holds no close; the app's own close waits half a second for Open folder (IQ4). At a close the survey, which only reads, is cancelled and left after half a second. Where no thread can be started for a wait, nothing starts and a warning says so; an open during a Create ends as failed. A minimized window takes the answers in `logic` while a Create or Pack waits; other answers wait for the next drawn frame. Under `test-hooks` the frame takes the answer at once unless a test sets `look_gate`.
+
+ARCHIVED (wording before the edit; superseded in part by Note HL, 2026-12-28)
+- **HL6** A missing link is an Info row and the set still exports; a conflict stays amber. Info rows (on the set and in Problems, `bottom::NO_ALBEDO_KEEPS`, `REPLACES_TARGET`): a PBR set with no albedo ("the mesh keeps textures\<path>.dds; a vanilla diffuse isn't sRGB, so it can look washed out", owner), a diffuse no mesh of the scan uses yet (`StaticsStatus::Unused` now writes the entry: `pgp_entry_wanted` is true; LOD meshes still do not count, no scan on a non-landscape set still drops it), no texture set of the scan using the texture (`NO_TXST_USES`, weak colour, not amber), and each output the target mod already ships (`target_replaces`). Stay Warning or amber: output-path collisions and a typed match key matching nothing (the Match row, the `pitfalls` "left out" line, no entry in the JSON) until the user marks it (Note PZ7). Tests `target_mod::a_diffuse_no_mesh_uses_still_writes_the_entry`, `no_texture_set_uses_this_is_info`, `a_typed_match_that_matches_nothing_stays_amber`, `a_no_albedo_set_gets_the_info_row`, `a_mapping_onto_a_shipped_file_says_it_replaces_it`, `collisions_stay_amber`.

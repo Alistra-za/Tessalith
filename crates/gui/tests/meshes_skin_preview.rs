@@ -596,3 +596,48 @@ fn each_browse_popup_keeps_its_own_hits() {
     h.run_steps(3);
     assert_eq!(sdc_gui::ui::meshes::project_filters(), before);
 }
+
+const CUT: &str = "The first 200 matches; type more to narrow them.";
+
+/// Exactly the limit is the whole list: only one more says it was cut.
+#[test]
+fn the_project_part_says_only_when_it_is_cut() {
+    for (n, cut) in [(199, false), (200, false), (201, true)] {
+        let h = project_part(n, "");
+        assert_eq!(h.query_by_label(CUT).is_some(), cut, "{n}");
+        assert_eq!(
+            h.query_all_by_label_contains(".dds").count(),
+            n.min(200),
+            "{n}"
+        );
+    }
+}
+
+/// The mod list's half of the Browse popup, the same; `old.dds` is the fixture's own.
+#[test]
+fn the_mod_list_part_says_only_when_it_is_cut() {
+    for (n, cut) in [(199, false), (200, false), (201, true)] {
+        let (d, mut m) = scanned_model();
+        for i in 1..n {
+            std::fs::write(
+                d.path().join(format!("mods/A/textures/t{i:05}.dds")),
+                b"dds",
+            )
+            .unwrap();
+        }
+        rescan(&mut m);
+        m.shapes = vec![shape(5, "Body", 5)];
+        let mut h = harness(m);
+        h.run();
+        h.get_by_label("Browse for the RFAOS of block 5").click();
+        h.run();
+        h.get_by_label_contains("old.dds");
+        assert_eq!(h.query_by_label(CUT).is_some(), cut, "{n}");
+        assert_eq!(
+            h.query_all_by_label_contains("textures/t0").count(),
+            // `old.dds` sorts first and takes one of the rows.
+            n.min(200) - 1,
+            "{n}"
+        );
+    }
+}

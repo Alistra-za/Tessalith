@@ -49,6 +49,26 @@ fn a_textures_root_plans_under_the_exports_textures_folder() {
     assert_eq!(outputs(request(&d.path().join("Mod"), &out)), want);
 }
 
+/// HQ8: a `textures` root that holds a `textures` folder itself or one level down (a folder of mod folders) adds
+/// nothing, as `rel` already has it.
+#[test]
+fn a_textures_root_that_holds_a_textures_folder_adds_no_prefix() {
+    // One temp folder each: in a shared one the direct child would hide a break in the one-level-down check.
+    for rel in ["textures/a/x", "MyMod/textures/a/x"] {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("out");
+        let root = d.path().join("Textures");
+        png(&root.join(rel).with_extension("png"));
+        let r = request(&root, &out);
+        assert_eq!((&r.output_root, &r.skip_root), (&out, &None), "{rel}");
+        assert_eq!(
+            outputs(r),
+            vec![out.join(rel).with_extension("dds")],
+            "{rel}"
+        );
+    }
+}
+
 /// HQ1: the folder names keep their case from disk, whatever case the root was given in.
 #[test]
 fn the_folder_case_comes_from_disk() {

@@ -3,6 +3,16 @@
 ## Unreleased
 
 - Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
+- Fixed: the result of **Pack…** gives archive sizes as **Create** and `sdc pack` do (1.5 GiB, not 1536.0 MiB).
+- Fixed: the Ctrl+K palette no longer lists a **Messages** row that does nothing while the Messages tab is unavailable.
+- **Subsurface** is now a tick under **Features**, like the other features. Its group shows only while it is on (or still holds a colour or opacity), with **Type**: Standard or Foliage.
+- With **Subsurface** set to Foliage, **Hair** and **Multilayer** are now greyed out, as they are with Standard.
+- **Turn off subsurface** in Problems now turns off Foliage too.
+- Fixed: the helper panel no longer offers a fuzz map the green channel of `_rfaos` where packing would then refuse it.
+- After a scan that was cancelled while it read the plugins, Tessalith no longer says that no texture set uses a texture, that no plugin record uses a mesh, that the target mod isn't in the scan, or, in the hint of **Tag as grass**, that no grass record names a texture. Scan again to get the records.
+- An open path list no longer filters every scanned path each frame.
+- The JSON editor's path picker lists the latest scan's paths, not sometimes the previous scan's.
+- The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
 - A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.
 
 ## 3.7.0

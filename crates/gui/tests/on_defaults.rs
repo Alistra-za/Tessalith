@@ -354,22 +354,28 @@ fn emissive_off_then_on_keeps_the_values_changed_in_between() {
 fn choosing_a_subsurface_mode_writes_a_white_colour_and_opacity_1() {
     for mode in ["Standard", "Foliage"] {
         let d = tempfile::tempdir().unwrap();
-        let mut h = panel(model(d.path(), &[]));
-        // The group is closed while subsurface is off.
-        h.get_by_label("Subsurface").click();
-        h.run();
-        h.query_all_by_role(Role::ComboBox)
-            .find(|n| n.value().as_deref() == Some("Off"))
-            .expect("the Subsurface mode combo reads Off")
-            .click();
-        h.run();
-        h.query_all_by_label(mode)
-            .find(|n| n.accesskit_node().role() != Role::Label)
-            .unwrap()
-            .click();
-        h.step();
-        assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
-        h.run();
+        // Foliage is picked in Type from a Standard stored without its companions, so the pick itself must fill them.
+        let start: &[(&str, Value)] = match mode {
+            "Foliage" => &[("subsurface", json!(true))],
+            _ => &[],
+        };
+        let mut h = panel(model(d.path(), start));
+        if mode == "Standard" {
+            tick(&mut h, "Subsurface");
+        } else {
+            assert_eq!(stored(h.state(), "subsurface_color"), None);
+            assert_eq!(stored(h.state(), "subsurface_opacity"), None);
+            h.get_by_role_and_label(Role::ComboBox, "Subsurface type")
+                .click();
+            h.run();
+            h.query_all_by_label(mode)
+                .find(|n| n.accesskit_node().role() != Role::Label)
+                .unwrap()
+                .click();
+            h.step();
+            assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
+            h.run();
+        }
         let m = h.state();
         assert_eq!(
             stored(m, "subsurface_color"),

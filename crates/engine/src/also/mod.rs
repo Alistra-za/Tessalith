@@ -186,8 +186,9 @@ pub fn cm_lines(cfg: &ExportConfig, grass: bool) -> Vec<&'static str> {
 }
 
 /// A path as hash records and folder rules compare it: absolute, `/`-separated, lower-cased (fix/pre-v2's
-/// `record_key`). `shortcut:` a junction or 8.3 name is not resolved (no `canonicalize`: the folders may not exist
-/// yet); upgrade if a user reports it.
+/// `record_key`).
+// shortcut: a junction or 8.3 name is not resolved (no `canonicalize`: the folders may not exist yet); upgrade if a
+// user reports it.
 fn norm(p: &Path) -> String {
     std::path::absolute(p)
         .unwrap_or_else(|_| p.to_path_buf())
