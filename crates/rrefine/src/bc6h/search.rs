@@ -7,9 +7,9 @@ use super::block::{
     decode, delta_fits, normalise_anchors, pack, palette, region_of, unpack, Model, MODES,
 };
 use super::guard::PeakGuard;
-use super::metric::{
-    fold, prepare_value, Hdr, InRange, Metric, PreparedValue, SelectHooks, WideValue,
-};
+#[cfg(any(test, feature = "test-hooks"))]
+use super::metric::Hdr;
+use super::metric::{fold, prepare_value, InRange, Metric, PreparedValue, SelectHooks, WideValue};
 use crate::Rgb;
 
 pub const ITEM_NEIGH: u32 = 0x02;
@@ -415,6 +415,7 @@ pub fn refine_value_block(src: &[[f32; 3]; 16], base: &[u8; 16]) -> [u8; 16] {
 /// Refines a MaxPeak block with the fixed neighbor and joint moves and peak admission.
 /// Source RGB is canonical unsigned finite binary16 with padding replicated.
 /// The peak comes from the unpadded mip.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn refine_hdr_block(src: &[Rgb; 16], base: &[u8; 16], mip_peak: f32) -> [u8; 16] {
     hdr_search(
         src,
@@ -526,6 +527,7 @@ pub(super) fn value_search(
     }
 }
 
+#[cfg(any(test, feature = "test-hooks"))]
 pub(super) fn hdr_search(
     src: &[Rgb; 16],
     base: &[u8; 16],
@@ -541,7 +543,6 @@ pub(super) fn hdr_search(
         base,
         Some((src, mip_peak)),
         items,
-        #[cfg(any(test, feature = "test-hooks"))]
         Some(src),
         observation,
     )
