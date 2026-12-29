@@ -83,15 +83,37 @@ fn is_textures(c: Component) -> bool {
 /// Note HS4: an `export` strictly inside `root` is ignored in that check, with every folder in it, so its own `textures`
 /// folder (made by the first run) does not flip the output root. So is each folder of `own`
 /// (`BatchRequest::own_exports`), and a folder that holds nothing but these (Note SK).
-// shortcut: HQ8 is all or nothing (files beside such a nested folder export without `textures`) and looks two levels
-// down only; upgrade to a per-file prefix if such a layout shows up.
 // shortcut: HS4 compares these folders as written, so one reached through a junction or `..` is not recognised;
 // upgrade to canonical paths if that shows up.
 pub fn root_prefix(root: &Path, export: &Path, own: &[PathBuf]) -> PathBuf {
+    layout(root, export, own).0
+}
+
+/// Note TI2: a nested folder can suppress the prefix even when it is empty or the walk isn't recursive.
+pub(crate) fn mixed_layout(
+    inputs: &[PathBuf],
+    export: &Path,
+    own: &[PathBuf],
+    files: &[InputFile],
+) -> Option<Warning> {
+    inputs.iter().filter(|p| p.is_dir()).find_map(|root| {
+        let nested = layout(root, export, own).1?;
+        let outside = files.iter().any(|f| {
+            f.path.strip_prefix(root).is_ok_and(|rel| rel == f.rel && !rel.components().any(is_textures))
+        });
+        outside.then(|| Warning::new(
+            Code::InNestedTextures,
+            format!("Found a nested textures folder at {}. Files outside nested textures folders are written without textures\\.", nested.display()),
+        ))
+    })
+}
+
+/// The effective prefix and the nested folder that suppressed it, if any.
+fn layout(root: &Path, export: &Path, own: &[PathBuf]) -> (PathBuf, Option<PathBuf>) {
     let root = crate::overrides::absolute_or_same(root);
     let comps: Vec<Component> = root.components().collect();
     let Some(i) = comps.iter().rposition(|&c| is_textures(c)) else {
-        return PathBuf::new();
+        return (PathBuf::new(), None);
     };
     let dirs = |p: &Path| -> Vec<PathBuf> {
         std::fs::read_dir(p)
@@ -113,12 +135,13 @@ pub fn root_prefix(root: &Path, export: &Path, own: &[PathBuf]) -> PathBuf {
         .filter(|out| !is_under(&root, out))
         .collect();
     let ours = |p: &Path| only_ours(p, &outs);
-    if dirs(&root)
-        .iter()
-        .filter(|d| !ours(d))
-        .any(|d| named(d) || dirs(d).iter().any(|g| !ours(g) && named(g)))
-    {
-        return PathBuf::new();
+    for dir in dirs(&root).into_iter().filter(|d| !ours(d)) {
+        if named(&dir) {
+            return (PathBuf::new(), Some(dir));
+        }
+        if let Some(child) = dirs(&dir).into_iter().find(|g| named(g) && !ours(g)) {
+            return (PathBuf::new(), Some(child));
+        }
     }
     let start = depth_below(export, &root).map_or(i, |n| i.max(comps.len().saturating_sub(n)));
     let mut at: PathBuf = comps[..start].iter().collect();
@@ -134,7 +157,7 @@ pub fn root_prefix(root: &Path, export: &Path, own: &[PathBuf]) -> PathBuf {
         at.push(c);
         prefix.push(name);
     }
-    prefix
+    (prefix, None)
 }
 
 /// Whether `dir` is one of `outs` or lies in one, or is a folder on the way to them that holds nothing else.

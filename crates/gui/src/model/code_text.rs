@@ -121,6 +121,7 @@ pub fn row_class(code: Code) -> RowClass {
         | ValMipError
         | InPackingInput
         | InNonfinite
+        | InNestedTextures
         | InUnreadable
         | InAliasInvalid
         | OutUnknownExisting

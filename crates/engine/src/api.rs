@@ -3613,6 +3613,18 @@ impl Engine {
         let found = found.map_or_else(|| self.find_inputs(req), Ok)?;
         let unreadable = found.unreadable_entries();
         let Found { mut files, unread } = found;
+        let layout_warning = req
+            .export_root
+            .is_none()
+            .then(|| {
+                crate::discover::mixed_layout(
+                    &req.inputs,
+                    &req.output_root,
+                    &req.own_exports,
+                    &files,
+                )
+            })
+            .flatten();
         // F3b: `[inputs]` aliases rename files before anything reads their names.
         let read_as_warnings = match (&project_config, project_root(req)) {
             (Some(c), Some(root)) if !c.inputs.is_empty() => {
@@ -3631,7 +3643,11 @@ impl Engine {
                 inputs: files.len(),
             },
         );
-        for w in warnings.into_iter().chain(read_as_warnings) {
+        for w in warnings
+            .into_iter()
+            .chain(layout_warning)
+            .chain(read_as_warnings)
+        {
             rep.emit(None, None, EventKind::Warning(w));
         }
         for (_, u) in &unread {

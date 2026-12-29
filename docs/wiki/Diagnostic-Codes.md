@@ -21,6 +21,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 | `IN-GREEN-UNSTATED` | info | A plain `_normal`/`_nrm`/`_norm` doesn't state its green convention; it was converted as DirectX. | Set `channels.green_convention = "opengl"` if it is an OpenGL map. |
 | `IN-DECODE` | error | The source can't be read. | Fix or re-save the file. |
 | `IN-NONFINITE` | warning | NaN or infinite samples were replaced. | Fix the source. |
+| `IN-NESTED-TEXTURES` | warning | A nested `textures` folder leaves files outside it without the `textures` prefix. | Check the export paths or convert the folders separately. | <!-- D:TI2 -->
 | `IN-UNREADABLE` | warning | A file or folder under an input folder couldn't be read (access denied, broken junction, cloud placeholder) and was skipped. | Fix permissions, or ignore. |
 | `IN-ALIAS-INVALID` | warning | An `[inputs]` alias that breaks the [rules](Project-Config.md#inputs) is ignored. | Fix the `as` path. |
 | `IN-ALIAS-STALE` | info | An `[inputs]` key matches no file. | Remove the entry. |

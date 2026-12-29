@@ -85,3 +85,25 @@ fn a_pbr_set_in_a_root_inside_textures_writes_under_textures_pbr() {
     assert_eq!(m.export.summary.as_ref().unwrap().failed, 0);
     assert!(want.is_file(), "{want:?}");
 }
+
+#[test]
+fn mixed_nested_textures_is_one_project_warning() {
+    use sdc_gui::model::bottom::{problems, At, Level};
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    std::fs::create_dir_all(root.join("Mod/textures")).unwrap();
+    for name in ["a.png", "b.png", "Mod/textures/c.png"] {
+        image::ImageBuffer::from_pixel(16, 16, image::Rgb([128u8, 82, 90]))
+            .save(root.join(name))
+            .unwrap();
+    }
+    let m = opened_as_the_app(root, d.path().join("out"));
+    let rows = problems(&m);
+    let mut layout = rows
+        .iter()
+        .filter(|p| p.code == Some(engine::codes::Code::InNestedTextures));
+    let row = layout.next().unwrap();
+    assert_eq!((row.level, &row.at), (Level::Warning, &At::Project));
+    assert!(row.text.replace('\\', "/").contains("Mod/textures"));
+    assert!(layout.next().is_none());
+}

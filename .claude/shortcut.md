@@ -48,7 +48,6 @@ One row for each `shortcut:` comment. The comment is the source; this page is th
 | d25eb64a | crates/engine/src/derive/assemble.rs | A float EXR colour map is taken as stored values, not converted. | not stated | Such sets turn up in planning. |
 | d89077fc | crates/engine/src/derive/plan.rs | A grass set with no _n writes no stack, silently. | not stated | Such sets turn up. |
 | 6a236985 | crates/engine/src/derive/plan.rs | When two inputs already share one unfolded output, the refused and kept jobs still share a key. | not stated | An unfolded output conflict is reported. |
-| e9a4635b | crates/engine/src/discover.rs | HQ8 is all or nothing, and looks two levels down only; files beside a nested folder export without textures. | not stated | Such a layout shows up. |
 | a32a60cd | crates/engine/src/discover.rs | A folder reached through a junction or .. is not recognised as the same folder. | not stated | That shows up. |
 | 1a898d3e | crates/engine/src/encode/a1.rs | Moving an input across a textures folder can change its terrain classification and encoding route. | not stated | Such a route change is reported. |
 | e2c36809 | crates/engine/src/group.rs | Preset aliases are not cut from base names when no registry is passed. | The GUI calls this without a registry. | A recipe takes an aliased pre-packed source. |

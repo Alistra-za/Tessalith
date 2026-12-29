@@ -212,3 +212,45 @@ fn a_textures_folder_that_holds_only_the_export_is_not_source_layout() {
     std::fs::write(root.join("textures/readme.txt"), b"mine").unwrap();
     assert_eq!(request(&root, &out).output_root, out);
 }
+
+#[path = "common/plan_events.rs"]
+mod plan_events;
+
+#[test]
+fn mixed_nested_textures_warns_once_on_the_project() {
+    use engine::events::EventKind;
+    for nested in ["Textures", "Mod/Textures"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("textures/armor");
+        let out = d.path().join("out");
+        let inside = root.join(nested);
+        png(&inside.join("x.png"));
+        let check = || {
+            let (p, events) = plan_events::plan_events(request(&root, &out));
+            assert_eq!(p.request.output_root, out);
+            events
+                .into_iter()
+                .filter_map(|e| match e.kind {
+                    EventKind::Warning(w)
+                        if w.message.contains("without") && w.message.contains("textures\\") =>
+                    {
+                        assert!(e.set.is_none() && e.job.is_none() && e.path.is_none());
+                        assert!(
+                            w.message
+                                .replace('\\', "/")
+                                .contains(&format!("armor/{nested}")),
+                            "{}",
+                            w.message
+                        );
+                        Some(w)
+                    }
+                    _ => None,
+                })
+                .count()
+        };
+        assert_eq!(check(), 0);
+        png(&root.join("a.png"));
+        png(&root.join("sub/b.png"));
+        assert_eq!(check(), 1);
+    }
+}

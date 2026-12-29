@@ -121,6 +121,7 @@ impl Code {
             InPackingInput => "A packing input is missing or unusable — check the files of this set",
             InDecode => "This image could not be read — replace the file",
             InNonfinite => "This image had broken pixel values that were replaced — re-export the source",
+            InNestedTextures => "A nested textures folder leaves some files without the textures prefix",
             InUnreadable => "A file in the folder could not be read and was skipped — check it",
             InAliasInvalid => "A name alias was refused — fix it in the preset",
             OutUnknownExisting => "An existing output file isn't ours — move or remove it",
@@ -245,6 +246,7 @@ codes! {
     InGreenUnstated = "IN-GREEN-UNSTATED" => Info,
     InDecode = "IN-DECODE" => Error,
     InNonfinite = "IN-NONFINITE" => Warning,
+    InNestedTextures = "IN-NESTED-TEXTURES" => Warning,
     InUnreadable = "IN-UNREADABLE" => Warning,
     InAliasInvalid = "IN-ALIAS-INVALID" => Warning,
     InAliasStale = "IN-ALIAS-STALE" => Info,
@@ -389,7 +391,12 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 107);
+        assert_eq!(Code::ALL.len(), 108);
+        assert_eq!(
+            Code::parse("IN-NESTED-TEXTURES"),
+            Some(Code::InNestedTextures)
+        );
+        assert_eq!(Code::InNestedTextures.severity(), Severity::Warning);
         assert_eq!(Code::parse("CFG-SKIPPED"), Some(Code::CfgSkipped));
         assert_eq!(Code::CfgSkipped.severity(), Severity::Warning);
         assert_eq!(Code::CfgInheritDropped.severity(), Severity::Info);

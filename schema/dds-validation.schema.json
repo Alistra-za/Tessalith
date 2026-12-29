@@ -117,6 +117,7 @@
         "IN-GREEN-UNSTATED",
         "IN-DECODE",
         "IN-NONFINITE",
+        "IN-NESTED-TEXTURES",
         "IN-UNREADABLE",
         "IN-ALIAS-INVALID",
         "IN-ALIAS-STALE",

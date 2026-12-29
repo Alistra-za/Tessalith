@@ -237,6 +237,7 @@ pub struct PlanView {
     pub skipped: Vec<engine::config_clean::Skipped>,
     /// Note FC3 (Y4): the batch's IN-UNREADABLE warnings (entries the discovery skipped).
     pub unreadable: Vec<Warning>,
+    pub layout_warning: Option<Warning>,
     pub items: Vec<TextureItem>,
     pub sets: Vec<SetItem>,
     pub unmatched: Vec<String>,
@@ -629,6 +630,7 @@ impl PlanView {
         let mut ignored_keys = vec![];
         let mut skipped_user_presets = vec![];
         let mut skipped = vec![];
+        let mut layout_warning = None;
         let mut unreadable = vec![];
         for e in events {
             match &e.kind {
@@ -677,6 +679,9 @@ impl PlanView {
                 EventKind::Warning(w) if w.code == Code::CfgSkipped => {
                     skipped.extend(serde_json::from_value(w.data.clone()).ok())
                 }
+                EventKind::Warning(w) if w.code == Code::InNestedTextures => {
+                    layout_warning = Some(w.clone())
+                }
                 EventKind::Warning(w) if w.code == Code::InUnreadable => unreadable.push(w.clone()),
                 _ => {}
             }
@@ -714,6 +719,7 @@ impl PlanView {
             skipped_user_presets,
             skipped,
             unreadable,
+            layout_warning,
             items,
             sets,
             unmatched,
