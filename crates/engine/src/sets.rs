@@ -334,6 +334,19 @@ pub fn apply_output_paths(
     before
 }
 
+/// Match changed Also keys exactly as `apply_output_paths` does, even for a removed prefix.
+pub(crate) fn changed_files(
+    files: &[InputFile],
+    root: &Path,
+    keys: &BTreeSet<String>,
+) -> BTreeSet<usize> {
+    let index = KeyIndex::new(root, files);
+    keys.iter()
+        .flat_map(|key| one_file(root, files, index.hits(key), key))
+        .copied()
+        .collect()
+}
+
 /// The file of `hits` whose project-relative path is `key`, else all of them. A key also names a file whose name without
 /// its last extension it is (`wall_n.png` and `wall_n.png.tga`): one output path for both would make them duplicates.
 fn one_file<'a>(root: &Path, files: &[InputFile], hits: &'a [usize], key: &str) -> &'a [usize] {

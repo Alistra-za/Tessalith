@@ -2506,9 +2506,17 @@ fn a_shared_landscape_height_is_looked_up_not_walked() {
     assert!(seen > 0 && seen <= 4 * packed, "{seen}");
 }
 
-/// As in sdc convert with Also, there are no GUI paths. Both phases must report both inputs.
 #[test]
 fn also_clash_unchanged_paths_keep_duplicate_reports() {
+    unchanged_duplicates(false);
+}
+
+#[test]
+fn also_clash_an_unrelated_prefix_keeps_duplicate_reports() {
+    unchanged_duplicates(true);
+}
+
+fn unchanged_duplicates(prefix: bool) {
     let (_d, inputs, loc) = also_support::project(|root| {
         also_support::steel(root);
         png(
@@ -2518,8 +2526,15 @@ fn also_clash_unchanged_paths_keep_duplicate_reports() {
             [165, 115, 240, 255],
         );
     });
-    let req = request(&inputs, &loc, Target::Cs);
-    let spec = also_support::spec(&loc, &[engine::presets::AlsoTarget::Vanilla]);
+    let mut req = request(&inputs, &loc, Target::Cs);
+    let mut spec = also_support::spec(&loc, &[engine::presets::AlsoTarget::Vanilla]);
+    if prefix {
+        also_support::dirt(&inputs);
+        let key = engine::sets::OutputKey::File("textures/landscape/dirt_n.png".into());
+        req.output_paths
+            .insert(key.clone(), "textures/pbr/landscape/dirt_n.dds".into());
+        spec.pbr_only.insert(key, None);
+    }
     let (result, events) = also_support::also(req, &spec);
     assert!(result.unwrap().error.is_none());
     let mut duplicates = events

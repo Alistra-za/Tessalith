@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: An automatic PBR folder prefix on one set leaves duplicate warnings for other sets intact in Vanilla exports.
 - Fixed: Suggestions for a mistyped `--set` field respect the settings group and the fields a `subtype:` override can set.
 - Fixed: Two quick Redos that reuse a set name still tell you when the borrowing set loses a shared file.
 - Fixed: A fill box keeps your number when planning finishes and checks the last keystroke when you press Enter.

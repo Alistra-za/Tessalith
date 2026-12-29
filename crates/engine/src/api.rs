@@ -233,8 +233,8 @@ pub struct BatchRequest {
     /// Track A (DECISIONS Note CN): replace each PBR set's jobs with derived vanilla or complex-material jobs. `None`
     /// (the default) plans as before (C6).
     pub derive: Option<crate::derive::DeriveRequest>,
-    /// The Also phase changed output paths from the PBR plan, so new clashes need TA12.
-    pub also_paths_changed: bool,
+    /// File keys whose output path changed in this Also phase. Only their duplicate groups need TA12.
+    pub also_paths_changed: BTreeSet<String>,
     /// Track A (Note CN): the folder discovery skips in place of `output_root` (the Also export location, which
     /// holds the PBR, Vanilla and CM folders). `None` skips `output_root` as before.
     pub skip_root: Option<PathBuf>,
@@ -355,7 +355,7 @@ impl BatchRequest {
             profile: None,
             low_detail: LowDetailMode::Off,
             derive: None,
-            also_paths_changed: false,
+            also_paths_changed: BTreeSet::new(),
             skip_root: None,
             own_exports: vec![],
             own_layout_only: false,
@@ -3859,10 +3859,17 @@ impl Engine {
                 && (f.kind != InputKind::Dds || reencodes(&ctx, f))
         };
         let mut dups = crate::group::duplicate_outputs_with(&files, counts);
-        let changed = req.also_paths_changed && !dups.is_empty();
-        if let Some(d) = req.derive.as_ref().filter(|_| changed) {
+        let changed = !req.also_paths_changed.is_empty() && !dups.is_empty();
+        if let (Some(d), Some(root)) = (
+            req.derive.as_ref().filter(|_| changed),
+            scope_root.as_deref(),
+        ) {
+            let moved = crate::sets::changed_files(&files, root, &req.also_paths_changed);
             let replaced = crate::derive::plan::replaced_members(d);
             dups.retain_mut(|group| {
+                if !group.iter().any(|i| moved.contains(i)) {
+                    return true;
+                }
                 group.retain(|&i| !replaced.contains(files[i].path.as_path()));
                 group.len() > 1
             });
