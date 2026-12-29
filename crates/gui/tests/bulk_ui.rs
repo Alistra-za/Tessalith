@@ -2331,3 +2331,37 @@ fn the_undecided_card_follows_a_failed_mode_switch() {
     });
     assert_eq!(picks, [(false, false, 0), (true, true, 9)]);
 }
+
+#[test]
+fn bulk_slot_names_follow_a_failed_mode_switch() {
+    use eframe::egui::accesskit::Role;
+    use engine::config::Target;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = textures_fixture(d.path(), &["a.png", "b.png"],
+        "[defaults]\nresize = \"half\"\nresize_floor = 4\nresize_relative_to = \"slot6\"\n[files.\"a.png\"]\nsubtype = \"pbr_albedo\"\n[files.\"b.png\"]\nsubtype = \"pbr_albedo\"\n");
+    m.select_all_visible();
+    assert_eq!(m.target, Target::Cs);
+    m.hold_plan_results = true;
+    m.set_target(Target::Vanilla);
+    crate::sets_model::fail_the_plan(&mut m);
+    let view = m.bulk_view();
+    let size = view.groups.iter().find(|g| g.0.title() == "Size").unwrap();
+    let slot = "Slot 6 · Env mask";
+    assert!(size.1.text.contains(slot), "{}", size.1.text);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_label("Relative to").scroll_to_me();
+    h.run();
+    let y = h.get_by_label("Relative to").rect().center().y;
+    let combo = h
+        .query_all_by_role(Role::ComboBox)
+        .find(|n| n.rect().min.y <= y && y <= n.rect().max.y)
+        .unwrap();
+    combo.click();
+    h.run();
+    assert!(
+        h.query_by_label(slot).is_some(),
+        "RMAOS offered: {}",
+        h.query_by_label("Slot 6 · RMAOS").is_some()
+    );
+}

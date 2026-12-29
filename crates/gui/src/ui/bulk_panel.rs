@@ -242,7 +242,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
             if let Some(why) = &read_only {
                 ui.colored_label(ui.visuals().warn_fg_color, why);
             }
-            let target = model.target;
+            let target = model.type_target();
             let rows = &view.rows;
             // Slider state is per selection, not shared by every bulk selection.
             let id = format!(
@@ -273,11 +273,6 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
                     })
                     .flatten();
                 let job = reader.unwrap_or(&job);
-                let target = if r.field == "subtype" {
-                    model.type_target()
-                } else {
-                    target
-                };
                 match row(ui, &id, model, job, target, r, &view) {
                     Some(RowEdit::Set(v)) if r.formats_differ => {
                         acts.push(Act::Effort(v.as_str().unwrap_or_default().to_string()));
