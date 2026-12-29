@@ -130,6 +130,14 @@ pub(crate) fn usable(format: DXGI_FORMAT, detail: bool) -> bool {
     ) || detail && format == DXGI_FORMAT_BC5_UNORM
 }
 
+/// Whether `dds` is one 2D texture of at most CS's 512 MiB (`Skin/Editor/Files.cpp`, `Runtime/Textures.cpp`): an
+/// array would otherwise bind its first slice.
+pub(crate) fn single_2d(dds: &[u8]) -> bool {
+    dds.len() <= 512 << 20
+        && texcore::dds::read_dds_header(dds, dds.len() as u64)
+            .is_ok_and(|f| !f.is_cubemap && f.dx10.is_none_or(|d| d.array_size <= 1))
+}
+
 /// The file as a whole, or why CS ignores it.
 pub fn parse(bytes: &[u8]) -> Result<SkinFile, String> {
     if bytes.len() > MAX_BYTES {

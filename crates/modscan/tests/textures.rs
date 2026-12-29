@@ -115,6 +115,52 @@ fn a_skin_material_file_in_a_bsa_is_found_and_loses_to_a_loose_one() {
     );
 }
 
+const DETAIL: &str = "shaders/skin/skin_detail_n.dds";
+
+/// Note OT: Community Shaders' skin detail map wins as a texture does and is no texture for the picker.
+#[test]
+fn the_skin_detail_map_of_community_shaders_wins_by_the_mod_order() {
+    let d = instance_fixture("+B\n+A\n");
+    let root = |store: &modscan::store::Store| {
+        store
+            .texture_location(DETAIL)
+            .unwrap()
+            .map(|(_, r)| std::path::PathBuf::from(r))
+    };
+    put(&d, "A", "Shaders/Skin/skin_detail_n.dds");
+    put(&d, "B", "shaders/skin/Skin_Detail_N.dds");
+    // Nothing else below Shaders is indexed.
+    put(&d, "B", "Shaders/Skin/other.dds");
+    let store = scan(&d);
+    assert_eq!(root(&store), Some(d.path().join("mods").join("B")));
+    assert!(store
+        .texture_location("shaders/skin/other.dds")
+        .unwrap()
+        .is_none());
+    assert!(store.texture_paths("", 10).unwrap().is_empty());
+    drop(store);
+    std::fs::remove_dir_all(d.path().join("mods/B/shaders")).unwrap();
+    assert_eq!(root(&scan(&d)), Some(d.path().join("mods").join("A")));
+}
+
+#[test]
+fn a_skin_detail_map_in_a_bsa_is_found() {
+    let d = instance_fixture("+A\n");
+    let r = d.path();
+    common::put(
+        r,
+        "mods/A/A.bsa",
+        &bsa(&[("shaders\\skin", "skin_detail_n.dds", b"DDS ")]),
+    );
+    common::put(r, "mods/A/A.esp", &b::plugin(0, &[], &[]));
+    common::put(r, "profiles/Default/plugins.txt", b"*A.esp\n");
+    let store = scan(&d);
+    assert_eq!(
+        store.texture_location(DETAIL).unwrap().expect("indexed").0,
+        modscan::store::KIND_BSA
+    );
+}
+
 #[test]
 fn rescan_drops_removed_textures() {
     let d = instance_fixture("+B\n+A\n");
