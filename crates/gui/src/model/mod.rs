@@ -1497,8 +1497,6 @@ pub struct AppModel {
     /// Note FB5: the restore step on the undo stack (its depth and the `history.pushes` it left, which identify it)
     /// and the recoveries it restored, for the toast's Undo.
     crash_restore: Option<(usize, u64, Vec<crate::crash_log::RecoveryFound>)>,
-    /// TX5: the sets restore's command id and preferences and records expected on this side of the step.
-    crash_step: Option<(u64, crate::sets_doc::Kept)>,
     /// Note NP2: a read-only document → the hash of the recovery its banner named. Only `refresh_banner` records it,
     /// from the discovery that draws the line, so a later crash's file moves the hold with the banner. Once the
     /// document is fixed and reloaded, that file alone skips the age test (fixing the document made it newer). An
@@ -2217,7 +2215,6 @@ impl AppModel {
             settings_error: None,
             recovery_key: None,
             crash_restore: None,
-            crash_step: None,
             held_recovery: Default::default(),
             offered_recovery: Default::default(),
             drawer_epoch: 0,
@@ -2575,6 +2572,7 @@ impl AppModel {
     /// `open_folder`; `list` puts `root` first in Recent. Cancel goes back without it: it has put Recent back itself,
     /// and the user may have removed that folder since (Note RJ6).
     fn open_folder_listed(&mut self, root: PathBuf, list: bool) {
+        self.hand_edit_waiting = false;
         self.recent.opened(&root);
         self.drop_queued_overwrite(dropped::FOLDER);
         self.next_step_pending = true;
@@ -2859,6 +2857,9 @@ impl AppModel {
         let Some(d) = self.sets_doc.as_mut() else {
             return;
         };
+        if let Some((_, prefs)) = &mut self.history.crash_step {
+            prefs.review = None;
+        }
         if d.export_without_review() == on {
             return;
         }
@@ -3549,6 +3550,7 @@ impl AppModel {
         let Some((previous, recent, mut history, selection, on_disk)) = self.opening.take() else {
             return;
         };
+        self.hand_edit_waiting = false;
         // AG93: Recent is as it was before the open, so a cancelled folder new to it is not listed.
         self.settings.recent = recent;
         self.save_settings();
@@ -3646,11 +3648,11 @@ impl AppModel {
             || self.profile_look.is_some()
     }
 
-    /// The work `busy()` and `edit_busy()` share besides the plan: an export, an Overwrite the next poll starts (Note
-    /// RD), the preview.
+    /// The NIF result can land after the frame's poll. Work waiting on it needs another frame.
     fn non_plan_busy(&self) -> bool {
-        let overwrite_due = self.export.queued.is_some() && !self.export.in_flight();
-        self.export.running.is_some() || overwrite_due || self.preview.working()
+        let poll_due =
+            (self.export.queued.is_some() || self.hand_edit_waiting) && !self.export.in_flight();
+        self.export.running.is_some() || poll_due || self.preview.working()
     }
 
     /// Note FL: a full plan runs behind a partial of the current edit, which the items show.
@@ -7943,8 +7945,6 @@ impl AppModel {
                 p.mark_type_alpha_edit();
             }
         }
-        // Export writes hash records outside history. Only a crash step can also
-        // restore the document's own copies, while they haven't changed (TX5).
         if let Some(d) = self.sets_doc.as_mut() {
             let side = usize::from(redo);
             if let Some(p) = &self.project {
@@ -7954,10 +7954,13 @@ impl AppModel {
                     &command.normal_prunes[side],
                 );
             }
-            if let Some((_, expected)) =
-                self.crash_step.as_mut().filter(|(id, _)| *id == command.id)
+            if let Some((_, expected)) = self
+                .history
+                .crash_step
+                .as_mut()
+                .filter(|(id, _)| *id == command.id)
             {
-                d.restore_crash_step(&s.project, expected);
+                d.restore_step(&s.project, expected);
                 self.refresh_target_mod();
             } else {
                 d.restore_keeping_json_sha(&s.project);
@@ -7973,17 +7976,26 @@ impl AppModel {
     }
 
     /// SJ4: neither direction may move the target or output folder under an export.
-    fn restore_held(&mut self, redo: bool) -> bool {
+    fn restore_blocked(&self, redo: bool) -> bool {
         let steps = if redo {
             &self.history.redo
         } else {
             &self.history.undo
         };
-        let held = self.export.in_flight()
+        self.export.in_flight()
             && self
+                .history
                 .crash_step
                 .as_ref()
-                .is_some_and(|(id, _)| steps.last().is_some_and(|c| c.id == *id));
+                .is_some_and(|(id, _)| steps.last().is_some_and(|c| c.id == *id))
+    }
+
+    pub(crate) fn crash_notice_waits(&self) -> bool {
+        self.crash_restore_on_top() && self.restore_blocked(false)
+    }
+
+    fn restore_held(&mut self, redo: bool) -> bool {
+        let held = self.restore_blocked(redo);
         if held {
             self.status_line =
                 "Wait for the export to end before undoing or redoing the crash restore".into();
@@ -8353,14 +8365,14 @@ impl AppModel {
                 let old = s.text();
                 s.restore(&t);
                 if s.text() != old {
-                    restored_sets = Some(s.kept());
+                    restored_sets = Some(s.crash_preferences());
                     s.add_dropped_keys(&recovered_keys);
                     restored.push(rec);
                 }
             }
         });
         self.automatic_step = None;
-        self.crash_step = restored_sets.map(|kept| (self.history.pushes, kept));
+        self.history.crash_step = restored_sets.map(|prefs| (self.history.pushes, prefs));
         if self.history.undo.len() > before {
             self.crash_restore = Some((self.history.undo.len(), self.history.pushes, restored));
             self.messages.notify_with(
@@ -9368,9 +9380,9 @@ impl AppModel {
         )]
         perm.set_readonly(false);
         std::fs::set_permissions(path, perm).map_err(fail)?;
+        self.refresh_banner();
         if self.unsaved() {
             self.status_line = "Read-only flag cleared: Save to write your changes".into();
-            self.refresh_banner();
         } else {
             self.reload_documents();
         }
@@ -9567,30 +9579,24 @@ impl AppModel {
 
     /// The finishers still use the original documents. Checking the disk target alone
     /// misses both a crash restore and changes between that check and the reload (TX3).
-    fn reload_held(&mut self, includes_sets: bool) -> bool {
+    fn reload_held(&mut self, from_save: bool) -> bool {
         if !self.export.in_flight() {
             return false;
         }
         self.export.approvals.clear();
         self.drop_queued_overwrite("Reload was requested");
-        let retry = "Reload after the export ends";
-        self.status_line = if includes_sets
-            && self
-                .sets_doc
-                .as_ref()
-                .is_some_and(|s| s.target_mod().is_some())
-        {
-            target_mod::TARGET_HELD
+        let retry = if from_save {
+            "Wait for the export to end, then save again"
         } else {
-            retry
-        }
-        .into();
+            "Reload after the export ends"
+        };
+        self.status_line = retry.into();
         self.messages.notify(messages::Severity::Info, retry);
         true
     }
 
     fn reload_both(&mut self, restore: bool) {
-        if self.reload_held(true) {
+        if self.reload_held(!restore) {
             self.dialog = None;
             return;
         }
@@ -9627,6 +9633,7 @@ impl AppModel {
     }
 
     fn reread_toml(&mut self) {
+        self.hand_edit_waiting = false;
         if let Some(p) = self.project.as_mut() {
             p.reload();
             let path = p.path().to_path_buf();
@@ -9959,7 +9966,7 @@ impl AppModel {
 
     pub fn resolve_external_change(&mut self, which: DocKind, overwrite: bool) {
         self.dialog = None;
-        if !overwrite && self.reload_held(matches!(which, DocKind::Project)) {
+        if !overwrite && self.reload_held(true) {
             return;
         }
         if overwrite && (self.saves_nothing() || self.refuse_unusable_save().is_err()) {
@@ -10008,6 +10015,7 @@ impl AppModel {
                         Err(e) => self.save_failed(which, &e),
                     }
                 } else {
+                    self.hand_edit_waiting = false;
                     s.reload();
                     let path = s.path().to_path_buf();
                     self.end_recovery_rights(&path);
@@ -10224,6 +10232,76 @@ mod tests {
     pub(super) fn bare_model() -> AppModel {
         let session = Arc::new(Session::new().expect("an encoder session"));
         AppModel::new(GuiSettings::default(), None, session)
+    }
+
+    fn waiting_hand_edit(root: &Path) -> AppModel {
+        let mut m = bare_model();
+        let file = root.join("sdc.toml");
+        std::fs::write(&file, "target = \"vanilla\"\n").unwrap();
+        m.open_folder(root.to_owned());
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        m.export.finish_after_nif = true;
+        std::fs::write(&file, "target = \"cs\"\n# another window\n").unwrap();
+        m.check_sources();
+        assert!(m.hand_edit_waiting);
+        m
+    }
+
+    #[test]
+    fn a_waiting_hand_edit_keeps_polling_after_the_nif_result() {
+        let root = tempfile::tempdir().unwrap();
+        let mut m = waiting_hand_edit(root.path());
+        assert!(!m.busy());
+        m.nif_export_result(Default::default());
+        assert!(m.busy(), "the app needs another poll");
+        assert!(m.wait_idle(Duration::from_secs(30)));
+        assert!(m.project.unwrap().text().contains("another window"));
+    }
+
+    #[test]
+    fn a_waiting_hand_edit_stays_out_of_the_next_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut m = waiting_hand_edit(root.path());
+        let file = other.path().join("sdc.toml");
+        std::fs::write(&file, "# opened\n").unwrap();
+        let sets = other.path().join("sdc-project.toml");
+        crate::crash_log::write_recovery_one(&sets, "[project]\njson_name = \"restored\"\n")
+            .unwrap();
+        m.open_folder(other.path().to_owned());
+        assert!(m.can_undo());
+        std::fs::write(file, "# changed after opening\n").unwrap();
+        m.poll();
+        assert_eq!(m.undo_label(), Some("Restore crash edits"));
+    }
+
+    #[test]
+    fn a_waiting_hand_edit_ends_on_cancel_open() {
+        let root = tempfile::tempdir().unwrap();
+        let mut m = bare_model();
+        let file = root.path().join("sdc.toml");
+        std::fs::write(&file, "# opened\n").unwrap();
+        m.open_folder(root.path().to_owned());
+        m.export.finish_after_nif = true;
+        std::fs::write(file, "# another window\n").unwrap();
+        assert!(!m.take_hand_edit() && m.hand_edit_waiting);
+        m.cancel_open();
+        assert!(m.root.is_none() && !m.hand_edit_waiting);
+    }
+
+    #[test]
+    fn a_waiting_hand_edit_ends_on_reload() {
+        for which in [None, Some(DocKind::Project), Some(DocKind::SdcToml)] {
+            let root = tempfile::tempdir().unwrap();
+            let mut m = waiting_hand_edit(root.path());
+            m.nif_export_result(Default::default());
+            if let Some(doc) = which {
+                m.resolve_external_change(doc, false);
+            } else {
+                m.reload_documents();
+            }
+            assert!(!m.hand_edit_waiting, "{which:?}");
+        }
     }
 
     #[test]

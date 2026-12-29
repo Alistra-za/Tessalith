@@ -385,6 +385,9 @@ impl AppModel {
             return Err("sdc-project.toml is read-only, so the target mod can't be saved");
         };
         let was_dirty = d.defer_record_save();
+        if let Some((_, prefs)) = &mut self.history.crash_step {
+            prefs.target = None;
+        }
         d.set_target_mod(p.as_deref());
         if was_dirty {
             self.status_line =

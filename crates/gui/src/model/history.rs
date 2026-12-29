@@ -114,6 +114,8 @@ impl Command {
 
 #[derive(Debug, Default)]
 pub struct History {
+    /// TX5: the id of the sets restore and the preferences still following it.
+    pub(super) crash_step: Option<(u64, crate::sets_doc::CrashPreferences)>,
     pub undo: Vec<Command>,
     pub redo: Vec<Command>,
     /// Note FC3: every `push` counts here, merges included: a row that offers `Undo` remembers the count its step
@@ -295,6 +297,7 @@ impl History {
     }
 
     pub fn clear(&mut self) {
+        self.crash_step = None;
         self.undo.clear();
         self.redo.clear();
         self.retype_untouched.clear();
@@ -310,6 +313,7 @@ impl History {
             std::mem::take(&mut self.undo),
             std::mem::take(&mut self.redo),
         );
+        let crash_step = self.crash_step.take();
         self.clear();
         let mut steps = undo.iter().chain(&redo);
         if steps.any(|c| c.before.sdc_toml != c.after.sdc_toml) {
@@ -321,6 +325,7 @@ impl History {
                 state.skipped.clone_from(skipped);
             }
         }
+        self.crash_step = crash_step;
         (self.undo, self.redo) = (undo, redo);
     }
     /// `clear` for a reload of `sdc-project.toml` alone (Note PB6): the preset switch in force is in `sdc.toml`, which

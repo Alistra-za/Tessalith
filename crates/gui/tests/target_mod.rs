@@ -2245,6 +2245,43 @@ fn a_dead_draft_folder_does_not_stop_a_texture_export() {
 }
 
 #[test]
+fn a_reload_from_a_save_dialog_during_export_says_to_save_again() {
+    use sdc_gui::model::DocKind;
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = with_a_target(d.path());
+    m.export.running = Some(Default::default());
+    for which in [Some(DocKind::Project), Some(DocKind::SdcToml), None] {
+        if let Some(doc) = which {
+            m.resolve_external_change(doc, false);
+        } else {
+            m.resolve_rename_conflict(false);
+        }
+        assert_eq!(m.status_line, "Wait for the export to end, then save again");
+        assert_eq!(
+            m.messages.entries().next_back().unwrap().text,
+            m.status_line
+        );
+    }
+}
+
+#[test]
+fn clearing_a_read_only_flag_updates_problems_even_when_reload_waits() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _) = with_a_target(d.path());
+    m.save().unwrap();
+    let file = m.project.as_ref().unwrap().path().to_owned();
+    let mut permissions = std::fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&file, permissions).unwrap();
+    m.refresh_banner();
+    assert!(!m.unsaved() && m.read_only_flags.contains(&file));
+    m.export.running = Some(Default::default());
+    m.clear_read_only_flag(&file).unwrap();
+    assert!(!std::fs::metadata(&file).unwrap().permissions().readonly());
+    assert!(!m.read_only_flags.contains(&file));
+}
+
+#[test]
 fn a_reload_during_export_keeps_the_export_folder() {
     reload_during_export(Some(sdc_gui::model::DocKind::Project));
 }
@@ -2317,9 +2354,10 @@ fn a_reload_cannot_restore_a_new_target_during_export() {
         .unwrap();
     m.reload_documents();
     assert_eq!(m.sets_doc.as_ref().unwrap().target_mod(), Some(target));
+    assert_eq!(m.status_line, "Reload after the export ends");
     assert_eq!(
-        m.status_line,
-        "The target mod can't change while an export runs"
+        m.messages.entries().next_back().unwrap().text,
+        m.status_line
     );
     idle(&mut m);
     assert!(pgp_json_path(&m).is_file(), "{}", said(&m));
@@ -2362,7 +2400,7 @@ fn the_target_mod_cannot_change_while_an_export_runs() {
     m.reload_documents();
     assert_eq!(
         (now(&m), m.status_line.as_str()),
-        (Some(target.clone()), NO)
+        (Some(target.clone()), "Reload after the export ends")
     );
     m.resolve_external_change(sdc_gui::model::DocKind::Project, false);
     assert_eq!(now(&m), Some(target), "after the changed-on-disk dialog");

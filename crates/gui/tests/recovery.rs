@@ -358,13 +358,35 @@ fn a_repair_of_sdc_toml_keeps_the_sets_restore_undoable() {
     }
 }
 
+#[test]
+fn a_restore_toast_waits_out_a_long_export() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, _) = crashed_both(d.path(), ORIGINAL, CRASHED, SETS_CRASHED);
+    m.export.running = Some(Default::default());
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .build_ui_state(
+            |ui, (m, now): &mut (AppModel, std::time::Instant)| {
+                sdc_gui::ui::messages::draw_at(ui.ctx(), m, *now)
+            },
+            (m, std::time::Instant::now()),
+        );
+    h.step();
+    h.state_mut().1 += Duration::from_secs(60);
+    h.step();
+    assert!(restore_toast(&h.state().0));
+}
+
 /// The toast's own `Undo` button does the same through the drawn toast, and the toast goes.
 #[test]
 fn the_drawn_toast_has_an_undo_button_that_rejects_the_recovery() {
     use eframe::egui;
     use egui_kittest::kittest::Queryable;
     let d = tempfile::tempdir().unwrap();
-    let (m, _, rec) = crashed(d.path(), ORIGINAL, CRASHED);
+    let (mut m, rec, sets_rec) = crashed_both(d.path(), ORIGINAL, CRASHED, SETS_CRASHED);
+    m.export.running = Some(Default::default());
     let t0 = std::time::Instant::now();
     let mut h = egui_kittest::Harness::builder()
         .with_context_setup(|ctx| {
@@ -384,8 +406,20 @@ fn the_drawn_toast_has_an_undo_button_that_rejects_the_recovery() {
     for _ in 0..3 {
         h.step();
     }
+    assert!(rec.exists() && sets_rec.exists());
+    assert_eq!(text(h.state()), CRASHED);
+    assert!(
+        restore_toast(h.state()),
+        "a refused Undo must stay available"
+    );
+    h.state_mut().export.running = None;
+    h.get_by_label("Undo the restored crash edits").click();
+    for _ in 0..3 {
+        h.step();
+    }
     assert_eq!(text(h.state()), ORIGINAL);
-    assert!(!rec.exists());
+    assert_eq!(sets_text(h.state()), SETS_SAVED);
+    assert!(!rec.exists() && !sets_rec.exists());
     assert!(h.query_by_label(TOAST).is_none(), "the toast went");
 }
 

@@ -172,7 +172,7 @@ fn undo_of_a_restore_leaves_a_repaired_sdc_toml_as_it_is() {
     let root = d.path().join("textures");
     let toml = root.join("sdc.toml");
     std::fs::write(&toml, "target = = broken\n").unwrap();
-    let saved = "[project]\njson_name = \"saved\"\n";
+    let saved = PREFS;
     let edits = "[project]\njson_name = \"crashed\"\n";
     let rec = crashed(&root.join("sdc-project.toml"), saved, edits);
     let mut m = unopened();
@@ -198,6 +198,7 @@ fn undo_of_a_restore_leaves_a_repaired_sdc_toml_as_it_is() {
     idle(&mut m);
     assert_eq!(text(&m), repaired, "the restore");
     assert!(!sets_text(&m).contains("crashed") && rec.exists());
+    assert!(m.export_without_review());
     m.redo();
     idle(&mut m);
     assert_eq!(text(&m), repaired, "the restore again");
@@ -680,6 +681,108 @@ fn saved_sets(m: &mut sdc_gui::model::AppModel, sets: &std::path::Path) -> Strin
     m.set_json_name("after");
     m.save().unwrap();
     std::fs::read_to_string(sets).unwrap()
+}
+
+#[test]
+fn a_restore_step_keeps_live_records_in_both_directions() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, _, sets) = project(d.path());
+    let records = |hash: &str| {
+        format!("last_json_sha256 = \"{hash}\"\n[project.pgp_json_sha256]\n\"C:/out/pbr.json\" = \"{hash}\"\n")
+    };
+    let saved = format!("{SETS}{}", records("first"));
+    let edits = format!("{SETS_EDIT}{}", records("second"));
+    crashed(&sets, &saved, &edits);
+    let mut m = open(&root);
+    assert_eq!(sets_text(&m), edits);
+    m.undo();
+    idle(&mut m);
+    let check = |text: &str, name: &str, hash: &str| {
+        let doc: toml::Table = toml::from_str(text).unwrap();
+        let project = &doc["project"];
+        assert_eq!(project["json_name"].as_str(), Some(name));
+        assert_eq!(project["last_json_sha256"].as_str(), Some(hash));
+        assert_eq!(
+            project["pgp_json_sha256"]["C:/out/pbr.json"].as_str(),
+            Some(hash)
+        );
+    };
+    check(&sets_text(&m), "saved", "second");
+    assert!(m.unsaved());
+
+    // An export while undone can leave the original hash in the document again.
+    m.sets_doc.as_mut().unwrap().restore(&saved);
+    m.redo();
+    idle(&mut m);
+    m.save().unwrap();
+    check(&std::fs::read_to_string(sets).unwrap(), "crashed", "first");
+}
+
+#[test]
+fn a_restore_step_leaves_even_a_repeat_pick_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, _, sets) = project(d.path());
+    let edits = format!("{PREFS}target_mod = \"C:/restored\"\n");
+    crashed(&sets, SETS_EDIT, &edits);
+    let mut m = open(&root);
+    m.set_export_without_review(true);
+    m.set_target_mod(Some("C:/restored".into())).unwrap();
+    m.set_export_folder("C:/out".into());
+    idle(&mut m);
+    m.undo();
+    idle(&mut m);
+    m.save().unwrap();
+    let saved = std::fs::read_to_string(sets).unwrap();
+    for key in [
+        "crashed",
+        "export_without_review = true",
+        "C:/restored",
+        "C:/out",
+    ] {
+        assert!(saved.contains(key), "{saved}");
+    }
+}
+
+#[test]
+fn a_restore_step_cannot_reattach_a_change_outside_the_picker() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, _, sets) = project(d.path());
+    crashed(&sets, PREFS, SETS_EDIT);
+    let mut m = open(&root);
+    m.sets_doc.as_mut().unwrap().set_export_without_review(true);
+    m.undo();
+    idle(&mut m);
+    m.sets_doc
+        .as_mut()
+        .unwrap()
+        .set_export_without_review(false);
+    m.redo();
+    idle(&mut m);
+    m.undo();
+    idle(&mut m);
+    assert!(!m.export_without_review());
+}
+
+#[test]
+fn a_restore_step_returns_with_its_history_after_cancel_open() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let (root, _, sets) = project(a.path());
+    let (other, toml, _) = project(b.path());
+    crashed(&sets, PREFS, SETS_EDIT);
+    crashed(&toml, TOML, TOML_EDIT);
+    let mut m = open(&root);
+    m.save().unwrap();
+    assert!(!m.unsaved());
+    m.open_folder(other);
+    assert!(m.can_cancel_open() && m.can_undo());
+    m.cancel_open();
+    idle(&mut m);
+    assert_eq!(m.root.as_ref(), Some(&root));
+    assert_eq!(m.undo_label(), Some("Restore crash edits"));
+    m.undo();
+    idle(&mut m);
+    assert_eq!(sets_text(&m), PREFS);
 }
 
 #[test]
