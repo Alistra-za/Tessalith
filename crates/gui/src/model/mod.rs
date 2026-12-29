@@ -7911,18 +7911,9 @@ impl AppModel {
                 last.after = after;
                 true
             }
-            _ if recipe => {
-                // A late fill is a step between the current state and the next Redo. Undo of that
-                // Redo must come back here, leaving the later edit's own result intact (VB2).
-                let mut redo = std::mem::take(&mut self.history.redo);
-                if let Some(next) = redo.last_mut() {
-                    next.before = after;
-                }
-                let recorded =
-                    self.record_step("Packing recipe", None, before, dirty, previous_type_alpha);
-                self.history.redo = redo;
-                recorded.is_some()
-            }
+            _ if recipe => self
+                .record_step("Packing recipe", None, before, dirty, previous_type_alpha)
+                .is_some(),
             _ => {
                 let label = label.unwrap_or_else(|| field_step_label("Reset", "format"));
                 self.record_step(&label, Some(key.into()), before, dirty, previous_type_alpha)

@@ -129,8 +129,6 @@ pub struct History {
     /// Note FC1 R5: the untouched recorded sub-types when the presets were saved; the settled plan re-types them.
     /// Part of the history so every reset (open, reload) drops it.
     pub retype_untouched: Vec<(String, serde_json::Value)>,
-    /// VB3: the rename whose settled normal follow belongs to its Undo step.
-    pub(super) rename_follow: Option<String>,
     /// A deliberate Undo of a shader follow survives the replan it starts.
     pub(super) normal_followed: std::collections::HashSet<String>,
     /// Note NC12: the step id of the last preset switch that left the undo stack while still in force: the `LIMIT` pushed
@@ -349,7 +347,6 @@ impl History {
         self.undo.clear();
         self.redo.clear();
         self.retype_untouched.clear();
-        self.rename_follow = None;
         self.normal_followed.clear();
         self.evicted_switch = None;
         self.follow_held.clear();

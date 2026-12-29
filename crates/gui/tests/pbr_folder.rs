@@ -1747,63 +1747,6 @@ fn a_refused_alias_of_another_mod_reaches_neither_the_json_nor_a_path() {
 }
 
 #[test]
-fn a_packed_maps_alias_and_the_other_normal_are_one_step() {
-    let d = tempfile::tempdir().unwrap();
-    let key = "a/coat_n.png";
-    let map = "a/other_rmaos.png";
-    let mut m = textures_fixture(d.path(), &["a/coat.png", key, map], "");
-    let before = m.history.undo.len();
-    assert_eq!(m.untouched_normal(key), Some(Subtype::Normal));
-    assert!(rename_inputs(&mut m, &[(map, "a/coat_rmaos.png")]));
-    settle(&mut m);
-    assert_eq!(m.untouched_normal(key), Some(Subtype::PbrNormal));
-    assert!(m.clear_input_alias(&[map.into()]));
-    settle(&mut m);
-    assert_eq!(m.untouched_normal(key), Some(Subtype::Normal));
-    assert_eq!(m.history.undo.len(), before + 2);
-    for expected in [Subtype::PbrNormal, Subtype::Normal] {
-        m.undo();
-        settle(&mut m);
-        assert_eq!(m.untouched_normal(key), Some(expected));
-    }
-    assert!(!m.unsaved());
-    for expected in [Subtype::PbrNormal, Subtype::Normal] {
-        m.redo();
-        settle(&mut m);
-        assert_eq!(m.untouched_normal(key), Some(expected));
-    }
-}
-
-#[test]
-fn moving_a_packed_map_keeps_a_claimed_or_locked_normal() {
-    let key = "a/coat_n.png";
-    let map = "a/coat_rmaos.png";
-    for guard in ["type", "alpha", "lock"] {
-        let d = tempfile::tempdir().unwrap();
-        let mut m = textures_fixture(d.path(), &["a/coat.png", key, map], "");
-        assert_eq!(m.untouched_normal(key), Some(Subtype::PbrNormal));
-        match guard {
-            "type" => m.decide(key, Answer::Subtype(Subtype::PbrNormal)),
-            "alpha" => m.set_field(key, "alpha.policy", json!("remove")),
-            _ => m.set_slot_lock("a/coat", 2, true).unwrap(),
-        }
-        settle(&mut m);
-        assert_eq!(m.untouched_normal(key), None, "{guard}");
-        assert!(rename_inputs(&mut m, &[(map, "a/other_rmaos.png")]));
-        settle(&mut m);
-        let p = m.project.as_ref().unwrap();
-        assert_eq!(
-            p.file_value(key, "subtype"),
-            Some(json!("pbr_normal")),
-            "{guard}"
-        );
-        if guard == "alpha" {
-            assert_eq!(p.file_value(key, "alpha.policy"), Some(json!("remove")));
-        }
-    }
-}
-
-#[test]
 fn clearing_input_aliases_respects_the_old_sets_lock() {
     const BASE: &str = "textures/a/loose.png";
     const KEY: &str = "textures/a/loose_n.png";

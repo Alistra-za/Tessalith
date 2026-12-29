@@ -2696,14 +2696,6 @@ fn undo_of_a_repeated_skin_pick_keeps_the_first_recipe_waiting() {
     idle(&mut m);
     assert_eq!(code(&m, RFAOS, 2), Some(40));
     assert_eq!(m.explicit_recipe(RFAOS), PackRecipe::Rfaos);
-    assert_eq!(m.history.redo.len(), 2);
-    let filled = text(&m);
-    m.redo();
-    idle(&mut m);
-    assert_eq!(code(&m, RMAOS, 2), Some(40));
-    m.undo();
-    idle(&mut m);
-    assert_eq!(text(&m), filled);
     m.undo();
     m.undo();
     idle(&mut m);
@@ -2835,7 +2827,7 @@ fn the_landed_fuzz_recipe_survives_undo_of_a_later_edit_before_the_plan() {
     assert!(m.can_redo());
     idle(&mut m);
     assert_eq!(code(&m, RFAOS, 2), Some(40));
-    assert!(m.can_redo());
+    assert!(!m.can_redo());
     assert_eq!(m.undo_label(), Some("Packing recipe"));
     m.undo();
     m.undo();

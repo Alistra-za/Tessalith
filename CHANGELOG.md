@@ -3,9 +3,8 @@
 ## Unreleased
 
 - Fixed: Undo keeps the old format and leaves Redo available when a preset alias changes the automatic texture type after a format correction.
-- Fixed: Undo and Redo of **Restore crash edits** keep obsolete RFAOS marks out of the project.
-- Fixed: Picking Skin albedo, Diffuse, then Skin albedo before planning finishes keeps the right fills when you undo. A delayed recipe change keeps Redo available.
-- Fixed: Changing a map’s input name lets the other normal in its set enter or leave PBR. One Undo restores the name and automatic type together.
+- Fixed: Obsolete automatic RFAOS entries stay out of `sdc-project.toml` when you undo and reapply **Restore crash edits**.
+- Fixed: If you pick Skin albedo, Diffuse, then Skin albedo before planning finishes, undoing the last two picks keeps your fills.
 - Fixed: Undoing a duplicate, a move and an input rename leaves a previously clean project free of unsaved changes.
 - Fixed: Ctrl+Z and Ctrl+Y on **Restore crash edits** include the export folder, **Export without review** and target mod. Later choices stay in place.
 - Fixed: After a successful repair, **Not written** clears a records entry that waited only for the removal of an old path spelling.
