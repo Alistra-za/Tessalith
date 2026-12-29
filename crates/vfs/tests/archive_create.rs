@@ -5042,3 +5042,74 @@ fn a_read_only_archive_found_while_packing_is_refused_unasked() {
     let displaced = fx.dest.join("_sdc").join("displaced");
     assert_eq!(std::fs::read_dir(displaced).unwrap().count(), 0);
 }
+
+/// bug-51: a kept foreign archive with its own unrecorded plugin beside it says which plugin loads it.
+#[test]
+fn a_kept_foreign_archive_names_the_plugin_beside_it() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"mesh");
+    put(&fx, "X1.bsa", b"stale");
+    put(&fx, "X2 - Textures.bsa", b"stale");
+    put(&fx, "X3.bsa", b"stale");
+    put(&fx, "X1.esp", b"someone's");
+    put(&fx, "X2.esp", b"someone's");
+    let report = run(&fx.opts()).unwrap();
+    let warning = |name: &str| {
+        report
+            .pack
+            .warnings
+            .iter()
+            .find(|w| w.starts_with(&format!("{name} is here")))
+            .unwrap_or_else(|| panic!("{:?}", report.pack.warnings))
+    };
+    assert!(warning("X1.bsa").contains("X1.esp"));
+    assert!(warning("X2 - Textures.bsa").contains("X2.esp"));
+    assert!(!warning("X3.bsa").contains(".esp"));
+    assert_eq!(fx.read("X1.bsa"), b"stale");
+    assert_eq!(fx.read("X1.esp"), b"someone's");
+}
+
+/// bug-51: a plugin this run wrote is recorded, so it is not named.
+#[test]
+fn a_kept_foreign_archive_does_not_name_a_recorded_plugin() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"mesh");
+    put(&fx, "X - Textures.bsa", b"stale");
+    let mut opts = fx.opts();
+    opts.loader_plugin = true;
+    let report = run(&opts).unwrap();
+    let warnings = &report.pack.warnings;
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.starts_with("X - Textures.bsa is here")),
+        "{warnings:?}"
+    );
+    assert!(!warnings.iter().any(|w| w.contains(".esp")), "{warnings:?}");
+}
+
+/// bug-51: a plugin another pack's record lists is not named either.
+#[test]
+fn a_kept_foreign_archive_does_not_name_a_peers_plugin() {
+    let fx = Fx::new();
+    fx.add(r"meshes\a\a.nif", b"mesh");
+    let mut peer = opts_for(&fx.root.join("Peer"), &fx.dest);
+    std::fs::create_dir_all(peer.input.join("meshes")).unwrap();
+    std::fs::write(peer.input.join("meshes").join("p.nif"), b"peer").unwrap();
+    peer.name = "X1".into();
+    peer.loader_plugin = true;
+    run(&peer).unwrap();
+    put(&fx, "X1 - Textures.bsa", b"stale");
+    let report = run(&fx.opts()).unwrap();
+    let warnings = &report.pack.warnings;
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.starts_with("X1 - Textures.bsa is here")),
+        "{warnings:?}"
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("X1.esp")),
+        "{warnings:?}"
+    );
+}

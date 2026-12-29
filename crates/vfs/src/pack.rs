@@ -1778,7 +1778,7 @@ fn pack_impl(
             record: record_file,
         }
         .replace(record.as_ref(), held, targets, stale, hooks, &mut notes)?;
-        check.warn_after_success(&names, hooks, &mut notes);
+        check.warn_after_success(&names, &plugins, hooks, &mut notes);
         published
     } else {
         if cancelled() {
@@ -2283,7 +2283,36 @@ impl<'a> ArchiveCheck<'a> {
         Ok(held)
     }
 
-    fn warn_after_success(&self, names: &[String], hooks: &Hooks, warnings: &mut Vec<String>) {
+    /// The `.esp` beside the archive `name` that loads it, when no record lists that plugin.
+    fn unrecorded_plugin_of(&self, name: &str, written: &[String]) -> Option<String> {
+        let mut stem = name.get(..name.len().checked_sub(".bsa".len())?)?;
+        if let Some(cut) = stem.len().checked_sub(" - Textures".len()) {
+            if stem
+                .get(cut..)
+                .is_some_and(|s| s.eq_ignore_ascii_case(" - Textures"))
+            {
+                stem = &stem[..cut];
+            }
+        }
+        let plugin = format!("{stem}.esp");
+        let path = self.dirs.dest.join(&plugin);
+        (path.is_file()
+            && !written.iter().any(|p| p.eq_ignore_ascii_case(&plugin))
+            && self
+                .claims
+                .protect_at(&plugin, std::slice::from_ref(&path))
+                .is_none())
+        .then_some(plugin)
+    }
+
+    /// `names` and `plugins` are what this run wrote and recorded.
+    fn warn_after_success(
+        &self,
+        names: &[String],
+        plugins: &[String],
+        hooks: &Hooks,
+        warnings: &mut Vec<String>,
+    ) {
         for record in &self.claims.unreadable {
             warnings.push(format!("could not check ownership in {record}"));
         }
@@ -2308,9 +2337,17 @@ impl<'a> ArchiveCheck<'a> {
                     .protect_at(name, std::slice::from_ref(&path))
                     .is_none()
             {
-                warnings.push(format!(
+                use std::fmt::Write as _;
+                let mut warning = format!(
                     "{name} is here and is not recorded as Tessalith's; the game still loads it beside an active plugin of its name"
-                ));
+                );
+                if let Some(plugin) = self.unrecorded_plugin_of(name, plugins) {
+                    let _ = write!(
+                        warning,
+                        "; {plugin} is such a plugin, and is not recorded either"
+                    );
+                }
+                warnings.push(warning);
             }
         }
     }
