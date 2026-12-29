@@ -1618,7 +1618,17 @@ fn a_copy_follows_a_twin_re_encoded_to_the_same_bytes() {
         let _hook = engine::publish::on_before_copy_read(&van.join(CUP), move || {
             count.fetch_add(1, Ordering::Relaxed);
         });
+        let hashes = Arc::new(AtomicU32::new(0));
+        let count = hashes.clone();
+        let _hash = engine::publish::on_destination_hash(&van.join(CUP), move || {
+            count.fetch_add(1, Ordering::Relaxed);
+        });
         also(req.clone(), &sp).0.unwrap();
+        assert_eq!(
+            hashes.load(Ordering::Relaxed),
+            0,
+            "{case}: destination hashes"
+        );
         assert_eq!(reads.load(Ordering::Relaxed), 0, "{case}");
         assert_eq!(record(&van, CUP).raw, refreshed, "{case}");
 
