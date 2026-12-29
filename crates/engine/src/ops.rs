@@ -8,6 +8,7 @@ use crate::config::*;
 use crate::dilate::dilate_under_zero_alpha;
 use crate::image::{Rgba32F, SourceInfo};
 use crate::profile::{self, Stage as Timing};
+use rayon::prelude::*;
 
 #[cfg(test)]
 thread_local! {
@@ -317,11 +318,14 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
         && matches!(domain, Domain::LinearLight | Domain::Hdr | Domain::HdrSrgb)
     {
         let _span = profile::span(Timing::SrgbDecode);
-        for px in &mut img.px {
-            for c in &mut px[..3] {
-                *c = srgb_to_linear(*c); // (5) RGB only
+        let rows = img.px.par_chunks_mut(img.width as usize);
+        profile::for_each_row(rows, Timing::SrgbDecode, |row| {
+            for px in row {
+                for c in &mut px[..3] {
+                    *c = srgb_to_linear(*c);
+                }
             }
-        }
+        });
     }
     if domain.is_hdr() {
         // BC6H UF16 has no negatives: clamp the base so mip 0 and the accumulated levels agree.
@@ -585,6 +589,23 @@ pub(crate) mod tests {
         let w = preprocess(Rgba32F::new(6, 6, [0.5, 0.5, 0.5, 1.0]), &p);
         assert_ne!((w.img.width, w.img.height), (6, 6));
         assert_eq!(w.source_coverage, Some(1.0));
+    }
+
+    #[test]
+    fn transfer_rows_decode_rgb_and_keep_alpha() {
+        let mut p = profile(Subtype::Diffuse);
+        p.alpha.policy = AlphaPolicy::Blend;
+        let mut img = Rgba32F::new(64, 32, [0.0; 4]);
+        for (i, q) in img.px.iter_mut().enumerate() {
+            let v = (i + 1) as f32 / 2048.0;
+            *q = [v, v * v, 1.0 - v, 0.25 + 0.5 * v];
+        }
+        let out = preprocess(img.clone(), &p).img;
+        assert_eq!((out.width, out.height), (64, 32));
+        for ([r, g, b, a], actual) in img.px.into_iter().zip(out.px) {
+            let want = [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a];
+            assert_eq!(actual.map(f32::to_bits), want.map(f32::to_bits));
+        }
     }
 
     #[test]

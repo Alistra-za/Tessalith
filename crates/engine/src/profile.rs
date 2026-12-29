@@ -103,7 +103,14 @@ impl Stage {
     }
 
     pub fn is_row(self) -> bool {
-        matches!(self, Self::EncodeBand | Self::ResizeRows | Self::FilterRows)
+        matches!(
+            self,
+            Self::EncodeBand
+                | Self::ResizeRows
+                | Self::FilterRows
+                | Self::Quantize
+                | Self::SrgbDecode
+        )
     }
 }
 
@@ -756,7 +763,7 @@ mod tests {
             );
             assert_eq!(
                 s.is_row(),
-                [EncodeBand, ResizeRows, FilterRows].contains(&s)
+                [EncodeBand, ResizeRows, FilterRows, Quantize, SrgbDecode].contains(&s)
             );
         }
     }
