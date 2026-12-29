@@ -3,36 +3,78 @@
 
 use super::rs_files;
 
-/// `line` with the bodies of string and char literals and any `//` comment removed, so a brace or a keyword in a
-/// literal does not count. A string or char keeps its quotes.
-fn strip_literals(line: &str) -> String {
+enum Lex {
+    Code,
+    String,
+    Raw(usize),
+    Comment(usize),
+}
+
+/// Keep quotes for attributes, but ignore braces and keywords inside literals and comments.
+/// A line break can end a line comment, never a string or a nested block comment.
+fn strip_literals(line: &str, state: &mut Lex) -> String {
     let c: Vec<char> = line.chars().collect();
     let (mut out, mut i) = (String::new(), 0);
     while i < c.len() {
-        let ident_before = i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_');
-        if c[i] == '/' && c.get(i + 1) == Some(&'/') {
+        let pair = c.get(i..i + 2);
+        match state {
+            Lex::Comment(depth) => {
+                if pair == Some(&['/', '*']) {
+                    *depth += 1;
+                    i += 2;
+                } else if pair == Some(&['*', '/']) {
+                    *depth -= 1;
+                    if *depth == 0 {
+                        *state = Lex::Code;
+                    }
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            Lex::Raw(hashes) => {
+                if c[i] == '"' && (1..=*hashes).all(|h| c.get(i + h) == Some(&'#')) {
+                    i += *hashes;
+                    *state = Lex::Code;
+                }
+                i += 1;
+                continue;
+            }
+            Lex::String => {
+                if c[i] == '"' {
+                    *state = Lex::Code;
+                }
+                i += if c[i] == '\\' { 2 } else { 1 };
+                continue;
+            }
+            Lex::Code => {}
+        }
+        if pair == Some(&['/', '/']) {
             break;
         }
-        if c[i] == 'r' && !ident_before {
-            let mut j = i + 1;
+        if pair == Some(&['/', '*']) {
+            *state = Lex::Comment(1);
+            out.push(' ');
+            i += 2;
+            continue;
+        }
+        let ident_before = i > 0 && (c[i - 1].is_alphanumeric() || c[i - 1] == '_');
+        if !ident_before && (c[i] == 'r' || matches!(pair, Some(['b' | 'c', 'r']))) {
+            let start = i + if c[i] == 'r' { 1 } else { 2 };
+            let mut j = start;
             while c.get(j) == Some(&'#') {
                 j += 1;
             }
             if c.get(j) == Some(&'"') {
-                let hashes = j - i - 1;
-                let close = (j + 1..c.len())
-                    .find(|&k| c[k] == '"' && (1..=hashes).all(|h| c.get(k + h) == Some(&'#')));
+                *state = Lex::Raw(j - start);
                 out.push_str("\"\"");
-                let Some(k) = close else { break };
-                i = k + 1 + hashes;
+                i = j + 1;
                 continue;
             }
         }
         if c[i] == '"' {
-            i += 1;
-            while i < c.len() && c[i] != '"' {
-                i += if c[i] == '\\' { 2 } else { 1 };
-            }
+            *state = Lex::String;
             i += 1;
             out.push_str("\"\"");
         } else if c[i] == '\'' && c.get(i + 1) == Some(&'\\') {
@@ -64,9 +106,10 @@ struct CodeLine {
 
 fn code_lines(text: &str) -> Vec<CodeLine> {
     let mut depth = 0;
+    let mut state = Lex::Code;
     text.lines()
         .map(|l| {
-            let code = strip_literals(l);
+            let code = strip_literals(l, &mut state);
             let (start, mut low) = (depth, depth);
             for ch in code.chars() {
                 match ch {
@@ -118,7 +161,7 @@ fn calls_helper(code: &str, helper: &str) -> bool {
     })
 }
 
-/// True when `code` holds `return;`, `return }` or `return Ok(());`.
+/// True when `code` holds `return;`, `return,`, `return }` or `return Ok(());`.
 fn has_return(code: &str) -> bool {
     code.match_indices("return").any(|(at, _)| {
         let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
@@ -126,9 +169,7 @@ fn has_return(code: &str) -> bool {
         let rest = &code[at + 6..];
         let after = rest.bytes().next().is_some_and(ident);
         let rest = rest.trim_start();
-        !before
-            && !after
-            && (rest.starts_with(';') || rest.starts_with('}') || rest.starts_with("Ok(())"))
+        !before && !after && (rest.starts_with([';', ',', '}']) || rest.starts_with("Ok(())"))
     })
 }
 
@@ -137,9 +178,8 @@ const SKIP_HELPERS: [&str; 2] = ["render_state()", "skip_byte_pins()"];
 
 /// The early returns in the `#[test]` functions of `text` that give no reason (Note LH3), as `label:line`, and the
 /// `helpers` entries seen at a return line.
-// shortcut: line by line, so a string (raw or ordinary) spanning lines and a `/* */` block comment can miscount braces,
-// a `return` inside a closure counts as the test's own, and a match arm `=> return,` is not seen as a return at all;
-// upgrade when a test does any of these.
+// shortcut: a closure's return counts as the test's own. This can ask for an extra explanation
+// but cannot hide a skip. Track closure bodies if the scan flags a checked test for this reason.
 // shortcut: the checks are positional, so a print whose block closes on its own line before the return
 // (`if a() { println!("a"); }` above `if b() { return; }`) and a helper behind `||` on the condition line
 // (`if other() || skip_byte_pins() {`) both pass, as do a helper on a `{ } else {` line above the return (the
@@ -164,7 +204,7 @@ fn unexplained_returns(
     let (mut hits, mut seen) = (Vec::new(), std::collections::BTreeSet::new());
     let mut i = 0;
     while i < raw.len() {
-        if !is_fn_line(raw[i]) {
+        if !is_fn_line(&ln[i].code) {
             i += 1;
             continue;
         }
@@ -173,12 +213,14 @@ fn unexplained_returns(
         while a > 0 && !raw[a - 1].trim().is_empty() && !ends(&ln[a - 1], &[';', '{', '}']) {
             a -= 1;
         }
-        let attrs = &raw[a..i];
-        if !attrs.iter().any(|l| l.trim() == "#[test]") {
+        let attrs = &ln[a..i];
+        if !attrs.iter().any(|l| l.code.trim() == "#[test]") {
             i += 1;
             continue;
         }
-        let ignored = attrs.iter().any(|l| l.trim().starts_with("#[ignore = \""));
+        let ignored = attrs
+            .iter()
+            .any(|l| l.code.trim().starts_with("#[ignore = \""));
         let d0 = ln[i].start;
         let (mut opened, mut nested) = (false, None::<(i32, bool)>);
         let mut j = i;
@@ -190,7 +232,7 @@ fn unexplained_returns(
                     nested = None;
                 }
                 true
-            } else if j > i && is_fn_line(raw[j]) {
+            } else if j > i && is_fn_line(&l.code) {
                 let op = l.code.contains('{');
                 if !(op && l.end <= l.start) {
                     nested = Some((l.start, op));
@@ -221,7 +263,7 @@ fn unexplained_returns(
                     while k > i && !ends(&ln[k - 1], &[';', '{', '}']) {
                         k -= 1;
                     }
-                    excused |= raw[k].trim_start().starts_with("assert");
+                    excused |= ln[k].code.trim_start().starts_with("assert");
                 }
                 if !excused {
                     hits.push(format!("{label}:{}", j + 1));
@@ -274,6 +316,33 @@ fn every_early_return_in_a_test_says_why() {
         hits.is_empty(),
         "{} files read; a test returns early without saying why: print the reason (eprintln!(\"skipped: ...\")) on or within three lines above the return, or give the test #[ignore = \"...\"], or end it after an assertion: {hits:#?}",
         files.len()
+    );
+}
+
+#[test]
+fn tests_after_multiline_literals_still_count() {
+    for literal in [
+        "\"one\\\n{ return; \\\"two\\\"\nthree\"",
+        "r\"one\n{ return;\nthree\"",
+        "r##\"one\n\"# { return;\nthree\"##",
+        "br#\"one\n{ return; //\nthree\"#",
+        "0 /* one\n/* two */ { return;\nthree */",
+    ] {
+        let text = format!(
+            "#[test]\nfn first() {{\n    let _ = {literal};\n}}\n#[test]\nfn next() {{\n    return;\n}}"
+        );
+        let (hits, _) = unexplained_returns("x.rs", &text, &SKIP_HELPERS);
+        assert_eq!(hits, ["x.rs:9"], "{literal}");
+    }
+}
+
+#[test]
+fn a_match_arm_can_return_without_a_semicolon() {
+    let text =
+        "#[test]\nfn t() {\n    match x {\n        None => return,\n        _ => (),\n    }\n}";
+    assert_eq!(
+        unexplained_returns("x.rs", text, &SKIP_HELPERS).0,
+        ["x.rs:4"]
     );
 }
 

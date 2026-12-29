@@ -3148,9 +3148,8 @@ pub(crate) fn untyped_fuzz_map(ctx: &ResolveCtx, f: &InputFile) -> bool {
 /// Fuzz-1a: on cs, `set` (with no `_f` of its own) reads its fuzz map as the PBR fuzz texture by the picks in
 /// `ctx.shaders` (`pack::plan::fuzz_reading`); the map is untyped and not hand-set, or typed `pbr_fuzz`. Such a set
 /// writes `<base>_f.dds`, so its other members (6c) and its `set_resolved` read it with `f`.
-// shortcut: member fuzz maps only (here and in `shader::pick_for_set`'s `PickInput::fuzz`), while
-// `pack::plan::has_fuzz_map` counts a share: a set whose only fuzz map is shared in (Note HH1) gets neither Fuzz-1a nor
-// `f`; read `set.shares` too when the shared fuzz map follow-up (F10) lands.
+// shortcut: only members can supply the PBR marker. A hand-written share alone warns on the
+// borrowing set (TK1). Revisit when one file can have two jobs (F10).
 pub(crate) fn pbr_read_fuzz(ctx: &ResolveCtx, set: &TextureSet, files: &[InputFile]) -> bool {
     ctx.target == Target::Cs
         && pack::plan::pbr_f_members(ctx, set, files).next().is_none()
@@ -5660,23 +5659,39 @@ impl Engine {
                             .chain(spec.optional)
                             .any(|role| role.matches(Some("f"), Some(Subtype::PbrFuzz)))
                     };
+                    // A typed pbr_fuzz share has no raw "fuzz" suffix after drop_typed_roles.
                     if !set.shares.is_empty()
                         && target == Target::Cs
-                        && pack::plan::has_fuzz_map(set)
                         && !read.suffixes.contains("f")
-                        && reads_fuzz()
                     {
+                        let alone = !pbr
+                            && p.shader == crate::shader::Shader::Default
+                            && matches!(p.provenance, crate::shader::ShaderOrigin::Auto(_))
+                            && !set
+                                .members
+                                .iter()
+                                .any(|&i| crate::group::is_fuzz_map_image(&files[i]));
+                        let reads = reads_fuzz();
                         warnings.extend(set.shares.iter().filter_map(|&i| {
                             let f = &files[i];
                             if hand[i].is_some()
                                 || !crate::group::is_fuzz_map_image(f)
-                                || pack::plan::fuzz_reading(&ctx, set, f)
-                                    != pack::plan::FuzzReading::Pbr
+                                || !(alone
+                                    || reads
+                                        && pack::plan::fuzz_reading(&ctx, set, f)
+                                            == pack::plan::FuzzReading::Pbr)
                             {
                                 return None;
                             }
                             let lender = set_of.get(f.path.as_path())?;
-                            pack::plan::packed_fuzz_share(&index, set, lender, f, &req.output_root)
+                            pack::plan::unused_fuzz_share(
+                                &index,
+                                set,
+                                lender,
+                                f,
+                                &req.output_root,
+                                alone,
+                            )
                         }));
                     }
                 }

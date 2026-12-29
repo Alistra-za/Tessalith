@@ -668,6 +668,8 @@ fn also_section(ui: &mut egui::Ui, m: &AppModel, act: &mut Option<Act>) {
         .or_else(|| m.toml_read_only_reason());
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
     ui.add_enabled_ui(off.is_none(), |ui| {
+        // Leave the floating scroll bar its full hover width beside the folder controls.
+        ui.set_max_width((ui.available_width() - ui.spacing().scroll.bar_width).max(0.0));
         ui.horizontal(|ui| {
             for (t, on, text) in [
                 (AlsoTarget::Vanilla, v, "Vanilla"),

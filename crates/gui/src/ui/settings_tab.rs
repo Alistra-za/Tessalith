@@ -55,6 +55,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         });
     });
     let mut acts = vec![];
+    ui.spacing_mut().scroll = crate::look::thin_scroll();
     egui::ScrollArea::vertical()
         .id_salt("settings-scroll")
         .auto_shrink([false, false])

@@ -2313,6 +2313,26 @@ def selftest_mipq_unscored(t):
         t.ok("mipq_unscored: a hash without a rule is a usage error", refused)
 
 
+def selftest_mipq_run_type(t):
+    pwsh = shutil.which("pwsh")
+    if not pwsh:
+        print("SKIP mipq_run_type: needs pwsh")
+        return
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mipq-compare.ps1")
+    with tempfile.TemporaryDirectory() as d:
+        configs = os.path.join(d, "configs.json")
+        with open(configs, "w", encoding="utf-8") as f:
+            json.dump([{"name": "box", "set": []}], f)
+        root = os.path.join(d, "never")
+        for kind in ("Colour", "CUTOUT", "colour"):
+            cmd = [pwsh, "-NoProfile", "-NonInteractive", "-File", script, "-Sdc", script, "-Scorer", script,
+                   "-Configs", configs, "-Guards", configs, "-Corpus", d, "-RunRoot", root, "-RunType", kind, "-DryRun"]
+            p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            summary = next((line for line in p.stdout.splitlines() if line.startswith("summary: ")), "")
+            t.ok("mipq_run_type: " + kind, p.returncode == 0 and not os.path.exists(root)
+                 and "--run-type %s " % kind.lower() in summary, summary or p.stderr[-400:])
+
+
 def selftest_mipq_driver(t):
     """Runs tools\\mipq-compare.ps1 end to end with stand-in executables (batch files) under a caller whose
     PSNativeCommandUseErrorActionPreference is on."""
@@ -2666,7 +2686,7 @@ def selftest_cli(t):
 
 def self_test():
     t = T()
-    for fn in (selftest_accounting, selftest_stats, selftest_acceptance, selftest_mipq, selftest_mipq_compare, selftest_mipq_guards, selftest_mipq_paired_reference, selftest_mipq_unscored, selftest_mipq_driver, selftest_paths, selftest_scale, selftest_cli):
+    for fn in (selftest_accounting, selftest_stats, selftest_acceptance, selftest_mipq, selftest_mipq_compare, selftest_mipq_guards, selftest_mipq_paired_reference, selftest_mipq_unscored, selftest_mipq_run_type, selftest_mipq_driver, selftest_paths, selftest_scale, selftest_cli):
         try:
             fn(t)
         except Exception as e:  # a crashing case is a failure, with its traceback
