@@ -11388,3 +11388,23 @@ fn a_dialog_opened_after_a_drop_or_the_link_does_not_lose_it() {
     assert_eq!(m.create.input.as_deref(), Some(c.as_path()));
     assert_eq!(m.create_problem(), None, "nothing is being checked");
 }
+
+/// bug-61: a cut-off archive says it is broken, not that a read failed.
+#[test]
+fn a_cut_off_archive_says_it_is_corrupt() {
+    let fx = Fx::new();
+    let path = fx.put("cut.bsa", b"BSA\0\x69\0\0\0");
+    let mut h = harness(ArchivesModel::default());
+    h.state_mut().open(path);
+    wait(
+        &mut h,
+        "the failure",
+        |m| matches!(&m.browse, Browse::Failed { message, .. } if !message.is_empty()),
+    );
+    match &h.state().browse {
+        Browse::Failed { message, .. } => {
+            assert!(message.starts_with("corrupt archive"), "{message}");
+        }
+        _ => panic!("expected a failure"),
+    }
+}

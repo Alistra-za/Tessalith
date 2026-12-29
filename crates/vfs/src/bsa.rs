@@ -52,9 +52,18 @@ fn read_exact_at(f: &std::fs::File, buf: &mut [u8], off: u64) -> std::io::Result
     std::os::unix::fs::FileExt::read_exact_at(f, buf, off)
 }
 
+/// A parse read: a file that ends early is damaged, any other failure is an I/O error.
+fn fill(f: &mut impl Read, b: &mut [u8]) -> Result<(), VfsError> {
+    f.read_exact(b).map_err(|e| match e.kind() {
+        std::io::ErrorKind::UnexpectedEof => {
+            VfsError::Corrupt("file ends inside its header or tables".into())
+        }
+        _ => e.into(),
+    })
+}
 fn rd<const N: usize>(f: &mut impl Read) -> Result<[u8; N], VfsError> {
     let mut b = [0u8; N];
-    f.read_exact(&mut b)?;
+    fill(f, &mut b)?;
     Ok(b)
 }
 fn u32le(f: &mut impl Read) -> Result<u32, VfsError> {
@@ -109,7 +118,10 @@ impl Bsa {
         let file = std::fs::File::open(path)?;
         let file_total = file.metadata()?.len();
         let mut f = std::io::BufReader::new(file);
-        let magic = rd::<4>(&mut f).map_err(|_| VfsError::NotBsa)?;
+        let magic = rd::<4>(&mut f).map_err(|e| match e {
+            VfsError::Corrupt(_) => VfsError::NotBsa,
+            e => e,
+        })?;
         if &magic != b"BSA\0" {
             return Err(VfsError::NotBsa);
         }
@@ -151,7 +163,7 @@ impl Bsa {
         for &count in &counts {
             let l = rd::<1>(&mut f)?[0] as usize;
             let mut name = vec![0u8; l];
-            f.read_exact(&mut name)?;
+            fill(&mut f, &mut name)?;
             // Raw name kept once per folder; entries hold an index (audit item 21). Names are joined and canonicalised
             // together so trimming matches the old per-entry join exactly.
             let stored = name.strip_suffix(&[0]).unwrap_or(&name);
@@ -180,7 +192,7 @@ impl Bsa {
             ));
         }
         let mut names = vec![0u8; file_len];
-        f.read_exact(&mut names)?;
+        fill(&mut f, &mut names)?;
         let names: Vec<&[u8]> = names
             .strip_suffix(&[0])
             .unwrap_or(&names)

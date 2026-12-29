@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a cut-off BSA is reported as a corrupt archive, and `sdc bsa list` and `extract` exit 2 for it instead of 3.
 - Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
 - Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
 - Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.

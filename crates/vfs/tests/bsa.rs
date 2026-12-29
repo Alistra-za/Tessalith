@@ -419,3 +419,35 @@ fn a_cut_or_damaged_archive_never_panics() {
         }
     }
 }
+
+/// bug-61: an archive cut anywhere in its header or tables is bad input, never an I/O error.
+#[test]
+fn a_cut_archive_is_refused_at_every_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("cut.bsa");
+    let full = build(
+        &[
+            ("meshes", "a.nif", b"one", false),
+            ("textures", "b.dds", b"two", false),
+        ],
+        false,
+    );
+    std::fs::write(&p, &full).unwrap();
+    let tables = Bsa::open(&p)
+        .unwrap()
+        .entries
+        .iter()
+        .map(|e| e.offset)
+        .min()
+        .unwrap() as usize;
+    for len in 0..tables {
+        std::fs::write(&p, &full[..len]).unwrap();
+        let r = Bsa::open(&p).map(|b| b.entries.len());
+        let ok = match &r {
+            Err(vfs::VfsError::NotBsa) => len < 4,
+            Err(vfs::VfsError::Corrupt(_)) => len >= 4,
+            _ => false,
+        };
+        assert!(ok, "length {len}: {r:?}");
+    }
+}

@@ -1403,3 +1403,29 @@ fn create_except_packs_the_named_file() {
         "{listed:?}"
     );
 }
+
+/// bug-61: an archive cut anywhere in its header or tables is exit 2, not 3.
+#[test]
+fn a_cut_archive_is_exit_2_at_every_length() {
+    let fx = Fx::new();
+    let a = fx.archive(&[rec(b"meshes", b"a.nif", b"x", false)]);
+    let full = std::fs::read(&a).unwrap();
+    // The one entry's single byte of data follows the tables.
+    for len in 0..full.len() - 1 {
+        let cut = fx.put("cut.bsa", &full[..len]);
+        for args in [
+            vec!["list".to_owned(), s(&cut)],
+            vec![
+                "extract".to_owned(),
+                s(&cut),
+                "--out".to_owned(),
+                s(&fx.out()),
+            ],
+        ] {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let (code, _, err) = run(&args);
+            assert_eq!(code, 2, "length {len}: {err}");
+        }
+        assert!(!fx.out().exists(), "length {len}");
+    }
+}
