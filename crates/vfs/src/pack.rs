@@ -1761,16 +1761,8 @@ fn pack_impl(
         .filter(|t| t.matched.is_some())
         .map(|t| &t.name);
     let removed = stale.iter().filter(|s| s.present).map(|s| &s.name);
-    if let Some(path) = replaced
-        .chain(removed)
-        .map(|n| dirs.dest.join(n))
-        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.permissions().readonly()))
-    {
-        return Err(PackError::Usage(format!(
-            "{} is read-only, so it cannot be replaced or removed; clear its Read-only attribute first",
-            path.display()
-        ))
-        .into());
+    for name in replaced.chain(removed) {
+        refuse_read_only(&dirs.dest.join(name))?;
     }
     let record_file = RecordFile {
         path: record_path,
@@ -2096,6 +2088,7 @@ impl<'a> ArchiveCheck<'a> {
                     len: meta.len(),
                     modified: meta.modified().ok(),
                 };
+                refuse_read_only(path)?;
                 let why = self.reason(name, &file, seen.len).map_err(io_at(path))?;
                 hooks.adjust_seen(&mut seen);
                 let comparable = seen.modified.is_some();
@@ -2215,6 +2208,10 @@ impl<'a> ArchiveCheck<'a> {
         if !refusals.is_empty() {
             return Err(CreateError::Foreign(refusals));
         }
+        // Again for every file that would move: found while packing, or made read-only since the first question.
+        for (row, _) in &approved {
+            refuse_read_only(&row.path)?;
+        }
         ask_archives(ask, cancelled, &late)?;
         if !late.is_empty() {
             let current = folded_inventory(&self.dirs.dest, self.base, hooks)?;
@@ -2317,6 +2314,17 @@ impl<'a> ArchiveCheck<'a> {
             }
         }
     }
+}
+
+/// A read-only file can be moved aside but not deleted.
+fn refuse_read_only(path: &Path) -> Result<(), PackError> {
+    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(PackError::Usage(format!(
+            "{} is read-only, so it cannot be replaced or removed; clear its Read-only attribute first",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn archive_name(path: &Path) -> &str {

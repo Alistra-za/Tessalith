@@ -4982,3 +4982,63 @@ fn a_cancel_after_the_fill_stops_before_the_second_question() {
     assert_eq!(listing(&fx.dest), before);
     assert!(!fx.record_path().exists());
 }
+
+/// Returns the permissions to put back.
+fn set_read_only(path: &Path) -> std::fs::Permissions {
+    let writable = std::fs::metadata(path).unwrap().permissions();
+    let mut read_only = writable.clone();
+    read_only.set_readonly(true);
+    std::fs::set_permissions(path, read_only).unwrap();
+    writable
+}
+
+/// bug-50: a read-only archive is refused before the question, and nothing moves.
+#[test]
+fn a_read_only_archive_is_refused_before_the_question() {
+    let fx = Fx::new();
+    let opts = three_archives(&fx);
+    run(&opts).unwrap();
+    let main = fx.dest.join("X.bsa");
+    let writable = set_read_only(&main);
+    let old = whole_tree(&fx.dest);
+    let mut asked = 0;
+    let r = ask_with(&opts, TestHooks::default(), &mut |_| {
+        asked += 1;
+        true
+    });
+    std::fs::set_permissions(&main, writable).unwrap();
+    let text = usage(r);
+    assert!(
+        text.contains(&format!("{} is read-only", main.display())),
+        "{text}"
+    );
+    assert_eq!(asked, 0);
+    assert_eq!(whole_tree(&fx.dest), old);
+    let displaced = fx.dest.join("_sdc").join("displaced");
+    assert_eq!(std::fs::read_dir(displaced).unwrap().count(), 0);
+}
+
+/// bug-50: the same for an archive the run only finds while packing.
+#[test]
+fn a_read_only_archive_found_while_packing_is_refused_unasked() {
+    let fx = Fx::new();
+    let opts = three_archives(&fx);
+    put(&fx, "X1.bsa", b"someone's");
+    let late = fx.dest.join("X1.bsa");
+    let writable = set_read_only(&late);
+    let mut asked = 0;
+    let r = ask_with(&opts, TestHooks::default(), &mut |_| {
+        asked += 1;
+        true
+    });
+    std::fs::set_permissions(&late, writable).unwrap();
+    let text = usage(r);
+    assert!(
+        text.contains(&format!("{} is read-only", late.display())),
+        "{text}"
+    );
+    assert_eq!(asked, 0);
+    assert_eq!(root_names(&fx.dest), ["X1.bsa"]);
+    let displaced = fx.dest.join("_sdc").join("displaced");
+    assert_eq!(std::fs::read_dir(displaced).unwrap().count(), 0);
+}

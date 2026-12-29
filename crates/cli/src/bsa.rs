@@ -295,7 +295,7 @@ fn create_cmd(opts: CreateOptions, overwrite: bool) -> Result<i32, EngineError> 
             &mut |files| {
                 if overwrite {
                     for file in files {
-                        err!("replacing or removing: {}", create_row(file));
+                        err!("planned to replace or remove: {}", create_row(file));
                     }
                 }
                 overwrite
