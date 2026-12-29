@@ -510,7 +510,8 @@ impl PendingHair {
         let certain = |r: &HairRow| r.expected && !r.gone;
         let mut planned: Alike<Subtype> = Alike::default();
         let mut recorded = HashMap::new();
-        if !self.rows.iter().all(certain) || !self.recorded_packed(entries.values()).is_empty() {
+        let mut packed = self.recorded_packed(entries.values());
+        if !self.rows.iter().all(certain) || !packed.is_empty() {
             #[cfg(feature = "test-hooks")]
             super::count_item_scans(m.items.len());
             let all = !m.leaves_sets_out();
@@ -527,6 +528,8 @@ impl PendingHair {
                     planned.push(&j.output, j.profile.subtype);
                 }
             }
+            // Review only knows the excluded outputs after the item scan. Keep the first manifest sweep.
+            packed.retain(|r| self.left_out.get(&r.normal).is_none());
             let at = |e: &ManifestEntry| -> PathBuf {
                 self.manifest_root.join(&e.output).components().collect()
             };
@@ -560,11 +563,7 @@ impl PendingHair {
         // Distinct hard links have separate JSON destinations. On a case-insensitive volume two spellings of
         // a single directory entry still give just one destination even before its JSON exists.
         let mut at: HashMap<String, Vec<usize>> = HashMap::new();
-        for r in self
-            .rows
-            .iter()
-            .chain(&self.recorded_packed(entries.values()))
-        {
+        for r in self.rows.iter().chain(&packed) {
             if certain(r) || may(r) {
                 let near = at.entry(path_key(&r.json)).or_default();
                 let same = |&i: &usize| {

@@ -5050,9 +5050,6 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 ## Note TQ — Hair JSON in Review and export (builder, 2026-12-28)
 
 - **TQ1 Recorded hair JSON (PP10).** When a normal changes case and more than one writer matches by file identity, prefer the one in the recorded folder. A hard link in another folder can belong to a set outside the run.
-
 - **TQ2 Stale flags (SX2).** Match the previous layout at the spelling the run writes first, then by the JSON’s file identity. A stale packed spelling cannot trigger a second warning once the exact record says ordinary.
-
-- **TQ3 Review (PP9).** For a removed texture, include a possible failure if the DDS no longer matches the manifest. Only export checks the bytes.
-
+- **TQ3 Review (PP9).** For a removed texture, include a possible failure if the DDS no longer matches the manifest. Review reads no DDS bytes.
 - **TQ4 Review counts JSON destinations.** Two hard links with separate names can each need a JSON, even in one folder. Two spellings of one directory entry need only one.
