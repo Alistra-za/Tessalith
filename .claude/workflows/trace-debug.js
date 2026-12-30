@@ -210,9 +210,10 @@ const SECTION_SKILLS = {
   R4: [RUST('io'), RUST('errors'), RUST('filesystem')],             // hostile BSA reader, extract and pack publish
   R5: [RUST('errors'), RUST('cli-testing')],                        // CLI exit codes and streams
 }
+// The ponytail skill is not in these lists, since its own hook gives it to every subagent.
 const skillLine = (required, optional) =>
-  `Before anything else, load these skills with the Skill tool and follow them: ${required.join(', ')}.` +
-  (optional.length ? ` Also load each of these ONLY if the Skill tool lists it (skip silently if not): ${optional.join(', ')}. Apply them to your section only, not as a reason to widen scope.` : '')
+  (required.length ? `Before anything else, load these skills with the Skill tool and follow them: ${required.join(', ')}.` : '') +
+  (optional.length ? ` Load each of these ONLY if the Skill tool lists it (skip silently if not): ${optional.join(', ')}. Apply them to your section only, not as a reason to widen scope.` : '')
 
 const a = args || {}
 const ROUNDS = a.rounds || 1
@@ -321,7 +322,7 @@ ${RULES}`,
         }
         const brief = await agent(
           `Turn this confirmed bug into a self-contained fix brief for an implementer who has not seen this conversation.
-${skillLine(['superpowers:test-driven-development', 'ponytail:ponytail'], [])} Write the brief only; do not implement.
+${skillLine(['superpowers:test-driven-development'], [])} Write the brief only; do not implement.
 Bug: ${r.f.title} at ${r.f.file}:${r.f.line} (severity ${r.v.severity}; reviewer: ${r.v.reason}; reproduced: ${r.v.reproduced})
 Trace: ${r.f.trace}
 Failing case: ${r.f.failing_case}
