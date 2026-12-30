@@ -1166,13 +1166,13 @@ sdc nif shape cuirass_1.nif --from Torso.npz --replace Torso -o new
 - **Body parts** come from `_part`, one number for each triangle. Without it each triangle has the part of the old triangle nearest to it, and a note says so when there were several. <!-- D:QD4 -->
 - **Partitions** hold at most 60 bones, as the game's do, and Sdc makes as many as it needs. <!-- D:QD3 -->
 - **A skinned shape has no place of its own:** `_v` is where `export` writes it, and `_world` plays no part. <!-- D:QD6 -->
-- **Refused:** a corner past the vertices, a value that is no finite number, more than 65,535 vertices or triangles, no UVs when the shader has textures, no normals unless the normal map is in model space, eye data, FaceGen heads, and an output that is the `.npz` itself. For skins also: a vertex without weight (also one in no triangle), a negative weight, a bone the mesh lacks or has no bind for, weights for a static shape or none for a skinned one, and a skin that another shape shares. A note names arrays it doesn't take. <!-- D:QC4,QD1,QD2,QD6 -->
+- **Refused:** a corner past the vertices, a value that is no finite number, more than 65,535 vertices or triangles, no UVs when the shader has textures, no normals unless the normal map is in model space, eye data, FaceGen heads, and an output that is the `.npz` itself. For skins also: a vertex of a triangle without weight (one in no triangle may be without, as in the game, and a note counts them), a skin with levels of detail as trees have, a bind of the shape that is no finite number or has no scale, a negative weight, a bone the mesh lacks or has no bind for, weights for a static shape or none for a skinned one, and a skin that another shape shares. A note names arrays it doesn't take. <!-- D:QC4,QD1,QD2,QD6 -->
 
 After it, `.tri` and BodySlide files made for the old vertices no longer fit, and the collision is as it was: `sdc nif collision --replace` makes it anew. <!-- D:QC5 -->
 
 From Blender, this script writes the active object as `<name>.npz` beside the `.blend` file (a `:` or another character a file name can't have becomes `_` in the file's name). Save the file first. The object needs a UV map. +Z is up and 1 game unit is 1.42875 cm.
 
-**Skin weights** are the object's vertex groups, one for each bone and named as the bone; an object without groups is written as a static shape. Delete groups that are no bones. Keep an armature in its rest pose, and leave `PLACE` at `None`: build the object so that its coordinates are the export's `_v` times 0.0142875.
+**Skin weights** are the object's vertex groups, one for each bone and named as the bone; an object without groups is written as a static shape. Delete groups that are no bones. The script leaves an armature modifier out, so a pose does not count. Leave `PLACE` at `None`: build the object so that its coordinates are the export's `_v` times 0.0142875.
 
 **Where it lands.** `_v` counts from the shape, so Blender's origin becomes the shape's zero point (with `--like`, the zero point of its node). Many shapes stand somewhere else than the mesh's zero point, and `sdc nif shape` says so in a note with the place. For such a one, model where the part is to be in the mesh, run `sdc nif export` on the mesh, put the `.npz` beside the `.blend` file and set `PLACE` to its name and the shape's (with `--like`, the node's). The script then counts `_v` from that place.
 
@@ -1188,6 +1188,9 @@ if PLACE:
     place = mathutils.Matrix(of.tolist())
 units = mathutils.Matrix.Scale(100 * bpy.context.scene.unit_settings.scale_length / CM, 4)
 into = place.inverted() @ units @ obj.matrix_world
+posed = [m for m in obj.modifiers if m.type == "ARMATURE" and m.show_viewport]
+for m in posed:  # the game poses the mesh itself
+    m.show_viewport = False
 mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
 turn = into.to_3x3().inverted().transposed()  # for normals
 mirrored = into.determinant() < 0
@@ -1217,6 +1220,8 @@ if obj.vertex_groups:  # the skin
     out[obj.name + "_bones"] = np.array([g.name for g in obj.vertex_groups])
 file = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", obj.name) + ".npz"
 np.savez(bpy.path.abspath("//" + file), **out)
+for m in posed:
+    m.show_viewport = True
 ```
 
 ### Draw a mesh
