@@ -4875,3 +4875,8 @@ ARCHIVED (wording before the review of Note VW, 2026-12-29)
 
 ARCHIVED (wording before the edit, superseded in part by Note QB, 2026-12-30)
 - **OW1 The rule.** `sdc nif check` follows the project that a mesh’s BSBehaviorGraphExtraData names to its first character file and that one’s skeleton. For each skeleton bone that the mesh has as a node (names without case, the first of two), the nearest bone above it that the mesh has too must be the nearest skeleton-named node above it in the mesh. A difference is a warning without a fix; more than three are one warning. Projects below `AuxBones` are worn, flat and right. The window’s checks don’t do this: only the command has the lookup.
+
+## Note QC - `sdc nif shape`: static shapes from arrays (builder, 2026-12-30)
+
+ARCHIVED (wording before the edit; superseded in part by Note QD1, 2026-12-30)
+- **QC6 Not made:** skins, eye, landscape and second UV data.

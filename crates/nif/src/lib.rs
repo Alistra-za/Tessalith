@@ -28,6 +28,7 @@ pub mod nodes;
 pub mod path;
 pub mod props;
 pub mod put_shape;
+mod put_skin;
 pub mod rename;
 pub mod scan;
 pub mod schema;

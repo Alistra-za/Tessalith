@@ -5,12 +5,14 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-247
+- Next number: bug-249
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-248 | 2026-12-30 | NB-22 review 2 | N4 | `nif render --pose` counts vertices without weight (at 0, 0, 0) into the frame, so the mesh is drawn a little smaller; 134 of the game's shapes have such vertices. | Minor, edge case | nif/src/geom/bstrishape.rs | open |
+| bug-247 | 2026-12-30 | NB-22 review 2 | N3 | Tests of `nif shape` on skins: no old bind with a damaged place, the loose vertex is always the last one, and the round trip over the game's meshes prints its refusals without checking them. | Minor, test gap | nif/tests/put_skin.rs, gui/src/nif_cmd/shape.rs | open |
 | bug-246 | 2026-12-30 | last-minor review 1 | 1 | A scan during which PGPatcher ran keeps no mesh winners, and the store doesn't say so. After a restart the set and Problems say "No mesh of the latest scan uses this diffuse yet" (reproduced). Smallest fix: the store keeps that the scan was tainted, and `statics_and_key` reads it as an unsettled one. | Minor, edge case | modscan/src/scan.rs, modscan/src/store.rs, gui/src/model/cs_pbr.rs | open |
 | bug-245 | 2026-12-30 | NB-21 review 2 | 4 | The manual's Blender script writes over the export it reads when the object has its name, and `A:0` and `A_0` both go to `A_0.npz`. | Minor, edge case | docs/wiki/CLI-Reference.md | open |
 | bug-244 | 2026-12-30 | NB-21 review 2 | 3 | The tests of the place note of `nif shape` cover no turned or scaled shape and no root with a place of its own. | Minor, test gap | nif/tests/put_shape.rs | open |

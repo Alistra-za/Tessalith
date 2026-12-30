@@ -9,7 +9,9 @@ use crate::model::{read_model, NifModel};
 use crate::net::read_net;
 use crate::schema::{is_a, Links};
 use crate::text::{label, lossy};
-use crate::vertices::{self, across, half, numbers, particle_copy, Vertices};
+use crate::vertices::{
+    self, across, half, numbers, particle_copy, partition_block, Part, Vertices,
+};
 use crate::write::NifDoc;
 use std::collections::{BTreeSet, HashSet};
 
@@ -110,22 +112,6 @@ fn data(h: &Header, b: &[u8], block: i64) -> Result<Option<Data>, String> {
         more: int(&d.fields, "Additional Data").is_some_and(|r| r >= 0),
         positions,
     }))
-}
-
-/// A partition of an LE file.
-pub(crate) struct Part {
-    /// From the numbers it counts to its bones.
-    head: Vec<u8>,
-    pub(crate) bones: Vec<u16>,
-    pub(crate) map: Vec<u16>,
-    /// Weights to a vertex.
-    pub(crate) wide: usize,
-    pub(crate) weights: Vec<u8>,
-    pub(crate) indices: Vec<u8>,
-    /// Numbers of the shape's vertices.
-    pub(crate) triangles: Vec<[u16; 3]>,
-    /// The level of detail, and whether the buffer is global.
-    tail: Vec<u8>,
 }
 
 pub(crate) fn parts(h: &Header, b: &[u8], block: usize) -> Result<Vec<Part>, String> {
@@ -478,27 +464,8 @@ impl Work<'_> {
             body.extend(0u16.to_le_bytes());
             body.extend(if dynamic { count } else { 0 }.to_le_bytes());
             body.extend([0; 8]); // no data of its own, no copy for particles
-            let mut p = (parts.len() as u32).to_le_bytes().to_vec();
-            p.extend((records.len() as u32).to_le_bytes());
-            p.extend((records.len() as u32 / u32::from(count)).to_le_bytes());
-            p.extend(desc.to_le_bytes());
-            p.extend(records);
-            for x in parts {
-                let triangles = numbers(&x.triangles);
-                p.extend(x.head);
-                p.push(1);
-                p.extend(x.map.iter().flat_map(|v| v.to_le_bytes()));
-                p.push(1);
-                p.extend(x.weights);
-                p.push(1);
-                p.extend(&triangles);
-                p.push(1);
-                p.extend(x.indices);
-                p.extend(x.tail);
-                p.extend(desc.to_le_bytes());
-                p.extend(triangles);
-            }
-            self.doc.set_block(part as u32, p);
+            self.doc
+                .set_block(part as u32, partition_block(&parts, &records, count, desc));
         } else {
             body.extend(faces.to_le_bytes());
             body.extend(count.to_le_bytes());
