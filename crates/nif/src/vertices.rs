@@ -1,5 +1,5 @@
 //! The vertex records of an SE shape, its copy for particles and its tangents: for the LE converter (Note KY) and for
-//! `sdc nif shape` (Note QC).
+//! `sdc nif shape` (Notes QC, QD).
 
 pub(crate) type Three = [f32; 3];
 
@@ -77,6 +77,47 @@ pub(crate) fn numbers(t: &[[u16; 3]]) -> Vec<u8> {
         .iter()
         .flat_map(|v| v.to_le_bytes())
         .collect()
+}
+
+/// A partition of a skinned shape.
+pub(crate) struct Part {
+    /// From the numbers it counts to its bones.
+    pub head: Vec<u8>,
+    pub bones: Vec<u16>,
+    pub map: Vec<u16>,
+    /// Weights to a vertex.
+    pub wide: usize,
+    pub weights: Vec<u8>,
+    pub indices: Vec<u8>,
+    /// Numbers of the shape's vertices.
+    pub triangles: Vec<[u16; 3]>,
+    /// The level of detail, and whether the buffer is global.
+    pub tail: Vec<u8>,
+}
+
+/// The `NiSkinPartition` of SE: the records of all `count` vertices, then each partition.
+pub(crate) fn partition_block(parts: &[Part], records: &[u8], count: u16, desc: u64) -> Vec<u8> {
+    let mut p = (parts.len() as u32).to_le_bytes().to_vec();
+    p.extend((records.len() as u32).to_le_bytes());
+    p.extend((records.len() as u32 / u32::from(count)).to_le_bytes());
+    p.extend(desc.to_le_bytes());
+    p.extend(records);
+    for x in parts {
+        let triangles = numbers(&x.triangles);
+        p.extend(&x.head);
+        p.push(1);
+        p.extend(x.map.iter().flat_map(|v| v.to_le_bytes()));
+        p.push(1);
+        p.extend(&x.weights);
+        p.push(1);
+        p.extend(&triangles);
+        p.push(1);
+        p.extend(&x.indices);
+        p.extend(&x.tail);
+        p.extend(desc.to_le_bytes());
+        p.extend(triangles);
+    }
+    p
 }
 
 /// What a shape that particles start from has behind its triangles, its size first. No normals: zeros.
