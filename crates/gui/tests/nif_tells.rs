@@ -237,3 +237,69 @@ fn a_change_that_adds_an_error_is_refused() {
     let (done, r) = run("Triangles[0]=0,1,9", false);
     assert_eq!(done.exit_code, 1, "{r}");
 }
+
+fn diff(a: &[u8], b: &[u8]) -> Value {
+    let d = tempfile::tempdir().unwrap();
+    let (a, b) = (put(d.path(), "a.nif", a), put(d.path(), "b.nif", b));
+    let (done, r) = rows(|row| nif_cmd::diff(&a, &b, &Lookup::default(), row));
+    assert_eq!(done.exit_code, 0);
+    r[0].clone()
+}
+
+#[test]
+fn diff_pairs_blocks_by_name_and_place_not_by_number() {
+    let named = |name| Quad {
+        name,
+        ..Quad::default()
+    };
+    let two = mesh(&[named("A"), named("B")]);
+    let doc = nif::write::NifDoc::open(&two).unwrap();
+    // The same tree, with shape B's blocks before shape A's.
+    let order = [0u32, 5, 6, 7, 8, 1, 2, 3, 4];
+    let mut n = Nif::new(100);
+    for s in doc.strings() {
+        n.string(std::str::from_utf8(s).unwrap());
+    }
+    let new = |old: i32| order.iter().position(|&o| o as i32 == old).unwrap() as i32;
+    for &old in &order {
+        let mut body = doc.block(old).to_vec();
+        let h = nif::header::Header::parse(&two).unwrap();
+        for l in nif::schema::links(&h, &two, old as usize).unwrap().refs {
+            let to = i32::from_le_bytes(body[l.at..l.at + 4].try_into().unwrap());
+            if to >= 0 {
+                body[l.at..l.at + 4].copy_from_slice(&new(to).to_le_bytes());
+            }
+        }
+        n.block(std::str::from_utf8(doc.kind(old)).unwrap(), body);
+    }
+    let r = diff(&two, &n.bytes());
+    assert_eq!(r["blocks"], json!([]), "{r}");
+
+    // Without shape A: only its blocks and the root's list.
+    let r = diff(&two, &mesh(&[named("B")]));
+    let blocks = r["blocks"].as_array().unwrap();
+    let removed = blocks.iter().filter(|b| b["change"] == "removed").count();
+    assert_eq!((removed, blocks.len()), (4, 5), "{r}");
+}
+
+#[test]
+fn diff_tells_what_differs_in_a_shape() {
+    let a = mesh(&[Quad::default()]);
+    assert_eq!(diff(&a, &a)["blocks"], json!([]));
+    let r = diff(&a, &quad(|q| q.at[2][0] = 1.5));
+    let shapes: Vec<&Value> = r["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|b| b["change"].get("geometry"))
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            &json!({"vertices": [4, 4], "triangles": [2, 2], "arrays": [{"name": "positions", "values": 1, "largest": 0.5}]})
+        ],
+        "{r}"
+    );
+    let r = diff(&a, &quad(|q| q.triangles.truncate(1)));
+    assert!(r.to_string().contains("\"triangles\":[2,1]"), "{r}");
+}

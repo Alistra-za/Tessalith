@@ -471,9 +471,28 @@ pub struct BlockRow {
 pub enum BlockChange {
     Added,
     Removed,
-    Kind { was: String },
+    Kind {
+        was: String,
+    },
     Fields(Vec<FieldRow>),
-    Bytes { was: u32, now: u32 },
+    Bytes {
+        was: u32,
+        now: u32,
+    },
+    /// The numbers of a shape that differ; the counts were and are.
+    Geometry {
+        vertices: [u32; 2],
+        triangles: [u32; 2],
+        arrays: Vec<ArrayRow>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArrayRow {
+    pub name: String,
+    pub values: usize,
+    /// None when the arrays are of other lengths, and for triangle corners.
+    pub largest: Option<f32>,
 }
 
 /// None where the file doesn't have the field.

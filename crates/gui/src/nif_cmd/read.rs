@@ -280,6 +280,22 @@ pub(super) fn block_rows(blocks: Vec<nif::diff::BlockChange>) -> Vec<BlockRow> {
             Change::Removed => BlockChange::Removed,
             Change::Kind { was } => BlockChange::Kind { was },
             Change::Bytes { was, now } => BlockChange::Bytes { was, now },
+            Change::Geometry {
+                vertices,
+                triangles,
+                arrays,
+            } => BlockChange::Geometry {
+                vertices,
+                triangles,
+                arrays: arrays
+                    .into_iter()
+                    .map(|a| ArrayRow {
+                        name: a.name.into(),
+                        values: a.values,
+                        largest: a.largest,
+                    })
+                    .collect(),
+            },
             Change::Fields(f) => BlockChange::Fields(
                 f.into_iter()
                     .map(|(name, was, now)| FieldRow { name, was, now })

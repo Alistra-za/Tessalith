@@ -124,13 +124,13 @@ fn walk(
 }
 
 /// What a block's layout and its refs depend on beside its own bytes.
-pub(super) struct File {
-    pub se: bool,
-    pub blocks: usize,
-    pub strings: usize,
+pub(crate) struct File {
+    pub(crate) se: bool,
+    pub(crate) blocks: usize,
+    pub(crate) strings: usize,
 }
 
-pub(super) fn walk_body(
+pub(crate) fn walk_body(
     kind: &[u8],
     from: &File,
     d: Result<&[u8], Raw>,

@@ -331,6 +331,27 @@ fn block(b: &BlockRow) -> Vec<String> {
         BlockChange::Bytes { was, now } => {
             vec![format!("{head}: other content, {was} bytes and now {now}")]
         }
+        BlockChange::Geometry {
+            vertices: [v, now_v],
+            triangles: [t, now_t],
+            arrays,
+        } => {
+            let head = format!(
+                "{head}: geometry differs, {v} -> {now_v} vertices, {t} -> {now_t} triangles"
+            );
+            let row = |a: &engine::nif_wire::ArrayRow| {
+                let by = a.largest.map(|d| format!(", by {d} at most"));
+                format!(
+                    "    {}: {} values{}",
+                    a.name,
+                    a.values,
+                    by.unwrap_or_default()
+                )
+            };
+            std::iter::once(head)
+                .chain(arrays.iter().map(row))
+                .collect()
+        }
         BlockChange::Fields(all) => {
             let row = |f: &engine::nif_wire::FieldRow| {
                 format!("    {}: {} -> {}", f.name, value(&f.was), value(&f.now))

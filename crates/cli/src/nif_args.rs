@@ -33,7 +33,9 @@ pub enum NifCmd {
         #[command(flatten)]
         common: Common,
     },
-    /// Say in which blocks and fields two meshes differ.
+    /// Say in which blocks, fields and shape numbers two meshes differ.
+    ///
+    /// Blocks are paired by name and place in the tree, then by type and order, not by number.
     Diff {
         /// The .nif it was.
         old: PathBuf,
