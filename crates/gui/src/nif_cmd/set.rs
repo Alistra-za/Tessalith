@@ -167,7 +167,8 @@ fn one(
     if edited.bytes == b {
         return Ok(row(SetState::Unchanged, vec![], vec![]));
     }
-    let d = nif::diff::diff(&b, &edited.bytes).map_err(|e| e.to_string())?;
+    // No edit renumbers a block, so its number says which one it is, whatever the names are.
+    let d = nif::diff::diff_numbered(&b, &edited.bytes).map_err(|e| e.to_string())?;
     let changes: Vec<BlockRow> = read::block_rows(d.blocks);
     if let Some(why) = lost(&b, &edited.bytes)? {
         return Ok(row(SetState::Refused(why), changes, vec![]));
@@ -448,6 +449,7 @@ fn new_errors(source: &NifModel, b: &[u8], edited: &[u8]) -> Result<Vec<Finding>
     };
     let old = said(source, b);
     let mut new = said(&m, edited);
-    new.retain(|w| w.level == Level::Error && !nif::check::had(&old, w));
+    let had = nif::check::had(&old);
+    new.retain(|w| w.level == Level::Error && !had(w));
     Ok(read::warning_rows(edited, &m, &new))
 }

@@ -26,17 +26,24 @@ pub(super) fn missing(file: &Input, b: &[u8], sources: &Sources) -> Vec<Finding>
                 let read = slots.iter().enumerate().filter(|(i, _)| read(*i));
                 read.map(|(i, t)| (format!("slot {}", i + 1), t)).collect()
             }
-            Shader::Effect(e) => vec![
-                ("source".to_string(), &e.source),
-                ("greyscale".to_string(), &e.greyscale),
-            ],
+            Shader::Effect(e) => {
+                let mut all = vec![("source".to_string(), &e.source)];
+                // Greyscale to colour and to alpha are what read the palette.
+                if e.slsf1 & (1 << 4 | 1 << 5) != 0 {
+                    all.push(("greyscale".to_string(), &e.greyscale));
+                }
+                all
+            }
             _ => vec![],
         };
         for (slot, t) in slots {
             if t.norm.is_empty()
-                || *there
-                    .entry(&t.norm[..])
-                    .or_insert_with(|| of(&t.norm).is_some())
+                || *there.entry(&t.norm[..]).or_insert_with(|| {
+                    let before = problems.borrow().len();
+                    // One that is there and can't be read is told by that problem alone.
+                    let named = |p: &String| p.to_lowercase().replace('\\', "/").contains(&t.norm);
+                    of(&t.norm).is_some() || problems.borrow()[before..].iter().any(named)
+                })
             {
                 continue;
             }

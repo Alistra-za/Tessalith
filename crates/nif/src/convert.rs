@@ -128,14 +128,14 @@ fn data(h: &Header, b: &[u8], block: i64) -> Result<Option<Data>, String> {
 pub(crate) struct Part {
     /// From the numbers it counts to its bones.
     head: Vec<u8>,
-    bones: Vec<u16>,
+    pub(crate) bones: Vec<u16>,
     pub(crate) map: Vec<u16>,
     /// Weights to a vertex.
     pub(crate) wide: usize,
     pub(crate) weights: Vec<u8>,
-    indices: Vec<u8>,
+    pub(crate) indices: Vec<u8>,
     /// Numbers of the shape's vertices.
-    triangles: Vec<[u16; 3]>,
+    pub(crate) triangles: Vec<[u16; 3]>,
     /// The level of detail, and whether the buffer is global.
     tail: Vec<u8>,
 }

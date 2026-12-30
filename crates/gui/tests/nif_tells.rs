@@ -428,3 +428,140 @@ fn check_textures_lists_those_that_are_not_found() {
         )
     );
 }
+
+#[test]
+fn set_names_only_what_it_wrote_where_two_shapes_share_a_name() {
+    let d = tempfile::tempdir().unwrap();
+    let other = Quad {
+        at: [[0., 0., 5.], [1., 0., 5.], [1., 1., 5.], [0., 1., 5.]],
+        ..Quad::default()
+    };
+    let file = put(d.path(), "a.nif", &mesh(&[Quad::default(), other]));
+    let req = SetRequest {
+        inputs: vec![file],
+        shapes: vec!["#1".into()],
+        assignments: vec!["name=Other".into()],
+        out: d.path().join("out"),
+        dry_run: true,
+        ..SetRequest::default()
+    };
+    let (_, r) = rows(|row| set(&req, &CancelToken::default(), row));
+    let changes = r[0]["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 1, "{r}");
+    assert_eq!(changes[0]["block"], 1, "{r}");
+}
+
+/// The LE fixture with `set` values, and the numbers of its first shape's data and skin partition.
+fn le(values: &[(u32, &str, &str)]) -> Vec<u8> {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../nif/tests/fixtures/");
+    let b = std::fs::read(format!("{dir}optimize_input_LE.nif")).unwrap();
+    let mut doc = nif::write::NifDoc::open(&b).unwrap();
+    for (block, path, value) in values {
+        nif::schema::set(&mut doc, *block, path, value).unwrap();
+    }
+    doc.bytes()
+}
+
+/// `b` without the triangles of the first shape: its data block (4) and its one skin partition (7). `set` can't take
+/// entries out of an array.
+fn without_triangles(b: &[u8]) -> Vec<u8> {
+    let mut doc = nif::write::NifDoc::open(b).unwrap();
+    let u16_at = |v: &[u8], at: usize| usize::from(u16::from_le_bytes([v[at], v[at + 1]]));
+    let mut data = doc.block(4).to_vec();
+    // Num Triangles, Num Triangle Points, Has Triangles.
+    let head = [68, 0, 204, 0, 0, 0, 1];
+    let at = data.windows(7).position(|w| w == head).unwrap();
+    data[at..at + 7].fill(0);
+    data.drain(at + 7..at + 7 + 68 * 6);
+    doc.set_block(4, data);
+    let mut part = doc.block(7).to_vec();
+    // One partition: vertices, triangles, bones, strips and weights per vertex, the bones, then the vertex map and the
+    // weights, each after its flag.
+    assert_eq!((part[0], u16_at(&part, 6)), (1, 68));
+    let (vertices, bones, wide) = (u16_at(&part, 4), u16_at(&part, 8), u16_at(&part, 12));
+    let at = 14 + 2 * bones + 1 + 2 * vertices + 1 + 4 * wide * vertices + 1;
+    part.drain(at..at + 68 * 6);
+    part[6..8].fill(0);
+    doc.set_block(7, part);
+    doc.bytes()
+}
+
+/// A fault that the source had is no reason to refuse the conversion.
+#[test]
+fn convert_takes_an_le_skin_that_had_no_triangles() {
+    let b = without_triangles(&le(&[]));
+    let (exit, f) = check(&b);
+    assert!(
+        exit == 4 && has(&f, true, "Nothing of it is drawn: no triangles"),
+        "{f:?}"
+    );
+    let d = tempfile::tempdir().unwrap();
+    let p = [put(d.path(), "a.nif", &b)];
+    let to = WriteTo {
+        out: d.path().join("out"),
+        ..WriteTo::default()
+    };
+    let (done, r) = rows(|row| {
+        let c = CancelToken::default();
+        nif_cmd::convert(&p, false, &Lookup::default(), None, &to, &c, row)
+    });
+    assert_eq!(done.exit_code, 0, "{r}");
+}
+/// Two faults in one shape can be mended one block at a time.
+#[test]
+fn set_mends_one_of_two_faults_of_a_shape() {
+    let b = le(&[
+        (4, "Triangles[0]", "0,1,900"),
+        (7, "Partitions[0].Vertex Map[0]", "900"),
+    ]);
+    let (_, f) = check(&b);
+    assert!(has(&f, true, "triangle corners are past"), "{f:?}");
+    assert!(has(&f, true, "corners in the skin partitions"), "{f:?}");
+    let d = tempfile::tempdir().unwrap();
+    let file = put(d.path(), "a.nif", &b);
+    let req = SetRequest {
+        inputs: vec![file],
+        block: Some(4),
+        assignments: vec!["Triangles[0]=0,1,2".into()],
+        out: d.path().join("out"),
+        dry_run: true,
+        ..SetRequest::default()
+    };
+    let (done, r) = rows(|row| set(&req, &CancelToken::default(), row));
+    assert_eq!(done.exit_code, 0, "{r}");
+}
+
+#[test]
+fn check_tells_of_a_sphere_that_is_no_number_and_of_opaque_pixels() {
+    let (_, f) = check(&quad(|q| q.sphere[0] = f32::NAN));
+    assert!(has(&f, false, "sphere is no number"), "{f:?}");
+    let (_, f) = check(&quad(|q| q.threshold = Some(255)));
+    assert!(has(&f, false, "only fully opaque pixels are seen"), "{f:?}");
+}
+
+#[test]
+fn a_position_that_became_no_number_differs_by_no_amount() {
+    let r = diff(&mesh(&[Quad::default()]), &quad(|q| q.at[2][0] = f32::NAN));
+    assert!(r.to_string().contains("\"values\":1"), "{r}");
+    assert!(!r.to_string().contains("\"largest\":0.0"), "{r}");
+}
+
+#[test]
+fn check_tells_of_a_shape_far_from_all_others_and_of_weights() {
+    let far = Quad {
+        name: "Far",
+        at: [
+            [9000., 0., 0.],
+            [9001., 0., 0.],
+            [9001., 1., 0.],
+            [9000., 1., 0.],
+        ],
+        sphere: [9000.5, 0.5, 0., 0.75],
+        ..Quad::default()
+    };
+    let (_, f) = check(&mesh(&[Quad::default(), far]));
+    assert!(has(&f, false, "units away from every other shape"), "{f:?}");
+    let b = le(&[(7, "Partitions[0].Vertex Weights[0]", "0.5")]);
+    let (_, f) = check(&b);
+    assert!(has(&f, false, "don't add up to 1"), "{f:?}");
+}

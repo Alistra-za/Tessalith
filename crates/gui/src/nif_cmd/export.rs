@@ -200,9 +200,14 @@ fn arrays(b: &[u8], mut room: usize) -> Result<Exported, String> {
 /// What the arrays of an exported shape leave out of the file, or pass on as it is.
 fn amiss(h: &Header, b: &[u8], m: &NifModel, block: u32, name: &str) -> Vec<String> {
     let kind = m.shape(block).map(|s| s.kind);
-    let of = kind.and_then(|k| stored(h, b, block, k).ok().flatten());
-    let Some(s) = of else {
-        return vec![];
+    let s = match kind.map(|k| stored(h, b, block, k)) {
+        Some(Ok(Some(s))) => s,
+        Some(Err(e)) => {
+            return vec![format!(
+            "{name}: its geometry can't be read in full, so what is left out may not be told: {e}"
+        )]
+        }
+        _ => return vec![],
     };
     let n = s.positions.len();
     let mut out = vec![];
@@ -362,7 +367,7 @@ pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec
     // Of another file, and nothing in it is of a shape here: that is no success.
     if wanted.is_empty() && other && !fits(&h, b, m, &npz, &keys) {
         return Err(
-            "nothing applied: the npz is of another file, and no shape of this one has its vertices"
+            "nothing applied: the npz is of another file, and no shape of the same name in this one has its vertices"
                 .into(),
         );
     }

@@ -288,7 +288,9 @@ fn fix_text(b: &[u8], m: &NifModel, op: &Op) -> String {
             r.outcomes.as_slice(),
             [Outcome::Applied | Outcome::ReAnchored { .. }]
         );
-        let d = nif::diff::diff(b, &r.bytes).ok().filter(|_| done)?;
+        let d = nif::diff::diff_numbered(b, &r.bytes)
+            .ok()
+            .filter(|_| done)?;
         let mut parts = vec![];
         for c in d.blocks {
             let Change::Fields(f) = c.change else {

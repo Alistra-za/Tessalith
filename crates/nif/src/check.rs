@@ -12,6 +12,7 @@ use crate::net::read_net;
 use crate::scan::{scan, Shader, ShapeRow};
 use crate::stored::{stored, Stored};
 use crate::text::{label, lossy};
+use std::collections::{BTreeMap, HashMap};
 
 /// A finding and, where `set` can't name it as an operation, what would mend it.
 #[derive(Debug, Clone, PartialEq)]
@@ -25,20 +26,30 @@ const MOST: usize = 20_000_000;
 const SLSF2_DOUBLE_SIDED: u32 = 1 << 4;
 const BSX_HAVOK: u32 = 1 << 1;
 
-/// A count of the same finding in the source that is as high means the change didn't add to it. The counts start the
-/// texts; other numbers (which vertex, which block) may differ.
-pub fn had(old: &[Warning], new: &Warning) -> bool {
-    let key = |t: &str| t.replace(|c: char| c.is_ascii_digit(), "");
-    let count = |t: &str| {
-        let digits = t.split(|c: char| !c.is_ascii_digit()).next();
-        digits.and_then(|d| d.parse::<u64>().ok()).unwrap_or(0)
+/// A finding's kind, its text without numbers, and the count its text starts with. Which vertex or block it names may
+/// differ between a file and its changed copy.
+pub fn kind_and_count(text: &str) -> (String, Option<u64>) {
+    let count = text.split(|c: char| !c.is_ascii_digit()).next();
+    let count = count.and_then(|d| d.parse().ok());
+    (text.replace(|c: char| c.is_ascii_digit(), ""), count)
+}
+
+/// Whether `old` already had a finding: of its level, kind and place, with a count as high.
+pub fn had(old: &[Warning]) -> impl Fn(&Warning) -> bool {
+    let key = |w: &Warning| {
+        let (kind, count) = kind_and_count(&w.text);
+        let place = format!("{:?}", w.target);
+        ((w.level == Level::Error, place, kind), count.unwrap_or(0))
     };
-    old.iter().any(|o| {
-        o.level == new.level
-            && o.target == new.target
-            && key(&o.text) == key(&new.text)
-            && count(&o.text) >= count(&new.text)
-    })
+    let mut most = HashMap::new();
+    for (k, count) in old.iter().map(key) {
+        let at = most.entry(k).or_insert(count);
+        *at = count.max(*at);
+    }
+    move |new| {
+        let (k, count) = key(new);
+        most.get(&k).is_some_and(|&m| m >= count)
+    }
 }
 
 /// Never fails: a file that can't be read has nothing to say here, and `read_model` tells why.
@@ -54,6 +65,8 @@ pub fn check(b: &[u8]) -> Vec<Found> {
     let mut room = MOST;
     let graph = read_graph(&h, b);
     let mut boxes = vec![];
+    // A read that fails is charged as if it had gone through the largest block.
+    let failed = h.sizes.iter().max().map_or(0, |&s| s as usize / 4) + 1;
     for row in &s.shapes {
         if room == 0 {
             push(
@@ -65,7 +78,7 @@ pub fn check(b: &[u8]) -> Vec<Found> {
             );
             break;
         }
-        let numbers = shape(&h, b, &m, row, &mut room, &mut out);
+        let numbers = shape(&h, b, &m, row, (&mut room, failed), &mut out);
         if let Some(s) = numbers.filter(|s| s.skin.is_none()) {
             boxes.extend(world_box(&h, b, &graph, row.block, &s).map(|x| (row.block, x)));
         }
@@ -95,6 +108,8 @@ fn name(h: &Header, b: &[u8], block: u32) -> String {
 /// The nodes and shapes: places, scales, children and collision.
 fn tree(h: &Header, b: &[u8], m: &NifModel, out: &mut Vec<Found>) {
     let graph = read_graph(h, b);
+    // One finding for a node and kind: a list can name one child as often as it likes.
+    let mut listed: BTreeMap<(u32, bool), (usize, &str)> = BTreeMap::new();
     for p in &graph.problems {
         // "block N: child C ...", of `read_graph`, which the 3D view reads by too.
         if p.contains("already has parent") || p.contains("would make a cycle") {
@@ -102,12 +117,19 @@ fn tree(h: &Header, b: &[u8], m: &NifModel, out: &mut Vec<Found>) {
             let Some((node, what)) = at.and_then(|(n, w)| Some((n.parse().ok()?, w))) else {
                 continue;
             };
-            let what = match what.contains("cycle") {
-                true => format!("A node is its own ancestor: {what}"),
-                false => format!("A block is a child twice: {what}"),
-            };
-            push(out, Level::Error, node, what, None);
+            let at = listed
+                .entry((node, what.contains("cycle")))
+                .or_insert((0, what));
+            at.0 += 1;
         }
+    }
+    for ((node, cycle), (count, first)) in listed {
+        let what = match cycle {
+            true => "make a node its own ancestor",
+            false => "name a block that is a child twice",
+        };
+        let t = format!("{count} child entries {what}, the first: {first}");
+        push(out, Level::Error, node, t, None);
     }
     let mut collides = None;
     for i in 0..h.sizes.len() {
@@ -164,7 +186,7 @@ fn shape(
     b: &[u8],
     m: &NifModel,
     row: &ShapeRow,
-    room: &mut usize,
+    (room, failed): (&mut usize, usize),
     out: &mut Vec<Found>,
 ) -> Option<Stored> {
     let block = row.block;
@@ -174,10 +196,11 @@ fn shape(
         Err(e) => {
             let t = format!("Its geometry can't be read: {e}");
             push(out, Level::Error, block, t, None);
+            *room = room.saturating_sub(failed);
             return None;
         }
     };
-    *room = room.saturating_sub(s.positions.len() + 3 * s.triangles.len() + 1);
+    *room = room.saturating_sub(s.cost());
     let n = s.positions.len();
     let errors = out.len();
 
@@ -188,7 +211,8 @@ fn shape(
             "{count} triangle corners are past the {n} vertices, the first in triangle {first}"
         );
         push(out, Level::Error, block, t, None);
-    } else if let Some((count, first)) = s.astray {
+    }
+    if let Some((count, first)) = s.astray {
         let t = format!("{count} corners in the skin partitions are past the {n} vertices, the first in partition {first}");
         push(out, Level::Error, block, t, None);
     }
@@ -199,17 +223,35 @@ fn shape(
         );
         push(out, Level::Error, block, t, None);
     }
-    // What `render` refuses of a shape it would draw, by its own reader and rule.
+    // What `render` refuses of a shape it would draw. Empty is told whatever else is wrong, and for an LE shape too, so
+    // that a changed or converted file doesn't seem to have gained it; the rest only where nothing above says why.
     let drawn = matches!(row.shader, Shader::Lighting(..) | Shader::Effect(_));
-    if drawn && out.len() == errors && h.bsver == 100 && row.head.vertex_desc.is_some() {
-        if let Ok(Err(e)) = read_shape(h, b, block as usize).map(|m| validate(&m)) {
-            // A shape that says of itself that it is empty breaks nothing: 13 of the game's meshes have one.
-            let empty = !row.head.skinned
-                && (row.head.num_vertices == Some(0) || row.head.num_triangles == Some(0));
-            let level = if empty { Level::Warn } else { Level::Error };
-            let t = format!("Nothing of it is drawn: {e}");
-            push(out, level, block, t, None);
+    let nothing = match () {
+        _ if n == 0 => Some("no vertex positions".to_string()),
+        _ if s.triangles.is_empty() || s.parted == Some(0) => Some("no triangles".to_string()),
+        _ if out.len() == errors && h.bsver == 100 && row.head.vertex_desc.is_some() => {
+            let read = read_shape(h, b, block as usize);
+            read.ok().and_then(|m| validate(&m).err())
         }
+        _ => None,
+    };
+    if let Some(e) = nothing.filter(|_| drawn) {
+        // A shape without a skin that says of itself that it is empty breaks nothing: 13 of the game's meshes have
+        // one. A NiTriShape counts nothing of its own, so its data says it.
+        let empty = s.skin.is_none()
+            && !row.head.skinned
+            && match (row.head.num_vertices, row.head.num_triangles) {
+                (None, None) => n == 0 || s.triangles.is_empty(),
+                (vertices, triangles) => vertices == Some(0) || triangles == Some(0),
+            };
+        let level = if empty { Level::Warn } else { Level::Error };
+        push(
+            out,
+            level,
+            block,
+            format!("Nothing of it is drawn: {e}"),
+            None,
+        );
     }
 
     if s.skin.is_none() && out.len() == errors && n > 0 {
@@ -223,7 +265,8 @@ fn shape(
             *u = true;
         }
     }
-    let of = s.weights.iter().copied().enumerate();
+    let of = s.weights.iter().map(|w| w.iter().map(|w| w.1).sum::<f32>());
+    let of = of.enumerate();
     let of: Vec<(usize, f32)> = of.filter(|w| used[w.0]).collect();
     let off = |w: &(usize, f32)| w.1 != 0.0 && ((w.1 - 1.0).abs() > 0.02 || w.1.is_nan());
     if let Some((first, count)) = first_and_count(&of, off) {
@@ -241,7 +284,7 @@ fn shape(
         .filter(|a| a.test() && a.threshold == 255 && !moved)
     {
         let t = format!(
-            "Alpha test with threshold {}: nothing of it is seen",
+            "Alpha test with threshold {}: only fully opaque pixels are seen",
             a.threshold
         );
         push(out, Level::Warn, block, t, None);
@@ -337,9 +380,11 @@ fn sphere(h: &Header, block: u32, s: &Stored, out: &mut Vec<Found>) {
         s.positions.iter().map(d).fold(0.0, f32::max).sqrt()
     };
     let reach = far([x, y, z]);
-    let text = if (radius <= 0.0 || radius.is_nan()) && reach > 0.0 {
+    let text = if !s.sphere.iter().all(|v| v.is_finite()) {
+        "The bounding sphere is no number or not finite".to_string()
+    } else if radius <= 0.0 && reach > 0.0 {
         "The bounding sphere has radius 0: the game may not draw it".to_string()
-    } else if reach > radius * 1.01 + 0.01 || radius.is_nan() {
+    } else if reach > radius * 1.01 + 0.01 {
         format!("The bounding sphere doesn't hold the vertices: they reach {reach} from its centre, its radius is {radius}")
     } else {
         return;

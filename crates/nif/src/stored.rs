@@ -23,8 +23,14 @@ pub struct Stored {
     /// The stored bounding sphere: centre and radius.
     pub sphere: [f32; 4],
     pub skin: Option<u32>,
-    /// What the weights of each vertex add up to; empty without a skin.
-    pub weights: Vec<f32>,
+    /// The four bones of each vertex, by their number in the skin, and their weights; empty without a skin.
+    pub weights: Vec<[(u16, f32); 4]>,
+    /// The skin's bones: the block of each.
+    pub bones: Vec<i32>,
+    /// The triangles of an LE file's skin partitions, which are what SE draws.
+    pub parted: Option<usize>,
+    /// The size of the skin partition, a quarter of its bytes: what reading it costs beside the numbers.
+    pub partition: usize,
     /// The corners of the skin partitions that point past the vertices: how many, and the first partition with one.
     pub astray: Option<(usize, usize)>,
 }
@@ -32,6 +38,13 @@ pub struct Stored {
 fn u16s(d: &Block, name: &str) -> Vec<u16> {
     let raw = d.raw(field(&d.fields, name)).as_chunks().0;
     raw.iter().map(|x| u16::from_le_bytes(*x)).collect()
+}
+
+impl Stored {
+    /// What reading these numbers cost, for a caller with a budget: many shapes can name one block.
+    pub fn cost(&self) -> usize {
+        self.positions.len() + 3 * self.triangles.len() + self.partition + 1
+    }
 }
 
 /// `None` for a kind whose numbers are not read (particles, and an SE shape with levels of detail of its own). An
@@ -68,7 +81,12 @@ fn new_shape(h: &Header, b: &[u8], block: u32, m: Mesh) -> Result<Stored, String
     Ok(Stored {
         block,
         colors: m.colors.iter().map(share).collect(),
-        weights: m.bone_weights.iter().map(|w| w.iter().sum()).collect(),
+        weights: m
+            .bone_weights
+            .iter()
+            .zip(&m.bone_indices)
+            .map(|(w, i)| [0, 1, 2, 3].map(|k| (u16::from(i[k]), w[k])))
+            .collect(),
         positions: m.positions,
         uvs: m.uvs,
         normals: m.normals,
@@ -78,7 +96,7 @@ fn new_shape(h: &Header, b: &[u8], block: u32, m: Mesh) -> Result<Stored, String
         triangles: m.triangles,
         sphere,
         skin,
-        astray: None,
+        ..Stored::default()
     })
 }
 
@@ -140,11 +158,14 @@ fn old_shape(h: &Header, b: &[u8], block: u32) -> Result<Option<Stored>, String>
 /// What the skin partitions say: corners that point nowhere, and in an LE file the weights.
 fn partitions(h: &Header, b: &[u8], skin: u32, out: &mut Stored) -> Result<(), String> {
     let s = Block::read(h, b, skin.into(), 0)?;
+    let bones = s.raw(field(&s.fields, "Bones")).as_chunks().0;
+    out.bones = bones.iter().map(|x| i32::from_le_bytes(*x)).collect();
     let part = int(&s.fields, "Skin Partition").and_then(|i| usize::try_from(i).ok());
     let Some(part) = part.filter(|&i| i < h.sizes.len()) else {
         return Ok(());
     };
     let n = out.positions.len();
+    out.partition = h.sizes[part] as usize / 4;
     let mut astray = (0, None);
     let mut count = |i: usize, bad: usize| {
         if bad > 0 {
@@ -165,17 +186,25 @@ fn partitions(h: &Header, b: &[u8], skin: u32, out: &mut Stored) -> Result<(), S
             count(i, past + copies);
         }
     } else if let Ok(parts) = crate::convert::parts(h, b, part) {
-        let mut sums = vec![0.0; n];
+        let mut weights = vec![[(0, 0.0); 4]; n];
+        out.parted = Some(parts.iter().map(|p| p.triangles.len()).sum());
         for (i, p) in parts.iter().enumerate() {
             count(i, p.map.iter().filter(|&&v| usize::from(v) >= n).count());
-            let each = p.weights.as_chunks::<4>().0.chunks(p.wide.max(1));
-            for (&v, w) in p.map.iter().zip(each) {
-                if let Some(sum) = sums.get_mut(usize::from(v)) {
-                    *sum = w.iter().map(|w| f32::from_le_bytes(*w)).sum();
+            let wide = p.wide.max(1);
+            let each = p.weights.as_chunks::<4>().0.chunks(wide);
+            let each = p.map.iter().zip(each.zip(p.indices.chunks(wide)));
+            for (&v, (w, bones)) in each {
+                let Some(of) = weights.get_mut(usize::from(v)) else {
+                    continue;
+                };
+                *of = [(0, 0.0); 4];
+                for ((of, w), &bone) in of.iter_mut().zip(w).zip(bones) {
+                    let bone = p.bones.get(usize::from(bone)).copied();
+                    *of = (bone.unwrap_or(u16::MAX), f32::from_le_bytes(*w));
                 }
             }
         }
-        out.weights = sums;
+        out.weights = weights;
     }
     out.astray = astray.1.map(|first| (astray.0, first));
     Ok(())

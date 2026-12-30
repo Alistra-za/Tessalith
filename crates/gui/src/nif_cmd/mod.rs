@@ -137,7 +137,8 @@ fn check_with(
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
     let mut errors = false;
-    let sources = Sources::new(lookup)?;
+    // Only where asked for: an MO2 instance takes a while to read, and `each` reads it for the inputs already.
+    let sources = textures.then(|| Sources::new(lookup)).transpose()?;
     let mut done = each(inputs, recursive, lookup, cancel, row, |file, b| {
         let path = file.path.display().to_string();
         let m = read_model(b).map_err(|e| e.to_string())?;
@@ -146,8 +147,8 @@ fn check_with(
         said.extend(nif::edit::clips::check(&h, b, &m));
         let mut findings = read::findings(b, &m, &said);
         findings.extend(read::found_rows(b, &m, nif::check::check(b)));
-        if textures {
-            findings.extend(textures::missing(file, b, &sources));
+        if let Some(sources) = &sources {
+            findings.extend(textures::missing(file, b, sources));
         }
         errors |= findings.iter().any(|f| f.error);
         Ok(Row::Check { path, findings })

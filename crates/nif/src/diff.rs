@@ -8,7 +8,9 @@ use crate::shape_head::ShapeKind;
 use crate::stored::{stored, Stored};
 use crate::text::lossy;
 use crate::NifError;
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::hash::{Hash, Hasher};
 
 /// A field with its old and new value; `None` where a file doesn't have it.
 pub type FieldChange = (String, Option<String>, Option<String>);
@@ -57,7 +59,8 @@ const MANY: usize = 32;
 const WHOLE: u32 = 1 << 20;
 
 /// Values of one array of a shape that differ. `largest` is the largest difference; none when the arrays are not of
-/// one length, and every value counts then.
+/// one length, and every value counts then, or when a differing value is no finite number. For bone weights, the values
+/// are each vertex's weight on each bone.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArrayChange {
     pub name: &'static str,
@@ -65,13 +68,24 @@ pub struct ArrayChange {
     pub largest: Option<f32>,
 }
 
-/// Compares two whole files. Blocks are paired by name and place in the tree, then by type and order, not by number.
+/// Compares two whole files. Blocks are paired by name, number and place in the tree, and only what is left under one
+/// parent by type and order.
 pub fn diff(old: &[u8], new: &[u8]) -> Result<NifDiff, NifError> {
+    diff_by(old, new, false)
+}
+
+/// [`diff`] for a file that was changed without any block getting another number: blocks are paired by number, so
+/// that only what was written is told. As [`diff`] when a block of `old` is gone or of another type.
+pub fn diff_numbered(old: &[u8], new: &[u8]) -> Result<NifDiff, NifError> {
+    diff_by(old, new, true)
+}
+
+fn diff_by(old: &[u8], new: &[u8], numbered: bool) -> Result<NifDiff, NifError> {
     let (ho, hn) = (Header::parse(old)?, Header::parse(new)?);
     ho.check_file_length(old)?;
     hn.check_file_length(new)?;
     let (mo, mn) = (read_model(old)?, read_model(new)?);
-    let pairs = pair(&ho, old, &hn, new)?;
+    let pairs = pair(&ho, old, &hn, new, numbered)?;
     let mut blocks = vec![];
     let mut row = |block: usize, kind: &[u8], change: Change| {
         blocks.push(BlockChange {
@@ -177,13 +191,18 @@ pub fn diff(old: &[u8], new: &[u8]) -> Result<NifDiff, NifError> {
                 continue;
             }
             let of = |h: &Header, b: &[u8], i: usize, k| stored(h, b, i as u32, k).ok().flatten();
-            let (Some(x), Some(y)) = (of(&ho, old, i, ko), of(&hn, new, j, kn)) else {
+            let (x, y) = (of(&ho, old, i, ko), of(&hn, new, j, kn));
+            // A read that fails may have gone through blocks as large as these.
+            let cost = |s: &Option<Stored>, size: u32| {
+                s.as_ref().map_or(size as usize / 4 + 1, Stored::cost)
+            };
+            room = room.saturating_sub(cost(&x, was) + cost(&y, size));
+            let (Some(x), Some(y)) = (x, y) else {
                 continue;
             };
-            room = room.saturating_sub(x.positions.len() + y.positions.len() + 1);
             // Another layout stores the same numbers more coarsely, and may list the triangles in another order.
             let other = ho.bsver != hn.bsver || ko != kn;
-            if let Some(change) = geometry(&x, &y, other) {
+            if let Some(change) = geometry(&x, &y, (&pairs.names.0, &pairs.names.1), other) {
                 row(j, hn.kind(j), change);
             }
         }
@@ -199,7 +218,7 @@ pub fn diff(old: &[u8], new: &[u8]) -> Result<NifDiff, NifError> {
     })
 }
 
-/// Vertices looked at in one diff: many shapes can name one block.
+/// Vertices and corners looked at in one diff: many shapes can name one block.
 const MOST: usize = 20_000_000;
 
 struct Pairs {
@@ -207,68 +226,227 @@ struct Pairs {
     old: Vec<Option<usize>>,
     /// Whether an old block has this new one.
     new: Vec<bool>,
+    /// The name of each block of either file, as a number the two files share; 0 for none.
+    names: (Vec<u32>, Vec<u32>),
 }
 
-fn name(h: &Header, b: &[u8], i: usize) -> Vec<u8> {
-    if !is_a(h.kind(i), "NiObjectNET") {
-        return vec![];
+/// What pairing looks at, of one file.
+struct Looked {
+    /// The blocks each block owns, in the order it lists them.
+    owned: Vec<Vec<usize>>,
+    names: Vec<u32>,
+    /// Of a named block: its bytes without its refs and string numbers.
+    content: Vec<u64>,
+    /// Of a block the roots reach: the names above it, as a number the two files share.
+    path: Vec<Option<u32>>,
+    roots: Vec<usize>,
+}
+
+impl Looked {
+    /// No name is copied or hashed once for each block that has it: a small file can give thousands one long name.
+    fn of<'a>(
+        h: &'a Header,
+        b: &[u8],
+        ids: &mut HashMap<&'a [u8], u32>,
+        paths: &mut HashMap<(u32, u32), u32>,
+    ) -> Result<Looked, NifError> {
+        let n = h.sizes.len();
+        let table: Vec<u32> = (h.strings.iter())
+            .map(|s| {
+                let next = ids.len() as u32 + 1;
+                match s.is_empty() {
+                    true => 0,
+                    false => *ids.entry(&s[..]).or_insert(next),
+                }
+            })
+            .collect();
+        let mut out = Looked {
+            owned: vec![vec![]; n],
+            names: vec![0; n],
+            content: vec![0; n],
+            path: vec![None; n],
+            roots: vec![],
+        };
+        for i in 0..n {
+            if is_a(h.kind(i), "NiObjectNET") {
+                let name = read_net(h, b, i).ok().map(|net| net.name);
+                let name = name.and_then(|n| table.get(usize::try_from(n).ok()?));
+                out.names[i] = name.copied().unwrap_or(0);
+            }
+            let links = crate::schema::links(h, b, i).ok();
+            if let Some(links) = &links {
+                let owns = links.refs.iter().filter(|l| l.owns);
+                let to = owns.filter_map(|l| usize::try_from(l.to).ok());
+                out.owned[i] = to.filter(|&t| t < n).collect();
+            }
+            if out.names[i] != 0 {
+                let start = h.offsets()[i];
+                let mut body = b[start..start + h.sizes[i] as usize].to_vec();
+                if let Some(links) = links {
+                    let refs = links.refs.iter().map(|l| l.at);
+                    for at in refs.chain(links.strings) {
+                        if let Some(number) = body.get_mut(at..at + 4) {
+                            number.fill(0);
+                        }
+                    }
+                }
+                let mut hasher = DefaultHasher::new();
+                body.hash(&mut hasher);
+                out.content[i] = hasher.finish();
+            }
+        }
+        let roots = h.roots(b)?.into_iter();
+        out.roots = roots
+            .filter_map(|r| usize::try_from(r).ok())
+            .filter(|&r| r < n)
+            .collect();
+        let mut queue: VecDeque<usize> = out.roots.iter().copied().collect();
+        for &r in &out.roots {
+            out.path[r] = Some(0);
+        }
+        while let Some(i) = queue.pop_front() {
+            let next = paths.len() as u32 + 1;
+            let above = out.path[i].unwrap_or(0);
+            let below = *paths.entry((above, out.names[i])).or_insert(next);
+            for &c in &out.owned[i] {
+                if out.path[c].is_none() {
+                    out.path[c] = Some(below);
+                    queue.push_back(c);
+                }
+            }
+        }
+        Ok(out)
     }
-    let net = read_net(h, b, i).ok().and_then(|n| h.string(n.name));
-    net.map(<[u8]>::to_vec).unwrap_or_default()
 }
 
-/// The blocks each block owns, in the order it lists them.
-fn owned(h: &Header, b: &[u8]) -> Vec<Vec<usize>> {
-    let of = |i| {
-        let links = crate::schema::links(h, b, i).map(|l| l.refs);
-        let owns = links.into_iter().flatten().filter(|l| l.owns);
-        owns.filter_map(|l| usize::try_from(l.to).ok())
-            .filter(|&t| t < h.sizes.len())
-            .collect()
-    };
-    (0..h.sizes.len()).map(of).collect()
-}
+impl Pairs {
+    fn take(&mut self, queue: &mut VecDeque<(usize, usize)>, i: usize, j: usize) {
+        (self.old[i], self.new[j]) = (Some(j), true);
+        queue.push_back((i, j));
+    }
 
-/// Root to root, then what each pair owns, then the rest.
-fn pair(ho: &Header, old: &[u8], hn: &Header, new: &[u8]) -> Result<Pairs, NifError> {
-    let mut p = Pairs {
-        old: vec![None; ho.sizes.len()],
-        new: vec![false; hn.sizes.len()],
-    };
-    let (co, cn) = (owned(ho, old), owned(hn, new));
-    let names = |h: &Header, b: &[u8]| {
-        (0..h.sizes.len())
-            .map(|i| name(h, b, i))
-            .collect::<Vec<_>>()
-    };
-    let (no, nn) = (names(ho, old), names(hn, new));
-    let valid = |r: Vec<i32>, n: usize| -> Vec<usize> {
-        let r = r.into_iter().filter_map(|r| usize::try_from(r).ok());
-        r.filter(|&r| r < n).collect()
-    };
-    let roots = (
-        valid(ho.roots(old)?, ho.sizes.len()),
-        valid(hn.roots(new)?, hn.sizes.len()),
-    );
-    let mut queue = VecDeque::new();
-    for (&i, &j) in roots.0.iter().zip(&roots.1) {
-        if p.old[i].is_none() && !p.new[j] {
-            (p.old[i], p.new[j]) = (Some(j), true);
-            queue.push_back((i, j));
+    /// Pairs what is free in both files by a key, each group in block order. With `unique`, only a key that one free
+    /// block of each file has.
+    fn by_key<K: Eq + Hash>(
+        &mut self,
+        queue: &mut VecDeque<(usize, usize)>,
+        old: impl Fn(usize) -> Option<K>,
+        new: impl Fn(usize) -> Option<K>,
+        unique: bool,
+    ) {
+        let mut free: HashMap<K, VecDeque<usize>> = HashMap::new();
+        for j in (0..self.new.len()).filter(|&j| !self.new[j]) {
+            if let Some(key) = new(j) {
+                free.entry(key).or_default().push_back(j);
+            }
+        }
+        if unique {
+            let mut had: HashMap<K, usize> = HashMap::new();
+            for i in (0..self.old.len()).filter(|&i| self.old[i].is_none()) {
+                if let Some(key) = old(i) {
+                    *had.entry(key).or_default() += 1;
+                }
+            }
+            free.retain(|key, v| v.len() == 1 && had.get(key) == Some(&1));
+        }
+        for i in 0..self.old.len() {
+            if self.old[i].is_some() {
+                continue;
+            }
+            let at = old(i).and_then(|key| free.get_mut(&key));
+            if let Some(j) = at.and_then(VecDeque::pop_front) {
+                self.take(queue, i, j);
+            }
         }
     }
+}
+
+/// Root to root; then, over the whole file, what a name says is the same block; then what each pair owns; then the
+/// rest.
+fn pair(
+    ho: &Header,
+    old: &[u8],
+    hn: &Header,
+    new: &[u8],
+    numbered: bool,
+) -> Result<Pairs, NifError> {
+    let (mut ids, mut paths) = (HashMap::new(), HashMap::new());
+    let o = Looked::of(ho, old, &mut ids, &mut paths)?;
+    let n = Looked::of(hn, new, &mut ids, &mut paths)?;
+    let (count, new_count) = (ho.sizes.len(), hn.sizes.len());
+    let mut p = Pairs {
+        old: vec![None; count],
+        new: vec![false; new_count],
+        names: (o.names.clone(), n.names.clone()),
+    };
+    let mut queue = VecDeque::new();
+    if numbered && (0..count).all(|i| i < new_count && ho.kind(i) == hn.kind(i)) {
+        for i in 0..count {
+            p.take(&mut queue, i, i);
+        }
+        return Ok(p);
+    }
+    for (&i, &j) in o.roots.iter().zip(&n.roots) {
+        if p.old[i].is_none() && !p.new[j] {
+            p.take(&mut queue, i, j);
+        }
+    }
+    // A named block of the whole file, the surest first.
+    fn named<'a>(h: &'a Header, l: &Looked, i: usize) -> Option<(u32, &'a [u8])> {
+        (l.names[i] != 0).then(|| (l.names[i], h.kind(i)))
+    }
+    let (a, b) = (|i| named(ho, &o, i), |j| named(hn, &n, j));
+    p.by_key(
+        &mut queue,
+        |i| a(i).map(|k| (k, o.content[i], i)),
+        |j| b(j).map(|k| (k, n.content[j], j)),
+        false,
+    );
+    p.by_key(
+        &mut queue,
+        |i| a(i).map(|k| (k, o.content[i])),
+        |j| b(j).map(|k| (k, n.content[j])),
+        false,
+    );
+    p.by_key(
+        &mut queue,
+        |i| a(i).map(|k| (k, i)),
+        |j| b(j).map(|k| (k, j)),
+        false,
+    );
+    p.by_key(
+        &mut queue,
+        |i| a(i).zip(o.path[i]),
+        |j| b(j).zip(n.path[j]),
+        false,
+    );
+    p.by_key(&mut queue, a, b, true);
+    // Of another type: an LE shape and its SE one.
+    let name = |l: &Looked, i: usize| (l.names[i] != 0).then_some(l.names[i]);
+    p.by_key(
+        &mut queue,
+        |i| name(&o, i).zip(o.path[i]),
+        |j| name(&n, j).zip(n.path[j]),
+        false,
+    );
+    p.by_key(&mut queue, |i| name(&o, i), |j| name(&n, j), true);
+
     // By name and type, then by name, then by type: each in the order of the list.
-    type Key<'a> = fn(&'a [u8], &'a [u8]) -> Option<(&'a [u8], &'a [u8])>;
+    type Key<'k> = fn(u32, &'k [u8]) -> Option<(u32, &'k [u8])>;
     let ways: [Key; 3] = [
-        |name, kind| (!name.is_empty()).then_some((name, kind)),
-        |name, _| (!name.is_empty()).then_some((name, &[])),
-        |_, kind| Some((&[], kind)),
+        |name, kind| (name != 0).then_some((name, kind)),
+        |name, _| (name != 0).then_some((name, &[])),
+        |_, kind| Some((0, kind)),
     ];
-    let among = |p: &mut Pairs, queue: &mut VecDeque<(usize, usize)>, a: &[usize], b: &[usize]| {
-        for way in ways {
+    let among = |p: &mut Pairs,
+                 queue: &mut VecDeque<(usize, usize)>,
+                 a: &[usize],
+                 b: &[usize],
+                 which: std::ops::Range<usize>| {
+        for way in &ways[which] {
             let mut free: HashMap<_, VecDeque<usize>> = HashMap::new();
             for &j in b.iter().filter(|&&j| !p.new[j]) {
-                if let Some(key) = way(&nn[j], hn.kind(j)) {
+                if let Some(key) = way(n.names[j], hn.kind(j)) {
                     free.entry(key).or_default().push_back(j);
                 }
             }
@@ -276,35 +454,43 @@ fn pair(ho: &Header, old: &[u8], hn: &Header, new: &[u8]) -> Result<Pairs, NifEr
                 if p.old[i].is_some() {
                     continue;
                 }
-                let Some(at) = way(&no[i], ho.kind(i)).and_then(|k| free.get_mut(&k)) else {
+                let key = way(o.names[i], ho.kind(i));
+                let Some(at) = key.and_then(|k| free.get_mut(&k)) else {
                     continue;
                 };
                 // A block can stand twice in one list.
                 while let Some(j) = at.pop_front() {
                     if !p.new[j] {
-                        (p.old[i], p.new[j]) = (Some(j), true);
-                        queue.push_back((i, j));
+                        p.take(queue, i, j);
                         break;
                     }
                 }
             }
         }
     };
-    let all = (0..ho.sizes.len()).collect::<Vec<_>>();
-    let rest = (0..hn.sizes.len()).collect::<Vec<_>>();
+    let all = (0..count).collect::<Vec<_>>();
+    let rest = (0..new_count).collect::<Vec<_>>();
+    // What no block owns has no parent to be under.
+    let loose = |l: &Looked| {
+        let mut held: HashSet<usize> = l.owned.iter().flatten().copied().collect();
+        held.extend(&l.roots);
+        let all = 0..l.owned.len();
+        all.filter(|i| !held.contains(i)).collect::<Vec<_>>()
+    };
+    let (lost, found) = (loose(&o), loose(&n));
     loop {
         while let Some((i, j)) = queue.pop_front() {
-            among(&mut p, &mut queue, &co[i], &cn[j]);
+            among(&mut p, &mut queue, &o.owned[i], &n.owned[j], 0..3);
         }
-        among(&mut p, &mut queue, &all, &rest);
+        among(&mut p, &mut queue, &all, &rest, 0..2);
+        among(&mut p, &mut queue, &lost, &found, 2..3);
         if queue.is_empty() {
             return Ok(p);
         }
     }
 }
-
 /// What differs in the numbers of a shape. With `coarse`, by more than the rounding of a conversion.
-fn geometry(x: &Stored, y: &Stored, coarse: bool) -> Option<Change> {
+fn geometry(x: &Stored, y: &Stored, names: (&[u32], &[u32]), coarse: bool) -> Option<Change> {
     let mut arrays = vec![];
     let mut add = |name, a: &[f32], b: &[f32], most: f32| {
         if a.len() != b.len() {
@@ -321,15 +507,17 @@ fn geometry(x: &Stored, y: &Stored, coarse: bool) -> Option<Change> {
             (!same).then(|| (a - b).abs())
         };
         let (mut values, mut largest) = (0, 0.0f32);
+        let mut finite = true;
         for d in a.iter().zip(b).filter_map(off) {
             values += 1;
+            finite &= d.is_finite();
             largest = largest.max(d);
         }
         if values > 0 {
             arrays.push(ArrayChange {
                 name,
                 values,
-                largest: Some(largest),
+                largest: finite.then_some(largest),
             });
         }
     };
@@ -356,7 +544,8 @@ fn geometry(x: &Stored, y: &Stored, coarse: bool) -> Option<Change> {
         0.005,
     );
     add("eye data", &x.eye, &y.eye, 0.0);
-    add("bone weights", &x.weights, &y.weights, 0.004);
+    let (a, b) = by_bone(x, y, names);
+    add("bone weights", &a, &b, 0.004);
     let triangles = |s: &Stored| {
         let mut t = s.triangles.clone();
         if coarse {
@@ -392,6 +581,37 @@ fn geometry(x: &Stored, y: &Stored, coarse: bool) -> Option<Change> {
         arrays,
     })
 }
+/// The weights of each vertex by the names of its bones, side by side: one value for each bone either file has it on.
+fn by_bone(x: &Stored, y: &Stored, names: (&[u32], &[u32])) -> (Vec<f32>, Vec<f32>) {
+    // Another number of vertices: nothing to set side by side, and every value counts.
+    if x.weights.len() != y.weights.len() {
+        let all = |s: &Stored| s.weights.iter().flatten().map(|w| w.1).collect();
+        return (all(x), all(y));
+    }
+    let of = |s: &Stored, names: &[u32], v: &[(u16, f32); 4]| {
+        v.iter()
+            .filter(|w| w.1 != 0.0)
+            .map(|&(bone, weight)| {
+                let block = s.bones.get(usize::from(bone));
+                let block = block.and_then(|&b| usize::try_from(b).ok());
+                let name = block.and_then(|b| names.get(b));
+                (name.copied().unwrap_or(0), weight)
+            })
+            .collect::<Vec<_>>()
+    };
+    let (mut a, mut b) = (vec![], vec![]);
+    for (v, w) in x.weights.iter().zip(&y.weights) {
+        let (old, new) = (of(x, names.0, v), of(y, names.1, w));
+        let bones: BTreeSet<u32> = old.iter().chain(&new).map(|w| w.0).collect();
+        for bone in bones {
+            let on = |v: &[(u32, f32)]| v.iter().filter(|w| w.0 == bone).map(|w| w.1).sum::<f32>();
+            a.push(on(&old));
+            b.push(on(&new));
+        }
+    }
+    (a, b)
+}
+
 /// The old block's names in order, then the ones only the new block has.
 fn field_changes(old: Vec<(String, String)>, new: Vec<(String, String)>) -> Vec<FieldChange> {
     let index = |v: &[(String, String)]| -> HashMap<String, String> { v.iter().cloned().collect() };

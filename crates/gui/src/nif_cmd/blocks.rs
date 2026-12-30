@@ -10,6 +10,7 @@ use nif::edit::validate::validate;
 use nif::header::Header;
 use nif::model::read_model;
 use nif::nodes::NewNode;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use vfs::archive::safe_rel;
 
@@ -291,7 +292,7 @@ pub(super) fn unreadable(b: &[u8]) -> Result<Option<String>, String> {
 }
 
 /// The errors that occur more often than in the source. Compared by text without its numbers, because blocks have other
-/// numbers now.
+/// numbers now; a text that starts with a count stands for that many.
 pub(super) fn more_errors(old: &[u8], new: &[u8]) -> Result<Vec<Finding>, String> {
     let errors = |b: &[u8]| {
         let m = read_model(b).map_err(|e| e.to_string())?;
@@ -300,14 +301,21 @@ pub(super) fn more_errors(old: &[u8], new: &[u8]) -> Result<Vec<Finding>, String
         f.retain(|f| f.error);
         Ok::<_, String>(f)
     };
-    let key = |f: &Finding| f.text.replace(|c: char| c.is_ascii_digit(), "");
-    let old: Vec<String> = errors(old)?.iter().map(key).collect();
+    let tally = |v: &[Finding]| {
+        let mut all: HashMap<String, u64> = HashMap::new();
+        for f in v {
+            let (kind, count) = nif::check::kind_and_count(&f.text);
+            let at = all.entry(kind).or_default();
+            *at = at.saturating_add(count.unwrap_or(1));
+        }
+        all
+    };
+    let old = tally(&errors(old)?);
     let mut new = errors(new)?;
-    let keys: Vec<String> = new.iter().map(key).collect();
-    let count = |v: &[String], k: &String| v.iter().filter(|x| *x == k).count();
+    let now = tally(&new);
     new.retain(|f| {
-        let k = key(f);
-        count(&keys, &k) > count(&old, &k)
+        let kind = nif::check::kind_and_count(&f.text).0;
+        now.get(&kind) > old.get(&kind)
     });
     Ok(new)
 }
