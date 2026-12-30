@@ -304,6 +304,8 @@ fn packed_source_skips_make_no_row_and_cancelled_inputs_mark_their_rows() {
         "",
         "",
         EventKind::BatchDone {
+            dry_run: false,
+            ready: None,
             converted: 0,
             copied: 0,
             up_to_date: 0,

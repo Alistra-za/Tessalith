@@ -1442,7 +1442,7 @@ These don't stop the run and don't change the exit code. `sdc` prints them befor
 | `file_done` | `output`, `validation` (`passed`, `levels`, `min_mip_psnr_db`, `alpha`, `coverage`, `bc6h_peak_ratio`, `skipped`: present, as `true`, only when the output was not checked), `copied_from` (the older output this file was copied from; absent for an encode). <!-- D:RE5 --> |
 | `file_skipped` | `skip`, `code`, `reason`. A file checked in place keeps `skip: up_to_date`. Only these events include `check_passed`, true for a pass and false for a failure. <!-- D:VJ1 --> |
 | `file_failed` | `stage`, `error`. |
-| `batch_done` | `converted`, `copied` (how many of `converted` were copied instead of encoded; absent when 0), `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:LY6 --> |
+| `batch_done` | Only for a dry run, `dry_run` (true) and `ready` (including zero). Every run lists `converted`, `copied` (how many of `converted` were copied instead of encoded; absent when 0), `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:LY6 --> |
 
 **With `--json`, read stderr too.** These are on stderr only: <!-- D:PT6 -->
 

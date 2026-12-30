@@ -6241,7 +6241,7 @@ impl Engine {
                 }
             }
             summary.cancelled.sort();
-            rep.emit(None, None, done_event(&summary));
+            rep.emit(None, None, done_event(&summary, true));
             return Ok(summary);
         }
 
@@ -6545,7 +6545,7 @@ impl Engine {
         for w in kept_warnings(&summary, &req.ev, &older_by_format, &older_by_subtype) {
             rep.emit(None, None, EventKind::Warning(w));
         }
-        rep.emit(None, None, done_event(&summary));
+        rep.emit(None, None, done_event(&summary, false));
         Ok(summary)
     }
 }
@@ -7607,8 +7607,10 @@ pub(crate) fn write_conflict(req: &BatchRequest, output: &Path) -> Option<String
     }
 }
 
-fn done_event(s: &BatchSummary) -> EventKind {
+fn done_event(s: &BatchSummary, dry_run: bool) -> EventKind {
     EventKind::BatchDone {
+        dry_run,
+        ready: dry_run.then_some(s.ready),
         converted: s.converted,
         copied: s.copied,
         up_to_date: s.up_to_date,

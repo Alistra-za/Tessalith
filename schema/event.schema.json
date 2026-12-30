@@ -2645,6 +2645,9 @@
           "minimum": 0,
           "type": "integer"
         },
+        "dry_run": {
+          "type": "boolean"
+        },
         "failed": {
           "format": "uint32",
           "minimum": 0,
@@ -2660,6 +2663,14 @@
             "$ref": "#/$defs/NotWrittenEvent"
           },
           "type": "array"
+        },
+        "ready": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "skipped": {
           "description": "Every `file_skipped` that is not up to date and not a packing input.",

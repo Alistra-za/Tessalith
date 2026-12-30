@@ -519,3 +519,20 @@ fn trial_convert_folder_at_dds() {
 fn trial_convert_file_in_output_tree() {
     destination_conflict("out/textures");
 }
+
+#[test]
+fn trial_dry_run_ends_with_ready_count() {
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("in");
+    img(&input.join("a.png"));
+    img(&input.join("b.png"));
+    let out = d.path().join("out");
+    let dry = batch_done(&convert(&input, &out, &["--dry-run"]).output().unwrap());
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(dry["ready"], 2);
+    let real = batch_done(&convert(&input, &out, &[]).output().unwrap());
+    assert!(
+        real.get("dry_run").is_none() && real.get("ready").is_none(),
+        "{real}"
+    );
+}
