@@ -164,6 +164,15 @@ pub(crate) fn glob_match_input(glob: &str, input: &InputFile) -> bool {
 
 /// [`glob_match_input`]; `game_path_only` matches the path in the game alone (Note SD1).
 fn glob_match_paths(glob: &str, input: &InputFile, game_path_only: bool) -> bool {
+    file_glob(glob, &input.rel, &input.game_path, game_path_only)
+}
+
+/// Match a --set glob on a planned texture when expanding it to [files] entries.
+pub fn matches_file_glob(glob: &str, rel: &std::path::Path, game_path: &str) -> bool {
+    file_glob(glob, rel, game_path, false)
+}
+
+fn file_glob(glob: &str, rel: &std::path::Path, game_path: &str, game_path_only: bool) -> bool {
     // The cache's hasher counts its hashes under test-hooks (`visits::CountingHasher`): one per map operation.
     #[cfg(feature = "test-hooks")]
     type GlobHasher = std::hash::BuildHasherDefault<crate::visits::CountingHasher>;
@@ -189,22 +198,17 @@ fn glob_match_paths(glob: &str, input: &InputFile, game_path_only: bool) -> bool
     }
     FOLDED.with_borrow_mut(|(slots, next)| {
         let at = slots.iter().position(|s| {
-            s.as_ref().is_some_and(|l| {
-                l.rel_from == input.rel.as_os_str() && l.game_from == input.game_path
-            })
+            s.as_ref()
+                .is_some_and(|l| l.rel_from == rel.as_os_str() && l.game_from == game_path)
         });
         let at = at.unwrap_or_else(|| {
             let i = *next;
             *next = (i + 1) % slots.len();
             slots[i] = Some(Folded {
-                rel_from: input.rel.as_os_str().to_owned(),
-                game_from: input.game_path.clone(),
-                rel: input
-                    .rel
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .to_lowercase(),
-                game: input.game_path.to_lowercase(),
+                rel_from: rel.as_os_str().to_owned(),
+                game_from: game_path.to_owned(),
+                rel: rel.to_string_lossy().replace('\\', "/").to_lowercase(),
+                game: game_path.to_lowercase(),
             });
             i
         });

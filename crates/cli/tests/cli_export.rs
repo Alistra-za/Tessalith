@@ -67,6 +67,7 @@ fn the_arguments_of_the_command() {
     let (code, out, _) = b.run(&["export", "--help"]);
     assert_eq!(code, 0);
     for flag in [
+        "unless you pass --save",
         "whole sets",
         "-o, --output",
         "--dry-run",

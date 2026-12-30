@@ -39,6 +39,7 @@ pub(crate) fn request(root: &Path) -> ExportRequest {
         overwrite_foreign: false,
         ev: false,
         files: vec![],
+        save: false,
         flags: Default::default(),
         settings: Default::default(),
     }
@@ -3069,5 +3070,148 @@ fn a_dead_drive_elsewhere_holds_nothing() {
         let keys = req.write_only.unwrap();
         assert_eq!(keys.len(), 1);
         assert!(keys.first().unwrap().ends_with("/plate"));
+    }
+}
+
+fn saving(mut req: ExportRequest, settings: &[&str]) -> ExportRequest {
+    req.settings.set = settings.iter().map(|s| s.to_string()).collect();
+    let mut raw = serde_json::to_value(req).unwrap();
+    raw["save"] = json!(true);
+    serde_json::from_value(raw).unwrap()
+}
+
+const BOTH: &[&str] = &["encoder.effort=fast", "set:cup.shader=pbr"];
+
+#[test]
+fn a_file_changed_meanwhile_is_kept() {
+    for name in ["sdc-project.toml", "sdc.toml"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        let changed = root.join(name);
+        let mut before = disk(d.path());
+        let mut once = false;
+        let r = told(&saving(request(&root), BOTH), &mut |msg| {
+            if !once
+                && matches!(
+                    msg,
+                    FromProgram::Progress {
+                        phase: RunPhase::Checking,
+                        ..
+                    }
+                )
+            {
+                once = true;
+                let mut text = std::fs::read_to_string(&changed).unwrap();
+                text.push_str("\n# other editor\n");
+                std::fs::write(&changed, text).unwrap();
+                before = disk(d.path());
+            }
+        });
+        assert!(once);
+        assert_eq!(r.exit_code, 1, "{r:?}");
+        assert!(r.message.unwrap().contains(name));
+        assert_eq!(disk(d.path()), before);
+    }
+}
+
+#[test]
+fn a_read_only_project_exits_1() {
+    for name in ["sdc-project.toml", "sdc.toml"] {
+        for broken in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let root = clean(d.path());
+            let path = root.join(name);
+            let permissions = std::fs::metadata(&path).unwrap().permissions();
+            if broken {
+                std::fs::write(&path, "[broken\n").unwrap();
+            } else {
+                let mut ro = permissions.clone();
+                ro.set_readonly(true);
+                std::fs::set_permissions(&path, ro).unwrap();
+            }
+            let before = disk(d.path());
+            let r = run(&saving(request(&root), BOTH));
+            std::fs::set_permissions(&path, permissions).unwrap();
+            assert_eq!(r.exit_code, 1, "{r:?}");
+            assert!(r.message.unwrap().contains(name));
+            assert_eq!(disk(d.path()), before);
+        }
+    }
+}
+
+#[test]
+fn an_open_window_notices_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let mut m = model();
+    m.open_folder(root.clone());
+    idle_long(&mut m);
+    m.project.as_mut().unwrap().set_preset(Some("cs-compact"));
+    let r = run(&saving(request(&root), &["encoder.effort=fast"]));
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(m.save(), Err(sdc_gui::project::SaveError::ChangedOnDisk));
+    assert!(matches!(
+        m.dialog,
+        Some(sdc_gui::model::Dialog::ExternalChange(_))
+    ));
+    assert_eq!(
+        m.project.as_ref().unwrap().preset().as_deref(),
+        Some("cs-compact")
+    );
+}
+
+#[test]
+fn cancel_before_save_keeps_both_documents() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let before = disk(d.path());
+    let token = CancelToken::default();
+    let r = export(
+        &mut model(),
+        &saving(request(&root), BOTH),
+        token.clone(),
+        &mut |msg| {
+            if matches!(
+                msg,
+                FromProgram::Progress {
+                    phase: RunPhase::Checking,
+                    ..
+                }
+            ) {
+                token.cancel();
+            }
+        },
+    );
+    assert_eq!(r.exit_code, 1);
+    assert!(r.message.unwrap().contains("before saving"));
+    assert_eq!(disk(d.path()), before);
+}
+
+#[test]
+fn a_late_edit_beats_each_document_save() {
+    for name in ["sdc.toml", "sdc-project.toml"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        let changed = root.join(name);
+        let other = root.join("sdc-project.toml");
+        let sets = std::fs::read(&other).unwrap();
+        let at = changed.clone();
+        let _hook = engine::publish::on_before_swap(&changed, move || {
+            std::fs::write(&at, "# late edit\n").unwrap()
+        });
+        let r = run(&saving(request(&root), BOTH));
+        assert_eq!(r.exit_code, 1, "{r:?}");
+        assert_eq!(std::fs::read_to_string(changed).unwrap(), "# late edit\n");
+        assert!(r.files.is_empty());
+        let why = r.message.unwrap();
+        assert!(why.contains(name), "{why}");
+        if name == "sdc.toml" {
+            assert_eq!(std::fs::read(&other).unwrap(), sets);
+        } else {
+            assert!(why.contains("sdc.toml") && why.contains("saved"), "{why}");
+            assert!(std::fs::read_to_string(root.join("sdc.toml"))
+                .unwrap()
+                .contains("fast"));
+        }
     }
 }

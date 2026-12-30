@@ -121,6 +121,17 @@ fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
 
 /// The request, with whole paths: the program has a working folder of its own.
 fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
+    if a.save {
+        if a.set.is_empty() && a.target.is_none() && a.preset.is_none() {
+            return Err("--save needs --set, --target or --preset".into());
+        }
+        if a.preset
+            .as_ref()
+            .is_some_and(|p| p.to_ascii_lowercase().ends_with(".toml"))
+        {
+            return Err("With --save give --preset a preset id, not a file".into());
+        }
+    }
     let (folder, files) = inputs(&a.inputs)?;
     let mut bad = vec![];
     crate::args::overrides(&a.set, &mut bad);
@@ -135,6 +146,7 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         .map_err(|why| errors::explain(&why))?;
     let out = a.output.as_deref();
     Ok(ExportRequest {
+        save: a.save,
         folder,
         files,
         out: out.map(|out| whole("-o", out)).transpose()?,
@@ -252,6 +264,9 @@ fn report<W: Write + Send>(
         Err(e) => return fatal(e.to_string()),
     };
     // Only the caller still has the relative preset name and the units of the memory limit.
+    if a.save {
+        r.settings.push("--save".into());
+    }
     if let Some(target) = a.target {
         let name = match target {
             crate::args::TargetArg::Cs => "cs",

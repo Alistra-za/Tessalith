@@ -65,11 +65,12 @@ pub enum Command {
     /// Export a project as the window's Export does: the DDS files, and the JSON files for PGPatcher and Community Shaders.
     ///
     /// A file selects whole sets, including the sets they borrow from. The nearest sdc.toml or
-    /// sdc-project.toml names the project, otherwise the file's own folder does. --set applies
-    /// to the named files. --target and --preset leave the shared PGPatcher JSON untouched.
+    /// sdc-project.toml names the project, otherwise the file's own folder does. With files, --set
+    /// applies to the named files, and a shader applies to a set in this export. With files and
+    /// no --save, --target and --preset leave the shared PGPatcher JSON untouched.
     ///
-    /// It uses the project's sdc.toml and sdc-project.toml and changes neither. It needs the tessalith.exe of the same
-    /// release beside sdc.exe, and opens no window.
+    /// It leaves sdc.toml and sdc-project.toml unchanged unless you pass --save. It needs the
+    /// tessalith.exe of the same release beside sdc.exe, and opens no window.
     Export(ExportArgs),
     /// Summarise what convert would do, and list the DDS files with a problem; writes nothing.
     ///
@@ -414,6 +415,10 @@ pub struct ExportArgs {
     /// One project folder, or files in the same project. Files select whole sets and their lenders.
     #[arg(required = true, value_name = "INPUT")]
     pub inputs: Vec<PathBuf>,
+    /// Save --set, --target and --preset (id only) in the project before exporting.
+    /// They stay saved even if a question or block stops export. --dry-run only previews the edit.
+    #[arg(long)]
+    pub save: bool,
     /// Export folder for this run (default: export_folder in sdc-project.toml). With `[export] also` in `sdc.toml`, the
     /// folder the PBR, Vanilla and CM folders go in (default: also_location, else export_folder).
     #[arg(short = 'o', long)]
@@ -439,8 +444,9 @@ pub struct ExportArgs {
     /// Write nothing, and say what the export would do with each file.
     #[arg(long)]
     pub dry_run: bool,
-    /// Export although questions are open. No setting changes: a texture without a decision is left out, and so is a
-    /// PGPatcher entry that matches nothing. Without it open questions are listed and nothing is written.
+    /// Export although questions are open. Leave out a texture without a decision and a
+    /// PGPatcher entry that matches nothing. Otherwise open questions stop the export
+    /// after any requested --save.
     #[arg(long)]
     pub accept_questions: bool,
     /// Also replace the files in the way that are not Tessalith's (changed since written, or never recorded). Without it

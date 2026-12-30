@@ -196,6 +196,7 @@ fn export_of(folder: &Path) -> ExportRequest {
         overwrite_foreign: false,
         ev: false,
         files: vec![],
+        save: false,
         flags: Default::default(),
         settings: Default::default(),
     }

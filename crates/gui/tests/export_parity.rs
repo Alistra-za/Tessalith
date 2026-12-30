@@ -1779,3 +1779,277 @@ fn the_other_sets_entries_stay() {
         }
     }
 }
+
+#[test]
+fn save_without_a_setting_exits_2() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    for args in [&["--jobs", "2"][..], &["--preset", "missing.toml"]] {
+        let (code, _, err) = ended(
+            sdc(
+                &at,
+                &at.join("app"),
+                &["export", "Mod", "--save", "-o", "out"],
+            )
+            .args(args)
+            .output()
+            .unwrap(),
+        );
+        assert_eq!(code, 2);
+        assert!(
+            err.contains("--save")
+                && err.contains("--preset")
+                && !err.contains("unexpected argument"),
+            "{err}"
+        );
+        assert!(!at.join("out").exists());
+    }
+}
+
+#[test]
+fn save_writes_only_the_flags() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let doc = at.join("Mod/sdc.toml");
+    let original =
+        "# mine\ntarget = 'cs' # target\nfuture = 9\n[defaults]\nalpha.threshold = 58 # data\n";
+    std::fs::write(&doc, original).unwrap();
+    let r = selected_run(
+        &at,
+        &["Mod"],
+        "out",
+        &["--save", "--set", "alpha.threshold=62"],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert!(r.notes.iter().any(|n| n.contains("saved")));
+    assert!(!r.choices.is_empty());
+    assert!(r.settings.iter().any(|s| s == "--save"));
+    assert_eq!(
+        std::fs::read_to_string(&doc).unwrap(),
+        original.replace("58", "62")
+    );
+    assert!(!at.join("Mod/sdc-project.toml").exists());
+    assert!(r.changed_on_disk.is_empty());
+}
+
+#[test]
+fn a_folder_without_a_project_gets_one() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::half_alpha(&at.join("Mod/odd.png"));
+    let r = selected_run(
+        &at,
+        &["Mod"],
+        "out",
+        &["--save", "--target", "cs", "--preset", "cs-compact"],
+    );
+    assert!(!r.questions.is_empty(), "{r:?}");
+    assert!(r.notes.iter().any(|n| n.contains("saved")));
+    let text = std::fs::read_to_string(at.join("Mod/sdc.toml")).unwrap();
+    let doc: toml::Value = toml::from_str(&text).unwrap();
+    assert_eq!(doc["target"].as_str(), Some("cs"));
+    assert_eq!(doc["preset"].as_str(), Some("cs-compact"));
+    assert_eq!(doc.as_table().unwrap().len(), 2);
+}
+
+#[test]
+fn each_scope_has_its_place() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let set = at.join("Mod/sdc-project.toml");
+    let old = "# keep\n[[sets]]\nid='textures/a/steel'\nshader = \"pbr\" # note\nfuture=9\n";
+    std::fs::write(&set, old).unwrap();
+    let doc = || {
+        toml::from_str::<toml::Value>(&std::fs::read_to_string(at.join("Mod/sdc.toml")).unwrap())
+            .unwrap()
+    };
+    let r = selected_run(
+        &at,
+        &["Mod"],
+        "out",
+        &[
+            "--save",
+            "--set",
+            "alpha.threshold=54",
+            "--set",
+            "subtype:diffuse.encoder.effort=fast",
+            "--set",
+            "file:*_n.png.alpha.threshold=66",
+            "--set",
+            "set:steel.shader=default",
+        ],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    let got = doc();
+    assert_eq!(got["defaults"]["alpha"]["threshold"].as_integer(), Some(54));
+    assert_eq!(
+        got["subtypes"]["diffuse"]["encoder"]["effort"].as_str(),
+        Some("fast")
+    );
+    let files = got["files"].as_table().unwrap();
+    assert_eq!(files.len(), 2);
+    for name in ["steel", "iron"] {
+        assert_eq!(
+            files[&format!("textures/a/{name}_n.png")]["alpha"]["threshold"].as_integer(),
+            Some(66)
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&set).unwrap(),
+        old.replace("\"pbr\"", "\"default\"")
+    );
+    assert!(
+        r.notes
+            .iter()
+            .any(|n| n.contains("2") && n.contains("steel_n.png") && n.contains("iron_n.png")),
+        "{r:?}"
+    );
+    let r = selected_run(
+        &at,
+        &[STEEL_PNG],
+        "part",
+        &[
+            "--save",
+            "--set",
+            "alpha.threshold=61",
+            "--target",
+            "vanilla",
+        ],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert!(
+        r.notes
+            .iter()
+            .any(|n| n.contains("2") && n.contains("out of date")),
+        "{r:?}"
+    );
+    let got = doc();
+    assert_eq!(got["target"].as_str(), Some("vanilla"));
+    assert_eq!(got["defaults"]["alpha"]["threshold"].as_integer(), Some(54));
+    assert_eq!(
+        got["files"]["textures/a/steel.png"]["alpha"]["threshold"].as_integer(),
+        Some(61)
+    );
+    assert_eq!(got["files"].as_table().unwrap().len(), 3);
+}
+
+#[test]
+fn an_unsavable_setting_writes_neither_document() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    for setting in [
+        "file:absent.png.format=bc7",
+        "set:missing.shader=pbr",
+        "subtype=diffuse",
+        "subtype:rmaos.format=bc7",
+        "reencode=true",
+        "format=bogus",
+    ] {
+        // Invalid values stop in sdc. Missing matches stop after Tessalith plans.
+        let (code, _, err) = ended(
+            sdc(
+                &at,
+                &at.join("app"),
+                &[
+                    "export",
+                    "Mod",
+                    "-o",
+                    "out",
+                    "--save",
+                    "--set",
+                    "set:steel.shader=default",
+                    "--set",
+                    "alpha.threshold=59",
+                    "--set",
+                    setting,
+                ],
+            )
+            .output()
+            .unwrap(),
+        );
+        assert_eq!(code, 2, "{setting}: {err}");
+        assert!(
+            err.contains("--save:") || err.contains("--set 'format=bogus'"),
+            "{setting}: {err}"
+        );
+        assert_eq!(std::fs::read(at.join("Mod/sdc.toml")).unwrap(), b"");
+        assert!(!at.join("Mod/sdc-project.toml").exists());
+        assert!(!at.join("out").exists());
+    }
+}
+
+#[test]
+fn a_dry_run_saves_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let file = at.join("Mod/sdc.toml");
+    let before = "[files.'textures/a/steel.png']\nalpha.threshold=73\n";
+    std::fs::write(&file, before).unwrap();
+    let flags = ["--save", "--set", "alpha.threshold=59"];
+    let plan = selected_run(
+        &at,
+        &["Mod"],
+        "out",
+        &[flags[0], flags[1], flags[2], "--dry-run"],
+    );
+    assert_eq!(plan.exit_code, 0, "{plan:?}");
+    assert!(
+        plan.notes.iter().any(|n| n.contains("steel.png")),
+        "{plan:?}"
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+    assert!(!at.join("out").exists());
+    let did = selected_run(&at, &["Mod"], "out", &flags);
+    assert_eq!(did.exit_code, 0, "{did:?}");
+    assert_eq!(did.files.len(), plan.planned.len());
+    assert!(did.notes.iter().any(|n| n.contains("steel.png")));
+    for (_, v, path) in records(&at.join("out")) {
+        assert_eq!(
+            v["profile"]["alpha"]["threshold"],
+            if path.ends_with("steel.dds") { 73 } else { 59 }
+        );
+    }
+}
+
+#[test]
+fn save_equals_the_edit_in_the_window() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = saved(support::projects::also::project(&at));
+    copy_tree(&root, &at.join("Mod"));
+    let key = "textures/pbr/arm/steel.png";
+    let mut m = window(&root);
+    m.set_field(key, "encoder.effort", json!("fast"));
+    idle_long(&mut m);
+    m.save().unwrap();
+    support::export_through(&mut m);
+    idle_long(&mut m);
+    assert!(m.export_finished() && m.export.error.is_none());
+    let r = selected_run(
+        &at,
+        &[&format!("Mod/{key}")],
+        "cmd",
+        &["--save", "--set", "encoder.effort=fast"],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert!(r.files.iter().any(|f| f.kind == FileKind::PgPatcher));
+    assert!(r.files.iter().any(|f| f.path.ends_with("steel.dds")));
+    for f in &r.files {
+        let rel = f.path.strip_prefix(at.join("cmd")).unwrap();
+        assert!(
+            std::fs::read(&f.path).unwrap() == std::fs::read(at.join("out").join(rel)).unwrap(),
+            "{rel:?}"
+        );
+    }
+    let text = std::fs::read_to_string(at.join("Mod/sdc.toml")).unwrap();
+    let doc: toml::Value = toml::from_str(&text).unwrap();
+    assert_eq!(
+        doc["files"][key]["encoder"]["effort"].as_str(),
+        Some("fast")
+    );
+}

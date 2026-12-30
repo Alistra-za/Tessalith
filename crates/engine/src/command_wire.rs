@@ -45,6 +45,7 @@ pub struct ExportRequest {
     pub folder: PathBuf,
     /// Named inputs, or empty for the whole project.
     pub files: Vec<PathBuf>,
+    pub save: bool,
     /// `-o`; `None` for the project's own export folder.
     pub out: Option<PathBuf>,
     pub dry_run: bool,

@@ -189,6 +189,7 @@ fn every_message_makes_the_round_trip() {
             overwrite_foreign: true,
             ev: true,
             files: vec![],
+            save: false,
             flags: Default::default(),
             settings: Default::default(),
         })),
@@ -196,7 +197,7 @@ fn every_message_makes_the_round_trip() {
     assert_eq!(
         line(&request(Some("o"))),
         concat!(
-            r#"{"request":{"protocol":2,"command":{"export":{"folder":"p q","files":[],"out":"o","dry_run":true,"#,
+            r#"{"request":{"protocol":2,"command":{"export":{"folder":"p q","files":[],"save":false,"out":"o","dry_run":true,"#,
             r#""accept_questions":false,"overwrite_foreign":true,"ev":true,"#,
             r#""flags":{"jobs":0,"mem_budget":0,"validate":false,"property":[]},"#,
             r#""settings":{"target":null,"preset":null,"set":[]}}}}}"#,
@@ -329,6 +330,7 @@ fn a_cut_or_oversized_line_is_refused() {
             overwrite_foreign: false,
             ev: false,
             files: vec![],
+            save: false,
             flags: Default::default(),
             settings: Default::default(),
         })),
@@ -569,6 +571,7 @@ fn a_path_that_is_not_unicode_can_be_sent() {
             overwrite_foreign: false,
             ev: false,
             files: vec![],
+            save: false,
             flags: Default::default(),
             settings: Default::default(),
         })),

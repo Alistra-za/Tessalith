@@ -2617,6 +2617,16 @@ impl AppModel {
     /// `open_folder`; `list` puts `root` first in Recent. Cancel goes back without it: it has put Recent back itself,
     /// and the user may have removed that folder since (Note RJ6).
     fn open_folder_listed(&mut self, root: PathBuf, list: bool) {
+        self.open_with_documents(root, list, None);
+    }
+
+    /// A dry run of --save opens the same documents it would have written.
+    fn open_with_documents(
+        &mut self,
+        root: PathBuf,
+        list: bool,
+        documents: Option<(ProjectDoc, crate::sets_doc::SetsDoc)>,
+    ) {
         self.cancel_opens("another folder opened");
         self.hand_edit_waiting = false;
         self.recent.opened(&root);
@@ -2699,7 +2709,12 @@ impl AppModel {
         self.never_saved =
             !root.join("sdc.toml").exists() && !root.join("sdc-project.toml").exists();
         let on_disk = self.disk_hashes();
-        let mut project = ProjectDoc::open(&root);
+        let (mut project, mut sets) = documents.unwrap_or_else(|| {
+            (
+                ProjectDoc::open(&root),
+                crate::sets_doc::SetsDoc::open(&root),
+            )
+        });
         if let Some(mode) = &self.export_mode {
             if let Some(target) = mode.settings.target {
                 project.set_target(target);
@@ -2709,7 +2724,6 @@ impl AppModel {
             }
         }
         self.project = Some(project);
-        let mut sets = crate::sets_doc::SetsDoc::open(&root);
         // Before anything reads the sets: a plan can rename one (Note PZ).
         self.project_cleaned = match self.export_mode {
             Some(_) => sets.clean(),

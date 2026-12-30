@@ -1704,6 +1704,51 @@ impl ProjectDoc {
         self.touch();
     }
 
+    /// A preview counts automatic choices relative to the proposed file.
+    pub(crate) fn preview_saved(&mut self) {
+        self.f.saved_text = self.text();
+        self.f.baseline_text.clone_from(&self.f.saved_text);
+        self.saved_skipped = self.skip_paths();
+        self.set_dirty(false);
+    }
+
+    /// The command writes only a requested profile field. A selector belongs on a file,
+    /// and an unusable value or table is the user's text to fix.
+    pub(crate) fn save_profile_field(
+        &mut self,
+        subtype: Option<&str>,
+        field: &str,
+        value: &Json,
+    ) -> Option<()> {
+        if field == "subtype" || engine::overrides::is_selector(field) {
+            return None;
+        }
+        let mut at = match subtype {
+            Some(id) => vec!["subtypes", id],
+            None => vec!["defaults"],
+        };
+        let depth = at.len();
+        at.extend(field.split('.'));
+        if self.has_skipped(&at) {
+            return None;
+        }
+        let (key, parents) = at.split_last()?;
+        let mut t: &mut dyn TableLike = self.f.doc.as_table_mut();
+        for (i, name) in parents.iter().enumerate() {
+            t = sub_table(t, name, || {
+                if i >= depth {
+                    return dotted_table();
+                }
+                let mut table = Table::new();
+                table.set_implicit(i + 1 < depth);
+                Item::Table(table)
+            })?;
+        }
+        set_value(t, key, json_to_toml(value)?);
+        self.touch();
+        (!self.has_skipped(&at)).then_some(())
+    }
+
     /// The `[files]` table (or inline table), if there is one.
     fn files(&self) -> Option<&dyn TableLike> {
         self.f.doc.get("files")?.as_table_like()
