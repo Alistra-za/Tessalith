@@ -227,11 +227,14 @@ pub enum NifCmd {
     ///
     /// SHAPE is a shape's name, # and its number, or `all` for one around each.
     Collision(CollisionArgs),
-    /// Put a static shape from a .npz into a mesh, in place of one or as a new one.
+    /// Put a shape from a .npz into a mesh, in place of one or as a new one.
     ///
     /// The arrays are those of `sdc nif export`: <name>_v and _t, and _uv, _n, _c, _tan and _bit as far as there are
     /// any. _v, _n and _tan count from the shape itself (with --like: from its node), not from the root: <name>_world
     /// is not applied. UVs have V downwards, and a triangle's front is where its corners run counterclockwise.
+    ///
+    /// A skinned shape also takes _W and _bones, and _skin2bone, _root2skin and _part if there are any; else the shape
+    /// it replaces or takes after says where its bones stand and which body parts it has.
     ///
     /// Tangents, bounding sphere and vertex layout are worked out. Collision stays. The manual's page on `sdc nif` has
     /// a Blender script that writes the .npz.

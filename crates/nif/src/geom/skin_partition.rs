@@ -9,6 +9,10 @@ use crate::NifError;
 /// One partition's index data, kept raw so callers can check how `triangles` relates to `triangles_copy`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Partition {
+    /// Numbers in the skin's list of bones.
+    pub bones: Vec<u16>,
+    /// Its level of detail.
+    pub lod: u8,
     pub vertex_map: Vec<u16>,
     /// `Triangles` (only when the partition is not stripped).
     pub triangles: Vec<[u16; 3]>,
@@ -117,7 +121,7 @@ pub fn read_skin_partition(h: &Header, b: &[u8], block: usize) -> Result<SkinPar
         let nb = c.u16()? as usize;
         let ns = c.u16()? as usize;
         let nw = c.u16()? as usize;
-        c.skip(2 * nb)?; // bones
+        let bones = u16s(&mut c, nb)?;
         let vertex_map = if c.u8()? != 0 {
             u16s(&mut c, nv)?
         } else {
@@ -140,12 +144,14 @@ pub fn read_skin_partition(h: &Header, b: &[u8], block: usize) -> Result<SkinPar
         if c.u8()? != 0 {
             c.skip(nv.saturating_mul(nw))?; // bone indices, u8 × nw
         }
-        c.u8()?; // LOD level
+        let lod = c.u8()?;
         c.u8()?; // global VB
         let vertex_desc_at = c.pos();
         c.u64()?;
         let triangles_copy = tris(&mut c, nt)?;
         partitions.push(Partition {
+            bones,
+            lod,
             vertex_map,
             triangles,
             triangles_copy,

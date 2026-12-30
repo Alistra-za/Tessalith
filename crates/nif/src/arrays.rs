@@ -130,7 +130,7 @@ fn whole(m: &Mat3x4) -> Mat4 {
 }
 
 /// The first 52 bytes: rotation, translation, scale.
-fn transform(b: &[u8]) -> Result<Mat4, String> {
+pub(crate) fn transform(b: &[u8]) -> Result<Mat4, String> {
     let v = floats(b.get(..52).ok_or("its skin data ends early")?);
     let row = |i: usize| {
         let s = v[12];

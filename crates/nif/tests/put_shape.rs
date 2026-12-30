@@ -127,6 +127,7 @@ fn read_back(b: &[u8], block: u32) -> Arrays {
         colors: g.colors,
         triangles: g.triangles,
         world: Some(g.world),
+        ..Arrays::default()
     }
 }
 
@@ -256,7 +257,7 @@ fn what_is_refused() {
 }
 
 #[test]
-fn a_skinned_shape_is_refused_in_one_sentence() {
+fn a_skinned_shape_needs_weights() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
     let b = std::fs::read(format!("{dir}TestNifFile_Skinned_SE.nif")).unwrap();
     let m = read_model(&b).unwrap();
