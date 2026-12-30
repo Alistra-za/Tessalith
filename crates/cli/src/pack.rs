@@ -76,6 +76,7 @@ pub(crate) fn map_error(e: &PackError) -> (i32, String) {
         PackError::Usage(_)
         | PackError::TooBig { .. }
         | PackError::Foreign(_)
+        | PackError::OtherRecipe(_)
         | PackError::BadRecord(..)
         | PackError::Busy(_) => (2, e.to_string()),
         PackError::Io { .. } | PackError::Compress { .. } => (3, e.to_string()),
