@@ -297,6 +297,8 @@ pub enum Row {
         /// `Unchanged` for a file without clips: nothing is written.
         state: SetState,
         clips: Vec<ClipRow>,
+        /// What the text lacks.
+        notes: Vec<String>,
     },
     /// An LE mesh as one for SE.
     Convert {

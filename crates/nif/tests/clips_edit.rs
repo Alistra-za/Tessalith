@@ -1254,10 +1254,14 @@ fn a_clip_whose_text_keys_do_not_read_keeps_its_block() {
         );
     }
     // a change that leaves the text keys alone is not stricter
-    done(
-        &bad,
-        vec![clip("Open", None, vec![turns("Door", 1.0, 0.5)])],
-    );
+    let change = vec![clip("Open", None, vec![turns("Door", 1.0, 0.5)])];
+    let changed = apply(&bad, &file(change)).unwrap().bytes;
+    // the damage is still told, and nothing else is
+    let m = read_model(&changed).unwrap();
+    assert_eq!(m.problems, read_model(&bad).unwrap().problems);
+    assert_eq!(m.problems.len(), 1, "{:?}", m.problems);
+    let said = validate(&m, None);
+    assert!(said.is_empty(), "{said:?}");
 }
 
 #[test]

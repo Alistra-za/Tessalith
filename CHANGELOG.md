@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: `sdc nif info`, `check` and `clips` tell you when the text keys of a clip can't be read. Such a clip used to look like one without text keys.
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
 - Fixed: `sdc uv` reports why an archive could not be opened for each affected mesh.
 - Fixed: The CLI uses PBR and CM in the text it prints when an Also export phase fails.

@@ -261,6 +261,7 @@ fn lines(row: &Row) -> Vec<String> {
             out,
             state: s,
             clips,
+            notes,
         } => {
             t.push(match s {
                 SetState::Unchanged => format!("no clips: {path}"),
@@ -273,6 +274,7 @@ fn lines(row: &Row) -> Vec<String> {
                 };
                 format!("  {}: {}{other}", c.name, plural(c.tracks, "track"))
             }));
+            t.extend(notes.iter().map(|n| format!("  note: {n}")));
         }
         Row::Convert {
             path,
@@ -926,11 +928,17 @@ mod tests {
             out: "out.json".into(),
             state,
             clips,
+            notes: vec![],
         };
         let want = "written: out.json
   Open: 1 track
   Open: 2 tracks, 3 for something else than nodes, not in the text";
         shows(clips(SetState::Written, vec![clip(1, 0), clip(2, 3)]), want);
+        let mut noted = clips(SetState::Written, vec![]);
+        if let Row::Clips { notes, .. } = &mut noted {
+            notes.push("keys".into());
+        }
+        shows(noted, "written: out.json\n  note: keys");
         shows(clips(SetState::Unchanged, vec![]), "no clips: in.nif");
         let row = PictureRow {
             paths: vec!["body.nif".into(), "armour.nif".into()],
