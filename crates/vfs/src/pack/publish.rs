@@ -208,6 +208,8 @@ pub(super) struct RecordFile {
     /// The recipe publishing, and the entries it keeps in the record without writing them.
     pub by: Writer,
     pub carried: Vec<FileEntry>,
+    /// `created` of every record this run writes (Note OX5).
+    pub created: Vec<String>,
 }
 
 /// Publishes `targets` and removes `stale`; returns the stale files removed.
@@ -372,7 +374,7 @@ pub(super) fn publish(
         hooks.at(Step::AfterStale(n), &dirs.sdc);
     }
 
-    let last = Record::new(name, finals).to_bytes();
+    let last = Record::new(name, finals, record.created.clone()).to_bytes();
     write_record(dirs, run, &record.path, &last, Some(&provisional), &written)?;
     hooks.at(Step::D, &dirs.sdc);
     Ok(removed)
