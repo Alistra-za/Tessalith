@@ -6156,3 +6156,23 @@ fn a_held_loader_stops_the_run_before_anything_moves() {
         assert_eq!(listing(&fx.dest), before, "{esp}: {e}");
     }
 }
+
+/// bug-228: the bytes Pack is about to write are there by its own record, so no one can lose a file.
+#[test]
+fn pack_writes_the_same_bytes_again_without_a_refusal() {
+    let fx = Fx::new();
+    let mut po = overlapping(&fx);
+    let b = po.input.join(r"textures\p\b.dds");
+    std::fs::write(&b, noise(3000, 9)).unwrap();
+    let creates = fx.read("X1 - Textures.bsa");
+    do_pack(&po).unwrap();
+    do_pack(&po).unwrap();
+    assert_eq!(fx.read("X1 - Textures.bsa"), creates);
+    // Create's claim holds: a change is refused, and a shrinking run keeps the file.
+    std::fs::write(&b, noise(3000, 10)).unwrap();
+    assert_pack_refuses_x1_textures(&fx, &po);
+    std::fs::remove_file(&b).unwrap();
+    po.max_size = DEFAULT_MAX_SIZE;
+    do_pack(&po).unwrap();
+    assert_eq!(fx.read("X1 - Textures.bsa"), creates);
+}

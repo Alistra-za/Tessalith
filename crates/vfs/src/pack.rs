@@ -1747,10 +1747,15 @@ fn pack_impl(
             f.writer
                 .or_else(|| f.before.filter(|_| matched.as_ref() == f.accepted.first()))
         });
+        // Where Pack's own record lists the very bytes it is about to write, replacing them costs no one a file, so no
+        // peer is asked (Note OX5).
+        let same_again = writer == Some(me) && matched.as_ref() == Some(&new);
         // Another base can write this name too (`X1` and `X`'s second archive), with the same bytes.
         // shortcut: a second name of another base's archive (a hard link, an 8.3 name) is not followed here, only for
         // stale files; ask the identity lookup here too if such a folder is met.
-        if let (Some(claims), Some(t), true) = (&pack_claims, &matched, is_archive(&name)) {
+        if let (Some(claims), Some(t), true, false) =
+            (&pack_claims, &matched, is_archive(&name), same_again)
+        {
             match claims.peer_writer(&name, || Some(t.clone())) {
                 Some(Some(Writer::Create)) => writer = Some(Writer::Create),
                 Some(None) if writer == Some(me) => writer = None,
