@@ -1,4 +1,4 @@
-//! Note JG (owner, 2026-11-15): a grey map (every sub-type of the Grayscale category) is BC4 or R8, UNORM, in the
+//! Note JG (owner, 2026-11-15): a grey map (every sub-type of the Grayscale category) is BC4, R8 or L16, UNORM, in the
 //! GUI. No picker offers another format, no GUI write lands one, and one already in the project or a preset resolves
 //! itself on the settled plan, with an Info row. More generally, a (format, tag) pair the type does not allow is never
 //! kept: an own pin is dropped so the type's default applies, else the best allowed format is pinned.
@@ -16,9 +16,10 @@ use support::idle;
 
 const SK: &str = "landscape/body_sk.png";
 const NORMAL: &str = "landscape/rock01_normal.png";
-const GREY_OK: [(Format, ColorTag); 2] = [
+const GREY_OK: [(Format, ColorTag); 3] = [
     (Format::Bc4, ColorTag::Unorm),
     (Format::R8, ColorTag::Unorm),
+    (Format::L16, ColorTag::Unorm),
 ];
 
 fn grey_types() -> impl Iterator<Item = Subtype> {
@@ -45,6 +46,117 @@ fn opened_with(dir: &Path, sdc_toml: Option<&str>) -> AppModel {
     m.open_folder(root);
     idle(&mut m);
     m
+}
+
+#[test]
+fn l16_bulk_depth_must_come_from_a_type_that_can_use_it() {
+    use sdc_gui::model::bulk::bulk_encodings;
+    let d = tempfile::tempdir().unwrap();
+    let root = support::mod_folder(d.path());
+    let height = "landscape/hill_p.png";
+    image::ImageBuffer::from_fn(16, 16, |x, y| image::Luma([(x + y) as u8]))
+        .save(root.join(height))
+        .unwrap();
+    image::ImageBuffer::from_fn(16, 16, |x, y| {
+        image::Rgb([32768u16 + x as u16, 32768 + y as u16, 65535])
+    })
+    .save(root.join(NORMAL))
+    .unwrap();
+    std::fs::write(
+        root.join("sdc.toml"),
+        format!("[files.\"{NORMAL}\"]\nsubtype = \"pbr_normal\"\n[files.\"{height}\"]\nsubtype = \"height\"\n"),
+    )
+    .unwrap();
+    let mut m = AppModel::new(GuiSettings::default(), None, support::session());
+    m.open_folder(root);
+    idle(&mut m);
+    for (k, st, bits) in [
+        (NORMAL, Subtype::PbrNormal, 16),
+        (height, Subtype::Height, 8),
+    ] {
+        assert_eq!(pair(&m, k).0, st);
+        assert_eq!(m.item(k).unwrap().source.as_ref().unwrap().bit_depth, bits);
+    }
+    let choices = bulk_encodings(&m, &[NORMAL.into(), height.into()]);
+    assert!(choices.iter().any(|(f, _)| *f == Format::R8));
+    assert!(
+        !choices.iter().any(|(f, _)| *f == Format::L16),
+        "{choices:?}"
+    );
+}
+
+#[test]
+fn l16_is_offered_by_depth_or_current_choice_and_for_a_mixed_selection() {
+    use sdc_gui::model::{bulk::bulk_encodings, fields::texture_encodings};
+    let d = tempfile::tempdir().unwrap();
+    let root = support::mod_folder(d.path());
+    let deep = "landscape/deep_sk.png";
+    let pinned = "landscape/pin_sk.png";
+    for name in [SK, pinned] {
+        image::ImageBuffer::from_fn(16, 16, |x, y| image::Luma([(x + y) as u8]))
+            .save(root.join(name))
+            .unwrap();
+    }
+    image::ImageBuffer::from_fn(16, 16, |x, y| image::Luma([0x4200 + (x + y) as u16]))
+        .save(root.join(deep))
+        .unwrap();
+    let config = format!(
+        r#"
+[files."{SK}"]
+subtype = "skin_sk"
+[files."{deep}"]
+subtype = "skin_sk"
+[files."{pinned}"]
+subtype = "skin_sk"
+format = "l16"
+"#
+    );
+    std::fs::write(root.join("sdc.toml"), config).unwrap();
+    let mut m = AppModel::new(
+        GuiSettings {
+            export_folder: Some(d.path().join("export")),
+            ..Default::default()
+        },
+        None,
+        support::session(),
+    );
+    m.open_folder(root);
+    idle(&mut m);
+    let bulk = |keys: &[String]| {
+        bulk_encodings(&m, keys)
+            .iter()
+            .any(|(f, _)| f.id() == "l16")
+    };
+    assert!(!bulk(&[SK.into()]));
+    assert!(bulk(&[SK.into(), deep.into()]));
+    assert!(bulk(&[pinned.into()]));
+    for (key, want) in [(SK, false), (deep, true), (pinned, true)] {
+        let i = m.item(key).unwrap();
+        let options = texture_encodings(
+            m.target,
+            i.job.as_ref().unwrap(),
+            i.analysis.as_deref(),
+            i.source.as_ref(),
+            false,
+        );
+        assert_eq!(
+            options
+                .iter()
+                .any(|(_, l)| l == "L16 · linear (one channel, 16-bit, uncompressed)"),
+            want,
+            "{key}: {options:?}"
+        );
+    }
+    m.apply_copy_settings(pinned, &[SK.to_string()], &["format".to_string()]);
+    idle(&mut m);
+    assert_eq!(pair(&m, SK).1, Format::L16);
+    m.apply_bulk_edit(
+        &[SK.into(), deep.into()],
+        "format",
+        BulkOp::Set(json!("l16")),
+    );
+    idle(&mut m);
+    assert_eq!(pair(&m, deep).1, Format::L16);
 }
 
 fn pair(m: &AppModel, k: &str) -> (Subtype, Format, ColorTag) {
@@ -230,7 +342,7 @@ fn typed_sk(dir: &Path) -> AppModel {
 }
 
 #[test]
-fn every_grey_picker_lists_bc4_and_r8_only() {
+fn every_grey_picker_lists_bc4_r8_and_l16_only() {
     let reg = PresetRegistry::builtin().unwrap();
     for t in [Target::Cs, Target::Vanilla] {
         for st in grey_types() {
@@ -313,7 +425,7 @@ fn a_direct_format_write_of_bc7_on_a_grey_map_is_refused() {
     assert_eq!(own(&m, SK, "format"), None);
     assert_eq!(own(&m, SK, "color.tag"), None);
     assert_eq!(pair(&m, SK).1, Format::Bc4);
-    // R8 is the other grey format: it is written.
+    // R8 is also a grey format: it is written.
     m.set_format(SK, Format::R8, ColorTag::Unorm);
     idle(&mut m);
     assert_eq!(own(&m, SK, "format"), Some(json!("r8")));

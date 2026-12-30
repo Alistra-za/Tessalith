@@ -28,6 +28,7 @@ fn stored(f: DdsPixelFormat) -> &'static str {
 
 enum Texels {
     Codes(Vec<[u8; 4]>),
+    L16(Vec<[u8; 2]>),
     Rgb(Vec<[f32; 3]>),
     Rgba(Vec<[f32; 4]>),
 }
@@ -88,7 +89,20 @@ fn decode(src: &Path, mip: usize, clip: bool) -> Result<Picture, String> {
         .ok_or("its six faces are too wide for one picture")?;
     let mut channels = stored(f.format);
     let line = w as usize;
-    let mut px = if matches!(f.format, DdsPixelFormat::Rgba16f | DdsPixelFormat::Rgba32f) {
+    let mut px = if f.format == DdsPixelFormat::R16 {
+        // DDS is little endian. The PNG encoder takes native-endian samples.
+        let samples = faces
+            .iter()
+            .map(|d| {
+                d.as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|&b| u16::from_le_bytes(b).to_ne_bytes())
+                    .collect()
+            })
+            .collect();
+        Texels::L16(strip(samples, line))
+    } else if matches!(f.format, DdsPixelFormat::Rgba16f | DdsPixelFormat::Rgba32f) {
         let faces: Result<Vec<_>, _> = (faces.iter())
             .map(|d| decode_level_rgba(f.format, w, h, d))
             .collect();
@@ -164,13 +178,14 @@ fn encode(pic: &Picture, channel: Option<char>) -> Result<Vec<u8>, String> {
         "rg" | "rgb" => &[0, 1, 2],
         _ => &[0, 1, 2, 3],
     };
-    let copies = if matches!(pic.px, Texels::Codes(_)) {
+    let copies = if matches!(pic.px, Texels::Codes(_) | Texels::L16(_)) {
         1
     } else {
         3
     };
     let lanes = lane.map_or(whole.to_vec(), |l| vec![l; copies]);
     match &pic.px {
+        Texels::L16(px) => encode_png(px.as_flattened(), pic.w, pic.h, ExtendedColorType::L16),
         Texels::Codes(px) => {
             let ct = match lanes.len() {
                 1 => ExtendedColorType::L8,
@@ -338,7 +353,7 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
             n => format!(".mip{n}"),
         };
         let ext = match pic.px {
-            Texels::Codes(_) => "png",
+            Texels::Codes(_) | Texels::L16(_) => "png",
             Texels::Rgb(_) | Texels::Rgba(_) => "exr",
         };
         let outputs: Vec<Option<char>> = match a.channels {

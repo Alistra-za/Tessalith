@@ -1,4 +1,4 @@
-//! Float level -> encoder input (u8 RGBA for BC1/3/4/5/7, half RGBA for BC6H).
+//! Float level -> encoder input.
 //!
 //! Quantise is the clamp point for mip 0: `mips::build_chain` returns level 0 as authored (normals renormalised), so
 //! every path here clamps to the range its target format can hold before converting.
@@ -11,10 +11,11 @@ use crate::profile::{self, Stage as Timing};
 use half::f16;
 use rayon::prelude::*;
 
-/// Pixels handed to an encoder: 8-bit RGBA for the LDR formats, raw IEEE half bits for BC6H.
+/// Pixels handed to an encoder: 16-bit grey, 8-bit RGBA or raw IEEE half bits.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EncoderInput {
     Ldr(Vec<[u8; 4]>),
+    L16(Vec<u16>),
     Hdr(Vec<[u16; 4]>),
 }
 
@@ -161,6 +162,18 @@ fn half_bits(v: f32) -> u16 {
 /// Alpha is `unorm8(a)` when the channel is present, else 255: this is the only place a removed
 /// alpha is synthesised.
 pub fn to_encoder_input(level: &Rgba32F, work: &Work, p: &Profile) -> EncoderInput {
+    if p.format == Format::L16 {
+        return EncoderInput::L16(
+            level
+                .px
+                .iter()
+                .map(|q| {
+                    let v = stored_rgb(q, work.domain)[0];
+                    (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+                })
+                .collect(),
+        );
+    }
     if p.format.is_hdr() {
         let one = f16::ONE.to_bits();
         // DECISIONS S4: rgba16f stores alpha as a half when it is kept; BC6H has no alpha.

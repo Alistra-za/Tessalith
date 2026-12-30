@@ -139,7 +139,7 @@ Main areas (the `AppModel` struct is one big list of fields, grouped roughly lik
 - `src/model/export_mode.rs` - the model as `sdc export` runs it: no document saved (Note PX19); `ExportMode`, `settled`, `export_finished`, `choices_made`, `take_error`.
 - `src/model/export_scope.rs` - export scope (Export set, group, N sets), `write_only`, untouched-file check, orphan reports; `ExportScope`, `export_scope`, `export_sets`, `export_group`.
 - `src/model/fields.rs` - pure settings-panel field logic: labels, options, locks, hidden reasons, provenance; `field_views`, `field_lock`, `hides_format`, `texture_encodings`, `format_choices`, `encoding_options`, `weighting_*`, `effort_view`, `cube_views`.
-- `src/model/format_rule.rs` - the hard rule for grey maps (BC4 or R8) and allowed formats per sub-type; `allowed`, `best`, `preset_write_ok`, `fix_preset`.
+- `src/model/format_rule.rs` - the hard rule for grey maps (BC4, R8 or L16) and allowed formats per sub-type; `allowed`, `best`, `preset_write_ok`, `fix_preset`.
 - `src/model/hair_json.rs` - the JSON beside a hair normal for PGPatcher, written from what is on disk; `sidecar_text`, `HairState`, `HairRow`, `PendingHair`.
 - `src/model/heatmap.rs` - error heatmap job off the UI thread; `HeatImage`, `HeatKey`, `HeatJob`, `heatmap_frame`, `heatmap_image`.
 - `src/model/helpers.rs` - helper panel edits writing `helper.*` selectors of `[files]` entries; `set_base`, `fill_slot`, `fill_channel`, `helper_tails`, `current_fills`.

@@ -887,7 +887,7 @@ The first writes `iron_rmaos.r.png`, `.g.png`, `.b.png` and `.a.png`, the second
 What you see:
 
 - **The stored values.** There is no curve, no rebuilt blue for a normal map and no colour profile. Colour under alpha 0 is there too. BC1 is decoded the way an NVIDIA card does it. <!-- D:RK1 -->
-- **The channels of the format.** One channel (BC4, R8, L16) gives a grey picture. Two (BC5, RG8) give red and green, with blue 0. BC1 has alpha only when a pixel of that level is transparent. <!-- D:RK2 -->
+- **The channels of the format.** L16 gives a 16-bit grey PNG, even with `--clip`. BC4 and R8 give 8-bit grey PNGs. Two (BC5, RG8) give red and green, with blue 0. BC1 has alpha only when a pixel of that level is transparent. <!-- D:RK2,VW1 -->
 - **HDR as EXR.** BC6H and float formats keep their real values. With `--clip`, linear HDR values look darker than in the game, since no curve is applied. <!-- D:RK3 -->
 - **A cubemap as one strip** of six faces, in the order +X, −X, +Y, −Y, +Z, −Z. That is the [horizontal strip](Cubemaps.md#crosses-and-strips) Tessalith reads. <!-- D:RK2 -->
 

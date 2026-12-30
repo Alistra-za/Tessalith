@@ -389,6 +389,40 @@ mod tests {
         assert!(e.to_string().contains("no sources"), "{e}");
     }
 
+    /// VW4: exercise the pack and derive assemblers directly. The scalar is the only L16 input.
+    #[test]
+    fn l16_mark_follows_a_packed_scalar_into_the_derived_image() {
+        use crate::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
+        let d = tempfile::tempdir().unwrap();
+        let mut job = diffuse_job(d.path());
+        assert!(!assemble_derived(&job).unwrap().info.reread);
+        let path = d.path().join("x_rough.dds");
+        let desc = DdsDesc {
+            width: 8,
+            height: 8,
+            format: Format::L16,
+            srgb: false,
+            header: ResolvedHeader::Legacy,
+        };
+        std::fs::write(
+            &path,
+            dds_bytes(&desc, &[0x42feu16.to_le_bytes().repeat(64)]).unwrap(),
+        )
+        .unwrap();
+        job.rough = ChannelSource::Source {
+            path: path.clone(),
+            role: crate::config::RawMap::Roughness,
+            invert: false,
+            channel: None,
+        };
+        job.sources.push(DeriveSource {
+            path,
+            role: "rough".into(),
+            stamp: None,
+        });
+        assert!(assemble_derived(&job).unwrap().info.reread);
+    }
+
     /// Review I1: a float scalar map (EXR roughness) leaves the image in the colour map's coding (`is_float` picks
     /// the source transfer), for the diffuse and the grass stack.
     #[test]

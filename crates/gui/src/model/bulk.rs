@@ -846,7 +846,7 @@ fn skip_of(
             return Some(why.into());
         }
         if let Some(e) = pair_written(job, target, field, v).or(tag) {
-            // Note JG: the GUI's list (BC4 and R8 only on a grey map).
+            // Note JG: the GUI's list (BC4, R8 or L16 on a grey map).
             if !super::format_rule::allowed(job.profile.subtype, target).contains(&e) {
                 return Some(NOT_ALLOWED.into());
             }
@@ -964,21 +964,29 @@ fn pair_written(
 /// textures that allow it (`NOT_ALLOWED`, K of N).
 pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<(Format, String)> {
     let target = m.type_target();
+    let mut l16 = false;
     let lists: Vec<Vec<Format>> = keys
         .iter()
-        .filter_map(|k| m.item(k).and_then(|i| i.job.as_ref()))
-        .map(|j| {
+        .filter_map(|k| m.item(k))
+        .filter_map(|i| {
+            let j = i.job.as_ref()?;
             let mut formats: Vec<Format> = vec![];
             for (f, _) in super::format_rule::allowed(j.profile.subtype, target) {
                 if !formats.contains(&f) {
                     formats.push(f);
                 }
             }
-            formats
+            if formats.contains(&Format::L16) {
+                l16 |= super::fields::offers_l16(&j.profile, i.source.as_ref());
+            }
+            Some(formats)
         })
         .collect();
     let mut union: Vec<(Format, String)> = vec![];
     for &f in lists.iter().flatten() {
+        if f == Format::L16 && !l16 {
+            continue;
+        }
         if !union.iter().any(|(e, _)| *e == f) {
             union.push((f, format_name(f).to_string()));
         }

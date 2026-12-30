@@ -235,6 +235,7 @@ fn encode_input_sha256(header: &[u8], prep: &Prepared, p: &Profile, passed: bool
     for (i, level) in prep.inputs.iter().enumerate() {
         let bytes: Vec<u8> = match level {
             EncoderInput::Ldr(px) => px.iter().flatten().copied().collect(),
+            EncoderInput::L16(px) => px.iter().flat_map(|v| v.to_le_bytes()).collect(),
             EncoderInput::Hdr(px) => px.iter().flatten().flat_map(|v| v.to_le_bytes()).collect(),
         };
         h.update((bytes.len() as u64).to_le_bytes());
@@ -615,7 +616,7 @@ pub(crate) fn check_opaque(
     }
     let opaque = |input: &EncoderInput| match input {
         EncoderInput::Ldr(px) => px.iter().all(|t| t[3] == 255),
-        EncoderInput::Hdr(_) => false,
+        EncoderInput::Hdr(_) | EncoderInput::L16(_) => false,
     };
     // A swizzle can write alpha 1 over the zero, so `alpha_zero` is read apart from the texels.
     if prep.alpha_zero || (!data_alpha && !prep.inputs.iter().all(opaque)) {

@@ -244,7 +244,7 @@ pub fn channels_of(format: Format, subtype: Option<Subtype>) -> Channels {
     let two = stores_two_channels(format);
     Channels {
         stored: match format {
-            Format::Bc4 | Format::R8 => [true, false, false, false],
+            Format::Bc4 | Format::R8 | Format::L16 => [true, false, false, false],
             _ if two => [true, true, false, false],
             f => [true, true, true, f.has_alpha()],
         },

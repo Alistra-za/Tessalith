@@ -23,7 +23,7 @@ fn texconv_and_nvddsinfo_read_every_uncompressed_output() {
     let rgb = DynamicImage::ImageRgb8(ImageBuffer::from_fn(64, 64, |x, y| {
         Rgb([(x * 4) as u8, (y * 4) as u8, 90])
     }));
-    for n in ["c8.png", "s8.png", "r.png", "rg.png"] {
+    for n in ["c8.png", "s8.png", "r.png", "rg.png", "l.png"] {
         rgb.save(src.join(n)).unwrap();
     }
     DynamicImage::ImageRgb32F(ImageBuffer::from_fn(64, 64, |x, _| {
@@ -42,6 +42,8 @@ fn texconv_and_nvddsinfo_read_every_uncompressed_output() {
         "file:**/s8.png.format=rgba8",
         "file:**/r.png.subtype=height",
         "file:**/r.png.format=r8",
+        "file:**/l.png.subtype=gray",
+        "file:**/l.png.format=l16",
         "file:**/rg.png.subtype=generic_two_channel",
         "file:**/rg.png.format=rg8",
         "file:**/h_g.tif.subtype=pbr_emissive",
@@ -54,9 +56,9 @@ fn texconv_and_nvddsinfo_read_every_uncompressed_output() {
     let rep = Reporter::new(Arc::new(NullSink), "interop");
     let plan = e.plan(req, &rep, &CancelToken::default()).unwrap();
     let s = e.run(plan, &rep, &CancelToken::default()).unwrap();
-    assert_eq!(s.converted, 5);
+    assert_eq!(s.converted, 6);
     let pngs = tempfile::tempdir().unwrap();
-    for n in ["c8", "s8", "r", "rg", "h_g"] {
+    for n in ["c8", "s8", "r", "rg", "l", "h_g"] {
         let f = d.path().join(format!("out/textures/a/{n}.dds"));
         if let Some(t) = &tex {
             let o = std::process::Command::new(t)
@@ -71,6 +73,10 @@ fn texconv_and_nvddsinfo_read_every_uncompressed_output() {
                 "texconv {n}: {}",
                 String::from_utf8_lossy(&o.stdout)
             );
+            if n == "l" {
+                let out = String::from_utf8_lossy(&o.stdout);
+                assert!(out.contains("R16_UNORM"), "texconv L16: {out}");
+            }
         }
         if let Some(i) = &info {
             let o = std::process::Command::new(i).arg(&f).output().unwrap();

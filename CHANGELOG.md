@@ -11,6 +11,9 @@
 - Fixed: `sdc convert --dry-run --json` includes `dry_run` and the number of files ready in `batch_done`.
 - Fixed: `sdc convert --dry-run` reports a file blocking an output folder or a folder blocking a DDS file with the same error as a conversion.
 - Fixed: Tessalith reports source images it finds in skipped output folders and explains why a `[files]` entry there was skipped.
+- Added L16 output for 16-bit grey textures such as Community Shaders terrain heightmaps. L16 DDS inputs keep all 16 bits and now count as 16-bit sources.
+- Fixed: `sdc png` keeps all 16 bits of an L16 DDS in a grey PNG.
+
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
 - Fixed: `sdc uv` reports why an archive could not be opened for each affected mesh.
 - Fixed: The CLI uses PBR and CM in the text it prints when an Also export phase fails.

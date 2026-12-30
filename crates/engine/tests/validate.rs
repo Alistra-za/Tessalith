@@ -68,6 +68,20 @@ fn run(
     })
 }
 
+#[test]
+fn l16_psnr_counts_low_byte_error_in_one_channel() {
+    let mut p = profile(Subtype::Gray);
+    p.format = serde_json::from_str(r#""l16""#).unwrap();
+    let b = wrap(&p, 1, 1, &[vec![0x80, 0x42]]);
+    let img = engine::image::Rgba32F::new(1, 1, [0x4200 as f32 / 65535.0; 4]);
+    let work = engine::ops::preprocess(img, &p);
+    let input = engine::quantize::to_encoder_input(&work.img, &work, &p);
+    let r = run(&b, &p, Some(&[input]), None, Some(1));
+    assert!(r.summary.passed, "{:?}", r.warnings);
+    let expected = 20.0 * (65535.0f64 / 128.0).log10();
+    assert!((r.summary.min_mip_psnr_db.unwrap() - expected).abs() < 1e-8);
+}
+
 fn codes(r: &ValidationReport) -> Vec<Code> {
     r.warnings.iter().map(|w| w.code).collect()
 }

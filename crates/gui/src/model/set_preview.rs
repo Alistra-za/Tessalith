@@ -553,7 +553,7 @@ pub fn f16_bits(v: f32) -> u16 {
 fn as_sampled(mut levels: Vec<Rgba32F>, format: Format) -> Vec<Rgba32F> {
     for f in levels.iter_mut().flat_map(|l| l.px.iter_mut()) {
         match format {
-            Format::Bc4 | Format::R8 => *f = [f[0], 0.0, 0.0, 1.0],
+            Format::Bc4 | Format::R8 | Format::L16 => *f = [f[0], 0.0, 0.0, 1.0],
             Format::Bc5 | Format::Rg8 => *f = [f[0], f[1], 0.0, 1.0],
             Format::Bc6hUf16 => f[3] = 1.0,
             _ => {}

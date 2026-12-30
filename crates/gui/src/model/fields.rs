@@ -569,6 +569,7 @@ pub fn format_name(format: Format) -> &'static str {
         Format::Rgba8 => "RGBA8",
         Format::Rgb8 => "RGB8",
         Format::R8 => "R8",
+        Format::L16 => "L16",
         Format::Rg8 => "RG8",
         Format::Rgba16f => "RGBA16F",
     }
@@ -606,6 +607,7 @@ pub fn format_label(format: Format, tag: ColorTag) -> String {
         // Note FM38: written with a legacy header, which cannot carry the _SRGB tag, so always linear.
         Format::Rgb8 => "linear (uncompressed)".into(),
         Format::R8 => "linear (one channel, uncompressed)".into(),
+        Format::L16 => "linear (one channel, 16-bit, uncompressed)".into(),
         Format::Rg8 => "linear (two channels, uncompressed)".into(),
         Format::Rgba16f => "half float (uncompressed)".into(),
     };
@@ -624,24 +626,30 @@ pub fn closed_format_label(format: Format, tag: ColorTag) -> String {
 pub const NOT_VALID: &str = " (not valid for this map)";
 
 /// The (format, tag) pairs a format picker lists for `p` under `target`, labelled (owner, 2026-10-13): the pairs
-/// the GUI allows (`format_rule::allowed`: the engine's, BC4 and R8 only for a grey map, Note JG), then the current
+/// the GUI allows (`format_rule::allowed`: the engine's, BC4, R8 or L16 for a grey map, Note VW), then the current
 /// pair, marked `NOT_VALID`, when it is not one of them (only until the settled plan fixes it, or in a read-only
 /// project, Note JG3).
 pub fn encoding_options(target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
-    options_as(p.subtype, target, p)
+    options_as(p.subtype, target, p, true)
 }
 
 /// Why an edit that reads the plan is off while one is out.
 pub const PLAN_WAIT: &str = "Wait for the plan to finish";
 
 /// [`encoding_options`] with the list of sub-type `st` in place of `p`'s own.
-fn options_as(st: Subtype, target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
+fn options_as(
+    st: Subtype,
+    target: Target,
+    p: &Profile,
+    l16: bool,
+) -> Vec<((Format, ColorTag), String)> {
     let cur = requested_pair(p);
     let allowed = super::format_rule::allowed(st, target);
     let stray = (!allowed.contains(&cur))
         .then(|| (cur, format!("{}{NOT_VALID}", format_label(cur.0, cur.1))));
     allowed
         .into_iter()
+        .filter(|(f, _)| *f != Format::L16 || l16)
         .map(|(f, t)| ((f, t), format_label(f, t)))
         .chain(stray)
         .collect()
@@ -687,6 +695,11 @@ pub fn retypes_for_two_channels(job: &ResolvedJob, alpha: Option<AlphaContent>) 
         })
 }
 
+/// Depth limits the offer only. An explicit L16 stays editable even on an 8-bit source (VW).
+pub(super) fn offers_l16(p: &Profile, source: Option<&engine::image::SourceInfo>) -> bool {
+    p.format == Format::L16 || source.is_some_and(|s| s.bit_depth > 8)
+}
+
 /// The pairs one texture's own Format pickers list (the set row and the texture panel): `encoding_options`, the
 /// two-channel pairs when `retypes` (`AppModel::retype_for`), less what `hides_format` leaves out, the uncompressed colour
 /// format that does not fit (`uncompressed_colour`), and BC1 or BC3 by what becomes of the alpha (Note PA1): no BC1 while
@@ -696,6 +709,7 @@ pub fn texture_encodings(
     target: Target,
     job: &ResolvedJob,
     analysis: Option<&engine::analyse::Analysis>,
+    source: Option<&engine::image::SourceInfo>,
     retypes: bool,
 ) -> Vec<((Format, ColorTag), String)> {
     let p = &job.profile;
@@ -705,7 +719,7 @@ pub fn texture_encodings(
     } else {
         p.subtype
     };
-    let mut all = options_as(st, target, p);
+    let mut all = options_as(st, target, p, offers_l16(p, source));
     let gone = alpha_is_gone(job, analysis);
     let colour = uncompressed_colour(p, &all, gone);
     all.retain(|((f, _), _)| {
@@ -713,7 +727,7 @@ pub fn texture_encodings(
             Format::Rgba8 | Format::Rgb8 => *f != colour,
             Format::Bc1 => !gone && p.alpha.policy == AlphaPolicy::Data,
             Format::Bc3 => gone,
-            Format::Bc4 | Format::Bc5 | Format::R8 | Format::Rg8 => {
+            Format::Bc4 | Format::Bc5 | Format::R8 | Format::L16 | Format::Rg8 => {
                 p.subtype.category() == Category::Color
             }
             _ => false,
@@ -786,11 +800,12 @@ pub fn texture_format_choices(
     target: Target,
     job: &ResolvedJob,
     analysis: Option<&engine::analyse::Analysis>,
+    source: Option<&engine::image::SourceInfo>,
     retypes: bool,
 ) -> Vec<((Format, ColorTag), String)> {
     format_list(
         requested_pair(&job.profile),
-        &texture_encodings(target, job, analysis, retypes),
+        &texture_encodings(target, job, analysis, source, retypes),
     )
 }
 
@@ -898,6 +913,7 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
         "color.tag" if matches!(p.format, Format::R8 | Format::Rg8) => {
             Some("R8 and RG8 have no _SRGB form")
         }
+        "color.tag" if p.format == Format::L16 => Some("L16 has no _SRGB form"),
         "color.tag" if p.format == Format::Rgb8 => Some("RGB8 has no _SRGB form"),
         // Note JI4: the Effort row's lock where no encoder search runs.
         "encoder.effort" if !p.format.is_block() => Some(NO_SEARCH),
@@ -1166,7 +1182,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "encoder.bc1_search" => "How long the encoder searches. On BC1 it sets the colour search: Fast takes a fraction of the time and is a little less exact; use it for previews.",
         "encoder.rdo" => RDO_HELP,
         BC3_SEARCH => "How long the encoder searches. On BC3 it sets both the BC1 colour search and the BC4 alpha radius. Fast uses both fast searches. Max also tries every alpha endpoint pair near the block's values.",
-        "header" => "The form of the DDS header. Auto writes a legacy header for BC1, BC3 and RGBA8 without the _SRGB tag, and the DX10 header for everything else.",
+        "header" => "RGB8 and L16 always use a legacy header. Auto also writes a legacy header for BC1, BC3 and RGBA8 without the _SRGB tag. It writes DX10 for the rest.",
         "resize" => "Halves both sides once, twice or three times, while the longer side stays at or above the size floor.",
         "resize_relative_to" => "What Resize is measured from: this texture's own size, or the size of the set's map in a texture-set slot.",
         "resize_floor" => "The longer side Resize never halves below.",

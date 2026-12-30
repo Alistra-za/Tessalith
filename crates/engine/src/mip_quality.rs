@@ -279,7 +279,7 @@ struct Scoring {
 fn scored_channels(p: &Profile, alpha_present: bool, kind: RefKind) -> Scoring {
     use Format::*;
     let rgb = match p.format {
-        Bc4 | R8 => vec![0],
+        Bc4 | R8 | L16 => vec![0],
         Bc5 | Rg8 => vec![0, 1],
         Bc1 | Bc3 | Bc7 | Rgb8 | Rgba8 => vec![0, 1, 2],
         Bc6hUf16 | Rgba16f => unreachable!("HDR is not scored"),
@@ -634,10 +634,22 @@ fn score_level(
         }
     }
     let e = engine_stored(&prep.chain[i], prep.domain);
-    let raw_q = ldr(&prep.inputs[i]);
-    let raw_d = decode_codes(dds.format, *w, *h, &dds.data[range.clone()])?;
-    let q = codes(raw_q);
-    let d = codes(&raw_d);
+    let bytes = &dds.data[range.clone()];
+    let (q, d, raw_q, raw_d) = if let EncoderInput::L16(samples) = &prep.inputs[i] {
+        let grey = |v| [f64::from(v) / 65535., 0., 0., 1.];
+        let q = samples.iter().copied().map(grey).collect();
+        let d = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&v| grey(u16::from_le_bytes(v)))
+            .collect();
+        (q, d, &[][..], vec![])
+    } else {
+        let raw_q = ldr(&prep.inputs[i]);
+        let raw_d = decode_codes(dds.format, *w, *h, bytes)?;
+        (codes(raw_q), codes(&raw_d), raw_q, raw_d)
+    };
     let mut scoring = scored_channels(p, prep.alpha_present, kind);
     if i > 0 && smallest_gloss.is_none() {
         scoring.rgb.retain(|&c| rules.baked != Some(c));

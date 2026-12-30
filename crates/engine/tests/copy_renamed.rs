@@ -144,6 +144,78 @@ fn edit_record(dir: &Path, rel: &str, edit: impl Fn(&mut Value)) {
     std::fs::write(path, lines).unwrap();
 }
 
+/// Note VW4: reproduce a 3.7 R8 output and its record. The high byte of 0x42fe is 66,
+/// but rounding the full value to R8 gives 67. Keep both hash and stamp valid for donor reuse.
+fn l16_from_3_7(renamed: bool) {
+    use engine::config::{Format, Profile};
+    use engine::dds::{dds_bytes, read_dds, DdsDesc, ResolvedHeader};
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let old = "textures/a/hill.dds";
+    let new = "textures/a/ridge.dds";
+    let desc = DdsDesc {
+        width: 16,
+        height: 16,
+        format: Format::L16,
+        srgb: false,
+        header: ResolvedHeader::Legacy,
+    };
+    std::fs::create_dir_all(d.join("in/textures/a")).unwrap();
+    let bytes = dds_bytes(&desc, &[0x42feu16.to_le_bytes().repeat(256)]).unwrap();
+    std::fs::write(d.join("in").join(old), bytes).unwrap();
+    let mut req = set(
+        request(d),
+        &[
+            "file:**/*.dds.reencode=true",
+            "file:**/*.dds.subtype=gray",
+            "file:**/*.dds.format=r8",
+        ],
+    );
+    req.on_existing = OnExisting::IfChanged;
+    let (s, events) = run(req.clone());
+    assert_eq!((s.converted, s.failed), (1, 0), "{events:#?}");
+    let mut bytes = read(d, old);
+    let file = read_dds(&bytes).unwrap();
+    assert_eq!(file.format, engine::dds::DdsPixelFormat::R8);
+    let start = bytes.len() - file.data.len();
+    bytes[start..].fill(66);
+    std::fs::write(out(d, old), &bytes).unwrap();
+    edit_record(d, old, |v| {
+        v["engine_version"] = "3.7.0".into();
+        v["profile"]
+            .as_object_mut()
+            .unwrap()
+            .remove("source_reread");
+        let p: Profile = serde_json::from_value(v["profile"].clone()).unwrap();
+        v["profile_sha256"] = engine::manifest::profile_sha256(&p).unwrap().into();
+        v["output_sha256"] = sha256_hex(&bytes).into();
+        v["output_stamp"] = serde_json::to_value(SourceStamp::of(&out(d, old))).unwrap();
+    });
+    if renamed {
+        rename(d, old, new);
+    }
+    let active = if renamed { new } else { old };
+    let (s, _) = run(req.clone());
+    assert_eq!(
+        (s.converted, s.up_to_date, copies(&s), s.failed),
+        (1, 0, 0, 0)
+    );
+    assert_eq!(read_dds(&read(d, active)).unwrap().data[0], 67);
+    assert_eq!(record(d, active)["profile"]["source_reread"], true);
+    let (s, _) = run(req);
+    assert_eq!((s.converted, s.up_to_date, s.failed), (0, 1, 0));
+}
+
+#[test]
+fn l16_if_changed_replaces_the_high_byte_output_once() {
+    l16_from_3_7(false);
+}
+
+#[test]
+fn l16_renamed_output_cannot_copy_a_high_byte_donor() {
+    l16_from_3_7(true);
+}
+
 /// `bake_1001_n` exported by `first`, then its source renamed to `head_n`.
 fn renamed_with(first: impl Fn(BatchRequest) -> BatchRequest) -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();

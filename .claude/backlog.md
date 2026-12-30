@@ -5,12 +5,13 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-218
+- Next number: bug-219
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-218 | 2026-12-29 | owner on Nif's agent trial | S9 | ~~`sdc png` writes an uncompressed 16-bit grey DDS (L16) as an 8-bit PNG, only its high byte. Owner 2026-12-29: the PNG has the depth of the DDS. 8-bit formats and BC4 stay 8 bits, float formats stay EXR.~~ | Minor, edge case | cli/src/png.rs (`decode`, `encode`) | done (Note VW1) |
 | bug-217 | 2026-12-29 | Nif's agent trial | S6 | ~~Help and messages: `convert --help` has no text for `--dry-run` and `--recursive`; no help names `channels.green_convention` (OpenGL normals); `convert --config <folder>` says "preset parse error … Access is denied"; `dilate --mask <missing file>` prints its error twice.~~ | Minor, normal use | cli/src/args.rs, cli/src/dilate.rs | done (934ee656a) |
 | bug-216 | 2026-12-29 | Nif's agent trial | S5 | ~~A specular map packed into a normal's alpha is named in no text output (`inspect`, `export`, both with `--verbose`); the RMAOS gets a "pack" line with its sources.~~ | Minor, normal use | cli/src/summary.rs, cli/src/export.rs | done (7e33a3ef2) |
 | bug-215 | 2026-12-29 | Nif's agent trial | S3 | ~~`convert --dry-run --json` ends with a `batch_done` of zeros: no ready count and no sign that it was a dry run.~~ | Minor, normal use | engine/src/report.rs, cli/src/main.rs | done (2332b9c15) |
