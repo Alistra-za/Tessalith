@@ -427,23 +427,37 @@ fn body_parts_else_come_from_the_nearest_old_triangle() {
     assert!(told(&c).contains("q_part: not used"), "{}", told(&c));
 }
 
-#[test]
-fn a_partition_holds_at_most_sixty_bones() {
-    // 70 bones: each corner of the first 17 triangles has its own, and then 19 more.
-    let names: Vec<String> = (0..70).map(|i| format!("B{i}")).collect();
+/// A strip of `bones` triangles, each on a bone of its own.
+fn one_bone_each(bones: usize) -> Arrays {
+    let names: Vec<String> = (0..bones).map(|i| format!("B{i}")).collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let n = 70 * 3;
+    let n = bones * 3;
     let mut a = arrays(&names, |_| vec![]);
     a.positions = (0..n)
         .map(|v| [v as f32, f32::from(v % 3 == 2), 0.0])
         .collect();
     a.uvs = vec![[0.0; 2]; n];
     a.normals = vec![[0.0, 0.0, 1.0]; n];
-    a.triangles = (0..70).map(|t| [3 * t, 3 * t + 1, 3 * t + 2]).collect();
+    a.triangles = (0..bones as i32)
+        .map(|t| [3 * t, 3 * t + 1, 3 * t + 2])
+        .collect();
     let skin = a.skin.as_mut().unwrap();
-    skin.weights = vec![0.0; n * 70];
-    (0..n).for_each(|v| skin.weights[v * 70 + v / 3] = 1.0);
-    skin.skin2bone = (0..70).map(|i| at(i as f32)).collect();
+    skin.weights = vec![0.0; n * bones];
+    (0..n).for_each(|v| skin.weights[v * bones + v / 3] = 1.0);
+    skin.skin2bone = (0..bones).map(|i| at(i as f32)).collect();
+    a
+}
+
+#[test]
+fn a_shape_hangs_on_at_most_256_bones() {
+    assert!(replace(&scene(256, &OLD), &one_bone_each(256)).is_ok());
+    let e = why(&scene(257, &OLD), &one_bone_each(257));
+    assert!(e.contains("257 bones") && e.contains("256"), "{e}");
+}
+
+#[test]
+fn a_partition_holds_at_most_sixty_bones() {
+    let mut a = one_bone_each(70);
     let old = Old {
         parts: vec![32, 34],
         ..OLD

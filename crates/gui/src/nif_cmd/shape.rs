@@ -591,7 +591,7 @@ mod tests {
                     return Ok(());
                 }
                 sum.shapes += 1;
-                if sum.shapes % 200 == 0 {
+                if sum.shapes.is_multiple_of(200) {
                     eprintln!("... {} shapes", sum.shapes);
                 }
             }

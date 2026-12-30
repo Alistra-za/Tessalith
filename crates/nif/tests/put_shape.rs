@@ -528,3 +528,10 @@ fn what_can_not_be_changed() {
     let e = replace(&b, &a).unwrap_err().to_string();
     assert!(e.contains("q_v: row 1") && e.contains("1e18"), "{e}");
 }
+
+#[test]
+fn a_facegen_head_is_refused() {
+    let b = other("BSDynamicTriShape", &[0; 4], lit(1 << 31), false);
+    let e = replace(&b, &quad()).unwrap_err().to_string();
+    assert!(e.contains("FaceGen"), "{e}");
+}
