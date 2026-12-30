@@ -321,7 +321,7 @@ fn question_body<'a>(
             });
     });
     ui.label(
-        "They can be another mod's. Pack replaces them, and removes one this folder no longer needs.",
+        "They can be another mod's. Pack replaces them, and removes one it packed itself that this folder no longer needs.",
     );
 }
 

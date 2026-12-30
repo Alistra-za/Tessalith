@@ -1244,3 +1244,56 @@ fn drawer_button_disabled_while_export_runs() {
     assert_eq!(h.state().dialog, Some(Dialog::Pack));
     assert_eq!(h.state().pack.draft.input, input);
 }
+
+/// NB-17 (bug-212): the window's Pack keeps what Create wrote, and asks before it replaces one of Create's archives.
+#[test]
+fn packing_over_creates_archives_keeps_them_or_asks() {
+    use vfs::archive::{create, CreateOptions, Mode};
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let src = d.path().join("src");
+    add(&src, r"meshes\a.nif", &noise(2000, 1));
+    add(&src, r"textures\t.dds", &noise(3000, 2));
+    let mut m = model(&input);
+    m.open_pack_dialog();
+    let dest = m.pack.draft.dest.clone();
+    let name = m.pack.draft.name.clone();
+    let created = |max_size| {
+        let o = CreateOptions {
+            input: src.clone(),
+            name: name.clone(),
+            dest: dest.clone(),
+            max_size,
+            mode: Mode::Lz4,
+            loader_plugin: false,
+            exclude: Vec::new(),
+            exclude_except: Vec::new(),
+            exclude_files: Vec::new(),
+        };
+        create(&o, &|| false, &mut |_| {}, &mut |_| true).unwrap();
+    };
+    let main = dest.join(format!("{name}.bsa"));
+    let textures = dest.join(format!("{name} - Textures.bsa"));
+
+    created(vfs::pack::DEFAULT_MAX_SIZE);
+    let meshes = std::fs::read(&main).unwrap();
+    assert!(!asks(&mut m), "nothing of Create's is in the way");
+    assert!(std::fs::read(&main).unwrap() == meshes, "Create's archive");
+
+    // Create writes a textures archive too: Pack's name, so the window asks.
+    std::fs::remove_dir_all(&dest).unwrap();
+    created(4000);
+    let creates = std::fs::read(&textures).unwrap();
+    m.open_pack_dialog();
+    assert!(asks(&mut m), "Create wrote it");
+    assert!(
+        std::fs::read(&textures).unwrap() == creates,
+        "Don't replace"
+    );
+    m.open_pack_dialog();
+    m.start_pack();
+    poll_until(&mut m, "the question", |m| !m.pack.running());
+    m.start_pack();
+    poll_until(&mut m, "the replacing pack", is_done);
+    assert!(std::fs::read(&textures).unwrap() != creates, "Replace");
+}

@@ -10824,3 +10824,40 @@ fn the_archives_jobs_are_readable_in_both_themes() {
         assert_readable(&h, 5, &format!("{theme:?}, the question"));
     }
 }
+
+/// NB-17 (bug-212): the window's Create keeps the archive Pack wrote beside its own.
+#[test]
+fn a_create_keeps_the_archive_pack_wrote_under_its_name() {
+    let fx = Fx::new();
+    let dest = fx.dir.path().join("out");
+    let packed = fx.dir.path().join("packed");
+    std::fs::create_dir_all(packed.join(r"textures\a")).unwrap();
+    std::fs::write(packed.join(r"textures\a\t.dds"), b"a texture").unwrap();
+    let opts = vfs::pack::PackOptions {
+        input: packed,
+        name: "Meshes only".into(),
+        dest: dest.clone(),
+        max_size: vfs::pack::DEFAULT_MAX_SIZE,
+        keep_main_free: false,
+        loader_plugin: false,
+    };
+    vfs::pack::pack(&opts, &|| false, &mut |_| {}).unwrap();
+    let textures = dest.join("Meshes only - Textures.bsa");
+    let before = std::fs::read(&textures).unwrap();
+
+    let input = fx.dir.path().join("Meshes only");
+    std::fs::create_dir_all(input.join("meshes")).unwrap();
+    std::fs::write(input.join(r"meshes\a.nif"), b"a mesh").unwrap();
+    let mut m = ArchivesModel::default();
+    m.set_tab(PageTab::Create);
+    m.set_create_input(input);
+    m.create.dest = Some(dest.clone());
+    m.start_create();
+    poll_for(&mut m, "the create", created);
+    create_ok(&m);
+    assert!(dest.join("Meshes only.bsa").is_file(), "Create wrote");
+    assert!(
+        std::fs::read(&textures).unwrap() == before,
+        "Pack's archive"
+    );
+}

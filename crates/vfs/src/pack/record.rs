@@ -12,9 +12,20 @@ pub(crate) struct Tuple {
     pub size: u64,
 }
 
+/// Which recipe wrote a file (Note OX).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Writer {
+    Pack,
+    Create,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub(crate) struct FileEntry {
     pub file: String,
+    /// `None`: a version 1 record, or an interrupted run that was replacing the other recipe's file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<Writer>,
     pub accepted: Vec<Tuple>,
     pub pending_removal: bool,
 }
@@ -29,7 +40,7 @@ pub(crate) struct Record {
 impl Record {
     pub fn new(name: &str, files: Vec<FileEntry>) -> Record {
         Record {
-            version: 1,
+            version: 2,
             name: name.to_owned(),
             files,
         }
@@ -52,8 +63,8 @@ impl Record {
 /// Parses and checks a record for the pack named `name` (Note IK5); the error says what is wrong.
 pub(crate) fn validate(bytes: &[u8], name: &str) -> Result<Record, String> {
     let r: Record = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-    if r.version != 1 {
-        return Err(format!("version {} (this Pack writes 1)", r.version));
+    if !(1..=2).contains(&r.version) {
+        return Err(format!("version {} (this Pack writes 2)", r.version));
     }
     if !r.name.eq_ignore_ascii_case(name) {
         return Err(format!("it is the record of {:?}", r.name));
@@ -509,6 +520,7 @@ mod tests {
         std::fs::create_dir(&sdc).unwrap();
         let entry = FileEntry {
             file: "X - Textures.bsa".into(),
+            writer: None,
             accepted: vec![Tuple {
                 sha256: "a".repeat(64),
                 size: 1,

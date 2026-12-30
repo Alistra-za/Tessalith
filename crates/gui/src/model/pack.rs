@@ -15,8 +15,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime};
 use vfs::pack::{
-    check_pack_name, default_name, pack, parse_size, Loose, PackError, PackOptions, PackReport,
-    Progress, DEFAULT_MAX_SIZE,
+    check_pack_name, default_name, pack_approved, parse_size, Loose, PackError, PackOptions,
+    PackReport, Progress, DEFAULT_MAX_SIZE,
 };
 
 /// What the dialog edits.
@@ -76,6 +76,8 @@ impl From<PackError> for PackFailure {
 /// Replace approves.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Packed {
+    /// The archive's file name, which Replace approves.
+    pub file: String,
     /// The question's line, made once: the name, the size and the date.
     pub row: String,
     pub bytes: u64,
@@ -108,22 +110,27 @@ fn packed_before(dest: &Path, name: &str) -> Result<Vec<Packed>, String> {
             continue;
         }
         let path = dest.join(&file);
-        match std::fs::symlink_metadata(&path) {
-            Ok(m) => {
-                let (bytes, modified) = (m.len(), m.modified().ok());
-                let when = modified.and_then(vfs::local_date_time);
-                let when = when.as_deref().unwrap_or("no date");
-                found.push(Packed {
-                    row: format!("{file}  {}  {when}", vfs::human(bytes)),
-                    bytes,
-                    modified,
-                });
-            }
+        match packed_row(&path) {
+            Ok(row) => found.push(row),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return failed(&path, e),
         }
     }
     Ok(found)
+}
+
+fn packed_row(path: &Path) -> std::io::Result<Packed> {
+    let m = std::fs::symlink_metadata(path)?;
+    let (bytes, modified) = (m.len(), m.modified().ok());
+    let when = modified.and_then(vfs::local_date_time);
+    let when = when.as_deref().unwrap_or("no date");
+    let file = path.file_name().unwrap_or_default().to_string_lossy();
+    Ok(Packed {
+        row: format!("{file}  {}  {when}", vfs::human(bytes)),
+        file: file.into_owned(),
+        bytes,
+        modified,
+    })
 }
 
 #[derive(Debug, Default)]
@@ -392,14 +399,25 @@ impl AppModel {
                     let _ = tx.send(Msg::Exists(found));
                     return;
                 }
-                Ok(_) => pack(&opts, &|| cancel.load(Ordering::Relaxed), &mut |p| {
-                    // Never blocks (unbounded channel); an error only means the dialog's model is gone.
-                    let _ = tx.send(Msg::Progress(p));
-                    if let Some(h) = hold.take() {
-                        let _ = h.recv();
+                Ok(_) => {
+                    let names: Vec<String> = approved.iter().map(|a| a.file.clone()).collect();
+                    let cancelled = || cancel.load(Ordering::Relaxed);
+                    let r = pack_approved(&opts, &names, &cancelled, &mut |p| {
+                        // Never blocks (unbounded channel); an error only means the dialog's model is gone.
+                        let _ = tx.send(Msg::Progress(p));
+                        if let Some(h) = hold.take() {
+                            let _ = h.recv();
+                        }
+                    });
+                    // Create's archive at a name Pack writes: ask, as for any archive Replace can take.
+                    if let Err(PackError::OtherRecipe(paths)) = &r {
+                        if let Ok(rows) = paths.iter().map(|p| packed_row(p)).collect() {
+                            let _ = tx.send(Msg::Exists(rows));
+                            return;
+                        }
                     }
-                })
-                .map_err(PackFailure::from),
+                    r.map_err(PackFailure::from)
+                }
                 Err(message) => Err(PackFailure {
                     message,
                     loose: Vec::new(),
