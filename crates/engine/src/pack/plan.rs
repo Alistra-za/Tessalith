@@ -75,7 +75,7 @@ pub(crate) fn virtual_input_as(first: &InputFile, suffix: &str) -> InputFile {
         rel: first.rel.with_file_name(&file),
         game_path,
         output: first.output.with_file_name(format!("{stem}.dds")),
-        kind: InputKind::Image,
+        kind: InputKind::Virtual,
         real_rel: None,
     }
 }

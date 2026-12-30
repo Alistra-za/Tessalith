@@ -621,9 +621,9 @@ To redo a normal map after painting it, give the path to the image. Tessalith ex
 sdc export OakBeam\textures\pbr\architecture\oakbeam_n.png --set encoder.effort=fast
 ```
 
-- Give one or more source files from the same project. Tessalith looks in the file's folder and then its parents for `sdc.toml` or `sdc-project.toml`. If it finds neither, it uses the file's folder.
-- Only the named images get texture settings from `--set`. Shader settings apply to sets. With **Also export**, a selection writes to the PBR folder alone.
-- Other sets keep their PGPatcher entries. With a temporary `--target` or `--preset` the shared JSON stays as it was. Run a project export without those flags to add a missing entry.
+- Give one or more source files from the same project. Tessalith looks in the file's folder and then its parents for `sdc.toml` or `sdc-project.toml`. For a link inside the project, use the path shown in the project. If the folders above the file show no project, Tessalith checks where the folder leads, then falls back to the folder you named.
+- Only the named images get texture settings from `--set`. A shader choice covers the whole set. Meshes in the scan still help decide how to use alpha and whether to clamp the edges. With **Also export**, a selection writes to the PBR folder alone.
+- Other sets keep their PGPatcher entries. With a temporary `--target` or `--preset` the shared JSON stays as it was and the whole set uses the same type choices as a folder export with those flags. Run a project export without those flags to add a missing entry.
 
 ### Save settings in the project
 

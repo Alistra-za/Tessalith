@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Improved: `sdc export` can export the sets of named files, try settings for one run, keep them with `--save` or compress pictures one at a time with `--manual`.
+- Improved: `sdc export` can export the sets of named files with the project's mesh scan, try settings for one run, keep them with `--save` or compress pictures one at a time with `--manual`.
 - New: `sdc status` lists open questions, blocks and the files that need exporting, even before you start an export.
 - New: `sdc nif shape` puts a static shape from Blender into a mesh, from an `.npz` file with its vertices and triangles: `--replace` gives a shape of the mesh a new form, `--like` adds a shape that looks like one it has. The manual has the Blender script.
 - New: `sdc nif shape` also takes skinned shapes, armour and bodies, with the weights of the `.npz` file: `--replace` and `--like` as for static ones, the bones found by name. FaceGen heads are not among them.

@@ -122,14 +122,17 @@ pub(super) fn unusable_in(place: &str, file: &str) -> String {
 /// Note PV, the one rule for automatic writes: whether `key`'s entry, or one of a six-file cube's, holds text that can't be
 /// used. Such an entry is left alone, asked before anything is listed or noted.
 pub(super) fn spared(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
+    let skipped = skipped_text(m);
+    move |key| m.uses_engine_types(key) || skipped(key)
+}
+
+/// Scan evidence also needs a usable table, even when the command forbids automatic edits.
+pub(super) fn skipped_text(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
     let faces = std::cell::LazyCell::new(|| {
         let cubes = m.cube_face_keys().into_iter();
         cubes.collect::<HashMap<String, Vec<String>>>()
     });
     move |key| {
-        if m.uses_engine_types(key) {
-            return true;
-        }
         let Some(doc) = m.project.as_ref().filter(|d| d.has_skipped(&["files"])) else {
             return false;
         };

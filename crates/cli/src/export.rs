@@ -101,50 +101,37 @@ fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
         }) {
             return Err(format!("{} is not an image or a DDS file", file.display()));
         }
-        // The lexical parents of a junction can miss the project. Compare and select using
-        // the same spelling that discovery sees, including when the caller mixed path forms.
-        let resolved = std::fs::canonicalize(&*file)
-            .map_err(|e| format!("Can't resolve {}: {e}", file.display()))?;
-        let plain = resolved
-            .to_str()
-            .and_then(|s| s.strip_prefix(r"\\?\"))
-            .filter(|s| Path::new(s).is_absolute())
-            .map(PathBuf::from);
-        let canonical = plain
-            .filter(|p| engine::publish::same_file(p, &resolved).unwrap_or(false))
-            .unwrap_or(resolved);
-        let parent = canonical.parent().ok_or("An input has no parent folder")?;
-        let project_dir = project_above(parent, |p| std::fs::metadata(p))?;
-        if *file != canonical {
-            if let Some(lexical) = project_above(file.parent().unwrap(), |p| std::fs::metadata(p))?
-            {
-                if !project_dir
-                    .is_some_and(|d| engine::publish::same_file(d, lexical).unwrap_or(false))
-                {
-                    return Err(format!(
-                        "{} resolves outside the project {}",
-                        file.display(),
-                        lexical.display()
-                    ));
-                }
+        // Discovery lists a link by its name under the opened folder. Only a junction
+        // above that folder can hide the project. Never resolve the leaf to pick its set.
+        let parent = file.parent().ok_or("An input has no parent folder")?;
+        let find = |p: &Path| std::fs::metadata(p);
+        let (root, relative) = if let Some(root) = project_above(parent, find)? {
+            (root.to_owned(), file.strip_prefix(root).unwrap().to_owned())
+        } else {
+            let real = std::fs::canonicalize(parent)
+                .map_err(|e| format!("Can't resolve {}: {e}", parent.display()))?;
+            let real = plain(real);
+            let name = file.file_name().ok_or("An input has no file name")?;
+            match project_above(&real, find)? {
+                Some(root) => (root.to_owned(), real.strip_prefix(root).unwrap().join(name)),
+                None => (parent.to_owned(), PathBuf::from(name)),
             }
-        }
-        let root = project_dir.unwrap_or(parent);
+        };
         if root.parent().is_none() {
             return Err(format!(
                 "The project folder of {} is a whole drive. Give a file in a project folder",
                 file.display()
             ));
         }
-        let first = project.get_or_insert_with(|| root.to_owned());
-        if first != root && !engine::publish::same_file(first, root).unwrap_or(false) {
+        let first = project.get_or_insert_with(|| root.clone());
+        if first != &root && !engine::publish::same_file(first, &root).unwrap_or(false) {
             return Err(format!(
                 "{} and {} must belong to the same project",
                 given[0].display(),
                 file.display()
             ));
         }
-        *file = canonical;
+        *file = first.join(relative);
     }
     Ok((project.ok_or("Give a project folder or files")?, files))
 }
@@ -243,6 +230,22 @@ fn checked_preset(p: &str) -> Result<String, String> {
     }
 }
 
+/// Keep discovery and its output exclusion on the same spelling, including network shares.
+fn plain(path: PathBuf) -> PathBuf {
+    let Some(tail) = path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) else {
+        return path;
+    };
+    if let Some(share) = tail.strip_prefix(r"UNC\") {
+        return PathBuf::from(format!(r"\\{share}"));
+    }
+    let disk = Path::new(tail);
+    if disk.is_absolute() && engine::publish::same_file(disk, &path).unwrap_or(false) {
+        disk.to_owned()
+    } else {
+        path
+    }
+}
+
 pub(super) fn whole(what: &str, p: &Path) -> Result<PathBuf, String> {
     // Windows reads a path of spaces as the current folder.
     if p.to_string_lossy().trim().is_empty() {
@@ -262,7 +265,7 @@ pub(super) fn whole(what: &str, p: &Path) -> Result<PathBuf, String> {
             whole.display()
         ));
     }
-    Ok(whole)
+    Ok(plain(whole))
 }
 
 /// As the program says it of an export it was told to cancel before the run.
@@ -2571,6 +2574,14 @@ mod tests {
         let t = text(&args(&["."]), &summary, &r);
         assert!(t.contains("SUG-LOW-CONFIDENCE (1)"), "guard: {t}");
         check(&t);
+    }
+
+    #[test]
+    fn named_network_paths_keep_the_share_prefix() {
+        for name in ["project", "output"] {
+            let path = whole(name, Path::new(r"\\?\UNC\server\share\textures\Mod")).unwrap();
+            assert_eq!(path, Path::new(r"\\server\share\textures\Mod"));
+        }
     }
 
     #[test]

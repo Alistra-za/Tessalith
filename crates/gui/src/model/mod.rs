@@ -6938,12 +6938,13 @@ impl AppModel {
             return;
         }
         self.auto_replans = 0;
-        // For a selection, file_tables::spared protects only the named files from window follow-ups.
+        // Only a selection that updates shared JSON needs the window's decisions on the other sets.
         if !self.has_run_settings()
-            || self
-                .export_mode
-                .as_ref()
-                .is_some_and(|m| !m.settings.files.is_empty())
+            || !self.keep_shared_json()
+                && self
+                    .export_mode
+                    .as_ref()
+                    .is_some_and(|m| !m.settings.files.is_empty())
         {
             // Task 9 (Z11): the final pass; a cleanup re-plans once.
             if self.settle_types() {

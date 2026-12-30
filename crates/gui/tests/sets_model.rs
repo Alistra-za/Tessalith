@@ -4575,7 +4575,7 @@ fn a_scan_database_picks_the_set_shader() {
 /// (shader type, `alpha_flags`, `alpha_threshold`, SLSF2, derived copy). Every origin is enabled.
 type AlphaShape = (u32, Option<i64>, Option<i64>, u32, bool);
 
-fn scan_db_alpha(db: &std::path::Path, tex: &str, shapes: &[AlphaShape]) {
+pub(crate) fn scan_db_alpha(db: &std::path::Path, tex: &str, shapes: &[AlphaShape]) {
     let s = modscan::store::Store::open(db).unwrap();
     let c = s.conn();
     c.execute("INSERT INTO path(id, p) VALUES (1, ?1)", [tex])

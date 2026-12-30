@@ -242,11 +242,8 @@ impl FileScopes {
     };
 
     pub(crate) fn accepts_overrides(&self, input: &InputFile) -> bool {
-        // A virtual pack borrows its first source's path. Only a real input (including an alias)
-        // can take the flags of a file named on the command line.
         self.override_files.is_empty()
-            || (input.real_rel.as_deref().unwrap_or(&input.rel).file_name()
-                == input.path.file_name()
+            || (input.kind != crate::discover::InputKind::Virtual
                 && self
                     .override_files
                     .contains(&crate::publish::path_key(&input.path)))

@@ -575,6 +575,7 @@ fn take_flags(mode: &mut ExportMode) -> ExportSettings {
     let flags = std::mem::take(&mut mode.settings);
     mode.settings.saved = true;
     mode.settings.files.clone_from(&flags.files);
+    mode.settings.shader_sets.clone_from(&flags.shader_sets);
     flags
 }
 

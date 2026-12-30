@@ -391,7 +391,7 @@ pub(super) fn subtype_write_guard<'a>(
     m: &'a AppModel,
     tables: impl std::borrow::Borrow<Tables> + 'a,
 ) -> impl Fn(&str) -> bool + 'a {
-    let spared = super::file_tables::spared(m);
+    let spared = super::file_tables::skipped_text(m);
     let cubes = m.cube_face_keys();
     let inputs = input_matches(m);
     // edit_docs copies the primary face's edit to all five secondary tables in the same step.

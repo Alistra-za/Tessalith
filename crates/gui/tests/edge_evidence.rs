@@ -25,7 +25,7 @@ fn rgb(root: &Path, rel: &str) {
 
 /// A scan database where each `(texture, modes)` is slot 0 of one lighting shape per mode, whose `texture_clamp_mode` is
 /// that mode (0 clamp both, 1 clamp U wrap V, 2 wrap U clamp V, 3 wrap both).
-fn scan(db: &Path, textures: &[(&str, &[i64])]) {
+pub(crate) fn scan(db: &Path, textures: &[(&str, &[i64])]) {
     let s = modscan::store::Store::open(db).unwrap();
     let c = s.conn();
     let mut copy = 1;

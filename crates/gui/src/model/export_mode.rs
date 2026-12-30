@@ -33,6 +33,8 @@ pub struct ExportSettings {
     /// After --save, the same engine type decisions apply but the document now supplies the values.
     pub(super) saved: bool,
     pub(super) files: BTreeSet<String>,
+    /// A shader flag chooses the type policy of every member, without extending file overrides.
+    pub(super) shader_sets: BTreeSet<String>,
     pub(super) target: Option<engine::config::Target>,
     pub(super) preset: Option<String>,
     pub(super) preset_file: Option<PathBuf>,
@@ -52,6 +54,7 @@ impl TryFrom<&engine::command_wire::RunSettings> for ExportSettings {
         Ok(Self {
             saved: false,
             files: BTreeSet::new(),
+            shader_sets: BTreeSet::new(),
             target: s.target,
             preset,
             preset_file,
@@ -128,8 +131,11 @@ impl AppModel {
             !files.is_empty()
                 && self.has_run_settings()
                 && self.item(key).is_some_and(|i| {
-                    i.export_inputs()
-                        .any(|p| files.contains(&engine::publish::path_key(p)))
+                    i.set_key
+                        .as_ref()
+                        .is_some_and(|set| mode.settings.shader_sets.contains(set))
+                        || i.export_inputs()
+                            .any(|p| files.contains(&engine::publish::path_key(p)))
                 })
         })
     }
@@ -140,7 +146,7 @@ impl AppModel {
         &mut self,
         view: &super::items::PlanView,
     ) -> Result<(), crate::worker::PlanFailure> {
-        let Some(mode) = &self.export_mode else {
+        let Some(mode) = &mut self.export_mode else {
             return Ok(());
         };
         let (picks, stale) = engine::api::match_shaders(
@@ -154,6 +160,9 @@ impl AppModel {
                 message: format!("--set set:{id}.shader: no set named '{id}' in this project"),
                 exit_code: 2,
             });
+        }
+        if !mode.settings.files.is_empty() && !mode.settings.saved {
+            mode.settings.shader_sets = picks.keys().cloned().collect();
         }
         if let Some(doc) = &mut self.sets_doc {
             for (key, shader) in picks {

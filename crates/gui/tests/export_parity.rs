@@ -3220,24 +3220,16 @@ fn ignore_suffixes_describes_contents_without_a_name() {
 }
 
 #[test]
-fn named_link_leaving_its_project_is_refused() {
+fn named_link_keeps_the_project_that_discovered_it() {
     let d = tempfile::tempdir().unwrap();
     let at = long(d.path());
     metal(&at);
     support::colour(&at.join("other/brass.png"), 93);
     crate::command_check::dir_link(&at.join("Mod/Link"), &at.join("other"));
-    let (code, _, err) = ended(
-        sdc(
-            &at,
-            &at.join("app"),
-            &["export", "Mod/Link/brass.png", "-o", "out"],
-        )
-        .output()
-        .unwrap(),
-    );
-    assert_eq!(code, 2, "{err}");
-    assert!(err.contains("outside the project"), "{err}");
-    assert!(!at.join("out").exists());
+    let r = selected_run(&at, &["Mod/Link/brass.png"], "out", &[]);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(r.project, at.join("Mod"));
+    assert!(at.join("out/Link/brass.dds").is_file(), "{r:?}");
 }
 
 #[test]
@@ -3561,4 +3553,167 @@ fn manual_single_cross_checks_the_size_of_one_face() {
             assert!(!text.contains("DIM-RESIZED"), "{text}");
         }
     }
+}
+
+fn named_scan(alpha: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let scan = at.join("app/local/sdc/scan.db");
+    std::fs::create_dir_all(scan.parent().unwrap()).unwrap();
+    let tex = "textures/a/steel.dds";
+    support::colour(&at.join(STEEL_PNG), 93);
+    if alpha {
+        support::half_alpha(&at.join(STEEL_PNG));
+        crate::sets_model::scan_db_alpha(&scan, tex, &[(0, Some(1 << 9), Some(119), 0, false)]);
+    } else {
+        crate::edge_evidence::scan(&scan, &[(tex, &[0])]);
+    }
+    std::fs::write(at.join("Mod/sdc.toml"), "[defaults]\nmips.edge='auto'\n").unwrap();
+    for (input, out) in [("Mod", "all"), (STEEL_PNG, "one")] {
+        let r = selected_run(&at, &[input], out, &["--set", "encoder.effort=fast"]);
+        assert_eq!(r.exit_code, 0, "{input} {r:?}");
+        let rows = records(&at.join(out));
+        let profile = &rows[0].1["profile"];
+        if alpha {
+            assert_eq!(profile["alpha"]["policy"], "cutout", "{input} {profile}");
+            assert_eq!(profile["alpha"]["threshold"], 119);
+        } else {
+            assert_eq!(
+                profile["edge_evidence"],
+                json!({"u_wrap":false,"v_wrap":false}),
+                "{input} {profile}"
+            );
+        }
+    }
+    let bytes = |out: &str| std::fs::read(at.join(out).join(tex)).unwrap();
+    assert!(bytes("one") == bytes("all"));
+}
+#[test]
+fn named_scan_alpha() {
+    named_scan(true);
+}
+#[test]
+fn named_scan_edges() {
+    named_scan(false);
+}
+
+#[test]
+fn named_target_keeps_the_folder_refusal() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join(STEEL_PNG), 83);
+    support::flat(&at.join("Mod/textures/a/steel_n.png"));
+    std::fs::write(
+        at.join("Mod/sdc.toml"),
+        "[files.'textures/a/steel_n.png']\nsubtype='normal'\nformat='bc7'\ncolor.tag='srgb'\n",
+    )
+    .unwrap();
+    for (input, out) in [("Mod", "all"), (STEEL_PNG, "one")] {
+        let r = selected_run(&at, &[input], out, &["--target", "vanilla"]);
+        assert_eq!(r.exit_code, 1, "{input} {r:?}");
+        assert!(
+            serde_json::to_string(&r)
+                .unwrap()
+                .contains("TAG-SRGB-VANILLA"),
+            "{r:?}"
+        );
+        assert!(!at.join(out).join("textures/a/steel_n.dds").exists());
+    }
+}
+
+fn named_normal(flags: &[&str]) {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join(STEEL_PNG), 83);
+    support::half_alpha(&at.join("Mod/textures/a/steel_n.png"));
+    std::fs::write(
+        at.join("Mod/sdc.toml"),
+        "[files.'textures/a/steel.png']\nsubtype='pbr_albedo'\n",
+    )
+    .unwrap();
+    for (input, out) in [("Mod", "all"), (STEEL_PNG, "one")] {
+        let r = selected_run(&at, &[input], out, flags);
+        assert_eq!(r.exit_code, 0, "{input} {r:?}");
+    }
+    let bytes = |out: &str| std::fs::read(at.join(out).join("textures/pbr/a/steel_n.dds")).unwrap();
+    assert!(
+        bytes("one") == bytes("all"),
+        "{flags:?} changed the sibling"
+    );
+}
+#[test]
+fn named_preset_leaves_the_normal_alone() {
+    named_normal(&["--preset", "cs-compact"]);
+}
+#[test]
+fn named_shader_applies_to_the_whole_set() {
+    named_normal(&["--set", "set:steel.shader=pbr"]);
+}
+
+#[test]
+fn named_raw_file_is_not_a_pack_with_the_same_name() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    named_project(&at,"steel steel_n iron iron_n iron_rmaos",
+    "[files.'textures/pbr/a/iron_rmaos.png']\nhelper.role='roughness'\n",
+    "[[sets]]\nid='textures/pbr/a/steel'\nadd=['textures/pbr/a/iron_rmaos.png']\n[[sets]]\nid='textures/pbr/a/iron'\nshare=['textures/pbr/a/iron_rmaos.png']\n");
+    let r = selected_run(
+        &at,
+        &[
+            "Mod/textures/pbr/a/iron_rmaos.png",
+            "Mod/textures/pbr/a/iron_n.png",
+        ],
+        "out",
+        &["--set", "packing.enabled=false"],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert!(
+        at.join("out/textures/pbr/a/iron_rmaos.dds").is_file(),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn named_project_alias_keeps_the_callers_paths() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    crate::command_check::dir_link(&at.join("Alias"), &at.join("Mod"));
+    let r = selected_run(
+        &at,
+        &["Alias/textures/a/steel.png", "Mod/textures/a/iron.png"],
+        "Alias/out",
+        &[],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(r.project, at.join("Alias"));
+    assert_eq!(r.files.len(), 4);
+    assert!(at.join("Mod/out/textures/a/iron.dds").is_file());
+}
+
+#[test]
+fn named_loose_link_keeps_its_siblings() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::flat(&at.join("Elsewhere/steel_n.png"));
+    support::colour(&at.join("Elsewhere/steel.png"), 93);
+    crate::command_check::dir_link(&at.join("LooseAlias"), &at.join("Elsewhere"));
+    let r = selected_run(&at, &["LooseAlias/steel.png"], "alias-out", &[]);
+    assert_eq!(r.project, at.join("LooseAlias"));
+    assert_eq!(r.files.len(), 2);
+    support::flat(&at.join("Loose/steel_n.png"));
+    support::colour(&at.join("Shared/base.png"), 93);
+    match std::os::windows::fs::symlink_file(at.join("Shared/base.png"), at.join("Loose/steel.png"))
+    {
+        Ok(()) => {}
+        Err(e) if e.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: no right to make a symbolic link ({e})");
+            return;
+        }
+        Err(e) => panic!("{e}"),
+    }
+    let r = selected_run(&at, &["Loose/steel.png"], "out", &[]);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(r.project, at.join("Loose"));
+    assert!(at.join("out/steel.dds").is_file() && at.join("out/steel_n.dds").is_file());
 }

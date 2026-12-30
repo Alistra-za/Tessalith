@@ -24,6 +24,9 @@ const SDC_DIR: &str = "_sdc";
 pub enum InputKind {
     Image,
     Dds,
+    /// A packed or derived image borrows the path of a source, even when their names coincide.
+    #[serde(rename = "image")]
+    Virtual,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
