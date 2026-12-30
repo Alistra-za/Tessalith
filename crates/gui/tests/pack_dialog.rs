@@ -708,12 +708,12 @@ fn the_question_builds_only_the_rows_in_view() {
         .map(|f| {
             let sha = "a".repeat(64);
             format!(
-                r#"{{"file":"{f}","accepted":[{{"sha256":"{sha}","size":3}}],"pending_removal":false}}"#
+                r#"{{"file":"{f}","writer":"pack","accepted":[{{"sha256":"{sha}","size":3}}],"pending_removal":false}}"#
             )
         })
         .collect();
     let record = format!(
-        r#"{{"version":1,"name":"X","files":[{}]}}"#,
+        r#"{{"version":2,"name":"X","files":[{}]}}"#,
         listed.join(",")
     );
     add(&dest, r"_sdc\pack-x.json", record.as_bytes());
@@ -1276,4 +1276,135 @@ fn drawer_button_disabled_while_export_runs() {
     h.run();
     assert_eq!(h.state().dialog, Some(Dialog::Pack));
     assert_eq!(h.state().pack.draft.input, input);
+}
+
+/// NB-17 (bug-212): the window's Pack keeps what Create wrote, and asks before it replaces one of Create's archives.
+#[test]
+fn packing_over_creates_archives_keeps_them_or_asks() {
+    use vfs::archive::{create, CreateOptions, Mode};
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let src = d.path().join("src");
+    add(&src, r"meshes\a.nif", &noise(2000, 1));
+    add(&src, r"textures\t.dds", &noise(3000, 2));
+    let mut m = model(&input);
+    m.open_pack_dialog();
+    let dest = m.pack.draft.dest.clone();
+    let name = m.pack.draft.name.clone();
+    let created = |max_size| {
+        let o = CreateOptions {
+            input: src.clone(),
+            name: name.clone(),
+            dest: dest.clone(),
+            max_size,
+            mode: Mode::Lz4,
+            loader_plugin: false,
+            exclude: Vec::new(),
+            exclude_except: Vec::new(),
+            exclude_files: Vec::new(),
+        };
+        create(&o, &|| false, &mut |_| {}, &mut |_| true).unwrap();
+    };
+    let main = dest.join(format!("{name}.bsa"));
+    let textures = dest.join(format!("{name} - Textures.bsa"));
+
+    created(vfs::pack::DEFAULT_MAX_SIZE);
+    let meshes = std::fs::read(&main).unwrap();
+    assert!(!asks(&mut m), "nothing of Create's is in the way");
+    assert!(std::fs::read(&main).unwrap() == meshes, "Create's archive");
+
+    // Create writes a textures archive too: Pack's name, so the window asks.
+    std::fs::remove_dir_all(&dest).unwrap();
+    created(4000);
+    let creates = std::fs::read(&textures).unwrap();
+    m.open_pack_dialog();
+    assert!(asks(&mut m), "Create wrote it");
+    assert!(
+        std::fs::read(&textures).unwrap() == creates,
+        "Don't replace"
+    );
+    m.open_pack_dialog();
+    m.start_pack();
+    poll_until(&mut m, "the question", |m| !m.pack.running());
+    m.start_pack();
+    poll_until(&mut m, "the replacing pack", is_done);
+    assert!(std::fs::read(&textures).unwrap() != creates, "Replace");
+}
+
+/// A Create into `dest` under `name`; `max_size` 4000 splits it into `<name>.bsa` and `<name> - Textures.bsa`.
+fn create_into(src: &Path, dest: &Path, name: &str, max_size: u64) {
+    use vfs::archive::{create, CreateOptions, Mode};
+    let o = CreateOptions {
+        input: src.to_path_buf(),
+        name: name.into(),
+        dest: dest.to_path_buf(),
+        max_size,
+        mode: Mode::Lz4,
+        loader_plugin: false,
+        exclude: Vec::new(),
+        exclude_except: Vec::new(),
+        exclude_files: Vec::new(),
+    };
+    create(&o, &|| false, &mut |_| {}, &mut |_| true).unwrap();
+}
+
+fn question(m: &mut AppModel) -> Vec<String> {
+    m.start_pack();
+    poll_until(m, "the question", |m| !m.pack.running());
+    match m.pack_state() {
+        PackState::Asking(rows) => rows.iter().map(|r| r.row.clone()).collect(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// NB-17 review I1: Replace approves the archive that was shown, also at the default name and folder.
+#[test]
+fn an_archive_written_again_while_the_question_is_up_is_asked_about_again() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let src = d.path().join("src");
+    add(&src, r"meshes\a.nif", &noise(2000, 1));
+    add(&src, r"textures\t.dds", &noise(3000, 2));
+    let mut m = model(&input);
+    m.open_pack_dialog();
+    let (dest, name) = (m.pack.draft.dest.clone(), m.pack.draft.name.clone());
+    let textures = dest.join(format!("{name} - Textures.bsa"));
+    create_into(&src, &dest, &name, 4000);
+    question(&mut m);
+
+    add(&src, r"textures\t.dds", &noise(3100, 3));
+    create_into(&src, &dest, &name, 4000);
+    let second = std::fs::read(&textures).unwrap();
+    question(&mut m);
+    assert!(std::fs::read(&textures).unwrap() == second, "asked again");
+    m.start_pack();
+    poll_until(&mut m, "the replacing pack", is_done);
+    assert!(std::fs::read(&textures).unwrap() != second, "Replace");
+}
+
+/// NB-17 review M1: the question lists what Pack would replace, and says who wrote it.
+#[test]
+fn the_question_leaves_out_what_pack_keeps_and_names_the_writer() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let mut m = ready(&input, &dest);
+    assert!(!asks(&mut m), "the first pack");
+    let src = d.path().join("src");
+    add(&src, r"meshes\a.nif", &noise(2000, 1));
+    create_into(&src, &dest, "X", vfs::pack::DEFAULT_MAX_SIZE);
+
+    let mut m = ready(&input, &dest);
+    let rows = question(&mut m);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].starts_with("X - Textures.bsa  "), "{rows:?}");
+    assert!(rows[0].ends_with("recorded as Pack's"), "{rows:?}");
+
+    // Create's textures archive is in the way: listed, and said to be Create's.
+    add(&src, r"textures\t.dds", &noise(3000, 2));
+    create_into(&src, &dest, "X", 4000);
+    let mut m = ready(&input, &dest);
+    let rows = question(&mut m);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].ends_with("recorded as Create's"), "{rows:?}");
 }

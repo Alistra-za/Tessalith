@@ -14,7 +14,7 @@
 // shortcut: another program's changes inside _sdc while pack.lock is held are out of scope (accepted limit 5),
 // upgrade if a user reports another tool writing there. The full rule covers what is there at the start
 // and every path outside _sdc.
-use super::record::{hash_read, FileEntry, Record, Tuple};
+use super::record::{hash_read, FileEntry, Record, Tuple, Writer};
 use super::{Hooks, Op, PackError, Step};
 use std::fs::File;
 use std::io::{self, Write};
@@ -187,6 +187,10 @@ pub(super) struct Target {
     pub temp: TempPath,
     pub new: Tuple,
     pub matched: Option<Tuple>,
+    /// The file at `matched` is not recorded as this recipe's.
+    pub shared: bool,
+    /// Who wrote that file, when `shared` and the record says.
+    pub was: Option<Writer>,
 }
 
 /// A recorded file this run does not write: the tuple its file matched at the final check, or every recorded tuple when
@@ -201,6 +205,9 @@ pub(super) struct Stale {
 pub(super) struct RecordFile {
     pub path: PathBuf,
     pub found: Option<Vec<u8>>,
+    /// The recipe publishing, and the entries it keeps in the record without writing them.
+    pub by: Writer,
+    pub carried: Vec<FileEntry>,
 }
 
 /// Publishes `targets` and removes `stale`; returns the stale files removed.
@@ -233,7 +240,7 @@ pub(super) fn publish(
 
     let mut written: Vec<(String, Op)> = Vec::new();
     let mut removed = Vec::new();
-    let prov = super::create_provisional(name, &targets, &stale);
+    let prov = super::create_provisional(name, &targets, &stale, record);
     let provisional = prov.to_bytes();
     write_record(
         dirs,
@@ -256,9 +263,12 @@ pub(super) fn publish(
         .iter()
         .map(|t| FileEntry {
             file: t.name.clone(),
+            writer: Some(record.by),
+            before: None,
             accepted: vec![t.new.clone()],
             pending_removal: false,
         })
+        .chain(record.carried.iter().cloned())
         .collect();
     for (n, t) in targets.into_iter().enumerate() {
         hooks.at(Step::BeforeTarget(n), &dirs.sdc);

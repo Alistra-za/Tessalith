@@ -27,7 +27,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN, PP, PX, PV, PW, RB, RC, RD, PZ, RE, RJ, RH, RF, RG, KI, RL, RP, RT, RQ, RY, KW, RS, RN, RZ, SJ, SK, SO, SI, SH, SL, SQ, SU, ST, SY, TH, TI, TK, TM, TL, OR, OS, TQ, TR, TS, TW, TX, TY, VA, VB, VE, VD, VG, VJ, VH, VP
 - GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY, RD, KF, KH, KI, OL, ST, OP, TS
 - modscan: BE, IW, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR, IX, IY, KA, OF, OI, ON, OR, OT
-- vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO, OF, ST
+- vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO, OF, ST, OX
 - lz4f: IJ, LP, PO
 - esp: GG, GO, GQ, IG, OF
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, KX, KY, KZ, OA, OC, OV
@@ -5228,3 +5228,9 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 
 - **VP1 Retired layout keys (amends AU4 and LM12).** Both saved looks ignore `grey` and `hdri` like other retired keys. Without a valid `bg` the default colour applies. Loading `gui.toml` ignores `sets_filters` and keeps only `hide-helpers` in `filters` so even a save before the first frame drops the old pills.
 - **VP2 Frame checks (amends PJ2 and PJ3).** Slot commands and bulk edits pass the set view they already found to `slot_gives_of`. The eight slot descriptions keep their allocation ceiling and must fold no set IDs. Review shares the cached JSON lines, and only builds with `test-hooks` expose the owned copy for tests.
+
+## Note OX — Pack and Create keep to their own files (builder, 2026-12-29)
+
+- **OX1 A record entry names its writer (amends IK5 and IL6).** The record is version 2, which a released sdc refuses (version 1 only), and each entry holds `writer`: `pack` or `create`. Version 1 is still read. A run removes only entries of its own recipe; the others stay recorded while something is at their name. An entry without a writer is never removed and a warning names it; no migration, the next write records one.
+- **OX2 Replacing.** Create asks about every archive it replaces, as before. Pack refuses (`OtherRecipe`, exit 2) an archive at a name it writes whose entry says `create`, or names no writer and holds anything but `.dds` files under `textures\` or cannot be read; one that holds only those it replaces and names in a warning. The Pack dialog turns the refusal into its Replace question (`pack_approved`), lists no archive it would refuse before that, and approves a row, not a name: at any folder, an archive that changed since it was shown is asked about again (RQ2). While such a replacement is publishing, the entry has no `writer` but `before`, the writer of `accepted[0]`: a stop leaves the old file its first writer's and never lets the new recipe remove it.
+- **OX3 Loader plugins.** A stale plugin stays while `<stem>.bsa` or `<stem> - Textures.bsa` stays and the run does not write it, whoever wrote either.
