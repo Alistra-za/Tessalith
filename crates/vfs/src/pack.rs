@@ -902,8 +902,8 @@ pub(crate) struct Job {
     loader_plugin: bool,
     recipe: Recipe,
     excludes: Excludes,
-    /// Pack: names the caller agreed to replace although Create may have written them.
-    approved: Vec<String>,
+    /// Pack: the archives the caller agreed to replace although Create may have written them, each as it was shown.
+    approved: Vec<(String, Seen)>,
 }
 
 impl Job {
@@ -1058,8 +1058,8 @@ pub struct TestHooks {
     pub after_move: Option<Box<AfterArchiveMove>>,
     pub after_publish: Option<Box<dyn FnMut() + Send>>,
     pub fail_delete: bool,
-    /// `pack_approved`'s names, for a `pack_with_hooks` run.
-    pub approved: Vec<String>,
+    /// `pack_approved`'s archives, for a `pack_with_hooks` run.
+    pub approved: Vec<(String, Seen)>,
 }
 
 #[cfg(feature = "fault-inject")]
@@ -1296,11 +1296,12 @@ pub fn pack(
     pack_approved(opts, &[], cancelled, progress)
 }
 
-/// `pack` that may replace the recorded archives named in `approved` although Create may have written them: the
-/// names a person agreed to replace.
+/// `pack` that may replace the recorded archives in `approved` although Create may have written them: the ones a
+/// person agreed to replace, each with the size and date shown. One that may be Create's and differs under the lock is
+/// refused again; another Pack's written in between is replaced (the window's shortcut).
 pub fn pack_approved(
     opts: &PackOptions,
-    approved: &[String],
+    approved: &[(String, Seen)],
     cancelled: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(Progress),
 ) -> Result<PackReport, PackError> {
@@ -1739,6 +1740,8 @@ fn pack_impl(
                 .or_else(|| f.before.filter(|_| matched.as_ref() == f.accepted.first()))
         });
         // Another base can write this name too (`X1` and `X`'s second archive), with the same bytes.
+        // shortcut: a second name of another base's archive (a hard link, an 8.3 name) is not followed here, only for
+        // stale files; ask the identity lookup here too if such a folder is met.
         if let (Some(claims), Some(t), true) = (&pack_claims, &matched, is_archive(&name)) {
             match claims.peer_writer(&name, || Some(t.clone())) {
                 Some(Some(Writer::Create)) => writer = Some(Writer::Create),
@@ -1751,7 +1754,10 @@ fn pack_impl(
         if shared
             && job.recipe == Recipe::Pack
             && is_archive(&name)
-            && !job.approved.iter().any(|a| a.eq_ignore_ascii_case(&name))
+            && !job
+                .approved
+                .iter()
+                .any(|(a, seen)| a.eq_ignore_ascii_case(&name) && is_still(&path, seen))
         {
             if writer.is_none() && textures_only(&path) {
                 notes.push(format!(
@@ -2018,6 +2024,13 @@ fn nothing_to_pack(recipe: Recipe, input: PathBuf, walk: Walk) -> Stop {
         }
         .into(),
     }
+}
+
+/// Whether the file at `path` has the size and date `seen` (shortcut: as Create's consent, an edit that keeps both is
+/// covered; upgrade to a content identity if users need to distinguish those edits).
+fn is_still(path: &Path, seen: &Seen) -> bool {
+    std::fs::symlink_metadata(path)
+        .is_ok_and(|m| m.len() == seen.len && m.modified().ok() == seen.modified)
 }
 
 fn is_gone(path: &Path) -> bool {
