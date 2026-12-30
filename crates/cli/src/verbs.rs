@@ -218,7 +218,11 @@ fn print_dds_info(info: &DdsInfo) {
 
 pub(crate) fn normal_pack(job: &ResolvedJob) -> Option<String> {
     let p = &job.profile;
-    if p.category != Category::Normal || job.status != JobStatus::Ready {
+    if p.category != Category::Normal
+        || job.status != JobStatus::Ready
+        || p.alpha.policy == AlphaPolicy::Remove
+        || p.channels.swizzle.as_deref().unwrap_or("rgba") != "rgba"
+    {
         return None;
     }
     let alpha = job.provenance.get("fill.a")?;

@@ -2733,3 +2733,89 @@ fn trial_inventory_keeps_rows_when_cm_root_is_a_file() {
             .any(|r| r.phase == phase && (phase != Phase::Cm || matches!(r.state, Failed(_)))));
     }
 }
+
+#[test]
+fn trial_r2_output_stems() {
+    let (_d, m, _) = project(cup);
+    let out = m.join("out");
+    gradient(&out.join("deep/wall.png"));
+    std::fs::write(out.join("mask.dds"), b"").unwrap();
+    std::fs::write(
+        m.join("sdc.toml"),
+        "[files.'out/deep/wall']\nformat='bc7'\n[files.'out/mask']\nformat='bc7'\n",
+    )
+    .unwrap();
+    let p = trial_plan(request(&m, &out));
+    assert!(p.unmatched_keys.is_empty(), "{:?}", p.unmatched_keys);
+    let text = p.skipped_sources.unwrap();
+    for key in ["out/deep/wall", "out/mask"] {
+        assert!(
+            text.contains(&format!("'{key}' is in the output folder")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn trial_r2_invalid_output_keys() {
+    let (_d, m, _) = project(cup);
+    let out = m.join("out");
+    gradient(&out.join("wall.png"));
+    gradient(&out.join("_sdc/hidden.png"));
+    std::fs::write(out.join("readme.txt"), b"").unwrap();
+    let absolute = out.join("wall.png").to_string_lossy().replace('\\', "/");
+    let keys = [
+        absolute.as_str(),
+        "out/../out/wall.png",
+        "out/./wall.png",
+        r"out\wall.png",
+        "out/_sdc/hidden.png",
+        "out/readme.txt",
+    ];
+    let config: String = keys
+        .iter()
+        .map(|k| format!("[files.'{k}']\nformat='bc7'\n"))
+        .collect();
+    std::fs::write(m.join("sdc.toml"), config).unwrap();
+    let p = trial_plan(request(&m, &out));
+    assert_eq!(
+        p.unmatched_keys.len(),
+        keys.len(),
+        "{:?}",
+        p.skipped_sources
+    );
+}
+
+#[test]
+fn trial_r2_overlapping_inputs() {
+    let (_d, m, _) = project(|m| gradient(&m.join("a.png")));
+    let out = m.join("out");
+    let file = out.join("b.png");
+    gradient(&file);
+    for extra in [&out, &file] {
+        let mut req = request(&m, &out);
+        req.inputs.push(extra.clone());
+        let p = trial_plan(req);
+        assert!(p.jobs.iter().any(|j| j.input == file));
+        assert_eq!(p.skipped_sources, None, "{extra:?}");
+    }
+    gradient(&out.join("c.png"));
+    let mut req = request(&m, &out);
+    req.inputs.push(file);
+    assert!(trial_plan(req)
+        .skipped_sources
+        .unwrap()
+        .contains("Skipped 1 source image "));
+}
+
+#[test]
+fn trial_r2_preview_folder_does_not_make_a_count_partial() {
+    let (_d, m, _) = project(cup);
+    let out = m.join("out");
+    gradient(&out.join("wall.png"));
+    gradient(&out.join("png/view.png"));
+    std::fs::create_dir(out.join("_sdc")).unwrap();
+    std::fs::write(out.join("_sdc/manifest.jsonl"), b"").unwrap();
+    let notice = trial_plan(request(&m, &out)).skipped_sources.unwrap();
+    assert!(notice.contains("Skipped 1 source image "), "{notice}");
+}

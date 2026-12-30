@@ -761,3 +761,42 @@ fn trial_flipped_normal_pack() {
         "{line}"
     );
 }
+
+#[test]
+fn trial_r2_drop_or_swizzle_filled_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    img(&d.path().join("x_cnr.png"));
+    image::RgbImage::from_pixel(16, 16, Rgb([255, 255, 255]))
+        .save(d.path().join("x_glossiness.png"))
+        .unwrap();
+    let inspect = |setting: &str| {
+        let o = sdc()
+            .args([
+                "inspect",
+                "--verbose",
+                "--accept-suggestions",
+                "high",
+                "--set",
+                "file:x_cnr.png.subtype=coat_normal",
+                "--set",
+                "file:x_glossiness.png.helper.fills=[\"cnr.a\"]",
+                "--set",
+                setting,
+            ])
+            .arg(d.path())
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        let text = String::from_utf8(o.stdout).unwrap();
+        assert!(text.contains("status ready"), "{text}");
+        text.contains("x_cnr.dds (coat_normal) run")
+    };
+    assert_eq!(
+        [
+            inspect("file:x_cnr.png.channels.swizzle=rgba"),
+            inspect("file:x_cnr.png.alpha.policy=remove"),
+            inspect("file:x_cnr.png.channels.swizzle=bgra")
+        ],
+        [true, false, false]
+    );
+}

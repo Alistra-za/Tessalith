@@ -307,15 +307,31 @@ pub(crate) fn skipped_sources(
     cancel: &crate::api::CancelToken,
 ) -> Option<String> {
     let mut lines = vec![];
+    let inputs = &p.req.inputs;
+    let listed = |f: &Path| {
+        let same = |i: &PathBuf| crate::publish::same_file(i, f).unwrap_or(false);
+        inputs.len() > 1 && inputs.iter().any(same)
+    };
     if let Some(root) = &p.file_scopes.root {
         let inside = |f: PathBuf| f.is_file() && f.ancestors().any(|d| p.outputs.contains_key(d));
         keys.retain(|k| {
-            let found = || std::fs::canonicalize(root.join(k)).is_ok_and(inside);
-            if cancel.is_cancelled() || !found() {
+            let invalid = |s: &str| matches!(s, "" | "." | "..") || s.eq_ignore_ascii_case(SDC_DIR);
+            if cancel.is_cancelled() || k.contains(['\\', ':']) || k.split('/').any(invalid) {
                 return true;
             }
-            lines.push(format!("[files] entry '{k}' is in the output folder."));
-            false
+            let found = |rel: &str| {
+                crate::overrides::path_key_matches(k, rel)
+                    && std::fs::canonicalize(root.join(rel)).is_ok_and(inside)
+            };
+            let mut exts = IMAGE_EXTS.into_iter().chain(["dds"]);
+            let hit = match ext_lower(Path::new(k)).as_str() {
+                "" => exts.any(|e| found(&format!("{k}.{e}"))),
+                ext => is_input_ext(ext) && found(k),
+            };
+            if hit {
+                lines.push(format!("[files] entry '{k}' is in the output folder."));
+            }
+            !hit
         });
     }
     let deep = !p.files.iter().any(|f| f.kind == InputKind::Image);
@@ -326,6 +342,9 @@ pub(crate) fn skipped_sources(
     while let Some((dir, out)) = queue.pop_front() {
         if cancel.is_cancelled() || left == 0 {
             break;
+        }
+        if listed(&dir) {
+            continue;
         }
         let entries = std::fs::read_dir(&dir).inspect_err(|_| partial = true);
         for entry in entries.into_iter().flatten().take(left) {
@@ -339,13 +358,15 @@ pub(crate) fn skipped_sources(
             };
             if kind.is_dir() && !path.ends_with(SDC_DIR) {
                 let png = dir == *out && path.ends_with("png");
-                if deep && !(png && out.join("_sdc/manifest.jsonl").is_file()) {
+                let preview = png && out.join("_sdc/manifest.jsonl").is_file();
+                if deep && !preview {
                     queue.push_back((path, out));
                 }
-                partial |= !deep;
+                partial |= !deep && !preview;
             } else if kind.is_file() {
                 let ext = ext_lower(&path);
-                if IMAGE_EXTS.contains(&ext.as_str()) && !matches!(ext.as_str(), "kra" | "ora") {
+                let ext = ext.as_str();
+                if IMAGE_EXTS.contains(&ext) && !matches!(ext, "kra" | "ora") && !listed(&path) {
                     let n = counts.entry(out).or_insert(0);
                     *n += 1;
                     if !deep && *n == 5 {
