@@ -1856,7 +1856,7 @@ fn a_copied_or_bulk_channel_pick_overrides_an_inherited_perceptual_at_once() {
 }
 
 /// Note NF4 (final review 4, CODING_STANDARDS B3b): leaf, its own BC1 or BC3 with its own channel pick, becomes a
-/// height map, a grey map that takes BC4 or R8 only. The fast re-plan writes nothing; the full plan's automatic
+/// height map, a grey map that takes BC4, R8 or L16. The fast re-plan writes nothing; the full plan's automatic
 /// cleanup (Note JG3) clears the format, and the next settled plan drops the pick the inherited format leaves inert,
 /// both in the type edit's step: one Undo brings back the type, the format and the pick.
 #[test]

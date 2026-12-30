@@ -1169,6 +1169,7 @@ fn presets_keep_the_srgb_unorm_choice() {
             "BC6H 8 bpp",
             "BC7 8 bpp",
             "R8 8 bpp",
+            "L16 16 bpp",
             "RG8 16 bpp",
             "RGB8 24 bpp",
             "RGBA8 32 bpp",

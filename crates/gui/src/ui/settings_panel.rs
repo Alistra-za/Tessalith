@@ -1168,7 +1168,8 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
     use serde::Deserialize as _;
     let p = &cx.job.profile;
     let retypes = cx.retype != Retype::No;
-    let options: Options = texture_format_choices(cx.target, cx.job, cx.analysis, retypes)
+    let (source, alpha) = (cx.facts.as_ref().map(|x| &x.0), cx.facts.map(|x| x.1));
+    let options: Options = texture_format_choices(cx.target, cx.job, cx.analysis, source, retypes)
         .into_iter()
         .map(|(e, label)| (json!(e), label))
         .collect();
@@ -1178,7 +1179,6 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
         .any(|(v, label)| v == &current && label.ends_with(NOT_VALID));
     let marked = p.stores_bc3_colour_as_bc1();
     let shown = marked.then(|| egui::RichText::new(BC3_STORAGE_LABEL));
-    let (source, alpha) = (cx.facts.as_ref().map(|x| &x.0), cx.facts.map(|x| x.1));
     let extra = |v: &Value| {
         let Ok(pick) = Format::deserialize(&v[0]) else {
             return OptionExtra::default();

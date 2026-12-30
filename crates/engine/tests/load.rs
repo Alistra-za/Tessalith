@@ -592,7 +592,7 @@ fn legacy_uncompressed_layouts_load_with_the_source_info_of_what_they_hold() {
             [0xffff, 0, 0, 0],
             &[0x34, 0x12],
             [0x12, 0x12, 0x12, 255],
-            (8, 1, false, false),
+            (16, 1, false, false),
         ),
     ];
     for (i, (bits, masks, px, want, (depth, ch, alpha, float))) in cases.into_iter().enumerate() {
@@ -627,6 +627,10 @@ fn legacy_uncompressed_layouts_load_with_the_source_info_of_what_they_hold() {
             want,
             "case {i}"
         );
+        if depth == 16 {
+            let v = 0x1234 as f32 / 65535.0;
+            assert_eq!(img.at(0, 0), [v, v, v, 1.0]);
+        }
         // No DXGI equivalent: `policy` must not take A8L8 for the R8G8 two-channel path.
         assert_eq!(meta.dds_dxgi, Some(0), "case {i}");
     }

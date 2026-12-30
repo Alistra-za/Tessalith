@@ -410,9 +410,10 @@ fn dds_source_info(f: crate::dds::DdsPixelFormat) -> SourceInfo {
         }
         Bgrx8 | Rgb8 => (8, 3, false, false),
         // A8L8 decodes to grey in R, G and B plus its alpha: four channels, because `analyse` takes `channels == 2` for
-        // a two-channel (Z-less) normal source. L16 reads its high byte only, so it counts as 8-bit.
+        // a two-channel (Z-less) normal source.
         La8 => (8, 4, true, false),
-        Bc4 | R8 | R16 => (8, 1, false, false),
+        Bc4 | R8 => (8, 1, false, false),
+        R16 => (16, 1, false, false),
         Bc5 | Rg8 => (8, 2, false, false),
         Bc6hUf16 | Bc6hSf16 => (16, 3, false, true),
         Rgba16f => (16, 4, true, true),

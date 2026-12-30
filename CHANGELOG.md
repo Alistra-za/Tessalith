@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added L16 output for 16-bit grey textures such as Community Shaders terrain heightmaps. DDS inputs in this format keep all 16 bits when read.
 - Fixed: `sdc png` keeps all 16 bits of an L16 DDS in a grey PNG.
 
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
