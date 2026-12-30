@@ -2272,11 +2272,12 @@ fn a_normal_discovered_by_export_warns_once() {
     assert!(!notes(&m).contains(STALE), "{}", notes(&m));
 }
 
-fn check_removed_normal_rows(names: [&str; 2], link: bool) {
-    let d = tempfile::tempdir().unwrap();
-    let root = d.path().join("textures");
-    textures(&root.join("misc"), "other", false);
-    let mut m = open(d.path(), &root, &uncompressed("misc/", "other"));
+pub(crate) fn removed_normal_records(
+    dir: &Path,
+    names: [&str; 2],
+    link: bool,
+) -> Option<(AppModel, [PathBuf; 2], bool)> {
+    let mut m = support::ready_project(dir, &["other"]);
     let folder = out(&m, "textures/gone");
     std::fs::create_dir_all(&folder).unwrap();
     let [a, b] = names.map(|name| folder.join(name));
@@ -2290,8 +2291,7 @@ fn check_removed_normal_rows(names: [&str; 2], link: bool) {
             std::fs::write(&b, PACKED).unwrap();
         }
     } else if link {
-        eprintln!("skipped: this volume folds the two sigmas into one file");
-        return;
+        return None;
     }
 
     let sha = engine::publish::sha256_hex(PACKED.as_bytes());
@@ -2303,6 +2303,15 @@ fn check_removed_normal_rows(names: [&str; 2], link: bool) {
         .record_table(HashTable::Hair, &shas, &keys.into())
         .unwrap();
     m.invalidate_views();
+    Some((m, [a, b], separate))
+}
+
+fn check_removed_normal_rows(names: [&str; 2], link: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let Some((m, [a, b], separate)) = removed_normal_records(d.path(), names, link) else {
+        eprintln!("skipped: this volume folds the two sigmas into one file");
+        return;
+    };
     let mut listed: Vec<_> = lines(&m).into_iter().map(|l| l.path).collect();
     if separate {
         let mut expected = [a, b];

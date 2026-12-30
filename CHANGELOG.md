@@ -167,6 +167,7 @@
 - Fixed: Problems warns when a shared map differs from the lending set’s PGPatcher entry and offers to share the other file when possible.
 - Fixed: After a restart with all scan sources disabled, the set and Problems no longer say that no mesh uses the diffuse.
 - Fixed: Review lists a removed hair normal’s JSON once when the DDS is gone and the records differ only in case.
+- Fixed: `sdc export --dry-run` no longer reports a path conflict between two spellings of one hair JSON after its DDS is gone.
 
 ### `sdc nif` tells what it passed over
 

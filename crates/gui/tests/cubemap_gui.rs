@@ -782,7 +782,7 @@ mod marker {
     use eframe::egui;
     use engine::cube::marker::{alpha_of, marker_bytes};
     use sdc_gui::model::marker::{make_marker, MarkerDraft, MarkerOutcome};
-    use sdc_gui::model::picker::{PickerBackend, PickerKind, PickerPurpose, PickerSpec};
+    use sdc_gui::model::picker::{PickerBackend, PickerKind, PickerSpec};
     use sdc_gui::model::Dialog;
     use std::path::PathBuf;
     use std::sync::{Arc, Mutex};
@@ -1065,6 +1065,47 @@ mod marker {
     }
 
     #[test]
+    fn reopening_the_marker_window_cannot_accept_a_cancelled_save() {
+        let d = tempfile::tempdir().unwrap();
+        let late = d.path().join("late_e.dds");
+        let mut m = AppModel::placeholder(GuiSettings::default());
+        let (picker, _, answer) = crate::support::held_picker(Some(late.clone()));
+        m.picker.set_backend(picker);
+        m.open_marker_dialog();
+        let mut h = dialog_harness(m);
+        h.get_by_label("Save…").click();
+        h.step();
+        assert!(h.state().picker.busy());
+        h.get_by_label("Cancel").click();
+        h.run();
+        let m = h.state_mut();
+        assert_eq!(m.dialog, None);
+        m.open_marker_dialog();
+        m.marker.rgb = [23, 47, 91];
+        let draft = m.marker.clone();
+        let status = m.status_line.clone();
+        let messages = m.messages.len();
+        answer.send(()).unwrap();
+        crate::support::wait_picker(m);
+        assert!(
+            !late.try_exists().unwrap(),
+            "the cancelled Save wrote its path"
+        );
+        assert_eq!(m.dialog, Some(Dialog::MakeMarker));
+        assert_eq!(m.marker, draft);
+        assert!(m.marker_note.is_none());
+        assert_eq!(m.status_line, status);
+        assert_eq!(m.messages.len(), messages);
+
+        let fresh = d.path().join("new_e.dds");
+        m.picker.set_backend(fake(Some(fresh.clone())));
+        assert!(m.pick_marker_file(&egui::Context::default()));
+        crate::support::wait_picker(m);
+        assert_eq!(std::fs::read(fresh).unwrap(), marker_bytes(draft.rgb, 255));
+        assert_eq!(m.dialog, None);
+    }
+
+    #[test]
     fn escape_and_cancel_close_without_asking_for_a_file() {
         for esc in [true, false] {
             let mut m = AppModel::placeholder(GuiSettings::default());
@@ -1111,7 +1152,6 @@ mod marker {
             "a cancel leaves it open"
         );
         assert!(!d.path().join("textures/cubemaps/marker_e.dds").exists());
-        let _ = PickerPurpose::MakeMarker;
     }
 
     /// A model whose Save was kept: the target holds `theirs`, the dialog is open and shows the note.

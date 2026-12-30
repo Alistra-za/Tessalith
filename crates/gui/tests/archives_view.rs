@@ -5392,33 +5392,28 @@ fn create_stops_and_joins_a_reader_that_is_still_running() {
 
     // Let the destination check and the join run off the window thread, so we can keep Done held through both.
     let told = h.state().open_stop_flag();
-    let (started, looks) = channel();
-    h.state_mut().look_gate = Some(Arc::new(move || started.send(()).unwrap()));
+    h.state_mut().look_gate = Some(Arc::new(|| {}));
     h.state_mut().start_create();
     wait(&mut h, "Browse to close", |m| {
         matches!(m.browse, Browse::Empty)
     });
+    h.state_mut().look_gate = None;
     assert!(
         told.load(std::sync::atomic::Ordering::Relaxed),
         "the reader was never told to stop"
     );
-    // The first look checked the folder. The second must have started before we check for an early answer.
-    for _ in 0..2 {
-        assert!(
-            h.state().create_checking(),
-            "Create went on beside the reader"
-        );
-        looks
-            .recv_timeout(Duration::from_secs(30))
-            .expect("the look started");
-    }
-    h.run_steps(3);
     assert!(
         h.state().create_checking(),
         "Create went on beside the reader"
     );
     drop(hold);
+    // Wait for the answer that lets Create proceed. A slow look that merely drops the handle can't pass.
     finish_create(h.state_mut());
+    assert_eq!(
+        h.state().readers_joined,
+        1,
+        "Create never joined the reader"
+    );
     create_ok(h.state());
 }
 

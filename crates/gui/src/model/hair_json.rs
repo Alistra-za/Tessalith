@@ -324,6 +324,28 @@ fn same_entry(a: &Path, b: &Path) -> bool {
         && std::fs::canonicalize(a).is_ok_and(|x| std::fs::canonicalize(b).is_ok_and(|y| x == y))
 }
 
+// Either file can be missing. Distinct hard links can each need their own JSON (TQ4, VY4).
+#[derive(Default)]
+struct Destinations<'a>(HashMap<String, Vec<(&'a HairRow, usize)>>);
+
+impl<'a> Destinations<'a> {
+    // Keep the last spelling and its result together, in the first place this destination appeared.
+    fn push<T>(&mut self, out: &mut Vec<T>, r: &'a HairRow, value: T) {
+        let near = self.0.entry(path_key(&r.json)).or_default();
+        if let Some((old, i)) = near.iter_mut().find(|(old, _)| {
+            old.json == r.json
+                || same_entry(&old.json, &r.json)
+                || same_entry(&old.normal, &r.normal)
+        }) {
+            *old = r;
+            out[*i] = value;
+        } else {
+            near.push((r, out.len()));
+            out.push(value);
+        }
+    }
+}
+
 /// A recorded JSON whose name differs from a writer's output only in the fold takes that writer and its spelling, which
 /// the manifest has, when both name one file; otherwise it is another file's, which no texture writes. Asked per export,
 /// not in the cached plan: the disk decides.
@@ -574,25 +596,11 @@ impl PendingHair {
                     !matches!(due, Due::Nothing)
                 })
         };
-        let mut listed: Vec<PathBuf> = vec![];
-        // Either file can be missing. Only a shared directory entry identifies one destination (TQ4, VY4).
-        // Distinct hard links can each need their own JSON.
-        let mut at: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut listed = vec![];
+        let mut destinations = Destinations::default();
         for r in self.rows.iter().chain(&packed) {
             if certain(r) || may(r) {
-                let near = at.entry(path_key(&r.json)).or_default();
-                let same = |&i: &usize| {
-                    let old = &listed[i];
-                    old == &r.json
-                        || same_entry(old, &r.json)
-                        || same_entry(&old.with_extension("dds"), &r.normal)
-                };
-                if let Some(i) = near.iter().copied().find(same) {
-                    listed[i].clone_from(&r.json);
-                } else {
-                    near.push(listed.len());
-                    listed.push(r.json.clone());
-                }
+                destinations.push(&mut listed, r, r.json.clone());
             }
         }
         self.listed = listed;
@@ -612,6 +620,7 @@ impl PendingHair {
         let recorded = self.recorded_packed(entries.values());
         let mut read = self.reader(entries);
         let mut out = vec![];
+        let mut destinations = Destinations::default();
         for r in self.rows.iter().chain(&recorded) {
             if r.gone || !self.listed.contains(&r.json) {
                 if stopped() {
@@ -630,7 +639,8 @@ impl PendingHair {
                     continue;
                 }
             }
-            out.push((r.set.as_deref().map(str::to_owned), r.json.clone()));
+            let file = (r.set.as_deref().map(str::to_owned), r.json.clone());
+            destinations.push(&mut out, r, file);
         }
         Some(out)
     }
@@ -831,11 +841,9 @@ impl PendingHair {
         let shas = normalized_records(recorded);
         let mut read = self.reader(entries);
         let mut out = vec![];
-        for r in self
-            .rows
-            .iter()
-            .chain(&self.recorded_packed(entries.values()))
-        {
+        let mut destinations = Destinations::default();
+        let packed = self.recorded_packed(entries.values());
+        for r in self.rows.iter().chain(&packed) {
             let mut by_run = false;
             let mut on_disk = |p: &Path| match changes(p) {
                 true => {
@@ -848,7 +856,10 @@ impl PendingHair {
             };
             let last = record_for(&shas, &r.json);
             let due = self.due(&mut on_disk, r, last, &mut vec![]);
-            out.push((r.json.clone(), (!by_run).then_some(due)));
+            // A spelling with nothing due must not replace the one foreseen for this file.
+            if by_run || !matches!(due, Due::Nothing) {
+                destinations.push(&mut out, r, (r.json.clone(), (!by_run).then_some(due)));
+            }
             if stopped() {
                 return None;
             }
@@ -973,6 +984,58 @@ impl super::json_finish::Guarded for PendingHair {
 mod tests {
     use super::*;
 
+    fn pending(root: &Path) -> PendingHair {
+        PendingHair {
+            root: root.into(),
+            manifest_root: root.into(),
+            rows: vec![],
+            left_out: Alike::default(),
+            owned: Alike::default(),
+            partial: false,
+            listed: vec![],
+            packed_before: vec![],
+            note_only: false,
+        }
+    }
+
+    #[test]
+    fn dues_keep_one_result_per_removed_json_and_skip_a_spelling_with_nothing_due() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut p = pending(root);
+        let [a, b] = ["X_n.json", "x_n.json"].map(|name| root.join(name));
+        std::fs::write(&a, "{}").unwrap();
+        let separate = !b.try_exists().unwrap();
+        if separate {
+            std::fs::write(&b, "{}").unwrap();
+        }
+        for json in [&a, &b] {
+            p.rows.push(HairRow {
+                set: None,
+                json: json.clone(),
+                normal: json.with_extension("dds"),
+                writer: None,
+                aliases: vec![],
+                gone: true,
+                flow: None,
+                expected: true,
+                refused: false,
+            });
+        }
+        let due = |p: &PendingHair| {
+            p.dues(&BTreeMap::new(), &BTreeMap::new(), &|_| false, &|| false)
+                .unwrap()
+        };
+        assert_eq!(due(&p).len(), if separate { 2 } else { 1 });
+        // In a partial run only the first record says packed.
+        p.partial = true;
+        p.rows[1].expected = false;
+        let files = due(&p);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].0, a);
+        assert!(matches!(files[0].1, Some(Due::Not(_))));
+    }
+
     #[test]
     fn packed_candidates_take_at_most_two_passes_over_the_manifest() {
         let dir = tempfile::tempdir().unwrap();
@@ -996,17 +1059,7 @@ mod tests {
         }
         std::fs::write(manifest.path(), text).unwrap();
         let entries = manifest.read().unwrap();
-        let p = PendingHair {
-            root: root.into(),
-            manifest_root: root.into(),
-            rows: vec![],
-            left_out: Alike::default(),
-            owned: Alike::default(),
-            partial: false,
-            listed: vec![],
-            packed_before: vec![],
-            note_only: false,
-        };
+        let p = pending(root);
         let visits = std::cell::Cell::new(0);
         let rows = p.recorded_packed(entries.values().inspect(|_| visits.set(visits.get() + 1)));
         let got: HashSet<_> = rows.iter().map(|r| r.json.clone()).collect();
