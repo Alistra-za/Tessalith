@@ -1608,3 +1608,174 @@ fn also_filters_by_property_groups() {
     ]);
     assert_eq!(older(&out), keep);
 }
+
+fn selected_run(at: &Path, inputs: &[&str], to: &str, flags: &[&str]) -> ExportResult {
+    result(
+        sdc(at, &at.join("app"), &["export", "--json", "-o", to])
+            .args(inputs)
+            .args(flags)
+            .output()
+            .unwrap(),
+    )
+}
+
+fn metal(at: &Path) {
+    let dir = at.join("Mod/textures/a");
+    for name in ["steel", "iron"] {
+        support::colour(&dir.join(format!("{name}.png")), 83);
+        support::flat(&dir.join(format!("{name}_n.png")));
+    }
+    std::fs::write(at.join("Mod/sdc.toml"), "").unwrap();
+}
+
+const STEEL_PNG: &str = "Mod/textures/a/steel.png";
+
+#[test]
+fn one_file_exports_its_set() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let one = selected_run(&at, &[STEEL_PNG], "part", &[]);
+    assert_eq!(one.exit_code, 0, "{one:?}");
+    assert_eq!(one.files.len(), 2, "{one:?}");
+    assert_eq!(records(&at.join("part")).len(), 2);
+    assert_eq!(selected_run(&at, &["Mod"], "whole", &[]).exit_code, 0);
+    for name in ["steel.dds", "steel_n.dds"] {
+        let bytes = |out: &str| std::fs::read(at.join(out).join("textures/a").join(name)).unwrap();
+        assert!(bytes("whole") == bytes("part"));
+    }
+    assert!(!at.join("part/textures/a/iron.dds").exists());
+}
+
+#[test]
+fn a_question_elsewhere_stops_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    support::half_alpha(&at.join("Mod/textures/a/odd.png"));
+    let all = selected_run(&at, &["Mod"], "all", &[]);
+    assert!(!all.questions.is_empty(), "{all:?}");
+    let r = selected_run(&at, &[STEEL_PNG], "one", &[]);
+    assert!(r.questions.is_empty() && r.exit_code == 0, "{r:?}");
+    assert_eq!(r.files.len(), 2);
+}
+
+#[test]
+fn a_file_below_a_project_uses_its_settings() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    std::fs::write(at.join("Mod/sdc.toml"), "target='vanilla'\n").unwrap();
+    let r = selected_run(&at, &[STEEL_PNG, "Mod/textures/a/iron.png"], "out", &[]);
+    assert_eq!(r.project, at.join("Mod"));
+    assert_eq!(r.files.len(), 4);
+    assert!(records(&at.join("out"))
+        .iter()
+        .all(|(_, v, _)| v["profile"]["target"] == "vanilla"));
+    std::fs::write(at.join("Mod/textures/sdc-project.toml"), "").unwrap();
+    let r = selected_run(&at, &[STEEL_PNG], "nested", &[]);
+    assert_eq!(r.project, at.join("Mod/textures"));
+}
+
+#[test]
+fn set_reaches_only_the_named_files() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let r = selected_run(
+        &at,
+        &[STEEL_PNG],
+        "out",
+        &[
+            "--set",
+            "alpha.threshold=51",
+            "--set",
+            "subtype:diffuse.alpha.threshold=54",
+            "--set",
+            "file:**/*_n.png.alpha.threshold=59",
+            "--set",
+            "encoder.effort=fast",
+        ],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    let files = records(&at.join("out"));
+    assert_eq!(files.len(), 2);
+    for (_, v, path) in files {
+        let profile = &v["profile"];
+        if path.ends_with("steel.dds") {
+            assert_eq!(profile["alpha"]["threshold"], 54);
+            assert_eq!(profile["encoder"]["effort"], "fast");
+        } else {
+            assert_ne!(profile["encoder"]["effort"], "fast");
+            assert_ne!(profile["alpha"]["threshold"], 59);
+        }
+    }
+    let r = selected_run(&at, &[STEEL_PNG], "bad", &["--set", "set:iron.shader=pbr"]);
+    assert_eq!(r.exit_code, 2);
+    assert!(r.message.unwrap().contains("iron"));
+    assert!(!at.join("bad").exists());
+}
+
+#[test]
+fn the_other_sets_entries_stay() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for set in ["steel", "iron"] {
+        for (suffix, rgb) in [("", [132, 97, 84, 255]), ("_n", [128, 128, 255, 255])] {
+            support::projects::also::png(
+                &at.join(format!("Mod/textures/pbr/a/{set}{suffix}.png")),
+                rgb,
+            );
+        }
+    }
+    std::fs::write(at.join("Mod/sdc.toml"), "").unwrap();
+    // With explicit shaders the same two inputs work on Vanilla, where RMAOS needs a decision.
+    std::fs::write(at.join("Mod/sdc-project.toml"),"[[sets]]\nid='textures/pbr/a/steel'\nshader='pbr'\n[[sets]]\nid='textures/pbr/a/iron'\nshader='pbr'\n").unwrap();
+    let first = selected_run(&at, &["Mod"], "out", &[]);
+    assert_eq!(first.exit_code, 0, "{first:?}");
+    let file = &first
+        .files
+        .iter()
+        .find(|f| f.kind == FileKind::PgPatcher)
+        .unwrap()
+        .path;
+    let bytes = || std::fs::read(file).unwrap();
+    let before = bytes();
+    let json: Value = serde_json::from_slice(&before).unwrap();
+    assert_eq!(json["entries"].as_array().unwrap().len(), 2);
+    let others = || {
+        records(&at.join("out"))
+            .into_iter()
+            .filter(|(_, _, p)| p.file_name().unwrap().to_string_lossy().starts_with("iron"))
+            .map(|(_, v, p)| (v, std::fs::read(p).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let kept = others();
+    assert_eq!(kept.len(), 2);
+    let record = at.join("Mod/_sdc/generated.json");
+    let sha = std::fs::read(&record).unwrap();
+    for flags in [
+        &[][..],
+        &["--set", "format=bc7"],
+        &["--preset", "cs-compact"],
+        &["--target", "vanilla"],
+        &["--target", "cs"],
+    ] {
+        let r = selected_run(&at, &["Mod/textures/pbr/a/steel.png"], "out", flags);
+        assert_eq!(r.exit_code, 0, "{flags:?}: {r:?}");
+        assert!(others() == kept);
+        assert_eq!(bytes(), before);
+        if flags.contains(&"--target") || flags.contains(&"--preset") {
+            assert!(
+                r.notes
+                    .iter()
+                    .any(|n| n.contains("PGPatcher") && n.contains("next")),
+                "{r:?}"
+            );
+            assert_eq!(std::fs::read(&record).unwrap(), sha);
+            assert!(r.files.iter().all(|f| f.kind != FileKind::PgPatcher));
+        } else {
+            assert!(r.files.iter().any(|f| f.kind == FileKind::PgPatcher));
+        }
+    }
+}

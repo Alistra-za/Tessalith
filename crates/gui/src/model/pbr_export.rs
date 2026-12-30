@@ -1321,7 +1321,7 @@ pub fn prepare(m: &AppModel) -> Option<PendingJson> {
 /// Review asks each second and reads neither, so it gets none.
 pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson> {
     let views = set_views(m);
-    if m.target != Target::Cs {
+    if m.target != Target::Cs || m.keep_shared_json() {
         let mut copies = vec![];
         // Note HF9: copies are per-set files, made only for the sets in the run.
         for v in views.iter().filter(|v| m.in_run(&v.key)) {

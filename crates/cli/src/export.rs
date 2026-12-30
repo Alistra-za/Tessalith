@@ -33,6 +33,21 @@ pub fn run(a: &ExportArgs) -> Result<i32, EngineError> {
         );
     }
     let request = request(a).map_err(EngineError::Usage)?;
+    use engine::command_wire::{write_frame, ToProgram, MAX_REQUEST, PROTOCOL};
+    let mut line = Vec::new();
+    write_frame(
+        &mut line,
+        &ToProgram::Request {
+            protocol: PROTOCOL,
+            command: Command::Export(Box::new(request.clone())),
+        },
+    )
+    .map_err(|e| EngineError::Usage(e.to_string()))?;
+    if line.len() > MAX_REQUEST {
+        return Err(EngineError::Usage(
+            "The export request is too long. Give fewer files or settings".into(),
+        ));
+    }
     let program = hidden::find().map_err(EngineError::Usage)?;
     report(
         a,
@@ -43,12 +58,70 @@ pub fn run(a: &ExportArgs) -> Result<i32, EngineError> {
     )
 }
 
+fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
+    let mut files = given
+        .iter()
+        .map(|p| whole("The project folder", p))
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(dir) = files.iter().position(|p| p.is_dir()) {
+        if files.len() == 1 {
+            return Ok((files.remove(0), vec![]));
+        }
+        return Err(format!(
+            "Give one folder or files, not {} and {}",
+            files[dir].display(),
+            files[usize::from(dir == 0)].display()
+        ));
+    }
+    let mut project = None;
+    for file in &files {
+        if !file.is_file() {
+            return Err(format!("There is no folder {}", file.display()));
+        }
+        if !file.extension().is_some_and(|s| {
+            engine::discover::is_input_ext(&s.to_ascii_lowercase().to_string_lossy())
+        }) {
+            return Err(format!("{} is not an image or a DDS file", file.display()));
+        }
+        let parent = file.parent().ok_or("An input has no parent folder")?;
+        let mut root = parent;
+        'parents: for dir in parent.ancestors() {
+            for name in ["sdc.toml", "sdc-project.toml"] {
+                let path = dir.join(name);
+                match std::fs::symlink_metadata(&path) {
+                    Ok(_) => {
+                        root = dir;
+                        break 'parents;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(format!("Can't check {}: {e}", path.display())),
+                }
+            }
+        }
+        if root.parent().is_none() {
+            return Err(format!(
+                "The project folder of {} is a whole drive. Give a file in a project folder",
+                file.display()
+            ));
+        }
+        if engine::publish::path_key(project.get_or_insert(root)) != engine::publish::path_key(root)
+        {
+            return Err(format!(
+                "{} and {} must belong to the same project",
+                files[0].display(),
+                file.display()
+            ));
+        }
+    }
+    Ok((
+        project.ok_or("Give a project folder or files")?.to_owned(),
+        files,
+    ))
+}
+
 /// The request, with whole paths: the program has a working folder of its own.
 fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
-    let folder = whole("The project folder", &a.folder)?;
-    if !folder.is_dir() {
-        return Err(format!("There is no folder {}", folder.display()));
-    }
+    let (folder, files) = inputs(&a.inputs)?;
     let mut bad = vec![];
     crate::args::overrides(&a.set, &mut bad);
     if !bad.is_empty() {
@@ -63,6 +136,7 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
     let out = a.output.as_deref();
     Ok(ExportRequest {
         folder,
+        files,
         out: out.map(|out| whole("-o", out)).transpose()?,
         dry_run: a.dry_run,
         accept_questions: a.accept_questions,
@@ -140,7 +214,7 @@ fn report<W: Write + Send>(
     let summary = Arc::new(summary_of(&request.folder));
     let each = a.verbose.then(each_line);
     let progress = (!a.verbose).then(|| Progress::watch(&summary));
-    let got = ask(Command::Export(request), &mut |said| match said {
+    let got = ask(Command::Export(Box::new(request)), &mut |said| match said {
         FromProgram::Event(e) => {
             if let Some(lines) = &lines {
                 lines.emit(&e);
@@ -1212,7 +1286,7 @@ mod tests {
     /// What `sdc export X:\Mod <flags>` prints for `r` after a run with `events`.
     fn said(flags: &[&str], events: &[EngineEvent], r: &ExportResult) -> String {
         let a = args(&[&[r"X:\Mod"], flags].concat());
-        let summary = summary_of(&a.folder);
+        let summary = summary_of(&a.inputs[0]);
         events.iter().for_each(|e| summary.emit(e));
         text(&a, &summary, r)
     }
@@ -1978,7 +2052,7 @@ mod tests {
             ..ran(plain(nine()))
         };
         let a = args(&[r"X:\A or --set"]);
-        let summary = summary_of(&a.folder);
+        let summary = summary_of(&a.inputs[0]);
         events().iter().for_each(|e| summary.emit(e));
         let t = text(&a, &summary, &r);
         assert!(t.starts_with("X:\\A or --set: 9 files"), "{t}");

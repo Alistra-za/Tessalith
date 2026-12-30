@@ -181,21 +181,22 @@ fn sent(result: ExportResult) -> FromProgram {
 fn every_message_makes_the_round_trip() {
     let request = |out: Option<&str>| ToProgram::Request {
         protocol: PROTOCOL,
-        command: Command::Export(ExportRequest {
+        command: Command::Export(Box::new(ExportRequest {
             folder: "p q".into(),
             out: out.map(PathBuf::from),
             dry_run: true,
             accept_questions: false,
             overwrite_foreign: true,
             ev: true,
+            files: vec![],
             flags: Default::default(),
             settings: Default::default(),
-        }),
+        })),
     };
     assert_eq!(
         line(&request(Some("o"))),
         concat!(
-            r#"{"request":{"protocol":2,"command":{"export":{"folder":"p q","out":"o","dry_run":true,"#,
+            r#"{"request":{"protocol":2,"command":{"export":{"folder":"p q","files":[],"out":"o","dry_run":true,"#,
             r#""accept_questions":false,"overwrite_foreign":true,"ev":true,"#,
             r#""flags":{"jobs":0,"mem_budget":0,"validate":false,"property":[]},"#,
             r#""settings":{"target":null,"preset":null,"set":[]}}}}}"#,
@@ -320,16 +321,17 @@ fn a_failure_after_the_run_keeps_its_totals() {
 fn a_cut_or_oversized_line_is_refused() {
     let whole = line(&ToProgram::Request {
         protocol: PROTOCOL,
-        command: Command::Export(ExportRequest {
+        command: Command::Export(Box::new(ExportRequest {
             folder: "p".into(),
             out: None,
             dry_run: false,
             accept_questions: false,
             overwrite_foreign: false,
             ev: false,
+            files: vec![],
             flags: Default::default(),
             settings: Default::default(),
-        }),
+        })),
     });
     let read = |bytes: &[u8], limit| {
         let mut left = bytes;
@@ -559,16 +561,17 @@ fn a_path_that_is_not_unicode_can_be_sent() {
 
     let request = ToProgram::Request {
         protocol: PROTOCOL,
-        command: Command::Export(ExportRequest {
+        command: Command::Export(Box::new(ExportRequest {
             folder: odd("project"),
             out: None,
             dry_run: false,
             accept_questions: false,
             overwrite_foreign: false,
             ev: false,
+            files: vec![],
             flags: Default::default(),
             settings: Default::default(),
-        }),
+        })),
     };
     let mut out = vec![];
     let refused = write_frame(&mut out, &request).unwrap_err();

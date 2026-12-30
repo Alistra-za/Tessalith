@@ -125,6 +125,9 @@ pub struct BatchRequest {
     /// (Note PV).
     pub plan_only: bool,
     pub overrides: Vec<SetOverride>,
+    /// Absolute path keys that may take a command-line file setting. Empty means all inputs.
+    /// Separate from write_only, since a selected set must still export its other members.
+    pub override_files: BTreeSet<String>,
     pub accept: AcceptSuggestions,
     pub allow: BTreeSet<Code>,
     /// Per-file acknowledgements (DECISIONS N2): `[files]` key → codes. Merged with the project config's
@@ -293,6 +296,7 @@ impl BatchRequest {
             project_skips: vec![],
             plan_only: false,
             overrides: vec![],
+            override_files: BTreeSet::new(),
             accept: AcceptSuggestions::None,
             allow: BTreeSet::new(),
             file_allow: BTreeMap::new(),
@@ -445,6 +449,7 @@ impl BatchRequest {
             project_skips: _,
             plan_only,
             overrides,
+            override_files,
             accept,
             allow,
             file_allow,
@@ -489,7 +494,7 @@ impl BatchRequest {
             folder_guard: _,
             shown: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 42] = [
+        let fields: [&dyn std::fmt::Debug; 43] = [
             inputs,
             output_root,
             target,
@@ -500,6 +505,7 @@ impl BatchRequest {
             project_config,
             plan_only,
             overrides,
+            override_files,
             accept,
             allow,
             file_allow,

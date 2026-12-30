@@ -159,7 +159,7 @@ pub(super) fn answers_due(m: &AppModel, scope: Option<&ExportScope>) -> bool {
 /// Note RL11: `sdc export` has to wait for the look on disk, for a question or for a note.
 pub(super) fn look_due(m: &AppModel) -> bool {
     let b = built(m);
-    let due = due(m, &b, &b.told, None).next().is_some();
+    let due = due(m, &b, &b.told, m.export_scope()).next().is_some();
     due
 }
 

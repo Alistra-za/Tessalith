@@ -92,6 +92,7 @@ pub(crate) fn group_files(
     };
     let mut file_scopes = FileScopes {
         root: scope_root.map(Path::to_path_buf),
+        override_files: req.override_files.clone(),
         overrides: file_overrides,
         allow: file_allow,
         skin_pinned,

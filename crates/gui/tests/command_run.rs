@@ -38,6 +38,7 @@ pub(crate) fn request(root: &Path) -> ExportRequest {
         accept_questions: false,
         overwrite_foreign: false,
         ev: false,
+        files: vec![],
         flags: Default::default(),
         settings: Default::default(),
     }
@@ -2910,4 +2911,163 @@ fn the_plan_with_flags_is_what_the_run_does() {
     let profile = &files[0].1["profile"];
     assert_eq!(profile["target"], "vanilla", "{profile}");
     assert_eq!(profile["mips"]["levels"], "none");
+}
+
+fn selected(req: ExportRequest, files: &[&str]) -> ExportRequest {
+    let mut raw = serde_json::to_value(&req).unwrap();
+    raw["files"] = json!(files.iter().map(|s| req.folder.join(s)).collect::<Vec<_>>());
+    serde_json::from_value(raw).unwrap()
+}
+
+#[test]
+fn a_dry_run_of_files_is_what_the_run_does() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let req = selected(request(&root), &["textures/clutter/cup.png"]);
+    let (plan, code) = foretold(d.path(), &req);
+    assert_eq!(code, 0);
+    assert_eq!(plan.len(), 2, "{plan:?}");
+    assert!(plan
+        .keys()
+        .all(|f| f.ends_with("cup.dds") || f.ends_with("cup_n.dds")));
+}
+
+#[test]
+fn a_file_in_no_set_exits_2() {
+    for excluded in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        if excluded {
+            exclude_steel(&root);
+        } else {
+            let path = root.join("sdc-project.toml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(
+                &path,
+                text.replacen(
+                    "[project]",
+                    "[project]\nno_set=['textures/pbr/arm/steel.png']",
+                    1,
+                ),
+            )
+            .unwrap();
+        }
+        let before = disk(d.path());
+        let r = run(&selected(request(&root), &["textures/pbr/arm/steel.png"]));
+        assert_eq!(r.exit_code, 2, "{r:?}");
+        assert!(r.message.unwrap().contains("steel.png"));
+        assert_eq!(disk(d.path()), before);
+    }
+}
+
+#[test]
+fn a_lender_comes_along() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, normal, copy) = crate::pbr_export::vanilla_borrow(d.path());
+    let leaf = m
+        .items
+        .iter()
+        .find(|i| i.name == "leaf.png")
+        .unwrap()
+        .key
+        .clone();
+    m.decide(
+        &leaf,
+        sdc_gui::model::Answer::Alpha(engine::config::AlphaPolicy::Cutout),
+    );
+    for key in [&leaf[..], "landscape/rock01.png"] {
+        idle_long(&mut m);
+        m.decide(
+            key,
+            sdc_gui::model::Answer::Acknowledge(engine::codes::Code::CfgUnavailable),
+        );
+    }
+    let root = saved(m);
+    let r = run(&selected(request(&root), &[&leaf]));
+    assert_eq!(r.exit_code, 0, "{r:#?}");
+    assert!(normal.exists() && copy.exists());
+    assert!(
+        r.files.iter().all(|f| f.path.ends_with("leaf.dds")
+            || f.path == copy
+            || f.path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("rock01")),
+        "{r:#?}"
+    );
+    assert_eq!(
+        r.files
+            .iter()
+            .filter_map(|f| f.set.as_ref())
+            .collect::<BTreeSet<_>>()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn the_folder_is_the_real_one() {
+    for flag in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let root = also(d.path());
+        let loc = d.path().join("location");
+        let path = root.join("sdc-project.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            text.replacen("[project]\n", &project("also_location", &loc, ""), 1),
+        )
+        .unwrap();
+        let mut req = selected(request(&root), &["textures/clutter/cup.png"]);
+        req.out = flag.then(|| d.path().join("given"));
+        let pbr = req.out.as_ref().unwrap_or(&loc).join("Mod PBR");
+        let r = run(&req);
+        assert_eq!(r.roots.as_slice(), std::slice::from_ref(&pbr), "{r:?}");
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        assert!(pbr.join("textures/clutter/cup.dds").exists());
+        assert!(r
+            .files
+            .iter()
+            .all(|f| f.path.starts_with(&pbr) && f.set.as_deref() == Some("textures/clutter/cup")));
+        crate::command_check::protect(&root, &pbr);
+        let r = run(&req);
+        assert_eq!(r.exit_code, 2, "{r:?}");
+        assert!(r.message.unwrap().contains("target mod"));
+    }
+}
+
+#[test]
+fn a_dead_drive_elsewhere_holds_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let req = selected(wrong_slot(d.path(), &[]), &["textures/armor/plate.png"]);
+    let session = support::session();
+    let (send, seen) = std::sync::mpsc::channel();
+    session.cache().plan_requests.set(send).unwrap();
+    let mut m = AppModel::new(GuiSettings::default(), None, session);
+    m.scan_db = Some(d.path().join("scan.db"));
+    m.hold_slot_look = true;
+    let cancel = CancelToken::default();
+    let late = cancel.clone();
+    let (done, ended) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if ended.recv_timeout(Duration::from_secs(20))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            late.cancel();
+        }
+    });
+    let r = export(&mut m, &req, cancel, &mut |_| {});
+    drop(done);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    let requests: Vec<_> = seen
+        .try_iter()
+        .filter(|p| !p.plan_only && !p.dry_run)
+        .collect();
+    assert!(!requests.is_empty());
+    for req in requests {
+        let keys = req.write_only.unwrap();
+        assert_eq!(keys.len(), 1);
+        assert!(keys.first().unwrap().ends_with("/plate"));
+    }
 }

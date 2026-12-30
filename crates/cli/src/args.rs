@@ -64,6 +64,10 @@ pub enum Command {
     Convert(ConvertArgs),
     /// Export a project as the window's Export does: the DDS files, and the JSON files for PGPatcher and Community Shaders.
     ///
+    /// A file selects whole sets, including the sets they borrow from. The nearest sdc.toml or
+    /// sdc-project.toml names the project, otherwise the file's own folder does. --set applies
+    /// to the named files. --target and --preset leave the shared PGPatcher JSON untouched.
+    ///
     /// It uses the project's sdc.toml and sdc-project.toml and changes neither. It needs the tessalith.exe of the same
     /// release beside sdc.exe, and opens no window.
     Export(ExportArgs),
@@ -407,8 +411,9 @@ fn checked_property(s: &str) -> Result<String, String> {
 
 #[derive(Args)]
 pub struct ExportArgs {
-    /// The project folder.
-    pub folder: PathBuf,
+    /// One project folder, or files in the same project. Files select whole sets and their lenders.
+    #[arg(required = true, value_name = "INPUT")]
+    pub inputs: Vec<PathBuf>,
     /// Export folder for this run (default: export_folder in sdc-project.toml). With `[export] also` in `sdc.toml`, the
     /// folder the PBR, Vanilla and CM folders go in (default: also_location, else export_folder).
     #[arg(short = 'o', long)]

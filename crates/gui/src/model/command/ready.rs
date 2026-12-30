@@ -71,7 +71,10 @@ pub fn plan(
         state: o.state.clone(),
     };
     let mut out: Vec<PlannedFile> = seen.outputs.iter().map(output).collect();
-    let (mut contents, entries) = contents(m, seen, &Foretold::new(m, seen), stopped)?;
+    let (mut contents, mut entries) = contents(m, seen, &Foretold::new(m, seen), stopped)?;
+    if m.export_scope().is_some() {
+        entries.retain(|e| m.in_run_id(&e.set));
+    }
     let approved = approved_files(m, seen);
     let vanilla = m.also_runs().then(|| m.also_folders()[1].clone());
     let root = m.output_root();

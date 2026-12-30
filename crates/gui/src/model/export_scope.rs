@@ -195,6 +195,61 @@ impl AppModel {
         self.end_idle_scope();
     }
 
+    /// Resolve file names only on the settled plan, where joins, exclusions and borrows are known.
+    pub(super) fn select_export_files(
+        &mut self,
+        files: &[std::path::PathBuf],
+    ) -> Result<(), String> {
+        let mut keys = BTreeSet::new();
+        let mut wanted: std::collections::BTreeMap<_, _> = files
+            .iter()
+            .map(|p| (engine::publish::path_key(p), p))
+            .collect();
+        for item in &self.items {
+            if wanted
+                .remove(&engine::publish::path_key(&item.input))
+                .is_none()
+            {
+                continue;
+            }
+            let Some(key) = item
+                .set_key
+                .as_ref()
+                .filter(|k| !self.is_no_set(&item.key) && self.in_run_of(k, None))
+            else {
+                return Err(format!(
+                    "{} is in no set this project exports",
+                    item.input.display()
+                ));
+            };
+            keys.insert(key.clone());
+        }
+        if let Some(file) = wanted.values().next() {
+            return Err(format!(
+                "{} is in no set this project exports",
+                file.display()
+            ));
+        }
+        self.begin_scope(keys, "Export selected".into());
+        self.expand_scope_hosts();
+        if let Some(mode) = &self.export_mode {
+            let root = self.sets_root();
+            let (picks, _) = engine::api::match_shaders(
+                &root,
+                self.sets.iter().map(|s| &s.key),
+                &Default::default(),
+                &mode.settings.set,
+            );
+            if let Some(key) = picks.keys().find(|key| !self.in_run(key)) {
+                return Err(format!(
+                    "--set names a set outside this export: {}",
+                    set_id(&root, key)
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn begin_scope(&mut self, keys: BTreeSet<String>, label: String) {
         self.set_scope(Some(ExportScope {
             requested: keys.clone(),

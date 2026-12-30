@@ -102,8 +102,11 @@ fn result(
         events: Some(to),
         foreign: req.overwrite_foreign,
         ev,
-        settings: match (&req.settings).try_into() {
-            Ok(settings) => settings,
+        settings: match super::super::export_mode::ExportSettings::try_from(&req.settings) {
+            Ok(mut settings) => {
+                settings.files = req.files.iter().map(|p| path_key(p)).collect();
+                settings
+            }
             Err(why) => {
                 r.exit_code = 2;
                 r.message = Some(why);
@@ -226,6 +229,12 @@ impl Export<'_> {
         self.m.open_folder(self.req.folder.clone());
         self.m.refresh_known_paths();
         self.settle(RunPhase::Opening)?;
+        if !self.req.files.is_empty() && !self.m.plan_failed {
+            // Open Review before polling again: an idle scope ends on the next poll.
+            self.m
+                .select_export_files(&self.req.files)
+                .map_err(|why| Stop::Refused(2, why))?;
+        }
         self.m.open_review();
         self.settle(RunPhase::Checking)?;
         let seen = inspect(self.m, self.cancel).map_err(|_| Stop::Cancelled)?;
@@ -282,7 +291,8 @@ impl Export<'_> {
             if let Some(why) = self.m.take_error().filter(|_| !self.m.plan_failed) {
                 return Err(Stop::Refused(3, why));
             }
-            if self.m.settled() {
+            let selecting = phase == RunPhase::Opening && !self.req.files.is_empty();
+            if (selecting && self.m.plan_settled()) || (!selecting && self.m.settled()) {
                 return self.go_on();
             }
             std::thread::sleep(POLL);
@@ -307,6 +317,10 @@ impl Export<'_> {
         self.go_on()?;
         r.roots = written(m);
         r.choices = m.choices_made();
+        if m.export_scope().is_some() {
+            r.choices
+                .retain(|choice| m.item(&choice.key).is_some_and(|i| m.item_in_run(i)));
+        }
         // One that waits for a choice stops the export, and `usage` says it.
         let other = m.skipped_settings();
         let other = other.iter().filter(|s| s.ask().is_none());
@@ -319,6 +333,9 @@ impl Export<'_> {
         r.nif_drafts = checked.nif_drafts;
         r.scan = checked.scan;
         r.notes = checked.notes;
+        if m.keep_shared_json() {
+            r.notes.push("PGPatcher JSON left unchanged. A set without an entry gets one on the next export without --preset or --target.".into());
+        }
         if self.req.dry_run {
             r.notes.extend_from_slice(&seen.notices);
         }

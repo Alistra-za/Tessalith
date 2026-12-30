@@ -220,7 +220,7 @@ pub(super) fn written(m: &AppModel) -> Vec<PathBuf> {
         true => m.also_outputs(),
         false => m
             .export_folder_ref()
-            .map(PathBuf::from)
+            .map(|_| m.output_root())
             .into_iter()
             .collect(),
     }
@@ -237,7 +237,9 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
     let named = match out {
         Some(out) => vec![("-o", out)],
         None => {
-            let location = location.as_deref().filter(|_| also);
+            let location = location
+                .as_deref()
+                .filter(|_| also || m.also_root().is_some());
             let location = location.map(|l| ("also_location in [project] of sdc-project.toml", l));
             let export = ("export_folder in [project] of sdc-project.toml", export);
             [export].into_iter().chain(location).collect()

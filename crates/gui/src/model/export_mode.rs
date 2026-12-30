@@ -29,6 +29,7 @@ pub struct ExportMode {
 /// Resolve the file and parse the overrides once, before the opening plan.
 #[derive(Default)]
 pub struct ExportSettings {
+    pub(super) files: BTreeSet<String>,
     pub(super) target: Option<engine::config::Target>,
     pub(super) preset: Option<String>,
     pub(super) preset_file: Option<PathBuf>,
@@ -46,6 +47,7 @@ impl TryFrom<&engine::command_wire::RunSettings> for ExportSettings {
             id => (id.clone(), None),
         };
         Ok(Self {
+            files: BTreeSet::new(),
             target: s.target,
             preset,
             preset_file,
@@ -88,10 +90,19 @@ impl AppModel {
     /// tile images are not waited for: they are only shown. Of a look at the slot paths only the answers count that a
     /// question or a note needs.
     pub fn settled(&self) -> bool {
-        !self.working()
-            && !self.export_queued()
-            && !self.known_pending
-            && !super::slot_paths::look_due(self)
+        self.plan_settled() && !super::slot_paths::look_due(self)
+    }
+
+    pub(super) fn plan_settled(&self) -> bool {
+        !self.working() && !self.export_queued() && !self.known_pending
+    }
+
+    /// A temporary project-wide mode or preset must not change another set's shared JSON.
+    pub(super) fn keep_shared_json(&self) -> bool {
+        self.export_mode.as_ref().is_some_and(|mode| {
+            let s = &mode.settings;
+            !s.files.is_empty() && (s.target.is_some() || s.preset.is_some())
+        })
     }
 
     /// The export reached its end: every file is written, and an Also export's folders are walked.

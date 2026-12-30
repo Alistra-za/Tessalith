@@ -1114,16 +1114,17 @@ pub mod tests {
     }
 
     fn export() -> Command {
-        Command::Export(engine::command_wire::ExportRequest {
+        Command::Export(Box::new(engine::command_wire::ExportRequest {
             folder: "p".into(),
             out: None,
             dry_run: false,
             accept_questions: false,
             overwrite_foreign: false,
             ev: false,
+            files: vec![],
             flags: Default::default(),
             settings: Default::default(),
-        })
+        }))
     }
 
     /// Catches a request that goes to a program that didn't say who it is.

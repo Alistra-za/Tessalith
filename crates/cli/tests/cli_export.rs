@@ -67,6 +67,7 @@ fn the_arguments_of_the_command() {
     let (code, out, _) = b.run(&["export", "--help"]);
     assert_eq!(code, 0);
     for flag in [
+        "whole sets",
         "-o, --output",
         "--dry-run",
         "--accept-questions",
@@ -86,8 +87,7 @@ fn the_arguments_of_the_command() {
         assert!(out.contains(flag), "{flag}: {out}");
     }
     for (args, want) in [
-        (&["export"][..], "<FOLDER>"),
-        (&["export", "a", "b"], "unexpected argument 'b'"),
+        (&["export"][..], "<INPUT>"),
         (
             &["export", "a", "--verbose", "--json"],
             "cannot be used with",
@@ -109,7 +109,7 @@ fn a_folder_it_cannot_use_is_a_usage_error() {
     let missing = format!("There is no folder {}", work.join("project").display());
     b.refuses(&["export", "project"], &missing);
     let file = b.at.join(r"project\a.txt");
-    let file = format!("There is no folder {}", file.display());
+    let file = format!("{} is not an image or a DDS file", file.display());
     b.refuses(&["export", r"..\project\a.txt"], &file);
     let drive = Path::new(project).ancestors().last().unwrap();
     let drive = drive.to_str().unwrap();
@@ -330,4 +330,42 @@ fn preset_errors_name_the_flag_in_both_commands() {
             "{err}"
         );
     }
+}
+
+#[test]
+fn files_of_two_projects_exit_2() {
+    let b = Bench::new();
+    for dir in ["a", "b"] {
+        std::fs::create_dir_all(b.at.join("work").join(dir)).unwrap();
+        std::fs::write(b.at.join("work").join(dir).join(format!("{dir}.png")), []).unwrap();
+    }
+    for (first, second, why) in [
+        ("a/a.png", "b/b.png", "same project"),
+        ("a", "b/b.png", "one folder"),
+        ("a", "b", "one folder"),
+    ] {
+        let (code, _, err) = b.run(&["export", first, second]);
+        assert_eq!(code, 2);
+        assert!(
+            err.contains(why)
+                && err.contains(first.split('/').next_back().unwrap())
+                && err.contains(second.split('/').next_back().unwrap()),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn a_request_too_long_is_refused() {
+    let b = Bench::new();
+    let file = "long-file-name.png";
+    std::fs::write(b.at.join("work").join(file), []).unwrap();
+    let mut args = vec![file; 1500];
+    args[0] = "export";
+    let (code, _, err) = b.run(&args);
+    assert_eq!(code, 2);
+    assert!(
+        err.contains("too long") && !err.contains("tessalith.exe"),
+        "{err}"
+    );
 }

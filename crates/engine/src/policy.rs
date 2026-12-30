@@ -378,7 +378,11 @@ fn ranked_overrides<'a>(
         Scope::Path(_) => 3,
         Scope::Set(_) => 4,
     };
-    let mut cli: Vec<&SetOverride> = ctx.overrides.iter().collect();
+    let mut cli: Vec<&SetOverride> = if ctx.files.accepts_overrides(input) {
+        ctx.overrides.iter().collect()
+    } else {
+        vec![]
+    };
     cli.sort_by_key(|o| rank(o));
     let mut files = forms
         .get_or_init(|| ctx.files.forms_of(input))

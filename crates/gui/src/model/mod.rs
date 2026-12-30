@@ -2966,6 +2966,9 @@ impl AppModel {
             req.preset_files
                 .extend(mode.settings.preset_file.iter().cloned());
             req.overrides.clone_from(&mode.settings.set);
+            if !req.overrides.is_empty() {
+                req.override_files.clone_from(&mode.settings.files);
+            }
         }
         req.own_layout_only = self.export_mode.is_none();
         req.set_export(self.output_root());

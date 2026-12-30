@@ -33,7 +33,7 @@ pub enum ToProgram {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
-    Export(ExportRequest),
+    Export(Box<ExportRequest>),
     /// Note OA.
     Nif(Box<NifRequest>),
 }
@@ -43,6 +43,8 @@ pub enum Command {
 pub struct ExportRequest {
     /// The project folder.
     pub folder: PathBuf,
+    /// Named inputs, or empty for the whole project.
+    pub files: Vec<PathBuf>,
     /// `-o`; `None` for the project's own export folder.
     pub out: Option<PathBuf>,
     pub dry_run: bool,
