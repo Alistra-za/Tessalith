@@ -94,7 +94,7 @@ Every menu, context menu, panel and tab the guide documents has a screenshot on 
 ## 6. The changelog
 - CHANGELOG.md has one section per version, newest first, with one entry per user-visible change.
 - **The changelog is where history goes.** When a doc page loses an "earlier versions…" sentence, check that the change is in the changelog, and add it if it's missing.
-- Unreleased changes collect under `## Unreleased` until a release commit names the version. There an entry is one bullet, as long as the change needs, in the order the work merged. Nothing is shortened or sorted at a merge or a push.
+- Unreleased changes collect under `## Unreleased` until a release commit names the version. There an entry is one bullet, as long as the change needs, in the order the work merged. Nothing is shortened or sorted at a merge or a push. A released version gets no new entry: `tools/changelog-released.py` fails in CI when it has more than at its tag.
 - **The release commit puts the version's section into release shape (owner, 2026-11-18).** A reader of a release looks for their area and scans it. In one pass over that section:
   1. **Five headings, in this order:** `### Main` always, then `### Engine`, `### GUI`, `### CLI`, `### Common`, an empty one left out.
      - Main is the update in short: two to four lines that name its main focus, for a reader who reads nothing else. It is written in the release pass, last, from the entries under the other headings, and says nothing they do not.
