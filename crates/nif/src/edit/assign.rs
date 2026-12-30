@@ -117,6 +117,8 @@ pub enum Lacks {
     Shader,
     Alpha,
     Field(String),
+    /// A clip drives the value, and it has the keys.
+    Managed(String),
 }
 
 const SHADER_TYPE: &str = "shader_type";
@@ -615,6 +617,9 @@ fn animate(
     let base = keys_of_in(h, b, m, last, None).unwrap_or_else(|_| empty(keys));
     if same_points(&base, keys) {
         return Ok(vec![]);
+    }
+    if m.managed(last) {
+        return Err(Lacks::Managed(format!("{ANIMATE_PREFIX}{}", of.name)));
     }
     let at = ctrl(have.len() - 1)?;
     let mut ops = vec![Op::SetKeys {

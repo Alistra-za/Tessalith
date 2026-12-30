@@ -729,3 +729,13 @@ fn what_is_no_animation_is_refused_in_the_editor_s_words() {
         Err(Lacks::Field("lighting shader".into()))
     );
 }
+
+/// Seen in real meshes: keys written into the controller's own interpolator, which the clip never plays.
+#[test]
+fn a_value_that_a_clip_drives_is_not_animated_beside_it() {
+    let b = scenes::managed_clip();
+    let shape = open(&b).1.shapes[0].block;
+    let want = Lacks::Managed("animate.emissive_multiple".into());
+    assert_eq!(put(&b, shape, &line("emissive_multiple")), Err(want));
+    assert_eq!(shows(&b, shape, "animate.emissive_multiple"), None);
+}

@@ -436,6 +436,9 @@ fn lacks_text(l: &Lacks) -> String {
         Lacks::Shader => "has no lighting or effect shader".into(),
         Lacks::Alpha => "has no alpha property".into(),
         Lacks::Field(n) => format!("has no {n}"),
+        Lacks::Managed(n) => {
+            format!("a clip drives {n} and has its keys; the window's NIF editor changes them")
+        }
     }
 }
 
