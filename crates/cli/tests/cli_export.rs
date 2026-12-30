@@ -73,6 +73,10 @@ fn the_arguments_of_the_command() {
         "--overwrite-foreign",
         "--ev",
         "--encoder-version",
+        "--validate",
+        "--property",
+        "--jobs",
+        "--mem-budget",
         "--verbose",
         "--json",
     ] {
@@ -84,10 +88,6 @@ fn the_arguments_of_the_command() {
         (
             &["export", "a", "--set", "x=1"],
             "unexpected argument '--set'",
-        ),
-        (
-            &["export", "a", "--ev", "--property", "bc7"],
-            "unexpected argument '--property'",
         ),
         (
             &["export", "a", "--verbose", "--json"],
@@ -226,5 +226,22 @@ fn converts_text_is_unchanged() {
         "done: 0 converted, 1 up to date, 1 skipped (0 on purpose), 0 failed, validation off, 0 cancelled",
     ] {
         assert!(err.replace('/', "\\").contains(&line.replace('/', "\\")), "{line}\n{err}");
+    }
+}
+
+#[test]
+fn a_bad_flag_starts_no_program() {
+    let b = Bench::new();
+    for flags in [
+        &["--mem-budget", "0"][..],
+        &["--ev", "--property", "nonsense"],
+        &["--property", "bc7"],
+    ] {
+        let error = |verb| {
+            let (code, _, err) = b.run(&[&[verb, r"..\project"][..], flags].concat());
+            assert_eq!(code, 2, "{err}");
+            err.split("Usage:").next().unwrap().trim().to_string()
+        };
+        assert_eq!(error("export"), error("convert"), "{flags:?}");
     }
 }

@@ -399,6 +399,11 @@ pub struct ConvertArgs {
     pub dry_run: bool,
 }
 
+fn checked_property(s: &str) -> Result<String, String> {
+    s.parse::<PropertyGroup>()?;
+    Ok(s.to_owned())
+}
+
 #[derive(Args)]
 pub struct ExportArgs {
     /// The project folder.
@@ -422,6 +427,20 @@ pub struct ExportArgs {
     /// output). Without it such outputs are kept and counted.
     #[arg(long, visible_alias = "encoder-version")]
     pub ev: bool,
+    /// Worker threads (0 = all cores).
+    #[arg(long, default_value_t = 0)]
+    pub jobs: usize,
+    /// Memory budget, e.g. 8G or 512M (default 50% of RAM).
+    #[arg(long)]
+    pub mem_budget: Option<String>,
+    /// With --ev, re-encode only outputs that have every listed property (comma-separated); repeat the flag for
+    /// alternatives. Words: a format (bc1, bc3, bc7, ...), alpha, cutout, mips, or a texture type.
+    #[arg(long = "property", requires = "ev", value_parser = checked_property)]
+    pub property: Vec<String>,
+    /// Decode and check each DDS this run encodes, and check current outputs left unchecked (VAL-* codes,
+    /// exit 4 on a validation error). Otherwise the Validate exported DDS setting applies.
+    #[arg(long)]
+    pub validate: bool,
     /// Print a line per file, and all details, instead of the summary.
     #[arg(long, conflicts_with = "json")]
     pub verbose: bool,

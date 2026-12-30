@@ -659,7 +659,8 @@ fn export_mode() -> ExportMode {
         cancel: CancelToken::default(),
         events: None,
         foreign: false,
-        ev: false,
+        ev: Default::default(),
+        flags: Default::default(),
         approvals: Default::default(),
     }
 }

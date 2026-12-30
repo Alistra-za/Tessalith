@@ -7,7 +7,7 @@ use super::super::{AppModel, Approvals, PLAN_CHANGED};
 use super::check::{check, written};
 use super::inventory::{inspect, stopped, Inspected};
 use super::ready;
-use engine::api::{BatchSummary, CancelToken, CHECKED_IN_PLACE_FAILED};
+use engine::api::{BatchSummary, CancelToken, EvScope, CHECKED_IN_PLACE_FAILED};
 use engine::command_wire::{
     ExportRequest, ExportResult, FromProgram, PlannedFile, RunPhase, RunTotals, ScanState,
     RESULT_SCHEMA,
@@ -75,13 +75,34 @@ fn result(
         (r.exit_code, r.message) = (code, Some(why));
         return r;
     }
+    let ev = if !req.ev {
+        EvScope::Off
+    } else if req.flags.property.is_empty() {
+        EvScope::All
+    } else {
+        let groups = req
+            .flags
+            .property
+            .iter()
+            .map(|s| s.parse())
+            .collect::<Result<_, _>>();
+        match groups.and_then(EvScope::matching) {
+            Ok(scope) => scope,
+            Err(why) => {
+                r.exit_code = 2;
+                r.message = Some(why);
+                return r;
+            }
+        }
+    };
     let (to, events) = channel();
     m.export_mode = Some(ExportMode {
         out: req.out.clone(),
         cancel: cancel.clone(),
         events: Some(to),
         foreign: req.overwrite_foreign,
-        ev: req.ev,
+        ev,
+        flags: req.flags.clone(),
         approvals: Approvals::new(),
     });
     let mut c = Export {

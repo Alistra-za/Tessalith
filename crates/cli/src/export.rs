@@ -9,7 +9,7 @@ use engine::api::{BatchSummary, CancelToken, EngineError};
 use engine::codes::Code;
 use engine::command_wire::{
     BatchTotals, Choice, Command, CommandResult, EntryPreview, ExportRequest, ExportResult,
-    FromProgram, Issue, PlannedFile, RunPhase, RunTotals, ScanState,
+    FromProgram, Issue, PlannedFile, RunFlags, RunPhase, RunTotals, ScanState,
 };
 use engine::discover::effective_output_root;
 use engine::events::{EventKind, EventSink, JsonLinesSink};
@@ -57,6 +57,17 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         accept_questions: a.accept_questions,
         overwrite_foreign: a.overwrite_foreign,
         ev: a.ev,
+        flags: RunFlags {
+            jobs: a.jobs,
+            mem_budget: a
+                .mem_budget
+                .as_deref()
+                .map(crate::args::parse_bytes)
+                .transpose()?
+                .unwrap_or(0),
+            validate: a.validate,
+            property: a.property.clone(),
+        },
     })
 }
 
@@ -910,6 +921,25 @@ mod tests {
             let got = [r.dry_run, r.accept_questions, r.overwrite_foreign, r.ev];
             assert_eq!(got, want, "{flag}");
         }
+        let r = asked(&args(&[
+            ".",
+            "--jobs",
+            "3",
+            "--mem-budget",
+            "512M",
+            "--validate",
+            "--ev",
+            "--property",
+            "Mips,bc7",
+            "--property",
+            "bc1",
+        ]));
+        assert_eq!(
+            serde_json::to_value(r).unwrap()["flags"],
+            serde_json::json!({
+                "jobs": 3, "mem_budget": 536870912, "validate": true, "property": ["Mips,bc7", "bc1"]
+            })
+        );
     }
 
     fn asked(a: &ExportArgs) -> ExportRequest {

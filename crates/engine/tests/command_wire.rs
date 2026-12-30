@@ -187,13 +187,15 @@ fn every_message_makes_the_round_trip() {
             accept_questions: false,
             overwrite_foreign: true,
             ev: true,
+            flags: Default::default(),
         }),
     };
     assert_eq!(
         line(&request(Some("o"))),
         concat!(
-            r#"{"request":{"protocol":1,"command":{"export":{"folder":"p q","out":"o","dry_run":true,"#,
-            r#""accept_questions":false,"overwrite_foreign":true,"ev":true}}}}"#,
+            r#"{"request":{"protocol":2,"command":{"export":{"folder":"p q","out":"o","dry_run":true,"#,
+            r#""accept_questions":false,"overwrite_foreign":true,"ev":true,"#,
+            r#""flags":{"jobs":0,"mem_budget":0,"validate":false,"property":[]}}}}}"#,
             "\n"
         )
     );
@@ -208,7 +210,7 @@ fn every_message_makes_the_round_trip() {
     };
     assert_eq!(
         line(&hello),
-        "{\"hello\":{\"protocol\":1,\"version\":\"3.7.0\"}}\n"
+        "{\"hello\":{\"protocol\":2,\"version\":\"3.7.0\"}}\n"
     );
     let mut all = vec![hello];
     use RunPhase::*;
@@ -322,6 +324,7 @@ fn a_cut_or_oversized_line_is_refused() {
             accept_questions: false,
             overwrite_foreign: false,
             ev: false,
+            flags: Default::default(),
         }),
     });
     let read = |bytes: &[u8], limit| {
@@ -559,6 +562,7 @@ fn a_path_that_is_not_unicode_can_be_sent() {
             accept_questions: false,
             overwrite_foreign: false,
             ev: false,
+            flags: Default::default(),
         }),
     };
     let mut out = vec![];

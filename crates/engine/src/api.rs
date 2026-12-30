@@ -3944,6 +3944,10 @@ impl Engine {
         cache: &AnalysisCache,
     ) -> Result<(Plan, BTreeSet<String>, BTreeSet<String>), EngineError> {
         let req = &p.req;
+        #[cfg(feature = "test-hooks")]
+        if let Some(observer) = cache.plan_requests.get() {
+            let _ = observer.send(req.clone());
+        }
         let registry = &p.registry;
         let (target, target_src, preset_id) = (p.target, &p.target_src, &p.preset_id);
         let (files, file_scopes) = (&p.files, &p.file_scopes);

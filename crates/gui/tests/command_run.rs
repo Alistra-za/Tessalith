@@ -38,6 +38,7 @@ pub(crate) fn request(root: &Path) -> ExportRequest {
         accept_questions: false,
         overwrite_foreign: false,
         ev: false,
+        flags: Default::default(),
     }
 }
 
@@ -2792,6 +2793,37 @@ fn trial_sources_inside_the_output() {
         assert!(
             !text.contains("matches no file") && !text.contains("Put the source"),
             "{text}"
+        );
+    }
+}
+
+#[test]
+fn jobs_and_memory_reach_every_plan_and_phase() {
+    let d = tempfile::tempdir().unwrap();
+    let root = also(d.path());
+    let mut raw = serde_json::to_value(request(&root)).unwrap();
+    raw["flags"] = json!({"jobs": 2, "mem_budget": 536870912, "validate":true, "property":[]});
+    let req = serde_json::from_value(raw).unwrap();
+    let session = support::session();
+    let (send, seen) = std::sync::mpsc::channel();
+    session.cache().plan_requests.set(send).unwrap();
+    let mut m = AppModel::new(GuiSettings::default(), None, session);
+    let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+    assert_eq!(r.exit_code, 0, "{r:#?}");
+    let plans: Vec<_> = seen.try_iter().collect();
+    assert!(plans[0].plan_only);
+    for plan in &plans {
+        assert_eq!((plan.jobs, plan.mem_budget), (2, 536870912));
+        if !plan.plan_only {
+            assert!(plan.validate);
+        }
+    }
+    for name in ["Mod PBR", "Mod Vanilla", "Mod CM"] {
+        assert!(
+            plans
+                .iter()
+                .any(|p| !p.plan_only && p.output_root.ends_with(name)),
+            "{name}"
         );
     }
 }

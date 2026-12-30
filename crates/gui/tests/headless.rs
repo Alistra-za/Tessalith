@@ -195,6 +195,7 @@ fn export_of(folder: &Path) -> ExportRequest {
         accept_questions: false,
         overwrite_foreign: false,
         ev: false,
+        flags: Default::default(),
     }
 }
 

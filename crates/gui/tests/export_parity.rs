@@ -815,3 +815,69 @@ fn the_guides_example_runs() {
     assert_eq!((images, exports), (3, 2));
     assert!(at.join("OakBeam-out/PBRNIFPatcher/OakBeam.json").is_file());
 }
+
+#[test]
+fn validate_checks_every_output_and_exits_4_on_a_bad_one() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("Mod/checker.png"), 42);
+    let run = |args: &[&str]| {
+        let args = [&["export", "Mod", "-o", "out", "--json"][..], args].concat();
+        result(
+            sdc(&at, &at.join("app"), &args)
+                .env("SDC_TEST_FAIL_VALIDATION", "checker")
+                .output()
+                .unwrap(),
+        )
+    };
+    let first = run(&[]);
+    assert_eq!(first.exit_code, 0, "{first:?}");
+    assert!(!first.validated);
+    support::colour(&at.join("Mod/other.png"), 71);
+    for checked in [1, 0] {
+        let r = run(&["--validate"]);
+        assert_eq!(r.exit_code, 4, "{r:?}");
+        assert!(r.validated);
+        let RunTotals::Plain { summary, .. } = r.run else {
+            panic!()
+        };
+        let s = engine::api::BatchSummary::from(summary);
+        assert_eq!(
+            (
+                s.converted,
+                s.checked,
+                s.checked_failed,
+                s.validation_failed
+            ),
+            (1, checked, checked, 1 - checked)
+        );
+    }
+}
+
+#[test]
+fn property_limits_ev() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let out = at.join("out");
+    support::colour(&at.join("Mod/a.png"), 42);
+    support::colour(&at.join("Mod/b.png"), 71);
+    std::fs::write(
+        at.join("Mod/sdc.toml"),
+        r#"[files."a.png"]
+format = "bc1"
+[files."b.png"]
+format = "bc7"
+"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let args = [&["export", "Mod", "-o", "out", "--json"][..], args].concat();
+        let r = result(sdc(&at, &at.join("app"), &args).output().unwrap());
+        assert_eq!(r.exit_code, 0, "{r:?}");
+    };
+    run(&[]);
+    age(&out, |_| true);
+    assert_eq!(older(&out).len(), 2);
+    run(&["--ev", "--property", "bc7"]);
+    assert_eq!(older(&out), BTreeSet::from([out.join("a.dds")]));
+}

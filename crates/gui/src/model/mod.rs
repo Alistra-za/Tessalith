@@ -2949,6 +2949,10 @@ impl AppModel {
         let mut req = BatchRequest::new(vec![], PathBuf::new(), Target::Cs);
         req.inputs = vec![root];
         req.own_exports = self.own_exports();
+        if let Some(mode) = &self.export_mode {
+            req.jobs = mode.flags.jobs;
+            req.mem_budget = mode.flags.mem_budget;
+        }
         req.own_layout_only = self.export_mode.is_none();
         req.set_export(self.output_root());
         // TA10, P15: while a tick is on the plan is the PBR phase's (its folder, the whole location skipped).
@@ -5739,9 +5743,6 @@ impl AppModel {
         } else {
             engine::api::OnExisting::IfChanged
         };
-        if self.export_mode.as_ref().is_some_and(|mode| mode.ev) {
-            req.ev = engine::api::EvScope::All;
-        }
         req.low_detail = if self.settings.checks.low_detail {
             engine::api::LowDetailMode::Warn
         } else {
@@ -5749,6 +5750,10 @@ impl AppModel {
         };
         req.write_only = self.write_only();
         req.validate = self.settings.validate_exports;
+        if let Some(mode) = &self.export_mode {
+            req.ev.clone_from(&mode.ev);
+            req.validate |= mode.flags.validate;
+        }
         Some(req)
     }
 

@@ -16,7 +16,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 /// Moves with any change that `sdc` or the program can't read from the other.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// `ExportResult::schema`.
 pub const RESULT_SCHEMA: u32 = 1;
 /// The longest line the program reads, in bytes with its newline.
@@ -48,8 +48,21 @@ pub struct ExportRequest {
     pub dry_run: bool,
     pub accept_questions: bool,
     pub overwrite_foreign: bool,
-    /// Encode the outputs of an older encode version again (`EvScope::All`).
+    /// Encode the outputs of an older encode version again, limited by any property groups.
     pub ev: bool,
+    pub flags: RunFlags,
+}
+
+/// What the flags of one run change. The default changes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunFlags {
+    /// Zero uses all cores.
+    pub jobs: usize,
+    /// Bytes. Zero uses half of RAM.
+    pub mem_budget: u64,
+    pub validate: bool,
+    /// As typed, before PropertyGroup sorts its words.
+    pub property: Vec<String>,
 }
 
 /// To `sdc`: `Hello` at once, and one `Result` as the last message.
