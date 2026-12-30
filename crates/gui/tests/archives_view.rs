@@ -11272,6 +11272,95 @@ fn a_drop_without_a_folder_leaves_the_earlier_drop_alone() {
     }
 }
 
+/// NB-23 review 1: the later of two waiting choices wins, also when the earlier one is applied first.
+#[test]
+fn the_later_of_two_waiting_choices_wins() {
+    let fx = Fx::new();
+    let (a, b) = (fx.dir.path().join("A"), fx.dir.path().join("B"));
+    for p in [&a, &b] {
+        std::fs::create_dir(p).unwrap();
+    }
+    for link in [false, true] {
+        let gates: [std::sync::Arc<std::sync::Mutex<()>>; 2] = Default::default();
+        let mut m = chosen(&fx);
+        if link {
+            hold_export_look(&mut m, &gates[1]);
+            m.set_project_export(Some(&b));
+            poll_for(&mut m, "the link", |m| m.project_export_link().is_some());
+        }
+        let held_a = gates[0].lock().unwrap();
+        let held_b = gates[1].lock().unwrap();
+        hold_looks(&mut m, &gates[0]);
+        m.drop_folders(std::slice::from_ref(&a));
+        if link {
+            m.use_project_export();
+        } else {
+            hold_looks(&mut m, &gates[1]);
+            m.drop_folders(std::slice::from_ref(&b));
+        }
+        // So that A is applied before B answers.
+        m.look_gate = None;
+        drop(held_a);
+        poll_for(&mut m, "the first choice", |m| {
+            m.create.input.as_deref() == Some(a.as_path())
+        });
+        drop(held_b);
+        poll_a_while(&mut m);
+        assert_eq!(m.create.input.as_deref(), Some(b.as_path()), "link {link}");
+        assert_ne!(m.create_problem().as_deref(), Some(CHECKING), "link {link}");
+    }
+}
+
+/// NB-23 review 1: a drop made while a Create waits to start is not applied to the form that run leaves.
+#[test]
+fn a_drop_made_while_a_create_waits_to_start_is_not_applied_after_it() {
+    let fx = Fx::new();
+    let other = fx.dir.path().join("Other");
+    std::fs::create_dir(&other).unwrap();
+    let (mut m, _) = over_an_open_archive(&fx);
+    let input = m.create.input.clone();
+    let gates: [std::sync::Arc<std::sync::Mutex<()>>; 2] = Default::default();
+    let held_create = gates[0].lock().unwrap();
+    let held_drop = gates[1].lock().unwrap();
+    hold_looks(&mut m, &gates[0]);
+    m.start_create();
+    hold_looks(&mut m, &gates[1]);
+    m.drop_folders(std::slice::from_ref(&other));
+    m.look_gate = None;
+    drop(held_create);
+    finish_create(&mut m);
+    drop(held_drop);
+    poll_a_while(&mut m);
+    assert_eq!(m.create.input, input);
+}
+
+/// NB-23 review 2: clicks on the link of a folder that has gone leave nothing waiting.
+#[test]
+fn two_clicks_on_the_link_of_a_folder_that_has_gone_leave_nothing_waiting() {
+    let fx = Fx::new();
+    let export = fx.dir.path().join("Export");
+    for can_start in [true, false] {
+        std::fs::create_dir_all(&export).unwrap();
+        let gate = std::sync::Arc::new(std::sync::Mutex::new(()));
+        let mut m = chosen(&fx);
+        hold_export_look(&mut m, &gate);
+        m.set_project_export(Some(&export));
+        poll_for(&mut m, "the link", |m| m.project_export_link().is_some());
+        std::fs::remove_dir(&export).unwrap();
+        let held = gate.lock().unwrap();
+        m.export_looks.fail_starts = !can_start;
+        m.use_project_export();
+        m.use_project_export();
+        drop(held);
+        poll_a_while(&mut m);
+        assert_ne!(
+            m.create_problem().as_deref(),
+            Some(CHECKING),
+            "can start {can_start}"
+        );
+    }
+}
+
 #[test]
 fn an_open_or_a_dismissed_result_keeps_a_choice_being_checked() {
     let fx = Fx::new();

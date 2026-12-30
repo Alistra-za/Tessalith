@@ -2004,8 +2004,8 @@ pub struct ArchivesModel {
     project_export_there: bool,
     /// The looks at `project_export` (Note ST1).
     pub export_looks: super::looks::FolderLooks,
-    /// The link click that waits for a look: the folder, its choice's `input_seq` and the draft it was made in.
-    use_export: Option<(PathBuf, u64, u64)>,
+    /// The link click that waits for a look: the folder and its choice's `input_seq`.
+    use_export: Option<(PathBuf, u64)>,
     /// Moves on every choice of the Mod folder.
     input_seq: u64,
     /// The window a look wakes, set by `SdcApp::ui` and the page.
@@ -2640,7 +2640,9 @@ impl ArchivesModel {
             return;
         }
         if let Some(p) = self.project_export.clone() {
-            self.use_export = Some((p, self.new_choice(), self.draft_id));
+            // An earlier click's choice goes with it, or nothing would ever end its wait.
+            self.end_link();
+            self.use_export = Some((p, self.new_choice()));
         }
         self.recheck_project_export();
     }
@@ -2666,7 +2668,7 @@ impl ArchivesModel {
 
     /// The link click is over with no folder chosen.
     fn end_link(&mut self) {
-        if let Some((_, ticket, _)) = self.use_export.take() {
+        if let Some((_, ticket)) = self.use_export.take() {
             self.end_choice(ticket);
         }
     }
@@ -2679,7 +2681,7 @@ impl ArchivesModel {
         // Whether it holds a folder is not known yet: on Create the drop counts as a choice from now on.
         let claimed = self.tab == PageTab::Create && self.claim_input_choice();
         let ticket = claimed.then(|| self.new_choice());
-        let (seq, generation, draft) = (self.drop_seq, self.generation, self.draft_id);
+        let (seq, generation) = (self.drop_seq, self.generation);
         let started = self.look(move || {
             let archive = dropped_archive(&paths).cloned();
             let folder = match archive {
@@ -2699,7 +2701,7 @@ impl ArchivesModel {
                         (m.drop_done, m.drop_opened) = (seq, Some(m.generation));
                     }
                 } else if let (Some(folder), Some(t), true) = (folder, ticket, current) {
-                    if draft == m.draft_id && (m.tab == PageTab::Create || m.drop_switched) {
+                    if m.tab == PageTab::Create || m.drop_switched {
                         m.drop_done = m.drop_done.max(seq);
                         m.supersede(t);
                         m.apply_input(folder, t);
@@ -2811,10 +2813,10 @@ impl ArchivesModel {
             }
             return;
         }
-        let Some((folder, ticket, draft)) = self.use_export.take() else {
+        let Some((folder, ticket)) = self.use_export.take() else {
             return;
         };
-        if self.end_choice(ticket) && self.project_export_there && draft == self.draft_id {
+        if self.end_choice(ticket) && self.project_export_there {
             self.supersede(ticket);
             self.apply_input(folder, ticket);
         }
@@ -3457,13 +3459,12 @@ impl ArchivesModel {
             }
         };
         // Which folder it is decides what becomes of the picked files, so nothing changes until the answer.
-        let draft = self.draft_id;
         // Older than every choice still waiting.
         self.input_looks.insert(0, ticket);
         let started = self.look(move || {
             let same = same_folder(&old, &folder) == Some(true);
             Box::new(move |m: &mut ArchivesModel| {
-                if m.end_choice(ticket) && draft == m.draft_id && m.no_job_runs() {
+                if m.end_choice(ticket) && m.no_job_runs() {
                     m.supersede(ticket);
                     m.choose_input(folder, same);
                 }
@@ -3851,6 +3852,8 @@ impl ArchivesModel {
         self.create.exclude_files.clear();
         self.exclude_note = None;
         self.kept = None;
+        // A choice made while this run waited to start is not for the form it leaves.
+        self.input_looks.clear();
         self.draft_id += 1;
         self.pick_generation += 1;
         self.exclude_pending = None;
