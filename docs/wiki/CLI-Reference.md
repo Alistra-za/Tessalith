@@ -353,7 +353,7 @@ Plans the batch, then encodes every file whose status is ready. The first input 
 | `--ev` (alias `--encoder-version`) | off | With `if-changed`, also encode again the outputs written by an older encode version ([after an update](#re-encoding-after-an-update)). |
 | `--property <words>` | none | With `--ev`, only the outputs that have every word of the list. Repeatable: any list may match ([the words](#property-words)). |
 | `--validate` | off | Decode each output again after encoding and check it ([what is checked](Validation-and-Output.md#what-is-checked)). Without the flag the `done` line says `validation off` ([unless a complex output failed](#reading-the-log)). With it and `--on-existing if-changed`, outputs an earlier run left unchecked are checked in place, without encoding them again. <!-- D:LG1,LG10 --> |
-| `--dry-run` | off | Plan and report, write nothing. It doesn't look at existing outputs: `ready` also counts files a real run finds up to date or [keeps](#not-written). Only an [Also export](#also-export-as-vanilla--cm) reads the records of its PBR and Vanilla folders, to tell which files it would copy, and stops when it can't. |
+| `--dry-run` | off | Plan and report, write nothing. Both `convert` and `export` check for files in the way of folders and folders in the way of files, but can't tell whether a folder allows writing. For `convert`, `ready` also counts files a real run finds up to date or [keeps](#not-written). Only an [Also export](#also-export-as-vanilla--cm) reads the records of its PBR and Vanilla folders, to tell which files it would copy, and stops when it can't. |
 
 The GUI always runs with the defaults (all cores, 50% of RAM). These two flags are the only way to change them.
 
@@ -635,7 +635,7 @@ Questions (1):
 
 ### Dry run of an export
 
-`--dry-run` looks at every file that is there, unlike [that of `convert`](#sdc-convert), and ends with the exit code the export would have, as far as it can tell. <!-- D:PX39 --> `--verbose` adds the files that are fine and each PGPatcher entry.
+`--dry-run` checks existing files against the export records, unlike [that of `convert`](#sdc-convert), and ends with the exit code the export would have, as far as it can tell. <!-- D:PX39 --> `--verbose` adds the files that are fine and each PGPatcher entry.
 
 | List | It means |
 |---|---|

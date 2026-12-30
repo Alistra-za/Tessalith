@@ -6217,10 +6217,28 @@ impl Engine {
         }
         summary.unmade = plan.not_made(&skips);
         if req.dry_run {
-            if cancel.is_cancelled() {
-                plan.ready_jobs().for_each(|j| summary.cancel(j));
-            } else {
-                summary.ready = plan.ready_jobs().count() as u32;
+            if let Some(e) = folder_conflict(&req.output_root) {
+                let root = req.output_root.display();
+                return Err(Stopped {
+                    error: EngineError::Fatal(format!("output root {root}: {e}")),
+                    unmade: plan.not_run(),
+                    lines: vec![],
+                });
+            }
+            for job in plan.ready_jobs() {
+                if cancel.is_cancelled() {
+                    summary.cancel(job);
+                } else if let Some(error) = write_conflict(req, &job.output) {
+                    let stage = Stage::Write;
+                    summary.failed += 1;
+                    let entry = Unmade::failed(&job.input, &job.output, stage, &error);
+                    summary.unmade.push(entry);
+                    let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));
+                    let ended = EventKind::FileFailed { stage, error };
+                    rep.emit_job(Some(&key(&job.output)), set, path, ended);
+                } else {
+                    summary.ready += 1;
+                }
             }
             summary.cancelled.sort();
             rep.emit(None, None, done_event(&summary));
@@ -7563,6 +7581,30 @@ fn check_up_front(
         }
     }
     Ok(())
+}
+
+/// The OS error create_dir_all would give for a file in the way, without trying a write.
+fn folder_conflict(folder: &Path) -> Option<std::io::Error> {
+    let _file = crate::inventory::file_on_the_way(folder)?;
+    #[cfg(windows)]
+    let code = windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS as i32;
+    #[cfg(not(windows))]
+    let code = if _file == folder { 17 } else { 20 }; // EEXIST at the leaf, ENOTDIR above it.
+    Some(std::io::Error::from_raw_os_error(code))
+}
+
+/// Only path conflicts. A dry run neither opens the destination nor tests write access.
+pub(crate) fn write_conflict(req: &BatchRequest, output: &Path) -> Option<String> {
+    match std::fs::symlink_metadata(output) {
+        Ok(m) if m.is_dir() && req.on_existing != OnExisting::Skip => {
+            Some(format!("{} is a folder", output.display()))
+        }
+        Err(_) => {
+            let error = folder_conflict(output.parent()?)?;
+            Some(format!("{}: {error}", output.display()))
+        }
+        _ => None,
+    }
 }
 
 fn done_event(s: &BatchSummary) -> EventKind {

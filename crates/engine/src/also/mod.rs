@@ -1186,8 +1186,9 @@ fn do_copies(
         let emit =
             |kind: EventKind| rep.emit_job(Some(&key), Some(&job.set_key), Some(&job.input), kind);
         if req.dry_run {
-            copied += 1;
-            sum.ready += 1;
+            copied += u32::from(crate::api::write_conflict(req, &job.output).is_none());
+            // Let the batch check the path and count the copy in its dry-run total.
+            plan.jobs.push(c.job);
             continue;
         }
         if cancel.is_cancelled() {

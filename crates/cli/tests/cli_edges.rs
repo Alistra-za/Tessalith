@@ -459,3 +459,63 @@ fn a_cancel_while_planning_exits_1_and_lists_the_pending_files() {
         assert!(!out.join("a.dds").exists() && !out.join("b.dds").exists());
     }
 }
+
+fn destination_conflict(path: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("in");
+    img(&input.join(if path == "out/textures" {
+        "textures/a.png"
+    } else {
+        "a.png"
+    }));
+    let at = d.path().join(path);
+    if path.ends_with(".dds") {
+        std::fs::create_dir_all(at).unwrap();
+    } else {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, b"x").unwrap();
+    }
+    let out = d.path().join(if path == "parent" {
+        "parent/out"
+    } else {
+        "out"
+    });
+    let before = tree(d.path());
+    let dry = convert(&input, &out, &["--dry-run"]).output().unwrap();
+    assert_eq!(tree(d.path()), before);
+    let real = convert(&input, &out, &[]).output().unwrap();
+    assert_ne!(code(&real), 0, "{path}: {}", stderr(&real));
+    assert_eq!(
+        code(&dry),
+        code(&real),
+        "{path}: {} vs {}",
+        stderr(&dry),
+        stderr(&real)
+    );
+    assert_eq!(failures(&dry), failures(&real), "{path}");
+    if code(&real) == 3 {
+        assert_eq!(events(&dry).last(), events(&real).last());
+    } else {
+        assert!(!stderr(&dry).contains("1 ready"));
+    }
+}
+
+#[test]
+fn trial_convert_root_file() {
+    destination_conflict("out");
+}
+
+#[test]
+fn trial_convert_root_below_file() {
+    destination_conflict("parent");
+}
+
+#[test]
+fn trial_convert_folder_at_dds() {
+    destination_conflict("out/a.dds");
+}
+
+#[test]
+fn trial_convert_file_in_output_tree() {
+    destination_conflict("out/textures");
+}

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: `sdc convert --dry-run` reports a file blocking an output folder or a folder blocking a DDS file with the same error as a conversion.
 - Fixed: Tessalith warns when the export folder inside a project contains source images that the folder scan skips.
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
 - Fixed: `sdc uv` reports why an archive could not be opened for each affected mesh.
