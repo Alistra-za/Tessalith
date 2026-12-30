@@ -103,6 +103,9 @@ pub enum Refused {
     Collision(String),
     #[error("{0}")]
     Limit(String),
+    /// Why a block can't go under another node.
+    #[error("{0}")]
+    Move(String),
 }
 
 impl From<WriteError> for Refused {
