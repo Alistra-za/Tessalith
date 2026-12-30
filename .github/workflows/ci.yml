@@ -40,7 +40,7 @@ jobs:
           SHA: ${{ github.sha }}
           TREE: ${{ github.event.head_commit.tree_id }}
         run: |
-          # Only main's test jobs save the build cache, so they run when the dependencies or the compiler changed.
+          # Test branches read main's build cache and save none, so main's test jobs run when the dependencies or the compiler changed.
           for f in Cargo.lock rust-toolchain.toml; do
             old=$(gh api "repos/$REPO/contents/$f?ref=$BEFORE" --jq .sha) || exit 0
             new=$(gh api "repos/$REPO/contents/$f?ref=$SHA" --jq .sha) || exit 0
@@ -83,7 +83,7 @@ jobs:
   test:
     needs: tested
     # !cancelled(): `tested` is skipped on every other branch, and a failed one must not skip the tests.
-    if: ${{ !cancelled() && needs.tested.outputs.green != 'true' }}
+    if: ${{ !cancelled() && (needs.tested.result != 'success' || needs.tested.outputs.green != 'true') }}
     strategy:
       fail-fast: false
       matrix:

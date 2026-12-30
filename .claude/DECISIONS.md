@@ -5280,6 +5280,6 @@ The owner said yes to the list of the trial (agents with `sdc` and Blender only)
 
 ## Note VX — Tests once per commit, ownership reviews, index-lint at the commit (owner, 2026-12-30)
 
-- **VX1 CI on `main` skips the two test jobs when the same tree passed CI as `test/*`.** The job `tested` in `ci.yml` looks for the commit's tree among the last 100 successful push runs, on a `test/` branch; a merge made after the test run has a new commit but may have the same tree. Lint always runs. The tests run after all when `Cargo.lock` or `rust-toolchain.toml` differs from `main` before the push, because only `main` saves the build cache, and when any lookup fails.
+- **VX1 CI on `main` skips the two test jobs when the same tree passed CI as `test/*`.** The job `tested` in `ci.yml` looks for the commit's tree among the last 100 successful push runs, on a `test/` branch; a merge made after the test run has a new commit but may have the same tree. Lint always runs. The tests run after all when `Cargo.lock` or `rust-toolchain.toml` differs from `main` before the push, because test branches read `main`'s build cache and save none, and when any lookup fails.
 - **VX2 A change to who owns a file is reviewed against a table** of every place by every source, with a run of the built program, in the first round (`CODING_STANDARDS.md`). In 3.7.1 review rounds kept finding holes of one kind in the same fix.
-- **VX3 `.githooks/pre-commit` also runs `tools/index-lint.py`** (adds to JT9's list): a wrong "Next number" in the backlog turned `main` red on 2026-12-30.
+- **VX3 `.githooks/pre-commit` also runs `tools/index-lint.py`** where the `py` launcher exists (adds to JT9's list): a wrong "Next number" in the backlog turned `main` red on 2026-12-30.

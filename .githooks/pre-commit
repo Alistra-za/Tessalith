@@ -14,7 +14,7 @@ fi
 if command -v py >/dev/null 2>&1; then
     if ! lint=$(py -3.13 -I -B -X utf8 tools/index-lint.py 2>&1); then
         printf '%s\n' "$lint" | sed 's/^/pre-commit: /' >&2
-        echo "pre-commit: index-lint failed; run py -3.13 -I tools/index-lint.py --fix, fill the empty cells and stage .claude/shortcut.md or .claude/backlog.md" >&2
+        echo "pre-commit: index-lint failed. Shortcut rows: run py -3.13 -I tools/index-lint.py --fix and fill the empty cells. Backlog rows: correct .claude/backlog.md by hand. Then stage the file" >&2
         fail=1
     fi
 fi
