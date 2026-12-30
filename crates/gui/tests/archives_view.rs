@@ -5380,36 +5380,41 @@ fn create_stops_and_joins_a_reader_that_is_still_running() {
     let (mut h, dest) = create_tab(&fx, &input);
     run_create(&mut h);
     close_result(&mut h);
-    // A rendezvous: once the reader has taken two, the archive and its one block of sizes are sent, and all that is
-    // left to it is the held "done".
-    let (hold, held) = std::sync::mpsc::sync_channel(0);
+    let (hold, held) = channel();
     h.state_mut().hold_messages.push_back(held);
     h.state_mut().open(dest.join("MyMod.bsa"));
-    for _ in 0..2 {
-        hold.send(()).expect("the reader waits for this message");
-    }
-    // The click joins the worker, so another thread ends its hold, and only once it has been told to stop.
-    let told = h.state().open_stop_flag();
-    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let release = std::thread::spawn({
-        let released = released.clone();
-        move || {
-            let end = Instant::now() + Duration::from_secs(30);
-            while !told.load(std::sync::atomic::Ordering::Relaxed) && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            released.store(true, std::sync::atomic::Ordering::SeqCst);
-            drop(hold);
-            told.load(std::sync::atomic::Ordering::Relaxed)
-        }
+    // A send only lets the reader proceed. Closing Browse before the sizes land can end it before the held Done.
+    hold.send(()).unwrap();
+    release(&mut h, &hold, "the sizes", |m| {
+        opened(m).is_some_and(|o| !o.sizes.contains(&SizeCell::Pending))
     });
+    assert!(!h.state().open_worker_finished());
+
+    // Let the destination check and the join run off the window thread, so we can keep Done held through both.
+    let told = h.state().open_stop_flag();
+    h.state_mut().look_gate = Some(Arc::new(|| {}));
     h.state_mut().start_create();
+    wait(&mut h, "Browse to close", |m| {
+        matches!(m.browse, Browse::Empty)
+    });
+    h.state_mut().look_gate = None;
     assert!(
-        released.load(std::sync::atomic::Ordering::SeqCst),
+        told.load(std::sync::atomic::Ordering::Relaxed),
+        "the reader was never told to stop"
+    );
+    assert!(
+        h.state().create_checking(),
         "Create went on beside the reader"
     );
-    assert!(release.join().unwrap(), "the reader was never told to stop");
-    assert!(matches!(h.state().browse, Browse::Empty));
+    drop(hold);
+    // Wait for the answer that lets Create proceed. A slow look that merely drops the handle can't pass.
+    finish_create(h.state_mut());
+    assert_eq!(
+        h.state().readers_joined,
+        1,
+        "Create never joined the reader"
+    );
+    create_ok(h.state());
 }
 
 // ---- Exclude from pack (owner, 2026-12-01) ----

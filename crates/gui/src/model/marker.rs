@@ -45,6 +45,7 @@ pub const MARKER_FILE: &str = "marker_e.dds";
 impl AppModel {
     /// The menu entry: open the dialog.
     pub fn open_marker_dialog(&mut self) {
+        self.marker_generation += 1;
         self.dialog = Some(Dialog::MakeMarker);
         self.marker_note = None;
         self.marker.kept = None;
@@ -120,7 +121,7 @@ impl AppModel {
         };
         self.pick(
             ctx,
-            PickerPurpose::MakeMarker,
+            PickerPurpose::MakeMarker(self.marker_generation),
             PickerSpec {
                 title: Some("Save marker cube"),
                 kind,
@@ -131,9 +132,9 @@ impl AppModel {
 
     /// A finished Save dialog: write, report, and close the dialog only when the file was written (a kept or failed
     /// write leaves it open to pick another name).
-    pub fn marker_picked(&mut self, path: &Path) {
-        // DT33: closing the dialog while the Save dialog was open is a cancel; this also never closes another dialog.
-        if self.dialog != Some(Dialog::MakeMarker) {
+    pub fn marker_picked(&mut self, path: &Path, generation: u64) {
+        // Closing cancels the Save even if the user has already opened another marker dialog (DT33, VY2).
+        if self.dialog != Some(Dialog::MakeMarker) || self.marker_generation != generation {
             return;
         }
         let (sev, text) = match make_marker(path, &self.marker) {

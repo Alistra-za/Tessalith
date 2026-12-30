@@ -2040,6 +2040,9 @@ pub struct ArchivesModel {
     /// a dropped sender ends the worker there.
     #[cfg(feature = "test-hooks")]
     pub hold_messages: std::collections::VecDeque<Receiver<()>>,
+    /// Tests: successful reader joins reported by completed looks.
+    #[cfg(feature = "test-hooks")]
+    pub readers_joined: usize,
     /// Tests: the next worker ends without sending anything.
     #[cfg(feature = "test-hooks")]
     pub drop_open_worker: bool,
@@ -3740,10 +3743,20 @@ impl ArchivesModel {
         self.joining += 1;
         let started = self.look(move || {
             let handles = std::mem::take(&mut *theirs.lock().unwrap_or_else(|e| e.into_inner()));
+            #[cfg(feature = "test-hooks")]
+            let mut joined = 0;
             for h in handles {
-                let _ = h.join();
+                let _result = h.join();
+                #[cfg(feature = "test-hooks")]
+                if _result.is_ok() {
+                    joined += 1;
+                }
             }
-            Box::new(|m: &mut ArchivesModel| {
+            Box::new(move |m: &mut ArchivesModel| {
+                #[cfg(feature = "test-hooks")]
+                {
+                    m.readers_joined += joined;
+                }
                 m.joining -= 1;
                 m.advance_release(Who::Create);
                 m.advance_release(Who::Pack);

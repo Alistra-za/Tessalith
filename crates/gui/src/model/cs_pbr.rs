@@ -674,6 +674,8 @@ pub struct CsPbrScan {
     /// Note RG6: `Supply` by canonical path, and whether the scan covers a game's own files.
     supply: RefCell<HashMap<String, Supply>>,
     whole_game: RefCell<Option<bool>>,
+    /// An empty mesh match is conclusive only with enabled origins, even after a restart (VY3).
+    has_origins: Cell<Option<bool>>,
     /// Cache even a failed probe until the stamp moves, Refresh or a landed evidence read.
     plugins_unread: Cell<Option<Result<bool, ()>>>,
     /// The two workers land independently. Neither can vouch for the other's read.
@@ -867,7 +869,15 @@ impl CsPbrScan {
         if let Some(r) = self.facts.borrow().get(key) {
             return r.clone();
         }
-        let r = self.with_store(db, |s| read_facts(s, key));
+        let r = self.with_store(db, |s| {
+            let facts = read_facts(s, key)?;
+            // A cancelled plugin pass still has all its meshes. Check the enabled origins once per stamp.
+            if facts.statics.is_empty() && self.has_origins.get().is_none() {
+                self.has_origins
+                    .set(Some(s.mods().is_ok_and(|mods| !mods.is_empty())));
+            }
+            Ok(facts)
+        });
         self.facts.borrow_mut().insert(key.clone(), r.clone());
         r
     }
@@ -894,6 +904,7 @@ impl CsPbrScan {
         *self.records.borrow_mut() = None;
         self.supply.borrow_mut().clear();
         *self.whole_game.borrow_mut() = None;
+        self.has_origins.set(None);
         self.plugins_unread.set(None);
         *self.store.borrow_mut() = None;
     }
@@ -1101,11 +1112,14 @@ impl AppModel {
                 None => StaticsStatus::Unused,
                 Some(k) => match self.scan_facts(k) {
                     Err(e) => StaticsStatus::NoScan(e),
-                    Ok(f) if f.statics.is_empty() => match self.scan_store_unsettled {
-                        true => StaticsStatus::Unsettled,
-                        false => StaticsStatus::Unused,
-                    },
-                    Ok(f) => StaticsStatus::Used(f.statics),
+                    Ok(f) if !f.statics.is_empty() => StaticsStatus::Used(f.statics),
+                    Ok(_)
+                        if self.scan_store_unsettled
+                            || self.cs_pbr.has_origins.get() == Some(false) =>
+                    {
+                        StaticsStatus::Unsettled
+                    }
+                    Ok(_) => StaticsStatus::Unused,
                 },
             },
         };
