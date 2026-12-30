@@ -176,6 +176,8 @@ pub struct RenderRequest {
     pub views: Vec<String>,
     /// The shapes of this name fill the picture.
     pub look_at: Option<String>,
+    /// Shapes that are left out, by name or `#` and the number.
+    pub hide: Vec<String>,
     /// The mesh as this clip of its own has it: an opening door.
     pub clip: Option<String>,
     /// The mesh as this animation file has the bones of `skeleton`, both .hkx. On disk, in an archive, or by game path.

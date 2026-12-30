@@ -1717,3 +1717,36 @@ fn a_broken_part_that_a_switch_does_not_show_fails_no_file() {
     assert_eq!(failed, 1, "{p:?}");
     assert!(p.problems.iter().any(|w| w.contains("Leaf")), "{p:?}");
 }
+
+#[test]
+fn a_hidden_shape_is_not_drawn() {
+    let (_d, file) = doors(&[], false);
+    let hidden = |hide: &[&str]| RenderRequest {
+        hide: hide.iter().map(|h| h.to_string()).collect(),
+        ..small()
+    };
+    let colours = |hide: &[&str]| {
+        let (_out, rows) = pictures(&file, &hidden(hide));
+        [RED, GREEN].map(|c| share(&rows[0].out, c) > 50)
+    };
+    assert_eq!(colours(&[]), [true, true]);
+    assert_eq!(colours(&["Post"]), [true, false]);
+    assert_eq!(colours(&["#4"]), [false, true]);
+    let why = |hide: &[&str]| {
+        let out = tempfile::tempdir().unwrap();
+        let r = run(std::slice::from_ref(&file), &hidden(hide), out.path());
+        match &r.rows[0] {
+            Row::Failed { why, .. } => why.clone(),
+            row => panic!("{row:?}"),
+        }
+    };
+    let e = why(&["Post", "Scabbard"]);
+    assert!(
+        e.contains("no shape Scabbard to hide") && e.contains("Leaf"),
+        "{e}"
+    );
+    assert!(why(&["Post", "Leaf"]).contains("no shape to draw"));
+    // What is left out fails nothing either.
+    std::fs::write(&file, broken_leaf()).unwrap();
+    assert_eq!(colours(&["Leaf"]), [false, true]);
+}

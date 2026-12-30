@@ -1123,6 +1123,7 @@ sdc nif render body.nif cuirass.nif --together --view front --view back --mo2 C:
 - **The light is a studio with soft boxes,** so metal has something to reflect. `--hdri <file.hdr>` takes your own. <!-- D:KJ1 -->
 - **Give `--mo2` or `--data` for the textures.** Without them only the folders above the mesh, or its archive, are searched. <!-- D:KJ6 -->
 - **Exit 1 means that the picture isn't what the game shows,** for example because a texture is missing. The picture is there, and its row says why. `--allow-missing` makes a missing texture a note. <!-- D:KJ5 -->
+- **Leave a shape out,** a scabbard for example: `--hide Scabbard`, more than once for more. <!-- D:OZ5 -->
 - **A door in motion:** `--clip Open --at 0,0.5,1` makes a picture for each second you name.
 - **Collision:** `--collision over` draws it over the model, `only` in place of it. Blue stands still, orange follows its node, green is moved by physics, purple is a trigger. <!-- D:KW3 -->
 

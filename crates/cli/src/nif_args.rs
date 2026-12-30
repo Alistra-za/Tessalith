@@ -322,6 +322,9 @@ pub struct RenderArgs {
     /// The shape that fills the picture, by name or # and its number.
     #[arg(long, value_name = "SHAPE")]
     pub look_at: Option<String>,
+    /// A shape that is left out, by name or # and its number; may be given more than once.
+    #[arg(long, value_name = "SHAPE")]
+    pub hide: Vec<String>,
     /// All files are one model, for example a body and its armour.
     #[arg(long)]
     pub together: bool,
@@ -454,6 +457,7 @@ pub fn request(cmd: NifCmd, cwd: PathBuf) -> Result<(NifRequest, bool), String> 
             let asked = RenderRequest {
                 views: a.view,
                 look_at: a.look_at,
+                hide: a.hide,
                 clip: a.clip,
                 pose: a.pose,
                 skeleton: a.skeleton,

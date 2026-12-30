@@ -427,6 +427,7 @@ fn read(
     collision: Option<&str>,
     clip: Option<&str>,
     posed: Option<&Rc<Posed>>,
+    hide: &[String],
 ) -> Result<Model, String> {
     let only = collision == Some("only");
     let mut model = ParsedNif {
@@ -437,6 +438,9 @@ fn read(
     let mut blocks = HashMap::new();
     let mut clips: Vec<String> = vec![];
     let mut next = 0;
+    // Which of `hide` a file had, and the names that can be asked for.
+    let mut found = vec![false; hide.len()];
+    let mut names: Vec<String> = vec![];
     for f in files {
         let why = |e: String| match files.len() {
             1 => e,
@@ -477,6 +481,9 @@ fn read(
             p.errors.push(format!(
                 "collision {n}: its transform puts it too far away to draw"
             ));
+        }
+        if !hide.is_empty() {
+            leave_out(&mut p, hide, &mut found, &mut names);
         }
         if p.shapes.is_empty() && p.effects.is_empty() && p.collision.is_empty() && !only {
             let first = p.errors.into_iter().chain(p.warnings).next();
@@ -574,6 +581,10 @@ fn read(
         model.warnings.extend(p.warnings.into_iter().map(&why));
         model.errors.extend(p.errors.into_iter().map(&why));
     }
+    if let Some(asked) = hide.iter().zip(&found).find(|x| !x.1).map(|x| x.0) {
+        let first = names[..names.len().min(10)].join(", ");
+        return Err(format!("no shape {asked} to hide; there are {first}"));
+    }
     if only && model.collision.is_empty() {
         let why = model.errors.first().cloned();
         return Err(why.unwrap_or("no collision to draw".into()));
@@ -595,6 +606,38 @@ fn read(
         moves,
         blocks,
     })
+}
+
+/// Takes the shapes of `hide` out of `p`, and what was told of one that couldn't be read. `found` gets those it had,
+/// `names` what it has.
+fn leave_out(p: &mut ParsedNif, hide: &[String], found: &mut [bool], names: &mut Vec<String>) {
+    let mut asked = |name: &str, id: ShapeId| {
+        let short = nif::text::label(name).into_owned();
+        if !names.contains(&short) {
+            names.push(short);
+        }
+        let mut any = false;
+        for (h, found) in hide.iter().zip(found.iter_mut()) {
+            if super::means(h, Some(name), id.0) {
+                (*found, any) = (true, true);
+            }
+        }
+        any
+    };
+    p.shapes.retain(|s| !asked(&s.name, s.id));
+    p.effects.retain(|e| !asked(&e.name, e.id));
+    let mut gone = vec![];
+    p.skipped.retain(|(id, why)| {
+        // Its text begins with the shape's name.
+        let name = why.split(": ").next().unwrap_or_default();
+        let out = asked(name, *id);
+        if out {
+            gone.push(why.clone());
+        }
+        !out
+    });
+    p.errors.retain(|w| !gone.contains(w));
+    p.warnings.retain(|w| !gone.contains(w));
 }
 
 /// How many moments of a clip the camera is set up for.
@@ -715,7 +758,8 @@ fn load(
     posed: Option<&Rc<Posed>>,
 ) -> Result<Loaded, String> {
     let clip = req.clip.as_deref();
-    let whole = read(files, !req.no_effects, plan.collision, clip, posed)?;
+    let effects = !req.no_effects;
+    let whole = read(files, effects, plan.collision, clip, posed, &req.hide)?;
     let unread = RefCell::new(vec![]);
     let rep = stage
         .r

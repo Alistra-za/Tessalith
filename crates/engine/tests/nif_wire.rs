@@ -42,6 +42,7 @@ fn commands() -> Vec<NifCommand> {
     let render = RenderRequest {
         views: vec!["front".into()],
         look_at: Some("S".into()),
+        hide: vec!["T".into()],
         clip: Some("Open".into()),
         pose: Some("a.hkx".into()),
         skeleton: Some("s.hkx".into()),

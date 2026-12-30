@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: `sdc nif render --hide <SHAPE>` leaves a shape out of the picture.
 - Fixed: a part that a switch node doesn't show and that can't be read no longer makes `sdc nif render` fail the mesh; it is a note.
 - Fixed: in `sdc nif render --view`, the yaw turns the picture at a pitch of 88 or 89 (or -88, -89) too.
 - Fixed: `sdc nif render --pose` no longer says that the picture may be wrong for a vanilla bow clip on its own skeleton.
