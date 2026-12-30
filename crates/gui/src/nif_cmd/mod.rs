@@ -15,6 +15,7 @@ mod read;
 mod render;
 mod set;
 mod sources;
+mod textures;
 
 pub use blocks::{copy, new, node, order, remove};
 pub use clips::{clips, set_clips};
@@ -48,7 +49,10 @@ pub fn run(
     let (at, to) = (&req.lookup, &req.to);
     match req.command {
         C::Info(i) => info(&i.paths, i.recursive, at, cancel, row),
-        C::Check(i) => check(&i.paths, i.recursive, at, cancel, row),
+        C::Check {
+            inputs: i,
+            textures,
+        } => check_with(&i.paths, i.recursive, at, textures, cancel, row),
         C::Diff { old, new } => diff(&old, &new, at, row),
         C::Dump { file, block, full } => dump(&file, block, full, at, cancel, row),
         C::Set(set) => {
@@ -112,8 +116,8 @@ pub fn info(
     })
 }
 
-/// One [`Row::Check`] per file: the editor's warnings, the parts of the file that don't read, and the bones that the
-/// skeleton has elsewhere (Note OW). Whether a texture exists is not looked at.
+/// One [`Row::Check`] per file: the editor's warnings, what the geometry and the tree have wrong, the parts of the
+/// file that don't read, and the bones that the skeleton has elsewhere (Note OW).
 pub fn check(
     inputs: &[PathBuf],
     recursive: bool,
@@ -121,7 +125,20 @@ pub fn check(
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
+    check_with(inputs, recursive, lookup, false, cancel, row)
+}
+
+/// [`check`]; with `textures` it also lists those that aren't found.
+fn check_with(
+    inputs: &[PathBuf],
+    recursive: bool,
+    lookup: &Lookup,
+    textures: bool,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
     let mut errors = false;
+    // Read once for the inputs, the textures and the skeletons: an MO2 instance takes a while.
     let sources = Sources::new(lookup)?;
     let mut bones = bones::Bones::default();
     let mut done = each(inputs, recursive, &sources, cancel, row, |file, path, b| {
@@ -130,6 +147,10 @@ pub fn check(
         let h = Header::parse(b).map_err(|e| e.to_string())?;
         said.extend(nif::edit::clips::check(&h, b, &m));
         let mut findings = read::findings(b, &m, &said);
+        findings.extend(read::found_rows(b, &m, nif::check::check(b)));
+        if textures {
+            findings.extend(textures::missing(file, b, &sources));
+        }
         errors |= findings.iter().any(|f| f.error);
         let (bones, note) = bones.check(file, b, &m, &sources, lookup)?;
         findings.extend(bones);

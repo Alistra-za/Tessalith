@@ -11,6 +11,14 @@ use crate::NifError;
 /// Decodes one SSE tri-shape block. Skinned shapes with `Data Size == 0`, or without triangles (a few mods left an empty
 /// copy of the vertices there), take their vertices and triangles from `Skin → NiSkinInstance/BSDismemberSkinInstance → Skin Partition`.
 pub fn read_shape(h: &Header, b: &[u8], block: usize) -> Result<Mesh, NifError> {
+    let mut m = read_shape_whole(h, b, block)?;
+    let n = m.positions.len();
+    m.triangles.retain(|t| t.iter().all(|&i| (i as usize) < n));
+    Ok(m)
+}
+
+/// [`read_shape`] with the triangles that point past the vertices.
+pub(crate) fn read_shape_whole(h: &Header, b: &[u8], block: usize) -> Result<Mesh, NifError> {
     let geo = |msg: String| NifError::Geometry {
         block: block as u32,
         msg,
@@ -101,8 +109,6 @@ pub fn read_shape(h: &Header, b: &[u8], block: usize) -> Result<Mesh, NifError> 
         }
     }
     m.centre = centre.filter(|c| c.iter().all(|v| v.is_finite()));
-    let n = m.positions.len();
-    m.triangles.retain(|t| t.iter().all(|&i| (i as usize) < n));
     Ok(m)
 }
 

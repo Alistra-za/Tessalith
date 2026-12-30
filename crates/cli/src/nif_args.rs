@@ -26,16 +26,21 @@ pub enum NifCmd {
     },
     /// List what is wrong with a mesh, each with its fix, if there is one. Exit 4 when one is an error.
     ///
-    /// It doesn't look for the textures. For a mesh with a behaviour graph it also compares the bones with the skeleton.
-    /// It looks for that in --mo2 or --data, then in the mesh's own data folder, or beside and in the archive that holds
-    /// the mesh.
+    /// It looks for the textures only with --textures. For a mesh with a behaviour graph it also compares the bones
+    /// with the skeleton. It looks for that in --mo2 or --data, then in the mesh's own data folder, or beside and in
+    /// the archive that holds the mesh.
     Check {
         #[command(flatten)]
         files: Files,
+        /// Also list the textures that --data or --mo2, or the mesh's own data folder, can't give.
+        #[arg(long)]
+        textures: bool,
         #[command(flatten)]
         common: Common,
     },
-    /// Say in which blocks and fields two meshes differ.
+    /// Say in which blocks, fields and shape numbers two meshes differ.
+    ///
+    /// Blocks are paired by name, number and place in the tree, and only what is left under one parent by type and order.
     Diff {
         /// The .nif it was.
         old: PathBuf,
@@ -60,12 +65,26 @@ pub enum NifCmd {
     /// Change values: textures, flags, shader and alpha values, names, places. The input files stay as they are.
     ///
     /// `sdc nif info` shows the names. Without --shape and --node every shape is meant.
+    ///
+    /// --block with `sdc nif dump`'s paths also moves single vertices: `Vertex Data[12].Vertex=1,2,3` on an SE shape (on its
+    /// NiSkinPartition block when skinned), `Vertices[12]=1,2,3` on an LE shape's data block. The bounding sphere stays.
+    ///
+    /// --npz takes the arrays <shape>_c and <shape>_eye of an export, beside its <shape>_v. --clips takes the text of
+    /// `sdc nif clips`. The manual's page on `sdc nif` has the rest.
     Set(SetArgs),
     /// Write the clips that move nodes as text (<name>.clips.json). `sdc nif set --clips` takes them back.
+    ///
+    /// {"format": "tessalith-clips-1", "clips": [{"name", "stop", "text_keys": [[time, text]], "tracks": [{"node",
+    /// "rotation", "translation", "scale"}]}]}. Times are seconds, turns degrees. The manual's page on `sdc nif` has an
+    /// example.
     Clips(Many),
     /// Write the shapes as arrays (<name>.npz) for Python: vertices, triangles, normals, UVs, colours, weights.
     ///
     /// `sdc nif set --npz` takes vertex colours and eye data back.
+    ///
+    /// names lists the shapes, and each has <name>_v, _uv, _n, _tan (along the V of the UVs), _bit (along their U), _c,
+    /// _eye, _t, _world, _tex and, when skinned, _W, _bones, _skin2bone, _root2skin, _part. The node tree is nodes,
+    /// nodeparents (index into nodes, -1 for none) and nodeworld. The manual's page on `sdc nif` has the rest.
     Export(Many),
     /// Draw a mesh as Tessalith's 3D view does, lit by a studio: <name>_<view>.png.
     Render(Box<RenderArgs>),
@@ -436,7 +455,14 @@ pub fn request(cmd: NifCmd, cwd: PathBuf) -> Result<(NifRequest, bool), String> 
     let nothing = WriteTo::default;
     let (command, to, common) = match cmd {
         NifCmd::Info { files, common } => (NifCommand::Info(files.into()), nothing(), common),
-        NifCmd::Check { files, common } => (NifCommand::Check(files.into()), nothing(), common),
+        NifCmd::Check {
+            files,
+            textures,
+            common,
+        } => {
+            let inputs = files.into();
+            (NifCommand::Check { inputs, textures }, nothing(), common)
+        }
         NifCmd::Diff { old, new, common } => (NifCommand::Diff { old, new }, nothing(), common),
         NifCmd::Dump {
             file,

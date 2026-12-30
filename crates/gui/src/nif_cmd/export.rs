@@ -14,6 +14,7 @@ use nif::header::Header;
 use nif::model::{read_model, NifModel, ShapeModel};
 use nif::net::read_net;
 use nif::shape_head::ShapeKind;
+use nif::stored::stored;
 use nif::text::{label, lossy, LABEL_CAP};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,13 +30,14 @@ pub fn export(
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
     beside("npz", (inputs, recursive), lookup, to, cancel, row, |b| {
-        let (bytes, shapes, skipped) = arrays(b, npz::MOST)?;
+        let (bytes, shapes, skipped, notes) = arrays(b, npz::MOST)?;
         let row = |path, out, state| Row::Export {
             path,
             out,
             state,
             shapes,
             skipped,
+            notes,
         };
         Ok((Some(bytes), row))
     })
@@ -150,7 +152,7 @@ fn matrices(name: String, v: &[Mat4]) -> Array {
     floats(name, &[v.len(), 4, 4], v.as_flattened().concat())
 }
 
-type Exported = (Vec<u8>, Vec<ExportShape>, Vec<String>);
+type Exported = (Vec<u8>, Vec<ExportShape>, Vec<String>, Vec<String>);
 
 /// The npz of a NIF, what is in it, and which shapes and nodes aren't and why. A shape that would bring the values of
 /// all over `room` is left out: a small file can name one skin many times.
@@ -158,7 +160,7 @@ fn arrays(b: &[u8], mut room: usize) -> Result<Exported, String> {
     let h = Header::parse(b).map_err(|e| e.to_string())?;
     let m = read_model(b).map_err(|e| e.to_string())?;
     let g = read_graph(&h, b);
-    let (mut all, mut shapes) = (vec![], vec![]);
+    let (mut all, mut shapes, mut notes) = (vec![], vec![], vec![]);
     let (mut skipped, others) = unread(&h, &m, &g);
     for (block, name) in keys(&m)? {
         match shape_arrays(&h, b, &m, &g, block, room) {
@@ -168,6 +170,7 @@ fn arrays(b: &[u8], mut room: usize) -> Result<Exported, String> {
             )),
             Ok(a) => {
                 room -= a.values();
+                notes.extend(amiss(&h, b, &m, block, &name));
                 shapes.push(ExportShape {
                     block,
                     vertices: a.positions.len(),
@@ -191,7 +194,38 @@ fn arrays(b: &[u8], mut room: usize) -> Result<Exported, String> {
     out.extend(all);
     out.extend(nodes(&h, b, &g)?);
     out.push(text("source".into(), hash(b)));
-    Ok((npz::write(&out)?, shapes, skipped))
+    Ok((npz::write(&out)?, shapes, skipped, notes))
+}
+
+/// What the arrays of an exported shape leave out of the file, or pass on as it is.
+fn amiss(h: &Header, b: &[u8], m: &NifModel, block: u32, name: &str) -> Vec<String> {
+    let kind = m.shape(block).map(|s| s.kind);
+    let s = match kind.map(|k| stored(h, b, block, k)) {
+        Some(Ok(Some(s))) => s,
+        Some(Err(e)) => {
+            return vec![format!(
+            "{name}: its geometry can't be read in full, so what is left out may not be told: {e}"
+        )]
+        }
+        _ => return vec![],
+    };
+    let n = s.positions.len();
+    let mut out = vec![];
+    let past = |t: &[u16; 3]| t.iter().any(|&v| usize::from(v) >= n);
+    if let Some(first) = s.triangles.iter().position(past) {
+        let count = s.triangles.iter().filter(|t| past(t)).count();
+        out.push(format!(
+            "{name}: {count} triangles name a vertex past the {n} there are and are left out, the first is triangle {first}"
+        ));
+    }
+    let odd = |p: &[f32; 3]| !p.iter().all(|v| v.is_finite());
+    if let Some(first) = s.positions.iter().position(odd) {
+        let count = s.positions.iter().filter(|p| odd(p)).count();
+        out.push(format!(
+            "{name}: {count} vertex positions are no number or not finite, the first vertex {first}"
+        ));
+    }
+    out
 }
 
 /// The mesh shapes that the reader left out, and what else is missing.
@@ -330,6 +364,13 @@ pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec
         let form = "<shape>_c is wanted, or <shape>_eye, beside <shape>_v";
         return Err(format!("the npz has nothing to take: {form}"));
     }
+    // Of another file, and nothing in it is of a shape here: that is no success.
+    if wanted.is_empty() && other && !fits(&h, b, m, &npz, &keys) {
+        return Err(
+            "nothing applied: the npz is of another file, and no shape of the same name in this one has its vertices"
+                .into(),
+        );
+    }
     if wanted.is_empty() {
         notes.push("the npz has no vertex colours and no eye data".into());
         return Ok((b.to_vec(), notes));
@@ -433,6 +474,23 @@ pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec
     Ok((bytes, notes))
 }
 
+/// Whether the npz has the vertices of one of the shapes.
+fn fits(h: &Header, b: &[u8], m: &NifModel, npz: &Npz, keys: &[(u32, String)]) -> bool {
+    let g = read_graph(h, b);
+    keys.iter().any(|(block, key)| {
+        let name = format!("{key}_v");
+        let theirs = npz.get(&name, b.len()).ok().flatten().map(|a| a.data);
+        let Some(Data::F32(v)) = theirs else {
+            return false;
+        };
+        let own = shape_arrays(h, b, m, &g, *block, npz::MOST);
+        own.is_ok_and(|a| {
+            let own = a.positions.as_flattened().iter().map(|x| x.to_bits());
+            own.eq(v.iter().map(|x| x.to_bits()))
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -472,7 +530,7 @@ mod tests {
         let slow = Mutex::new((0u128, String::new()));
         let one = |p: &PathBuf| -> Result<(), String> {
             let (b, at) = (std::fs::read(p).unwrap(), std::time::Instant::now());
-            let (npz, _, skipped) = arrays(&b, npz::MOST)?;
+            let (npz, _, skipped, _) = arrays(&b, npz::MOST)?;
             let m = read_model(&b).map_err(|e| e.to_string())?;
             let (back, _) = import(&b, &m, &npz)?;
             let took = (at.elapsed().as_millis(), p.display().to_string());
