@@ -1377,6 +1377,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     };
     // Note HF9: a scoped review says what it exports above the columns.
     let scope = |ui: &mut egui::Ui| {
+        if let Some(text) = &m.skipped_sources {
+            ui.colored_label(ui.visuals().warn_fg_color, text);
+        }
         if let Some(s) = m.export_scope() {
             ui.add(egui::Label::new(egui::RichText::new(&s.label).strong()).truncate());
         }

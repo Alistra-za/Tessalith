@@ -2106,6 +2106,9 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             ..row(Level::Info, At::Project, a.text.clone(), None)
         });
     }
+    if let Some(text) = &m.skipped_sources {
+        out.push(row(Level::Info, At::Project, text.clone(), None));
+    }
     // Note JI6: the `[files]` entries that name no file, checked by the last full plan in its mode (`m.target`); one
     // row with every entry on hover.
     if !m.unmatched_keys.is_empty() {

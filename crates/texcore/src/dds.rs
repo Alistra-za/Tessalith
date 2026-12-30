@@ -33,6 +33,7 @@ pub enum Format {
     Rgba8,
     Rgb8,
     R8,
+    L16,
     Rg8,
     Rgba16f,
 }
@@ -59,7 +60,7 @@ pub enum HeaderForm {
 
 impl Format {
     /// Every format, in declared (schema) order.
-    pub const ALL: [Format; 11] = [
+    pub const ALL: [Format; 12] = [
         Format::Bc1,
         Format::Bc3,
         Format::Bc4,
@@ -69,6 +70,7 @@ impl Format {
         Format::Rgba8,
         Format::Rgb8,
         Format::R8,
+        Format::L16,
         Format::Rg8,
         Format::Rgba16f,
     ];
@@ -85,6 +87,7 @@ impl Format {
             Format::Rgba8 => "rgba8",
             Format::Rgb8 => "rgb8",
             Format::R8 => "r8",
+            Format::L16 => "l16",
             Format::Rg8 => "rg8",
             Format::Rgba16f => "rgba16f",
         }
@@ -103,6 +106,7 @@ impl Format {
             Format::Rgba8 => P::Bgra8 { srgb },
             Format::Rgb8 => P::Rgb8,
             Format::R8 => P::R8,
+            Format::L16 => P::R16,
             Format::Rg8 => P::Rg8,
             Format::Rgba16f => P::Rgba16f,
         }
@@ -124,6 +128,10 @@ impl Format {
     /// Float formats: no `_SRGB`/UNORM tag (`n/a`), the `Hdr` domain, `cs` only (DECISIONS S4).
     pub fn is_hdr(self) -> bool {
         matches!(self, Format::Bc6hUf16 | Format::Rgba16f)
+    }
+    /// Only layouts with a legacy pixel format and no DX10 output (FM38, VW).
+    pub fn legacy_only(self) -> bool {
+        matches!(self, Format::Rgb8 | Format::L16)
     }
     pub fn has_alpha(self) -> bool {
         matches!(
@@ -185,11 +193,14 @@ pub fn legacy_fourcc(format: Format) -> Option<[u8; 4]> {
         | Format::Rgba8
         | Format::Rgb8
         | Format::R8
+        | Format::L16
         | Format::Rg8
         | Format::Rgba16f => None,
     }
 }
 
+/// The red mask holds the luminance bits.
+pub const DDPF_LUMINANCE: u32 = 0x2_0000;
 /// Legacy uncompressed pixel format: RGB bit masks are valid.
 pub const DDPF_RGB: u32 = 0x40;
 /// Legacy uncompressed pixel format: the alpha mask is valid.
@@ -204,20 +215,20 @@ pub fn legacy_masks(format: Format) -> Option<(u32, u32, [u32; 4])> {
             32,
             [0xff_0000, 0xff00, 0xff, 0xff00_0000],
         )),
+        Format::L16 => Some((DDPF_LUMINANCE, 16, [0xffff, 0, 0, 0])),
         Format::Rgb8 => Some((DDPF_RGB, 24, [0xff_0000, 0xff00, 0xff, 0])),
         _ => None,
     }
 }
 
-/// Header form for a request. `Auto` picks legacy for BC1/BC3/RGBA8 UNORM, and RGB8 is always legacy.
+/// Header form for a request. `Auto` picks legacy for BC1/BC3/RGBA8 UNORM, and RGB8 and L16 are always legacy.
 ///
 /// An explicit `legacy` on a format with no legacy form (BC6H, BC7, any `_SRGB`) maps to DX10 here as a defensive
-/// fallback only; Resolve rejects such requests as a user error (`CFG-INVALID`) before this is reached. `rgb8` is
-/// the reverse: DXGI has no 24-bit format, so it is always legacy (Note FM38; Resolve rejects an explicit `dx10`).
+/// fallback only; Resolve rejects such requests as a user error (`CFG-INVALID`) before this is reached. Resolve also rejects explicit `dx10` on RGB8 and L16.
 pub fn resolve_header(format: Format, srgb: bool, h: HeaderForm) -> ResolvedHeader {
     let legacy_ok = !srgb && (legacy_fourcc(format).is_some() || legacy_masks(format).is_some());
     match h {
-        _ if format == Format::Rgb8 => ResolvedHeader::Legacy,
+        _ if format.legacy_only() => ResolvedHeader::Legacy,
         HeaderForm::Auto
             if !srgb && matches!(format, Format::Bc1 | Format::Bc3 | Format::Rgba8) =>
         {
@@ -228,7 +239,7 @@ pub fn resolve_header(format: Format, srgb: bool, h: HeaderForm) -> ResolvedHead
     }
 }
 
-/// The DXGI number `format` is written under; 0 for `rgb8`, which has none (`header_bytes` refuses a DX10 header for it).
+/// The DXGI number `format` is written under; 0 for legacy-only outputs.
 pub fn dxgi_format(format: Format, srgb: bool) -> u32 {
     format.pixel_format(srgb).dxgi()
 }
@@ -461,7 +472,7 @@ pub fn header_bytes_with(desc: &DdsDesc, mips: u32, cube: bool) -> Result<Vec<u8
             }
         }
         ResolvedHeader::Dx10 => {
-            if desc.format == Format::Rgb8 {
+            if desc.format.legacy_only() {
                 return Err(DdsError::NoDx10Form {
                     format: desc.format,
                 });
@@ -605,7 +616,7 @@ pub enum DdsPixelFormat {
     Rgb8,
     // Legacy A8L8: grey in R, alpha in A. Read only.
     La8,
-    // Legacy L16: 16-bit grey. Read only; the LDR decode keeps the high byte.
+    // Legacy L16: 16-bit grey. Written as `Format::L16`; the LDR decode keeps the high byte.
     R16,
     R8,
     Rg8,
@@ -659,7 +670,7 @@ impl DdsPixelFormat {
     }
 
     /// The writable format and `_SRGB` tag, or `None` for formats sdc never writes (BC2, signed BC6H, RGBA-order
-    /// RGBA8, BGRX8, A8L8, L16, RGBA32F).
+    /// RGBA8, BGRX8, A8L8, RGBA32F).
     pub fn as_format(self) -> Option<(Format, bool)> {
         use DdsPixelFormat as P;
         Some(match self {
@@ -672,6 +683,7 @@ impl DdsPixelFormat {
             P::Bgra8 { srgb } => (Format::Rgba8, srgb),
             P::Rgb8 => (Format::Rgb8, false),
             P::R8 => (Format::R8, false),
+            P::R16 => (Format::L16, false),
             P::Rg8 => (Format::Rg8, false),
             P::Rgba16f => (Format::Rgba16f, false),
             _ => return None,

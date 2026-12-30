@@ -186,6 +186,7 @@ impl HumanSink {
                 }
                 None
             }
+            EventKind::FilePlanned { job } => crate::verbs::normal_pack(job),
             EventKind::FileDone {
                 output,
                 validation,

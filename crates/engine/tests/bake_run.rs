@@ -1287,6 +1287,32 @@ fn an_unreadable_normal_header_never_keeps_the_output() {
     assert!(named, "{ev:#?}");
 }
 
+/// VW4: check the bake identity in isolation. The planner excludes a DDS normal from a cross-file bake.
+#[test]
+fn l16_reread_changes_the_bake_identity() {
+    use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
+    let d = tempfile::tempdir().unwrap();
+    let r = rmaos(d.path(), 16);
+    let n = r.with_file_name("iron_n.dds");
+    let desc = DdsDesc {
+        width: 16,
+        height: 16,
+        format: Format::L16,
+        srgb: false,
+        header: ResolvedHeader::Legacy,
+    };
+    std::fs::write(
+        &n,
+        dds_bytes(&desc, &[0x42feu16.to_le_bytes().repeat(256)]).unwrap(),
+    )
+    .unwrap();
+    let mut p = plan(d.path(), &r, &n, true, false);
+    let bake = p.jobs[0].bake.as_mut().unwrap();
+    let old = bake.identity_sha256().unwrap();
+    bake.normal_profile.source_reread = engine::load::load_image(&n).unwrap().1.reread;
+    assert_ne!(old, bake.identity_sha256().unwrap());
+}
+
 /// Pin (Note GW3): a bake with no RNM layer hashes as it did before `rnm` left the tuple, so no such bake re-exports.
 /// `bake/mod.rs::a_bake_identity_follows_fit` pins the same hash.
 #[test]

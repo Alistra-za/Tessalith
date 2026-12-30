@@ -4041,6 +4041,42 @@ fn rgb8_is_refused_when_alpha_is_kept() {
     }
 }
 
+#[test]
+fn l16_accepts_eight_bit_grey_but_refuses_dx10_and_srgb() {
+    let resolve = |sets: &[&str]| {
+        run(
+            Target::Cs,
+            "textures/a/x.png",
+            None,
+            &[],
+            Rgba32F::new(16, 16, [0.4, 0.4, 0.4, 1.0]),
+            sets,
+            &[],
+        )
+    };
+    let j = resolve(&["subtype=gray", "format=l16"]);
+    assert_eq!(j.profile.format.id(), "l16");
+    assert_eq!(j.status, JobStatus::Ready);
+    assert!(j.warnings.is_empty(), "{:?}", j.warnings);
+    for option in ["header=dx10", "color.tag=srgb"] {
+        let j = resolve(&["subtype=gray", "format=l16", option]);
+        assert!(
+            codes(&j).contains(&Code::CfgInvalid),
+            "{option}: {:?}",
+            j.warnings
+        );
+    }
+    let normal = resolve(&["subtype=normal", "format=l16"]);
+    assert!(normal
+        .warnings
+        .iter()
+        .any(|w| w.code == Code::FmtBc5Normal && w.message.starts_with("L16 on a normal")));
+    for st in ["subtype=normal", "subtype=diffuse"] {
+        let checks = |format| codes(&resolve(&[st, format]));
+        assert_eq!(checks("format=l16"), checks("format=r8"));
+    }
+}
+
 /// Note FM38: a legacy header cannot carry the `_SRGB` tag, so rgb8 is linear only.
 #[test]
 fn rgb8_is_refused_with_an_srgb_tag() {

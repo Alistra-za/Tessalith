@@ -46,6 +46,22 @@ fn encode(input: &EncoderInput, w: u32, h: u32, p: &Profile) -> Vec<u8> {
 }
 
 #[test]
+fn l16_rounds_red_and_clamps_without_dither() {
+    let mut p = profile(Subtype::Gray);
+    p.format = serde_json::from_str(r#""l16""#).unwrap();
+    let mut img = Rgba32F::new(6, 1, [0.0, 0.7, 0.9, 1.0]);
+    let work = preprocess(img.clone(), &p);
+    for (q, v) in img.px.iter_mut().zip([f32::NAN, -0.1, 0.5, 1.1, 0.5, 0.25]) {
+        q[0] = v;
+    }
+    let input = to_encoder_input(&img, &work, &p);
+    assert_eq!(
+        encode(&input, 6, 1, &p),
+        [0, 0, 0, 0, 0, 128, 255, 255, 0, 128, 0, 64]
+    );
+}
+
+#[test]
 fn sizes_per_format_including_sub_block_levels() {
     for (st, fmt, bytes) in [
         (Subtype::Diffuse, Format::Bc7, 16),

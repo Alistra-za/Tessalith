@@ -237,6 +237,7 @@ pub struct PlanView {
     /// Note FC3 (Y4): the batch's IN-UNREADABLE warnings (entries the discovery skipped).
     pub unreadable: Vec<Warning>,
     pub layout_warning: Option<Warning>,
+    pub skipped_sources: Option<String>,
     pub items: Vec<TextureItem>,
     pub sets: Vec<SetItem>,
     pub unmatched: Vec<String>,
@@ -727,6 +728,7 @@ impl PlanView {
             skipped,
             unreadable,
             layout_warning,
+            skipped_sources: plan.skipped_sources.clone(),
             items,
             sets,
             unmatched,

@@ -572,6 +572,7 @@
         "rgba8",
         "rgb8",
         "r8",
+        "l16",
         "rg8",
         "rgba16f"
       ],
@@ -977,7 +978,7 @@
       "description": "What `resize` is measured from (Note FM44): `self`, the map's own size, or `slot1` … `slot8`, the source size\nof the set's map in that texture-set slot. The map is halved while its longer side is above that size halved\nby `resize`; it is never enlarged. Read only when `resize` is not `none`."
     },
     "source_reread": {
-      "description": "Written by the planner, not a setting (left out of the config and preset schemas; a config value is refused): a\nsource loads with other pixels than in 3.6 (turned by its orientation tag, or divided by its associated alpha).\nIt moves this output's profile hash and no other, so `if-changed` writes it again (Note SD2).",
+      "description": "The planner sets this when a source now honours orientation or associated alpha (SD2), or reads both\nbytes of L16 DDS samples (VW4). The changed profile hash prevents keeping or copying an old output.\nConfigs and presets cannot set it.",
       "type": "boolean"
     },
     "subtype": {

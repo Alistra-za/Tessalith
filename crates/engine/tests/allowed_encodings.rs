@@ -145,9 +145,35 @@ fn a_pbr_normal_is_offered_bc5_and_rg8_and_no_other_xy_format() {
     assert!(allowed_encodings(PbrNormal, Target::Vanilla).is_empty());
 }
 
-/// Note FM37: a Gray map is BC4 or R8, linear UNORM, under every target.
 #[test]
-fn gray_allows_bc4_and_r8_only() {
+fn l16_follows_r8_without_becoming_a_default() {
+    let reg = PresetRegistry::builtin().unwrap();
+    for target in [Target::Cs, Target::Vanilla] {
+        for st in Subtype::ALL {
+            let a = allowed_encodings(st, target);
+            let tags = |id| {
+                a.iter()
+                    .filter_map(|(f, t)| (f.id() == id).then_some(*t))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(tags("l16"), tags("r8"), "{target:?} {st:?}");
+            assert!(!tags("l16").contains(&ColorTag::Srgb));
+            if availability(target, st) == Availability::Available {
+                for p in reg
+                    .selectable()
+                    .into_iter()
+                    .filter(|p| p.target.is_none_or(|t| t == target))
+                {
+                    assert_ne!(reg.profile(&p.id, target, st).unwrap().format.id(), "l16");
+                }
+            }
+        }
+    }
+}
+
+/// Note VW: one-channel UNORM under every target.
+#[test]
+fn gray_allows_bc4_r8_and_l16_only() {
     for t in [Target::Cs, Target::Vanilla] {
         let mut a = allowed_encodings(Subtype::Gray, t);
         a.sort_by_key(|(f, _)| f.id());
@@ -155,6 +181,7 @@ fn gray_allows_bc4_and_r8_only() {
             a,
             vec![
                 (Format::Bc4, ColorTag::Unorm),
+                (Format::L16, ColorTag::Unorm),
                 (Format::R8, ColorTag::Unorm)
             ],
             "{t:?}: {}",

@@ -6,6 +6,14 @@
   - Each now removes only what it wrote. Pack stops at an archive of Create's under a name it wants to write (**Pack…** asks first), and a loader plugin stays while an archive needs it.
   - Archives that an earlier version packed or created are never removed, and a warning names them. Pack still replaces one that holds only `.dds` files under `textures\`, and says so. A rebuild records who wrote it.
   - Older versions of Tessalith refuse the new pack record in `_sdc`.
+- Fixed: CLI help explains `--recursive`, `--dry-run` and OpenGL normals. `--config` identifies a folder and `dilate` reports a missing mask once.
+- Fixed: Verbose `inspect`, `convert` and `export` show which channels fill a normal map, including coat normals and hair flow, and mark flipped green and rebuilt blue.
+- Fixed: `sdc convert --dry-run --json` includes `dry_run` and the number of files ready in `batch_done`.
+- Fixed: `sdc convert --dry-run` reports a file blocking an output folder or a folder blocking a DDS file with the same error as a conversion.
+- Fixed: Tessalith reports source images it finds in skipped output folders and explains why a `[files]` entry there was skipped.
+- Added L16 output for 16-bit grey textures such as Community Shaders terrain heightmaps. L16 DDS inputs keep all 16 bits and now count as 16-bit sources.
+- Fixed: `sdc png` keeps all 16 bits of an L16 DDS in a grey PNG.
+
 - New: `sdc nif check` warns about a bone of an animated mesh (a bow, a trap, a mill) that is below another bone than in its skeleton, so that its part doesn't follow the bone above it in game. It looks for the skeleton in `--mo2` or `--data`, then in the mesh's own data folder or archive, and a note says when it wasn't found.
 - Fixed: `sdc nif info`, `check` and `clips` tell you when the text keys of a clip can't be read. Such a clip used to look like one without text keys.
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.

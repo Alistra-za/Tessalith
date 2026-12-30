@@ -445,12 +445,17 @@ fn a_swizzled_alpha_is_offered_the_format_that_stores_it() {
     idle_long(&mut m);
     let i = m.item(N).unwrap();
     let job = i.job.as_ref().unwrap();
-    let offered: Vec<Format> =
-        sdc_gui::model::fields::texture_encodings(m.target, job, i.analysis.as_deref(), false)
-            .into_iter()
-            .map(|((f, _), _)| f)
-            .filter(|f| matches!(f, Format::Rgba8 | Format::Rgb8))
-            .collect();
+    let offered: Vec<Format> = sdc_gui::model::fields::texture_encodings(
+        m.target,
+        job,
+        i.analysis.as_deref(),
+        i.source.as_ref(),
+        false,
+    )
+    .into_iter()
+    .map(|((f, _), _)| f)
+    .filter(|f| matches!(f, Format::Rgba8 | Format::Rgb8))
+    .collect();
     assert_eq!(offered, [Format::Rgba8]);
     let output = job.output.clone();
     m.set_format(N, Format::Rgba8, ColorTag::Unorm);

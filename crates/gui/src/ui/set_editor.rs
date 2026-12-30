@@ -1993,11 +1993,16 @@ fn format_combo(
             let alpha = i.analysis.as_ref().map(|a| a.alpha);
             let retype = model.retype_for(&i.key);
             let target = model.type_target();
-            let mut list: Vec<_> =
-                texture_encodings(target, job, i.analysis.as_deref(), retype != Retype::No)
-                    .into_iter()
-                    .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
-                    .collect();
+            let mut list: Vec<_> = texture_encodings(
+                target,
+                job,
+                i.analysis.as_deref(),
+                i.source.as_ref(),
+                retype != Retype::No,
+            )
+            .into_iter()
+            .map(|(e, label)| (bpp(e.0, Some(&job.profile)), e, label))
+            .collect();
             list.sort_by_key(|x| x.0);
             for (bits, e, label) in list {
                 let st = job.profile.subtype;

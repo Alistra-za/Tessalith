@@ -816,6 +816,8 @@ pub struct Plan {
     /// and none is when names can't be known: after a cancel, and when an input could not be read (for the globs only
     /// in a plan that derives: they are compared with a packed output's name before its sources matter).
     pub notices: Vec<String>,
+    /// Note VT1. Source images left out because they are in the export folder.
+    pub skipped_sources: Option<String>,
     /// Note PT: the keys of this plan's `CFG-FILE-UNMATCHED` events, under the same rule as `notices`. The text output
     /// names these; an Also export those that every folder's plan has.
     pub unmatched_keys: Vec<String>,
@@ -930,6 +932,7 @@ impl Plan {
             carried_not_written: vec![],
             kept_twins: KeptTwins::default(),
             notices: vec![],
+            skipped_sources: None,
             unmatched_keys: vec![],
             unmade: vec![],
             unread: vec![],
@@ -2889,6 +2892,7 @@ pub(crate) struct Prepared {
     pub(crate) packed_outputs: Arc<BTreeMap<(String, String), PathBuf>>,
     /// Note RL9: the output each file of `BatchRequest::prefixed_outputs` has without its explicit path, by input path.
     own_names: Arc<BTreeMap<PathBuf, PathBuf>>,
+    pub(crate) outputs: BTreeMap<PathBuf, PathBuf>,
     /// The entries discovery could not read. `plan_full` moves them to its plan, so no skeleton copies them.
     unreadable: Vec<(PathBuf, String)>,
 }
@@ -3664,7 +3668,7 @@ impl Engine {
         }
         let found = found.map_or_else(|| self.find_inputs(req), Ok)?;
         let unreadable = found.unreadable_entries();
-        let Found { mut files, unread } = found;
+        let (mut files, unread) = (found.files, found.unread);
         let layout_warning = req
             .export_root
             .is_none()
@@ -3920,6 +3924,7 @@ impl Engine {
             gen_replaced: Arc::new(gen_replaced),
             packed_outputs: Arc::new(packed_outputs),
             own_names: Arc::new(own_names),
+            outputs: found.outputs,
             unreadable,
         })
     }
@@ -5623,6 +5628,10 @@ impl Engine {
                 .collect();
             unmatched_keys.retain(|k| !names.contains(&k.to_lowercase()));
         }
+        let scan = scope.is_none() && req.derive.is_none() && !req.keep_lost;
+        let skipped_sources = (scan && !p.outputs.is_empty())
+            .then(|| crate::discover::skipped_sources(p, &mut unmatched_keys, cancel))
+            .flatten();
         // PT8: the events still name genuine unmatched keys when the text stays silent.
         for key in &unmatched_keys {
             rep.emit(
@@ -5903,6 +5912,7 @@ impl Engine {
             carried_not_written: Vec::new(),
             kept_twins: KeptTwins::default(),
             notices,
+            skipped_sources,
             unmatched_keys,
             unmade,
             unread: vec![],
@@ -6208,13 +6218,31 @@ impl Engine {
         }
         summary.unmade = plan.not_made(&skips);
         if req.dry_run {
-            if cancel.is_cancelled() {
-                plan.ready_jobs().for_each(|j| summary.cancel(j));
-            } else {
-                summary.ready = plan.ready_jobs().count() as u32;
+            if let Some(e) = folder_conflict(&req.output_root) {
+                let root = req.output_root.display();
+                return Err(Stopped {
+                    error: EngineError::Fatal(format!("output root {root}: {e}")),
+                    unmade: plan.not_run(),
+                    lines: vec![],
+                });
+            }
+            for job in plan.ready_jobs() {
+                if cancel.is_cancelled() {
+                    summary.cancel(job);
+                } else if let Some(error) = write_conflict(req, &job.output) {
+                    let stage = Stage::Write;
+                    summary.failed += 1;
+                    let entry = Unmade::failed(&job.input, &job.output, stage, &error);
+                    summary.unmade.push(entry);
+                    let (set, path) = (Some(job.set_key.as_str()), Some(job.input.as_path()));
+                    let ended = EventKind::FileFailed { stage, error };
+                    rep.emit_job(Some(&key(&job.output)), set, path, ended);
+                } else {
+                    summary.ready += 1;
+                }
             }
             summary.cancelled.sort();
-            rep.emit(None, None, done_event(&summary));
+            rep.emit(None, None, done_event(&summary, true));
             return Ok(summary);
         }
 
@@ -6518,7 +6546,7 @@ impl Engine {
         for w in kept_warnings(&summary, &req.ev, &older_by_format, &older_by_subtype) {
             rep.emit(None, None, EventKind::Warning(w));
         }
-        rep.emit(None, None, done_event(&summary));
+        rep.emit(None, None, done_event(&summary, false));
         Ok(summary)
     }
 }
@@ -7556,8 +7584,34 @@ fn check_up_front(
     Ok(())
 }
 
-fn done_event(s: &BatchSummary) -> EventKind {
+/// The OS error create_dir_all would give for a file in the way, without trying a write.
+fn folder_conflict(folder: &Path) -> Option<std::io::Error> {
+    let _file = crate::inventory::file_on_the_way(folder)?;
+    #[cfg(windows)]
+    let code = windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS as i32;
+    #[cfg(not(windows))]
+    let code = if _file == folder { 17 } else { 20 }; // EEXIST at the leaf, ENOTDIR above it.
+    Some(std::io::Error::from_raw_os_error(code))
+}
+
+/// Only path conflicts. A dry run neither opens the destination nor tests write access.
+pub(crate) fn write_conflict(req: &BatchRequest, output: &Path) -> Option<String> {
+    match std::fs::symlink_metadata(output) {
+        Ok(m) if m.is_dir() && req.on_existing != OnExisting::Skip => {
+            Some(format!("{} is a folder", output.display()))
+        }
+        Err(_) => {
+            let error = folder_conflict(output.parent()?)?;
+            Some(format!("{}: {error}", output.display()))
+        }
+        _ => None,
+    }
+}
+
+fn done_event(s: &BatchSummary, dry_run: bool) -> EventKind {
     EventKind::BatchDone {
+        dry_run,
+        ready: dry_run.then_some(s.ready),
         converted: s.converted,
         copied: s.copied,
         up_to_date: s.up_to_date,

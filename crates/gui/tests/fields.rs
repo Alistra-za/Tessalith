@@ -112,6 +112,7 @@ fn bits_per_pixel_are_the_written_ones() {
         (Format::Bc6hUf16, 8),
         (Format::Bc7, 8),
         (Format::R8, 8),
+        (Format::L16, 16),
         (Format::Rg8, 16),
         (Format::Rgb8, 24),
         (Format::Rgba8, 32),
@@ -261,6 +262,8 @@ fn size_is_a_group_and_header_stays_in_compression() {
         assert_eq!(panel_group(f), Some(PanelGroup::Size), "{f}");
     }
     assert_eq!(panel_group("header"), Some(PanelGroup::Compression));
+    let help = field_help("header").unwrap();
+    assert!(help.contains("RGB8") && help.contains("L16"), "{help}");
     assert_eq!(panel_group("mips.levels"), Some(PanelGroup::Mipmaps));
     assert_eq!(panel_group("mips.coverage"), Some(PanelGroup::Alpha));
     assert_eq!(
@@ -386,9 +389,9 @@ fn uncompressed_formats_are_offered_and_rgba16f_only_under_cs() {
     assert!(!formats(Target::Vanilla, Subtype::Diffuse).contains(&Format::Rgba16f));
 }
 
-/// Note FM37: a Gray map's Format dropdown lists BC4 and R8 only, whatever the target.
+/// Presets always offer L16 alongside R8 and BC4 (VW).
 #[test]
-fn the_gray_format_dropdown_has_two_entries() {
+fn the_gray_format_dropdown_has_three_entries() {
     for t in [Target::Cs, Target::Vanilla] {
         let o = encoding_options(t, &REG.base_profile(t, Subtype::Gray));
         let formats: Vec<_> = o.iter().map(|((f, tag), _)| (*f, *tag)).collect();
@@ -396,7 +399,8 @@ fn the_gray_format_dropdown_has_two_entries() {
             formats,
             [
                 (Format::Bc4, ColorTag::Unorm),
-                (Format::R8, ColorTag::Unorm)
+                (Format::R8, ColorTag::Unorm),
+                (Format::L16, ColorTag::Unorm)
             ],
             "{t:?}: {o:?}"
         );
@@ -948,6 +952,7 @@ fn every_format_label_starts_with_its_one_name() {
         Format::Rgba8,
         Format::Rgb8,
         Format::R8,
+        Format::L16,
         Format::Rg8,
         Format::Rgba16f,
     ] {
@@ -1566,11 +1571,12 @@ fn one_uncompressed_colour_format_is_offered_per_texture() {
                     job.profile.alpha.policy = policy;
                     job.profile.header = header;
                     assert!(!matches!(job.profile.format, Format::Rgba8 | Format::Rgb8));
-                    let offered: Vec<Format> = texture_encodings(target, &job, analysis, false)
-                        .into_iter()
-                        .map(|((f, _), _)| f)
-                        .filter(|f| matches!(f, Format::Rgba8 | Format::Rgb8))
-                        .collect();
+                    let offered: Vec<Format> =
+                        texture_encodings(target, &job, analysis, None, false)
+                            .into_iter()
+                            .map(|((f, _), _)| f)
+                            .filter(|f| matches!(f, Format::Rgba8 | Format::Rgb8))
+                            .collect();
                     let srgb_only =
                         has(Format::Rgba8) && !allowed.contains(&(Format::Rgba8, ColorTag::Unorm));
                     let want =
@@ -1644,7 +1650,7 @@ fn bc1_and_bc3_are_offered_by_what_becomes_of_the_alpha() {
                 job.profile.alpha.policy = policy;
                 job.profile.channels.swizzle = swizzle.map(Into::into);
                 let offered = |job: &engine::policy::ResolvedJob, f: Format| {
-                    let all = texture_encodings(target, job, analysis, false);
+                    let all = texture_encodings(target, job, analysis, None, false);
                     all.iter().any(|((x, _), _)| *x == f)
                 };
                 let bc7 = allowed.iter().find(|p| p.0 == Format::Bc7).unwrap();
@@ -1687,7 +1693,13 @@ fn a_helper_in_a_packed_alpha_keeps_bc3_offered() {
         let i = m.item(&pack).unwrap();
         let a = i.analysis.as_deref().unwrap();
         assert_eq!(a.alpha, AlphaContent::Constant255, "premise");
-        let all = texture_encodings(Target::Cs, i.job.as_ref().unwrap(), Some(a), false);
+        let all = texture_encodings(
+            Target::Cs,
+            i.job.as_ref().unwrap(),
+            Some(a),
+            i.source.as_ref(),
+            false,
+        );
         [Format::Bc1, Format::Bc3].map(|f| all.iter().any(|((x, _), _)| *x == f))
     };
     assert_eq!(offered(&m), [true, false], "the default specular");
@@ -1715,12 +1727,20 @@ fn a_colour_texture_is_not_offered_one_or_two_channels() {
             job.shader = None;
             job.profile = REG.base_profile(target, st);
             let was = job.profile.format;
-            for f in [Format::Bc4, Format::Bc5, Format::R8, Format::Rg8] {
+            let mut deep = item.source.unwrap();
+            deep.bit_depth = 16;
+            for f in [
+                Format::Bc4,
+                Format::Bc5,
+                Format::R8,
+                Format::L16,
+                Format::Rg8,
+            ] {
                 let of =
                     |all: Vec<((Format, ColorTag), String)>| all.iter().any(|((x, _), _)| *x == f);
                 let a = item.analysis.as_deref();
                 let offered = |job: &engine::policy::ResolvedJob| {
-                    of(texture_encodings(target, job, a, false))
+                    of(texture_encodings(target, job, a, Some(&deep), false))
                 };
                 job.profile.format = was;
                 let keeps = st.category() != Category::Color;
