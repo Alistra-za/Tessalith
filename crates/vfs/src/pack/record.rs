@@ -1,7 +1,7 @@
 //! The pack record `<dest>\_sdc\pack-<name>.json`: which files Pack or Create wrote, by hash (Note IK5, IL6).
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -38,14 +38,22 @@ pub(crate) struct Record {
     pub version: u64,
     pub name: String,
     pub files: Vec<FileEntry>,
+    /// The archive names Create has published, or was about to publish, under this base: ASCII-lowercased, sorted and
+    /// never pruned. To the other base names such a file may be Create's (Note OX5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub created: Vec<String>,
 }
 
 impl Record {
-    pub fn new(name: &str, files: Vec<FileEntry>) -> Record {
+    pub fn new(name: &str, files: Vec<FileEntry>, mut created: Vec<String>) -> Record {
+        created.iter_mut().for_each(|c| c.make_ascii_lowercase());
+        created.sort();
+        created.dedup();
         Record {
             version: 2,
             name: name.to_owned(),
             files,
+            created,
         }
     }
 
@@ -71,6 +79,14 @@ pub(crate) fn validate(bytes: &[u8], name: &str) -> Result<Record, String> {
     }
     if !r.name.eq_ignore_ascii_case(name) {
         return Err(format!("it is the record of {:?}", r.name));
+    }
+    for (i, c) in r.created.iter().enumerate() {
+        if !(owned(&r.name, c) && c.ends_with(".bsa") && *c == c.to_ascii_lowercase()) {
+            return Err(format!("{c:?} is not an archive name Create writes"));
+        }
+        if r.created[..i].contains(c) {
+            return Err(format!("{c:?} is listed twice"));
+        }
     }
     for (i, f) in r.files.iter().enumerate() {
         if !owned(&r.name, &f.file) {
@@ -109,6 +125,8 @@ pub(super) struct OtherClaims {
     lookup: Lookup,
     pub unreadable: Vec<String>,
     pub complete: bool,
+    /// The folded archive names a readable peer says may be Create's, whatever bytes they hold.
+    created: HashSet<String>,
     /// Every entry of the readable peers, and whether `_sdc` could be listed in full.
     entries: Vec<FileEntry>,
     listed: bool,
@@ -156,9 +174,9 @@ impl OtherClaims {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// Who else than `Pack` may have written the archive `name`, as the peers tell it: `Create` when one records the
-    /// bytes on disk for Create, or could but cannot be read; else no writer when one records them without one.
-    /// `disk` is asked only when a peer lists the name (Note OX).
+    /// Who else than `Pack` may have written the archive `name`, as the peers tell it: `Create` when one names it as
+    /// Create's, or could but cannot be read; else no writer when one records the bytes on disk without one. `disk` is
+    /// asked only when a peer lists the name (Note OX).
     pub fn peer_writer(
         &self,
         name: &str,
@@ -171,7 +189,7 @@ impl OtherClaims {
                     .and_then(|b| b.strip_suffix(".json"))
                     .is_some_and(|base| owned(base, name))
             });
-        if unknown {
+        if unknown || self.created.contains(&name.to_ascii_lowercase()) {
             return Some(Some(Writer::Create));
         }
         let mut listed = self
@@ -183,16 +201,13 @@ impl OtherClaims {
         let Some(disk) = disk() else {
             return Some(Some(Writer::Create));
         };
-        let writers: Vec<Option<Writer>> = listed
-            .filter(|f| f.accepted.contains(&disk))
-            .map(|f| {
-                f.writer
-                    .or_else(|| f.before.filter(|_| f.accepted.first() == Some(&disk)))
+        listed
+            .any(|f| {
+                f.accepted.contains(&disk)
+                    && f.writer.is_none()
+                    && (f.before.is_none() || f.accepted.first() != Some(&disk))
             })
-            .collect();
-        [Some(Writer::Create), None]
-            .into_iter()
-            .find(|w| writers.contains(w))
+            .then_some(None)
     }
 
     /// `protect_at` for `name` at the destination path of that spelling.
@@ -256,6 +271,7 @@ pub(super) fn other_claims(
         lookup,
         unreadable: Vec::new(),
         complete: true,
+        created: HashSet::new(),
         entries: Vec::new(),
         listed: true,
     };
@@ -296,10 +312,11 @@ pub(super) fn other_claims(
             _ => None,
         };
         if let Some(record) = record {
-            for f in record.files {
-                let key = f.file.to_ascii_lowercase();
+            let only_created = record.created.iter().filter(|c| record.get(c).is_none());
+            for name in record.files.iter().map(|f| &f.file).chain(only_created) {
+                let key = name.to_ascii_lowercase();
                 // A missing output or a link or folder cannot be another name of a stale regular file.
-                let id = claims.lookup.identity(&dest.join(&f.file));
+                let id = claims.lookup.identity(&dest.join(name));
                 if matches!(id, Identity::File(_) | Identity::Unknown) {
                     claims.identities.push((key.clone(), id, file.to_string()));
                 }
@@ -308,8 +325,14 @@ pub(super) fn other_claims(
                     .entry(key)
                     .or_default()
                     .push(file.to_string());
+            }
+            for f in record.files {
+                if [f.writer, f.before].contains(&Some(Writer::Create)) {
+                    claims.created.insert(f.file.to_ascii_lowercase());
+                }
                 claims.entries.push(f);
             }
+            claims.created.extend(record.created);
         } else {
             claims.complete = false;
             claims.unreadable.push(file.into_owned());
@@ -579,7 +602,7 @@ mod tests {
             pending_removal: false,
         };
         let path = sdc.join("pack-x.json");
-        std::fs::write(&path, Record::new("X", vec![entry]).to_bytes()).unwrap();
+        std::fs::write(&path, Record::new("X", vec![entry], Vec::new()).to_bytes()).unwrap();
         let names = recorded_files(d.path(), "X").unwrap().unwrap();
         assert_eq!(names[0].file, "X - Textures.bsa");
         assert_eq!(names.len(), 1);
@@ -587,7 +610,7 @@ mod tests {
             Err(e @ (PackError::BadRecord(..) | PackError::Io { .. })) => e.to_string(),
             other => panic!("{other:?}"),
         };
-        std::fs::write(&path, Record::new("X1", vec![]).to_bytes()).unwrap();
+        std::fs::write(&path, Record::new("X1", vec![], Vec::new()).to_bytes()).unwrap();
         assert!(refused().contains("it is the record of"));
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
@@ -618,6 +641,7 @@ mod tests {
             lookup,
             unreadable: Vec::new(),
             complete: false,
+            created: Default::default(),
             entries: Vec::new(),
             listed: true,
         };
