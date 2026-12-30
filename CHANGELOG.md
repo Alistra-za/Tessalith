@@ -3,6 +3,7 @@
 ## Unreleased
 
 - New: `sdc nif shape` puts a static shape from Blender into a mesh, from an `.npz` file with its vertices and triangles: `--replace` gives a shape of the mesh a new form, `--like` adds a shape that looks like one it has. The manual has the Blender script.
+- New: `sdc nif shape` also takes skinned shapes, armour and bodies, with the weights of the `.npz` file: `--replace` and `--like` as for static ones, the bones found by name. FaceGen heads are not among them.
 - New: `sdc nif move` puts nodes and shapes under another node; they stay where they are in the world. `--as-skeleton` moves every bone of an animated mesh to where its skeleton has it, which repairs what `check` warns about.
 - New: `sdc nif set` makes a glow or colour that changes over time (`animate.emissive_multiple=0:0.5,1:2,2:0.5`), and `info` shows such lines.
 - New: `sdc nif set alpha.flags=…` or `alpha.threshold=…` with `--shape` makes the alpha property on a named shape without one, with a note.
