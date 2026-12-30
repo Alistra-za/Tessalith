@@ -816,6 +816,8 @@ pub struct Plan {
     /// and none is when names can't be known: after a cancel, and when an input could not be read (for the globs only
     /// in a plan that derives: they are compared with a packed output's name before its sources matter).
     pub notices: Vec<String>,
+    /// Note VT1. Source images left out because they are in the export folder.
+    pub skipped_sources: Option<String>,
     /// Note PT: the keys of this plan's `CFG-FILE-UNMATCHED` events, under the same rule as `notices`. The text output
     /// names these; an Also export those that every folder's plan has.
     pub unmatched_keys: Vec<String>,
@@ -930,6 +932,7 @@ impl Plan {
             carried_not_written: vec![],
             kept_twins: KeptTwins::default(),
             notices: vec![],
+            skipped_sources: None,
             unmatched_keys: vec![],
             unmade: vec![],
             unread: vec![],
@@ -5623,6 +5626,11 @@ impl Engine {
                 .collect();
             unmatched_keys.retain(|k| !names.contains(&k.to_lowercase()));
         }
+        let skipped_sources = if scope.is_none() && !cancel.is_cancelled() {
+            crate::discover::skipped_sources(req, files, &mut unmatched_keys)
+        } else {
+            None
+        };
         // PT8: the events still name genuine unmatched keys when the text stays silent.
         for key in &unmatched_keys {
             rep.emit(
@@ -5903,6 +5911,7 @@ impl Engine {
             carried_not_written: Vec::new(),
             kept_twins: KeptTwins::default(),
             notices,
+            skipped_sources,
             unmatched_keys,
             unmade,
             unread: vec![],

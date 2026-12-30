@@ -297,6 +297,87 @@ impl Found {
     }
 }
 
+/// Note VT1. A normal export must not walk its own output tree. Look deeper only when all
+/// images went missing or a project key points into the skipped folder.
+pub(crate) fn skipped_sources(
+    req: &crate::api::BatchRequest,
+    files: &[InputFile],
+    unmatched: &mut Vec<String>,
+) -> Option<String> {
+    if req.inputs.len() != 1 || !req.recursive || req.derive.is_some() || req.keep_lost {
+        return None;
+    }
+    let root = std::path::absolute(&req.inputs[0]).ok()?;
+    let out = std::path::absolute(req.skip_root.as_ref().unwrap_or(&req.output_root)).ok()?;
+    let rel = out.strip_prefix(&root).ok()?;
+    if rel.as_os_str().is_empty() || rel.iter().any(|p| p == SDC_DIR) {
+        return None;
+    }
+    let prefix = crate::manifest::slash(rel).to_lowercase() + "/";
+    let mut pending: std::collections::HashSet<_> = unmatched
+        .iter()
+        .map(|k| k.to_lowercase())
+        .filter(|k| k.starts_with(&prefix))
+        .collect();
+    let keyed = !pending.is_empty();
+    let deep = keyed || !files.iter().any(|f| f.kind == InputKind::Image);
+    let mut dirs = vec![out.to_owned()];
+    let mut n = 0;
+    let mut partial = false;
+    'scan: while let Some(dir) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            partial = true;
+            continue;
+        };
+        for entry in entries {
+            let Ok((path, kind)) = entry.and_then(|e| Ok((e.path(), e.file_type()?))) else {
+                partial = true;
+                continue;
+            };
+            if !kind.is_file() {
+                if kind.is_dir() && !path.ends_with(SDC_DIR) {
+                    partial |= !deep;
+                    if deep {
+                        dirs.push(path);
+                    }
+                }
+                continue;
+            }
+            let ext = ext_lower(&path);
+            if !IMAGE_EXTS.contains(&ext.as_str()) || matches!(ext.as_str(), "kra" | "ora") {
+                continue;
+            }
+            n += 1;
+            if !pending.is_empty() {
+                let rel = crate::manifest::slash(path.strip_prefix(&root).ok()?);
+                let forms = crate::overrides::KeyForms::of(&rel);
+                for key in std::iter::once(forms.full).chain(forms.stem) {
+                    pending.remove(&key);
+                }
+            }
+            if n >= 5 && pending.is_empty() {
+                partial = true;
+                break 'scan;
+            }
+        }
+    }
+    if keyed {
+        unmatched.retain(|k| {
+            let key = k.to_lowercase();
+            !key.starts_with(&prefix) || pending.contains(&key)
+        });
+    }
+    let count = if partial { "at least " } else { "" };
+    let plural = if n == 1 { "" } else { "s" };
+    let folder = out.components().as_path().display();
+    (n > 0).then(|| {
+        format!(
+            "Skipped {count}{n} source image{plural} in the output folder {folder}. \
+             To export these images, choose an output folder without your sources."
+        )
+    })
+}
+
 /// A folder a walk leaves out.
 struct Skipped {
     abs: PathBuf,

@@ -1678,6 +1678,10 @@ fn run_phases(
     pbr_plan.check_shown(cancel)?;
     let mut skipped = crate::helper::report::SkippedTargets::default();
     s.helper_lines = skipped.add(&pbr_plan.helpers);
+    if pbr_req.project_config_inline.is_none() {
+        s.helper_lines
+            .extend(pbr_plan.skipped_sources.iter().cloned());
+    }
     let mut unmatched = Unmatched {
         keys: pbr_plan.unmatched_keys.clone(),
         notices: pbr_plan.notices.clone(),
