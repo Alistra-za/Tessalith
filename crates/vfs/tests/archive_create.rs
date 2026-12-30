@@ -6177,6 +6177,62 @@ fn pack_writes_the_same_bytes_again_without_a_refusal() {
     assert_eq!(fx.read("X1 - Textures.bsa"), creates);
 }
 
+/// NB-23 review 3: an archive Pack would refuse for its writer is refused for that, not for its attribute.
+#[test]
+fn a_read_only_archive_of_creates_is_refused_as_creates() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    run(&split(&fx)).unwrap();
+    let bsa = fx.dest.join("X - Textures.bsa");
+    let writable = set_read_only(&bsa);
+    let approved = [shown(&fx, "X - Textures.bsa")];
+    let unasked = do_pack(&po).unwrap_err();
+    let mut read = 0;
+    let agreed = vfs::pack::pack_approved(&po, &approved, &|| false, &mut |_| read += 1);
+    std::fs::set_permissions(&bsa, writable).unwrap();
+    assert!(matches!(unasked, PackError::OtherRecipe(_)), "{unasked}");
+    let agreed = agreed.unwrap_err().to_string();
+    assert!(agreed.contains("is read-only"), "{agreed}");
+    assert_eq!(read, 0, "refused after compressing");
+}
+
+/// NB-23 review 4: a destination that can't be listed matters only when a loader plugin is stale.
+#[test]
+#[cfg(windows)]
+fn an_unlistable_destination_stops_only_a_run_with_a_stale_loader() {
+    let fx = Fx::new();
+    let mut po = both(&fx);
+    do_pack(&po).unwrap();
+    let user = std::env::var("USERNAME").unwrap();
+    let icacls = |args: &[&str]| {
+        let out = std::process::Command::new("icacls")
+            .arg(&fx.dest)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let deny = format!("{user}:(RD)");
+    icacls(&["/deny", &deny]);
+    let unlistable = std::fs::read_dir(&fx.dest).is_err();
+    let plain = do_pack(&po);
+    icacls(&["/remove:d", &user]);
+    if !unlistable {
+        eprintln!("skipped: this system listed the folder anyway");
+        return;
+    }
+    plain.unwrap();
+
+    po.loader_plugin = true;
+    do_pack(&po).unwrap();
+    po.loader_plugin = false;
+    icacls(&["/deny", &deny]);
+    let stale = do_pack(&po);
+    icacls(&["/remove:d", &user]);
+    assert!(matches!(stale, Err(PackError::Io { .. })), "{stale:?}");
+    assert_eq!(fx.read("X.esp"), BLANK_PLUGIN);
+}
+
 fn listed(fx: &Fx, name: &str) -> vfs::pack::Recorded {
     let files = vfs::pack::recorded_files(&fx.dest, "X").unwrap().unwrap();
     files.into_iter().find(|f| f.file == name).unwrap()

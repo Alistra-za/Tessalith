@@ -1549,14 +1549,15 @@ fn pack_impl(
                 }
             }
         }
-        refuse_read_only_ahead(&dirs.dest, &base, r, || {
+        let claims = || {
             record::other_claims(
                 hooks.entries(&dirs.sdc),
                 own_record,
                 &dirs.dest,
                 hooks.lookup.clone(),
             )
-        })?;
+        };
+        refuse_read_only_ahead(&dirs.dest, &base, r, Some(&job.approved), claims)?;
     }
 
     refuse_links(&dirs.sdc)?;
@@ -1744,7 +1745,7 @@ fn pack_impl(
         };
         let mut writer = recorded(&name).and_then(|f| writer_of(f, || matched.clone()));
         // Where Pack's own record lists the very bytes it is about to write, replacing them costs no one a file, so no
-        // peer is asked (Note OX5).
+        // peer is asked (Note QE1).
         let same_again = writer == Some(me) && matched.as_ref() == Some(&new);
         // Another base can write this name too (`X1` and `X`'s second archive), with the same bytes.
         // shortcut: a second name of another base's archive (a hard link, an 8.3 name) is not followed here, only for
@@ -1763,10 +1764,7 @@ fn pack_impl(
         if shared
             && job.recipe == Recipe::Pack
             && is_archive(&name)
-            && !job
-                .approved
-                .iter()
-                .any(|(a, seen)| a.eq_ignore_ascii_case(&name) && is_still(&path, seen))
+            && !is_approved(&job.approved, &name, &path)
         {
             if writer.is_none() && textures_only(&path) {
                 notes.push(format!(
@@ -2077,11 +2075,13 @@ fn textures_only(path: &Path) -> bool {
 }
 
 /// Refuses, before anything is compressed or asked, a read-only archive Pack is sure to replace or remove: the first
-/// textures archive, which every run writes, and any that Pack wrote and no other record keeps.
+/// textures archive, which every run writes, and any that Pack wrote and no other record keeps. A run passes what it
+/// may replace unasked (`approved`): an archive it would refuse for its writer is left to that refusal.
 fn refuse_read_only_ahead<C: std::borrow::Borrow<record::OtherClaims>>(
     dest: &Path,
     base: &str,
     record: &Record,
+    approved: Option<&[(String, Seen)]>,
     claims: impl FnOnce() -> C,
 ) -> Result<(), PackError> {
     let locked: Vec<&FileEntry> = record
@@ -2096,10 +2096,17 @@ fn refuse_read_only_ahead<C: std::borrow::Borrow<record::OtherClaims>>(
     let claims = claims();
     let first = slot_names(base, PACK_FIRST_SLOT).0;
     for f in locked {
+        let path = dest.join(&f.file);
+        let refused_for_its_writer = approved.is_some_and(|approved| {
+            !is_approved(approved, &f.file, &path) && written_by(dest, f, claims.borrow()).1
+        });
+        if refused_for_its_writer {
+            continue;
+        }
         if f.file.eq_ignore_ascii_case(&first)
             || (f.writer == Some(Writer::Pack) && claims.borrow().protect(&f.file).is_none())
         {
-            refuse_read_only(&dest.join(&f.file))?;
+            refuse_read_only(&path)?;
         }
     }
     Ok(())
@@ -2117,13 +2124,12 @@ fn refuse_unmovable(dest: &Path, targets: &[Target], stale: &[Stale]) -> Result<
         let path = dest.join(name);
         refuse_read_only(&path)?;
         // Opened as publishing will, and let go at once.
-        if let publish::Hold::InUse = publish::hold(&path).map_err(io_at(&path))? {
-            let e = io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "the file is open in another program",
-            );
-            return Err(io_at(&path)(e));
-        }
+        let why = match publish::hold(&path).map_err(io_at(&path))? {
+            publish::Hold::InUse => "the file is open in another program",
+            publish::Hold::NotAFile => "it is a link or a folder, not a file",
+            publish::Hold::File { .. } | publish::Hold::Missing => continue,
+        };
+        return Err(io_at(&path)(io::Error::other(why)));
     }
     Ok(())
 }
@@ -2139,6 +2145,13 @@ fn keep_needed_plugins(
     carried: &mut Vec<FileEntry>,
     notes: &mut Vec<String>,
 ) -> Result<(), PackError> {
+    // Only a stale plugin needs the listing, which a destination may refuse.
+    if !stale
+        .iter()
+        .any(|s| s.present && s.name.to_ascii_lowercase().ends_with(".esp"))
+    {
+        return Ok(());
+    }
     let mut names = Vec::new();
     for entry in hooks.entries(dest).map_err(io_at(dest))? {
         let path = entry.map_err(io_at(dest))?;
@@ -3863,6 +3876,40 @@ pub struct Recorded {
     pub asks: bool,
 }
 
+/// Whether the person agreed to replace the archive `name`, and it is still as it was shown.
+fn is_approved(approved: &[(String, Seen)], name: &str, path: &Path) -> bool {
+    approved
+        .iter()
+        .any(|(a, seen)| a.eq_ignore_ascii_case(name) && is_still(path, seen))
+}
+
+/// Who wrote the listed file `f`, as the records tell it, and whether it is an archive Pack replaces only when told to.
+fn written_by(dest: &Path, f: &FileEntry, claims: &record::OtherClaims) -> (WrittenBy, bool) {
+    let disk = || hash_file(&dest.join(&f.file)).ok().flatten();
+    let mut by = match writer_of(f, disk) {
+        Some(Writer::Pack) => WrittenBy::Pack,
+        Some(Writer::Create) => WrittenBy::Create,
+        None => WrittenBy::Unrecorded,
+    };
+    if is_archive(&f.file) {
+        match claims.peer_writer(&f.file, disk) {
+            Some(Some(Writer::Create)) if by != WrittenBy::Create && claims.unchecked(&f.file) => {
+                by = WrittenBy::Unchecked;
+            }
+            Some(Some(Writer::Create)) => by = WrittenBy::Create,
+            Some(None) if by == WrittenBy::Pack => by = WrittenBy::Unrecorded,
+            _ => {}
+        }
+    }
+    let asks = is_archive(&f.file)
+        && match by {
+            WrittenBy::Pack => false,
+            WrittenBy::Create | WrittenBy::Unchecked => true,
+            WrittenBy::Unrecorded => !textures_only(&dest.join(&f.file)),
+        };
+    (by, asks)
+}
+
 /// The files `<dest>\_sdc\pack-<name>.json` lists, read and checked as [`pack`] does it, for a question asked before
 /// packing: `None` without a record, and the error [`pack`] will end in for one that is a link, unreadable or not
 /// valid. A link at `_sdc` itself is the caller's to check.
@@ -3894,32 +3941,9 @@ pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<Recorded>>, 
         dest,
         record::Lookup::default(),
     );
-    refuse_read_only_ahead(dest, &record.name, &record, || &claims)?;
+    refuse_read_only_ahead(dest, &record.name, &record, None, || &claims)?;
     let files = record.files.into_iter().map(|f| {
-        let disk = || hash_file(&dest.join(&f.file)).ok().flatten();
-        let mut by = match writer_of(&f, disk) {
-            Some(Writer::Pack) => WrittenBy::Pack,
-            Some(Writer::Create) => WrittenBy::Create,
-            None => WrittenBy::Unrecorded,
-        };
-        if is_archive(&f.file) {
-            match claims.peer_writer(&f.file, disk) {
-                Some(Some(Writer::Create))
-                    if by != WrittenBy::Create && claims.unchecked(&f.file) =>
-                {
-                    by = WrittenBy::Unchecked;
-                }
-                Some(Some(Writer::Create)) => by = WrittenBy::Create,
-                Some(None) if by == WrittenBy::Pack => by = WrittenBy::Unrecorded,
-                _ => {}
-            }
-        }
-        let asks = is_archive(&f.file)
-            && match by {
-                WrittenBy::Pack => false,
-                WrittenBy::Create | WrittenBy::Unchecked => true,
-                WrittenBy::Unrecorded => !textures_only(&dest.join(&f.file)),
-            };
+        let (by, asks) = written_by(dest, &f, &claims);
         Recorded {
             file: f.file,
             by,
