@@ -316,7 +316,7 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         for k in &plan.unmatched_keys {
             err!("{}", engine::api::unmatched_key_line(k));
         }
-        for n in &plan.notices {
+        for n in plan.skipped_sources.iter().chain(&plan.notices) {
             err!("{n}");
         }
         engine.run_listed(plan, &rep, &cancel)

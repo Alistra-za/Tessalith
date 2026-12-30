@@ -353,7 +353,7 @@ Plans the batch, then encodes every file whose status is ready. The first input 
 | `--ev` (alias `--encoder-version`) | off | With `if-changed`, also encode again the outputs written by an older encode version ([after an update](#re-encoding-after-an-update)). |
 | `--property <words>` | none | With `--ev`, only the outputs that have every word of the list. Repeatable: any list may match ([the words](#property-words)). |
 | `--validate` | off | Decode each output again after encoding and check it ([what is checked](Validation-and-Output.md#what-is-checked)). Without the flag the `done` line says `validation off` ([unless a complex output failed](#reading-the-log)). With it and `--on-existing if-changed`, outputs an earlier run left unchecked are checked in place, without encoding them again. <!-- D:LG1,LG10 --> |
-| `--dry-run` | off | Plan and report, write nothing. It doesn't look at existing outputs: `ready` also counts files a real run finds up to date or [keeps](#not-written). Only an [Also export](#also-export-as-vanilla--cm) reads the records of its PBR and Vanilla folders, to tell which files it would copy, and stops when it can't. |
+| `--dry-run` | off | Plan and report, write nothing. Both `convert` and `export` check for files in the way of folders and folders in the way of files, but can't tell whether a folder allows writing. For `convert`, `ready` also counts files a real run finds up to date or [keeps](#not-written). Only an [Also export](#also-export-as-vanilla--cm) reads the records of its PBR and Vanilla folders, to tell which files it would copy, and stops when it can't. |
 
 The GUI always runs with the defaults (all cores, 50% of RAM). These two flags are the only way to change them.
 
@@ -635,7 +635,7 @@ Questions (1):
 
 ### Dry run of an export
 
-`--dry-run` looks at every file that is there, unlike [that of `convert`](#sdc-convert), and ends with the exit code the export would have, as far as it can tell. <!-- D:PX39 --> `--verbose` adds the files that are fine and each PGPatcher entry.
+`--dry-run` checks existing files against the export records, unlike [that of `convert`](#sdc-convert), and ends with the exit code the export would have, as far as it can tell. <!-- D:PX39 --> `--verbose` adds the files that are fine and each PGPatcher entry.
 
 | List | It means |
 |---|---|
@@ -722,6 +722,8 @@ C:\Work\IronPlate\textures\pbr\armor\ironplate\ironplate.png
   status ready
 ...
 ```
+
+When a helper fills a normal map, `inspect`, `convert` and `export` with `--verbose` show a `pack` line for the ready file unless the conversion removes alpha or a swizzle changes the channels. The line names the alpha source for a normal or coat normal and both flow channels for a hair normal. `1-` means the channel is inverted. `B rebuilt` means Tessalith calculates blue from red and green.
 
 Skipped and failed files are the ones `convert` would report: the path, then an indented `skipped <CODE> <reason>` or `cannot be read: <error>` line. With `--json`, each field's provenance (which layer set it) is in the `file_planned` events ([JSON event stream](#json-event-stream)).
 
@@ -1409,12 +1411,17 @@ sdc: sdc.toml [export]: skipped "also = ["vanila"]": not a value for this settin
 
 A setting written as one quoted key with a dot in it, such as `"export.skip" = ["iron"]`, needs your choice too: TOML reads it as one name, so `sdc` can't tell which setting it is. Write `export.skip` without the quotes. File names keep theirs: `[files."armor/iron.png"]`.
 
+### Sources in output folders
+
+A project can export into a subfolder. Recursive `convert` and `export` report source images skipped in output folders. Images included through another input don't count as skipped. With images elsewhere in the input, the check looks only at the top level of each skipped folder and stops at five images. With no image inputs, it looks deeper, up to 2,000 entries across all the folders. “At least” means the count can be higher. The check leaves out `_sdc` and the `png` folder beside it when the export has a manifest. <!-- D:VT1 -->
+
 ### Entries that match nothing
 
 These don't stop the run and don't change the exit code. `sdc` prints them before the summary. A `set:<id>` or an `[inputs]` entry that matches nothing is a problem in the summary instead (`SET-EDIT-STALE`, `IN-ALIAS-STALE`).
 
 | Message | Cause and fix |
 |---|---|
+| `[files] entry '<key>' is in the output folder.` | The key names an input file relative to `sdc.toml`, with or without the file extension. Discovery skipped its folder. Choose an output folder without your sources. <!-- D:VT1 --> |
 | `info CFG-FILE-UNMATCHED [files] entry '<key>' matches no file` | [`CFG-FILE-UNMATCHED`](Diagnostic-Codes.md#configuration). |
 | `warning: [files] "<key>" matches no file: keys are exact paths. Put a pattern in [[rules]] (match.glob).` | The key has a `*`, `?`, `[` or `{`. [Rules](Project-Config.md#rules) take patterns. |
 | `warning: --set "file:<glob>" matches no input file.` and what a glob is compared with | Give the path below the input folder or from `textures/`. A glob without a `/` is compared with the file name. |
@@ -1442,7 +1449,7 @@ These don't stop the run and don't change the exit code. `sdc` prints them befor
 | `file_done` | `output`, `validation` (`passed`, `levels`, `min_mip_psnr_db`, `alpha`, `coverage`, `bc6h_peak_ratio`, `skipped`: present, as `true`, only when the output was not checked), `copied_from` (the older output this file was copied from; absent for an encode). <!-- D:RE5 --> |
 | `file_skipped` | `skip`, `code`, `reason`. A file checked in place keeps `skip: up_to_date`. Only these events include `check_passed`, true for a pass and false for a failure. <!-- D:VJ1 --> |
 | `file_failed` | `stage`, `error`. |
-| `batch_done` | `converted`, `copied` (how many of `converted` were copied instead of encoded; absent when 0), `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:LY6 --> |
+| `batch_done` | Only for a dry run, `dry_run` (true) and `ready` (including zero). Every run lists `converted`, `copied` (how many of `converted` were copied instead of encoded; absent when 0), `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:LY6 --> |
 
 **With `--json`, read stderr too.** These are on stderr only: <!-- D:PT6 -->
 

@@ -2753,3 +2753,45 @@ fn a_blocked_record_fails_even_when_the_bytes_depend_on_the_run() {
     }
     assert_eq!(codes, [(CsSkin, 1, 1), (Hair, 1, 1), (Copy, 1, 1)]);
 }
+
+#[test]
+fn trial_sources_inside_the_output() {
+    for older in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = small(
+            d.path(),
+            "[files.'textures/a/wall_n.png']\nsubtype = 'normal'\n",
+            "",
+        );
+        let out = root.join("textures");
+        std::fs::write(out.join("second.EXR"), b"").unwrap();
+        std::fs::write(out.join("old.dds"), b"").unwrap();
+        if older {
+            std::fs::write(root.join("older.dds"), b"").unwrap();
+        }
+        let m = crate::command_check::headless(&root, Some(&out));
+        assert!(m.unmatched_keys.is_empty(), "{:?}", m.unmatched_keys);
+        assert!(sdc_gui::model::bottom::problems(&m)
+            .iter()
+            .any(|p| p.text.contains("2 source images")));
+        let r = run(&ExportRequest {
+            out: Some(out),
+            ..request(&root)
+        });
+        assert_eq!(r.exit_code, if older { 0 } else { 1 }, "{r:#?}");
+        let text = format!("{:?} {:?} {:?}", r.blocks, r.notes, r.run);
+        assert!(
+            text.contains("2 source images")
+                && text.contains("textures")
+                && text
+                    .matches("choose an output folder without your sources")
+                    .count()
+                    == 1,
+            "{r:#?}"
+        );
+        assert!(
+            !text.contains("matches no file") && !text.contains("Put the source"),
+            "{text}"
+        );
+    }
+}

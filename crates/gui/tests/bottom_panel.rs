@@ -480,6 +480,32 @@ fn review_draws_nothing_over_its_footer_at_the_lowest_height() {
     }
 }
 
+#[test]
+fn review_trial_output_notice_scrolls_at_the_lowest_height() {
+    let d = tempfile::tempdir().unwrap();
+    support::write_undecided_pngs(d.path(), 12);
+    let mut h = one_height_harness(d.path(), egui::vec2(1100.0, 800.0), BottomTab::Review);
+    let notice = format!(
+        "Skipped 2 source images in {}.",
+        "a long output folder/".repeat(28)
+    );
+    h.state_mut().skipped_sources = Some(notice.clone());
+    sdc_gui::ui::bottom::restore_height(&h.ctx, 160.0);
+    h.run_steps(6);
+    let (panel, footer) = (outer(&h, "bottom"), outer(&h, "review-footer"));
+    let room = (h.get_by_label("▼").rect().bottom(), footer.top());
+    let before = h.get_by_label(&notice).rect().top();
+    let over = egui::pos2(panel.left() + 60.0, (room.0 + room.1) / 2.0);
+    support::wheel_to(&mut h, over, room, "What will be written", |h| {
+        h.query_all_by_label("What will be written")
+            .next()
+            .map(|n| n.rect())
+    });
+    assert!(h
+        .query_by_label(&notice)
+        .is_none_or(|n| n.rect().top() < before));
+}
+
 // ---- Task 1.6: the Problems tab, click-throughs and green dots ----
 
 /// Every item of a PBR project carries exactly `ws` as its warnings (copy of set_editor_ui.rs, K16).

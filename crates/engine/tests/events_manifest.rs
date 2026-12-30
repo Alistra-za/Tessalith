@@ -187,6 +187,8 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
             error: "e".into(),
         },
         EventKind::BatchDone {
+            dry_run: false,
+            ready: None,
             converted: 1,
             copied: 1,
             up_to_date: 2,

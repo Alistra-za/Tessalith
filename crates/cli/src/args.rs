@@ -332,6 +332,7 @@ pub struct BatchArgs {
     /// Field override: field=value, subtype:<id>.field=value, file:<glob>.field=value. `set:<id>.shader=<shader>`
     /// picks a set's shader (an id is the set's path below the input folder, such as textures/armor/iron).
     ///
+    /// Use `--set channels.green_convention=opengl` for OpenGL normal maps.
     /// Use `--set encoder.effort=fast` (ultrafast, fast, default, max),
     /// `--set encoder.bc1_search=default` (fast, default),
     /// `--set encoder.bc45_search_radius=max` (fast, default, max).
@@ -345,6 +346,7 @@ pub struct BatchArgs {
     /// Acknowledge a blocking warning code (repeatable).
     #[arg(long)]
     pub allow: Vec<String>,
+    /// Include subfolders of each input folder.
     #[arg(long)]
     pub recursive: bool,
     /// Write every event to stdout as JSON Lines: about 4 KB per file, meant for scripts. Read stderr too: it has
@@ -392,6 +394,7 @@ pub struct ConvertArgs {
     /// `sdc validate` checks files afterwards.
     #[arg(long)]
     pub validate: bool,
+    /// Plan the conversion without writing any output files.
     #[arg(long)]
     pub dry_run: bool,
 }
@@ -586,6 +589,10 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
     }
     // `--preset-file` loads without selecting (spec §3.7, §8).
     r.preset_files.extend(b.preset_file.iter().cloned());
+    if let Some(p) = b.config.as_ref().filter(|p| p.is_dir()) {
+        let path = p.display();
+        return Err(format!("--config needs a file. {path} is a folder"));
+    }
     r.project_config.clone_from(&b.config);
     r.user_config = engine::presets::user_config_path();
     r.user_presets = engine::presets::user_presets_dir();
