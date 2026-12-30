@@ -6,13 +6,13 @@ use super::read::behaviour;
 use super::rows::Finding;
 use super::sources::Sources;
 use super::{guarded, rows::Lookup};
-use nif::graph::read_graph;
+use nif::graph::{read_graph, NodeGraph};
 use nif::header::Header;
 use nif::hkx::{self, HkxError, Skeleton};
 use nif::model::NifModel;
 use nif::path::canon_model_str;
 use nif::text::label;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -107,7 +107,48 @@ fn skeleton(mesh: &Input, sources: &Sources, project: &str) -> Found {
     Ok(Rc::new((file, tree)))
 }
 
+/// A bone of the mesh that is below another bone than in the skeleton.
+struct Off<'a> {
+    node: u32,
+    name: &'a str,
+    /// The node it belongs under; none when the skeleton has no bone of the mesh above it.
+    want: Option<u32>,
+    text: String,
+}
+
+/// What [`compare`] looks at, of a mesh with a behaviour graph and at least two named nodes.
+struct Named {
+    g: NodeGraph,
+    names: BTreeMap<u32, String>,
+}
+
 impl Bones {
+    /// None when no bone can be below the wrong one; else the mesh's nodes and its skeleton, or why there is none.
+    fn of<'a>(
+        &'a mut self,
+        file: &Input,
+        h: &Header,
+        b: &[u8],
+        project: &str,
+        sources: &Sources,
+    ) -> Option<(Named, &'a Found)> {
+        let g = read_graph(h, b);
+        let names = names(h, b, &g);
+        // No bone can be below the wrong one with fewer than two.
+        if names.len() < 2 {
+            return None;
+        }
+        let own = match &file.packed {
+            None => super::sources::data_folder(&file.path),
+            Some((archive, _)) => Some(archive.path().to_path_buf()),
+        };
+        let found = self
+            .0
+            .entry((own, key(project)))
+            .or_insert_with(|| skeleton(file, sources, project));
+        Some((Named { g, names }, found))
+    }
+
     /// The warnings for the mesh `file`; when its bones weren't checked though they should have been, the note that
     /// says why, and whether that is for a file that wasn't found.
     pub fn check(
@@ -122,99 +163,146 @@ impl Bones {
         let Some(project) = project(&h, b, m) else {
             return Ok(Default::default());
         };
-        let g = read_graph(&h, b);
-        let names = names(&h, b, &g);
-        // No bone can be below the wrong one with fewer than two.
-        if names.len() < 2 {
+        let Some((named, found)) = self.of(file, &h, b, &project, sources) else {
             return Ok(Default::default());
-        }
-        let own = match &file.packed {
-            None => super::sources::data_folder(&file.path),
-            Some((archive, _)) => Some(archive.path().to_path_buf()),
         };
-        let found = self
-            .0
-            .entry((own, key(&project)))
-            .or_insert_with(|| skeleton(file, sources, &project));
         let (skeleton, tree) = match found {
             Ok(found) => (label(&found.0).into_owned(), &found.1),
             Err(lost) => {
-                let mut note = format!("the bones weren't checked: {}", lost.why);
-                if lost.missing && lookup.mo2.is_none() {
-                    note += "; --mo2 <instance> looks in your load order too";
-                }
+                let note = lost_note(lost, lookup);
                 return Ok((vec![], Some((note, lost.missing))));
             }
         };
-        let bones: Vec<String> = tree.bones.iter().map(|b| key(&b.name)).collect();
-        if bones.len() < 2 {
-            return Ok(Default::default());
-        }
-        let known: HashSet<&str> = bones.iter().map(String::as_str).collect();
-        // The first of two nodes with one name; `names` is in block order.
-        let mut node_of: HashMap<String, u32> = HashMap::new();
-        for (n, name) in &names {
-            if known.contains(key(name).as_str()) {
-                node_of.entry(key(name)).or_insert(*n);
-            }
-        }
-        let mut seen = HashSet::new();
-        // Block, name, the finding's text.
-        let mut wrong: Vec<(u32, &str, String)> = vec![];
-        for (j, bone) in tree.bones.iter().enumerate() {
-            if !seen.insert(&bones[j]) {
-                continue;
-            }
-            let Some(&node) = node_of.get(&bones[j]) else {
-                continue;
-            };
-            let mut want = bone.parent;
-            while let Some(p) = want.filter(|&p| !node_of.contains_key(&bones[p])) {
-                want = tree.bones[p].parent;
-            }
-            let above = || {
-                let named = upward(&g, node).skip(1).filter_map(|n| names.get(&n));
-                named.filter(|n| known.contains(key(n).as_str()))
-            };
-            let got = above().next();
-            if got.map(|n| key(n)) == want.map(|p| bones[p].clone()) {
-                continue;
-            }
-            let shown = |n: &str| format!("\"{}\"", label(n));
-            let here = got.map_or("no bone".into(), |n| shown(n));
-            let there = match want {
-                Some(p) => format!("below {}", shown(&tree.bones[p].name)),
-                None => "below none of this mesh's bones".into(),
-            };
-            let lost = want.filter(|&p| !above().any(|n| key(n) == bones[p]));
-            let effect = match lost {
-                Some(p) => format!("doesn't follow {}", shown(&tree.bones[p].name)),
-                None => "doesn't move as the skeleton has it".into(),
-            };
-            let text = format!(
-                "bone {} is below {here} here and {there} in {skeleton}: in game its part {effect}",
-                shown(&bone.name)
-            );
-            wrong.push((node, &bone.name, text));
-        }
+        let wrong = compare(&named, tree, &skeleton);
+        // `move` changes SE meshes only.
+        let fix = (h.bsver == 100).then(|| {
+            "sdc nif move <mesh> --as-skeleton -o <folder> puts the bones where the skeleton has them"
+                .to_string()
+        });
         let warning = |block, text| Finding {
             error: false,
             block: Some(block),
             shape: None,
             text,
-            fix: None,
+            fix: fix.clone(),
         };
         let findings = if wrong.len() > ONE_EACH {
-            let all: Vec<String> = wrong.iter().map(|w| w.1.to_string()).collect();
+            let all: Vec<String> = wrong.iter().map(|w| w.name.to_string()).collect();
             let text = format!(
                 "{} bones hang below other bones here than in {skeleton}, so they move differently in the game: {}",
                 all.len(),
                 listed(&all)
             );
-            vec![warning(wrong[0].0, text)]
+            vec![warning(wrong[0].node, text)]
         } else {
-            wrong.into_iter().map(|w| warning(w.0, w.2)).collect()
+            wrong.into_iter().map(|w| warning(w.node, w.text)).collect()
         };
         Ok((findings, None))
     }
+
+    /// Each bone [`Bones::check`] warns about with the node that has to hold it; Err: why that can't be told.
+    pub fn moves(
+        &mut self,
+        file: &Input,
+        b: &[u8],
+        m: &NifModel,
+        sources: &Sources,
+        lookup: &Lookup,
+    ) -> Result<Vec<(u32, u32)>, String> {
+        let h = Header::parse(b).map_err(|e| e.to_string())?;
+        let project = project(&h, b, m).ok_or(
+            "the mesh names no behaviour graph with a skeleton of its own (none, or one below AuxBones)",
+        )?;
+        let Some((named, found)) = self.of(file, &h, b, &project, sources) else {
+            return Ok(vec![]);
+        };
+        let (skeleton, tree) = match found {
+            Ok(found) => (label(&found.0).into_owned(), &found.1),
+            Err(lost) => return Err(lost_note(lost, lookup)),
+        };
+        let bones: HashSet<String> = tree.bones.iter().map(|b| key(&b.name)).collect();
+        let bone = |n: &u32| named.names.get(n).is_some_and(|n| bones.contains(&key(n)));
+        compare(&named, tree, &skeleton)
+            .into_iter()
+            .map(|w| {
+                // Without a bone above it: beside the topmost bone that is above it now.
+                let top = || {
+                    let top = upward(&named.g, w.node).skip(1).filter(bone).last();
+                    top.and_then(|t| named.g.parent.get(&t).copied())
+                };
+                let under = w.want.or_else(top);
+                under
+                    .map(|u| (w.node, u))
+                    .ok_or_else(|| format!("no node can hold bone \"{}\"", label(w.name)))
+            })
+            .collect()
+    }
+}
+
+fn lost_note(lost: &Lost, lookup: &Lookup) -> String {
+    let mut note = format!("the bones weren't checked: {}", lost.why);
+    if lost.missing && lookup.mo2.is_none() {
+        note += "; --mo2 <instance> looks in your load order too";
+    }
+    note
+}
+
+fn compare<'a>(named: &Named, tree: &'a Skeleton, skeleton: &str) -> Vec<Off<'a>> {
+    let Named { g, names } = named;
+    let bones: Vec<String> = tree.bones.iter().map(|b| key(&b.name)).collect();
+    if bones.len() < 2 {
+        return vec![];
+    }
+    let known: HashSet<&str> = bones.iter().map(String::as_str).collect();
+    // The first of two nodes with one name; `names` is in block order.
+    let mut node_of: HashMap<String, u32> = HashMap::new();
+    for (n, name) in names {
+        if known.contains(key(name).as_str()) {
+            node_of.entry(key(name)).or_insert(*n);
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut wrong = vec![];
+    for (j, bone) in tree.bones.iter().enumerate() {
+        if !seen.insert(&bones[j]) {
+            continue;
+        }
+        let Some(&node) = node_of.get(&bones[j]) else {
+            continue;
+        };
+        let mut want = bone.parent;
+        while let Some(p) = want.filter(|&p| !node_of.contains_key(&bones[p])) {
+            want = tree.bones[p].parent;
+        }
+        let above = || {
+            let named = upward(g, node).skip(1).filter_map(|n| names.get(&n));
+            named.filter(|n| known.contains(key(n).as_str()))
+        };
+        let got = above().next();
+        if got.map(|n| key(n)) == want.map(|p| bones[p].clone()) {
+            continue;
+        }
+        let shown = |n: &str| format!("\"{}\"", label(n));
+        let here = got.map_or("no bone".into(), |n| shown(n));
+        let there = match want {
+            Some(p) => format!("below {}", shown(&tree.bones[p].name)),
+            None => "below none of this mesh's bones".into(),
+        };
+        let lost = want.filter(|&p| !above().any(|n| key(n) == bones[p]));
+        let effect = match lost {
+            Some(p) => format!("doesn't follow {}", shown(&tree.bones[p].name)),
+            None => "doesn't move as the skeleton has it".into(),
+        };
+        let text = format!(
+            "bone {} is below {here} here and {there} in {skeleton}: in game its part {effect}",
+            shown(&bone.name)
+        );
+        wrong.push(Off {
+            node,
+            name: &bone.name,
+            want: want.map(|p| node_of[&bones[p]]),
+            text,
+        });
+    }
+    wrong
 }

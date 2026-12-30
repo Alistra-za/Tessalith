@@ -17,7 +17,7 @@ mod set;
 mod sources;
 mod textures;
 
-pub use blocks::{copy, new, node, order, remove};
+pub use blocks::{copy, move_blocks, new, node, order, remove};
 pub use clips::{clips, set_clips};
 pub use collision::collision;
 pub use convert::convert;
@@ -25,7 +25,7 @@ pub use dump::dump;
 use engine::api::CancelToken;
 pub use engine::nif_wire as rows;
 pub use engine::nif_wire::{
-    CollisionRequest, Lookup, NodeRequest, RenderRequest, SetRequest, WriteTo,
+    CollisionRequest, Lookup, MoveRequest, NodeRequest, RenderRequest, SetRequest, WriteTo,
 };
 pub use export::export;
 use files::{collect, one, Input};
@@ -99,6 +99,7 @@ pub fn run(
             file,
             collision: req,
         } => collision(&file, &req, at, to, row),
+        C::Move { file, moves } => move_blocks(&file, &moves, at, to, row),
     }
 }
 

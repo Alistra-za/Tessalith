@@ -6,8 +6,8 @@ mod common;
 use builder::hkx::{Pack, REST};
 use builder::{scenes, Nif, W};
 use engine::api::CancelToken;
-use sdc_gui::nif_cmd::rows::{Finding, Row};
-use sdc_gui::nif_cmd::{check, Lookup};
+use sdc_gui::nif_cmd::rows::{Finding, Row, SetState};
+use sdc_gui::nif_cmd::{check, move_blocks, Lookup, MoveRequest, WriteTo};
 use std::path::{Path, PathBuf};
 
 const PROJECT: &str = "Weapons\\BowProject.hkx";
@@ -416,4 +416,53 @@ fn a_ring_of_nodes_ends() {
     let (f, _) = in_data(d.path(), &b);
     let [f] = f.as_slice() else { panic!("{f:?}") };
     assert_eq!(f.block, Some(2));
+}
+
+/// One command gives the flat bow the skeleton's tree, and then `check` has nothing to say.
+#[test]
+fn a_flat_bow_is_moved_into_the_skeleton_s_tree() {
+    let d = data(&CHAIN);
+    let flat = put(d.path(), "meshes/weapons/bow.nif", &mesh(PROJECT, &FLAT));
+    let (f, _) = said(&flat, &Lookup::default());
+    assert!(f.iter().all(|f| f
+        .fix
+        .as_deref()
+        .is_some_and(|x| x.contains("--as-skeleton"))));
+    let out = d.path().join("out");
+    let fix = |file: &Path| {
+        let req = MoveRequest {
+            as_skeleton: true,
+            ..MoveRequest::default()
+        };
+        let to = WriteTo {
+            out: out.clone(),
+            overwrite: true,
+            ..WriteTo::default()
+        };
+        let mut rows = vec![];
+        move_blocks(file, &req, &Lookup::default(), &to, &mut |r| rows.push(r)).unwrap();
+        let Some(Row::Blocks { state, notes, .. }) = rows.pop() else {
+            panic!("{rows:?}");
+        };
+        (state, notes)
+    };
+    let (state, notes) = fix(&flat);
+    assert_eq!(state, SetState::Written, "{notes:?}");
+    let fixed = std::fs::read(out.join("bow.nif")).unwrap();
+    assert_eq!(fixed, mesh(PROJECT, &NESTED), "the tree of the nested bow");
+    nothing(in_data(d.path(), &fixed));
+    // What is right stays as it is.
+    let right = put(
+        d.path(),
+        "meshes/weapons/right.nif",
+        &mesh(PROJECT, &NESTED),
+    );
+    assert_eq!(fix(&right).0, SetState::Unchanged);
+    // Without the skeleton nothing is guessed.
+    std::fs::remove_file(d.path().join(SKELETON)).unwrap();
+    let (state, _) = fix(&flat);
+    assert!(
+        matches!(&state, SetState::Refused(why) if why.contains("skeleton.hkx isn't found")),
+        "{state:?}"
+    );
 }

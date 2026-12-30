@@ -2,8 +2,8 @@
 //! command says: here are only the names.
 use clap::{Args, Subcommand, ValueEnum};
 use engine::nif_wire::{
-    CollisionRequest, Inputs, Lookup, NifCommand, NifRequest, NodeRequest, RenderRequest,
-    SetRequest, WriteTo,
+    CollisionRequest, Inputs, Lookup, MoveRequest, NifCommand, NifRequest, NodeRequest,
+    RenderRequest, SetRequest, WriteTo,
 };
 use std::path::{Path, PathBuf};
 
@@ -199,8 +199,28 @@ pub enum NifCmd {
         #[command(flatten)]
         common: Common,
     },
-    /// Give a node collision, made from its shapes.
-    ///
+    /// Put nodes or shapes under another node. They stay where they are in the world.
+    Move {
+        /// A .nif file. It stays as it is.
+        file: PathBuf,
+        /// A node or shape that moves, by name or # and its number; may be given more than once.
+        #[arg(long, value_name = "NAME", required_unless_present = "as_skeleton")]
+        block: Vec<String>,
+        /// The node it goes under, by name or # and its number.
+        #[arg(long, value_name = "NAME", required_unless_present = "as_skeleton")]
+        under: Option<String>,
+        /// Keep the numbers, not the place in the world.
+        #[arg(long)]
+        keep_local: bool,
+        /// Every bone to where the mesh's own animation skeleton has it, as `check` asks.
+        #[arg(long, conflicts_with_all = ["block", "under", "keep_local"])]
+        as_skeleton: bool,
+        #[command(flatten)]
+        to: To,
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Give a node collision, made from its shapes.    ///
     /// SHAPE is a shape's name, # and its number, or `all` for one around each.
     Collision(CollisionArgs),
 }
@@ -605,6 +625,23 @@ pub fn request(cmd: NifCmd, cwd: PathBuf) -> Result<(NifRequest, bool), String> 
                 children,
             };
             (command, to.into(), common)
+        }
+        NifCmd::Move {
+            file,
+            block,
+            under,
+            keep_local,
+            as_skeleton,
+            to,
+            common,
+        } => {
+            let moves = MoveRequest {
+                blocks: block,
+                under: under.unwrap_or_default(),
+                keep_local,
+                as_skeleton,
+            };
+            (NifCommand::Move { file, moves }, to.into(), common)
         }
         NifCmd::Collision(a) => {
             let kinds = [

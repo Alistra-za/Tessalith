@@ -82,6 +82,10 @@ pub enum NifCommand {
         file: PathBuf,
         collision: CollisionRequest,
     },
+    Move {
+        file: PathBuf,
+        moves: MoveRequest,
+    },
 }
 
 /// The last word of a command. Its rows came before it.
@@ -150,6 +154,18 @@ pub struct NodeRequest {
     pub at: [f32; 3],
     /// Children of the parent that go into the new node. Nothing in the world moves.
     pub holds: Vec<String>,
+}
+
+/// Nodes and shapes by name, or `#` and a block number.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct MoveRequest {
+    pub blocks: Vec<String>,
+    /// The node they go under.
+    pub under: String,
+    /// Keep the numbers, not the place in the world.
+    pub keep_local: bool,
+    /// Every bone to where the mesh's animation skeleton has it, in place of `blocks` and `under`.
+    pub as_skeleton: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

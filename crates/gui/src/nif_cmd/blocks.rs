@@ -1,15 +1,16 @@
 //! `remove` and `copy`: whole blocks out of a NIF, or from one into another (Note KC). `new`, `node` and `order`: a
-//! new file, a new node, and the order of a node's children (Note KT).
+//! new file, a new node, and the order of a node's children (Note KT). `move`: blocks under another node (Note QB).
+use super::bones::Bones;
 use super::files::{is_nif, one, Input};
 use super::out::{kept, no_clash, real_output, usage, write};
-use super::rows::{Done, Finding, NodeRequest, Row, SetState, Usage, WriteTo};
+use super::rows::{Done, Finding, MoveRequest, NodeRequest, Row, SetState, Usage, WriteTo};
 use super::sources::Sources;
 use super::{guarded, read, Lookup, Tally};
 use nif::blocks::{Changed, Note, Refused};
 use nif::edit::validate::validate;
 use nif::header::Header;
 use nif::model::read_model;
-use nif::nodes::NewNode;
+use nif::nodes::{Move, NewNode};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use vfs::archive::safe_rel;
@@ -134,6 +135,47 @@ pub fn order(
     change(&[file], None, lookup, to, row, |b| {
         nif::nodes::order(&b[0], &node, &children)
     })
+}
+
+/// `file` with blocks under another node: the ones named, or the bones as the mesh's animation skeleton has them. One
+/// [`Row::Blocks`].
+pub fn move_blocks(
+    file: &Path,
+    req: &MoveRequest,
+    lookup: &Lookup,
+    to: &WriteTo,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    let chosen = !req.blocks.is_empty() || !req.under.is_empty() || req.keep_local;
+    if req.as_skeleton && chosen {
+        return usage("--as-skeleton says what moves and where; give nothing else".into());
+    }
+    if !req.as_skeleton && (req.blocks.is_empty() || req.under.is_empty()) {
+        return usage("name what moves (--block) and the node it goes under (--under)".into());
+    }
+    let under = nif::text::win1252(&req.under).or_else(usage)?;
+    let blocks = names(&req.blocks)?;
+    let blocks: Vec<&[u8]> = blocks.iter().map(Vec::as_slice).collect();
+    change(&[file], None, lookup, to, row, |b| {
+        if !req.as_skeleton {
+            let m = Move {
+                blocks: &blocks,
+                under: &under,
+                keep_local: req.keep_local,
+            };
+            return nif::nodes::move_nodes(&b[0], &m);
+        }
+        let moves = as_skeleton(file, &b[0], lookup).map_err(Refused::Move)?;
+        nif::nodes::rearrange(&b[0], &moves, false, false)
+    })
+}
+
+/// Read again, only for this: `change` keeps its own.
+fn as_skeleton(file: &Path, b: &[u8], lookup: &Lookup) -> Result<Vec<(u32, u32)>, String> {
+    let sources = Sources::new(lookup).map_err(|e| e.text)?;
+    let file = one(file, &sources).map_err(|e| e.text)?;
+    let m = read_model(b).map_err(|e| e.to_string())?;
+    Bones::default().moves(&file, b, &m, &sources, lookup)
 }
 
 fn one_of(kind: &str, kinds: &[&str]) -> Result<(), Usage> {
