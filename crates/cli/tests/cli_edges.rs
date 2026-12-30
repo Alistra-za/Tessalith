@@ -536,3 +536,38 @@ fn trial_dry_run_ends_with_ready_count() {
         "{real}"
     );
 }
+
+#[test]
+fn trial_inspect_names_normal_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    img(&d.path().join("bronze_n.png"));
+    img(&d.path().join("bronze_specular.png"));
+    for verb in ["inspect", "convert"] {
+        let mut cmd = sdc();
+        cmd.args([
+            verb,
+            "--verbose",
+            "--accept-suggestions",
+            "high",
+            "--set",
+            "set:bronze.shader=glow",
+        ])
+        .arg(d.path());
+        if verb == "convert" {
+            cmd.arg("-o").arg(d.path().join("out"));
+        }
+        let o = cmd.output().unwrap();
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        let text = if verb == "inspect" {
+            String::from_utf8(o.stdout).unwrap()
+        } else {
+            stderr(&o)
+        };
+        assert!(
+            text.contains("bronze_n.dds (normal) run")
+                && text.contains("A source:bronze_specular.png:R"),
+            "{text}"
+        );
+        assert_eq!(text.matches("  pack ").count(), 1);
+    }
+}

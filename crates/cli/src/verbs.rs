@@ -216,7 +216,31 @@ fn print_dds_info(info: &DdsInfo) {
     }
 }
 
+pub(crate) fn normal_pack(job: &ResolvedJob) -> Option<String> {
+    let fill = job.fill.as_ref()?;
+    if job.profile.subtype != Subtype::Normal || job.status != JobStatus::Ready {
+        return None;
+    }
+    let output = job.output.to_string_lossy().replace('\\', "/");
+    let normal = job.input.file_name()?.to_string_lossy();
+    let source = fill.source.path.file_name()?.to_string_lossy();
+    let ba = if fill.two_channel() {
+        format!("B source:{source}:R  A source:{source}:G")
+    } else {
+        let inv = if fill.invert { "1-" } else { "" };
+        let read = fill.read.map_or(0, |r| r.channel());
+        let channel = ["R", "G", "B", "A"].get(read as usize).unwrap_or(&"luma");
+        format!("B source:{normal}:B  A source:{inv}{source}:{channel}")
+    };
+    Some(format!(
+        "  pack {output} (normal) run\n    R source:{normal}:R  G source:{normal}:G  {ba}"
+    ))
+}
+
 fn print_planned(job: &ResolvedJob) {
+    if let Some(line) = normal_pack(job) {
+        out!("{line}");
+    }
     out!("{}", job.input.display());
     match job.suggestions.first() {
         Some(g) => out!(
