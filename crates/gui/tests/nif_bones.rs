@@ -490,3 +490,25 @@ fn a_topmost_bone_below_another_goes_beside_the_topmost() {
     assert_eq!((g.parent.get(&2), g.parent.get(&1)), (Some(&0), Some(&2)));
     nothing(in_data(d.path(), &b));
 }
+
+/// bug-227: the archive holds the mesh, and the .hkx files lie loose in the archive's folder, which wins over it.
+#[test]
+fn a_mesh_in_an_archive_is_checked_with_the_loose_files_beside_it() {
+    let d = data(&CHAIN);
+    let one_bone = skeleton_of(&["Bow_Base"]);
+    let bow = mesh(PROJECT, &FLAT);
+    let bsa = common::bsa(&[
+        ("meshes\\weapons", "bow.nif", &bow),
+        (
+            "meshes\\weapons\\character assets",
+            "skeleton.hkx",
+            &one_bone,
+        ),
+    ]);
+    let archive = put(d.path(), "Mod.bsa", &bsa);
+    let (f, notes) = said(
+        &archive.join("meshes\\weapons\\bow.nif"),
+        &Lookup::default(),
+    );
+    assert_eq!((f.len(), notes), (2, Vec::<String>::new()));
+}
