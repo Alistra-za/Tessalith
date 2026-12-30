@@ -19,12 +19,11 @@ const BONES: usize = 256;
 /// From the space of the vertices to that of a bone: rows of rotation times scale, and the translation.
 type Bind = [[f32; 4]; 3];
 
-/// Flags, body part and level of detail of a partition.
+/// Flags and body part of a partition.
 #[derive(Clone, Copy)]
 struct Body {
     flags: u16,
     id: u16,
-    lod: u8,
 }
 
 /// The skin of the shape that is replaced or taken after.
@@ -68,6 +67,13 @@ pub(crate) fn old(h: &Header, b: &[u8], block: u32, mesh: &Mesh) -> Result<Old, 
         return refuse(format!("{name}: its skin has no partition"));
     };
     let from = read_skin_partition(h, b, partition).map_err(bad)?;
+    // A tree has a partition for each level of detail, and each has its bones in the list again, with other binds.
+    let mut nodes = BTreeSet::new();
+    if from.partitions.iter().any(|p| p.lod != 0) || !skin.bones.iter().all(|n| nodes.insert(n)) {
+        return refuse(format!(
+            "{name} has levels of detail or a bone twice in its skin, as trees have, which can't be made"
+        ));
+    }
     let mut ids = vec![];
     if dismember {
         for _ in 0..c.u32().map_err(bad)? {
@@ -78,11 +84,7 @@ pub(crate) fn old(h: &Header, b: &[u8], block: u32, mesh: &Mesh) -> Result<Old, 
     let mut parts = vec![];
     let mut middles = vec![];
     for (p, (flags, id)) in from.partitions.iter().zip(ids) {
-        parts.push(Body {
-            flags,
-            id,
-            lod: p.lod,
-        });
+        parts.push(Body { flags, id });
         let inside = |t: &&[u16; 3]| t.iter().all(|v| usize::from(*v) < n);
         let of = p.triangles_copy.iter().filter(inside);
         middles.extend(of.map(|t| (middle(&mesh.positions, *t), id)));
@@ -149,6 +151,12 @@ fn bind(m: &Mat4) -> Option<Bind> {
     (square && dot(cross, r[2]) > 0.0).then_some([m[0], m[1], m[2]])
 }
 
+/// Whether a bind of a file can be written again: finite numbers and a scale above 0.
+fn sound(m: &Bind) -> bool {
+    let row = [m[0][0], m[0][1], m[0][2]];
+    m.as_flattened().iter().all(|v| crate::geom::usable(*v)) && dot(row, row).sqrt() > 1e-6
+}
+
 /// Rotation, translation, scale.
 fn stored(m: &Bind) -> Vec<u8> {
     let row = [m[0][0], m[0][1], m[0][2]];
@@ -213,15 +221,15 @@ fn bones(
         let shown = label(&lossy(name)).into_owned();
         let before = w.bones[..k].iter().filter(|n| *n == name).count();
         let was = old.bones.iter().filter(|x| &x.1 == name).nth(before);
+        let used = w.weights.iter().skip(k).step_by(wide).any(|v| *v > 0.0);
         let node = match (was, nodes.get(name).map(Vec::as_slice)) {
             (Some(was), _) => Some(was.0),
             (None, Some(&[one])) => Some(one),
-            (None, Some(_)) => {
+            (None, Some(_)) if used => {
                 return refuse(format!("the mesh has several nodes named {shown}"));
             }
-            (None, None) => None,
+            (None, _) => None,
         };
-        let used = w.weights.iter().skip(k).step_by(wide).any(|v| *v > 0.0);
         let place = given.get(k).copied().or(was.map(|x| x.2));
         let (Some(node), Some(place)) = (node, place) else {
             if !used {
@@ -235,6 +243,11 @@ fn bones(
                 )),
             };
         };
+        if given.is_empty() && !sound(&place) {
+            return refuse(format!(
+                "the shape's bind of the bone {shown} is no finite number or has no scale; give it in {key}_skin2bone"
+            ));
+        }
         if out.iter().any(|x| x.0 == node) {
             return refuse(format!("{key}_bones: {shown} is named twice"));
         }
@@ -275,7 +288,8 @@ fn bones(
     Ok((out, column))
 }
 
-/// The record of each vertex: its four largest weights, the largest first, adding up to 1.
+/// The record of each vertex: its four largest weights, the largest first, adding up to 1; all 0 for a vertex without
+/// weight that no triangle uses, as the game stores those.
 fn weigh(
     key: &str,
     w: &Weights,
@@ -286,8 +300,12 @@ fn weigh(
 ) -> Result<Vec<[u8; 12]>, Refused> {
     let wide = column.len();
     let mut out = Vec::with_capacity(n);
-    let (mut dropped, mut off) = (0, 0);
-    for v in 0..n {
+    let (mut dropped, mut off, mut loose) = (0, 0, 0);
+    let mut used = vec![false; n];
+    for &v in triangles.iter().flatten() {
+        used[usize::from(v)] = true;
+    }
+    for (v, used) in used.into_iter().enumerate() {
         let row = &w.weights[v * wide..][..wide];
         let each = row.iter().zip(column).filter(|x| *x.0 > 0.0);
         let mut each: Vec<(f32, usize)> = each.filter_map(|(w, k)| Some((*w, (*k)?))).collect();
@@ -298,13 +316,12 @@ fn weigh(
         each.truncate(4);
         let sum: f32 = each.iter().map(|x| x.0).sum();
         if !(sum > 0.0 && sum.is_finite()) {
-            let used = triangles.iter().flatten().any(|c| usize::from(*c) == v);
-            let loose = if used {
-                ""
-            } else {
-                " (it is in no triangle: take it out)"
-            };
-            return refuse(format!("{key}_W: row {v} has no weight{loose}"));
+            if used {
+                return refuse(format!("{key}_W: row {v} has no weight"));
+            }
+            loose += 1;
+            out.push([0; 12]);
+            continue;
         }
         off += usize::from((all - 1.0).abs() > 0.01);
         // Half floats of weights that add up to 1 miss it by less than this, and stay as they are.
@@ -316,6 +333,14 @@ fn weigh(
             record[8 + slot] = bone as u8;
         }
         out.push(record);
+    }
+    if loose > 0 {
+        let what = count(
+            loose,
+            "vertex in no triangle has",
+            "vertices in no triangle have",
+        );
+        notes.push(told(format!("{what} no weight, and none is given")));
     }
     if dropped > 0 {
         let what = count(dropped, "vertex hangs", "vertices hang");
@@ -455,7 +480,12 @@ pub(crate) fn plan(
         ));
     }
     let root2skin = match &w.root2skin {
-        None => old.root2skin,
+        None if sound(&old.root2skin) => old.root2skin,
+        None => {
+            return refuse(format!(
+                "the transform of the shape's skin is no finite number or has no scale; give it in {key}_root2skin"
+            ))
+        }
         Some(m) => bind(m).ok_or_else(|| {
             Refused::Shape(format!(
                 "{key}_root2skin: it isn't a place, a rotation and one scale above 0"
@@ -552,7 +582,6 @@ fn part(plan: &Plan, g: &Group) -> Part {
     }
     let counts = [map.len(), g.triangles.len(), bones.len(), 0, 4];
     let head = counts.map(|c| c as u16).into_iter().chain(bones.clone());
-    let was = plan.old_parts.iter().find(|p| Some(p.id) == g.id);
     Part {
         head: head.flat_map(u16::to_le_bytes).collect(),
         bones,
@@ -561,7 +590,7 @@ fn part(plan: &Plan, g: &Group) -> Part {
         weights,
         indices,
         triangles: g.triangles.clone(),
-        tail: vec![was.map_or(0, |p| p.lod), 0],
+        tail: vec![0, 0], // level of detail, global buffer
     }
 }
 

@@ -32,11 +32,6 @@ const TURNED: Mat4 = [
     [0.0, 0.0, 0.0, 1.0],
 ];
 
-fn transform(w: W, m: &Mat4) -> W {
-    let w = m[..3].iter().fold(w, |w, r| w.fs(&r[..3]));
-    w.fs(&[m[0][3], m[1][3], m[2][3]]).f(1.0)
-}
-
 /// Two quads, at x = 0 and x = 10, each 2 wide, seen from +Z.
 fn corners() -> Vec<[f32; 3]> {
     [0.0, 10.0]
@@ -58,12 +53,27 @@ struct Old {
     parts: Vec<u16>,
     /// Another shape of the same skin.
     shared: bool,
+    /// The body part whose partition isn't shown in the editor.
+    hidden: Option<u16>,
+    /// The level of detail of the last partition.
+    lod: u8,
+    /// The list of bones names B1's node where B0's should be too.
+    twice: bool,
+    /// The skeleton root's block.
+    root: i32,
+    /// The scale of B0's bind and of the skin's own transform.
+    scales: [f32; 2],
 }
 
 const OLD: Old = Old {
     slsf1: 1 << 31 | 2,
     parts: Vec::new(),
     shared: false,
+    hidden: None,
+    lod: 0,
+    twice: false,
+    root: 0,
+    scales: [1.0, 1.0],
 };
 
 /// Root (0) with the bones B0 to B`bones - 1` (blocks 1 on), then "A", skin instance, skin data, partitions, shader and
@@ -97,19 +107,35 @@ fn scene(bones: usize, old: &Old) -> Vec<u8> {
         ],
         _ => vec![(faces(), (0..8).collect())],
     };
-    let w = W::default().i32(shape + 2).i32(shape + 3).i32(0).u32(3);
-    let w = w.i32(3).i32(1).i32(2);
+    let w = W::default()
+        .i32(shape + 2)
+        .i32(shape + 3)
+        .i32(old.root)
+        .u32(3);
+    let w = w.i32(3).i32(1).i32(if old.twice { 1 } else { 2 });
     match old.parts.is_empty() {
         true => n.block("NiSkinInstance", w.0),
         false => {
-            let w = old.parts.iter().fold(w.u32(2), |w, p| w.u16(0x101).u16(*p));
+            let flags = |p| if old.hidden == Some(p) { 0x100 } else { 0x101 };
+            let w = old
+                .parts
+                .iter()
+                .fold(w.u32(2), |w, p| w.u16(flags(*p)).u16(*p));
             n.block("BSDismemberSkinInstance", w.0)
         }
     };
-    let w = transform(W::default(), &at(0.0)).u32(3).u8(1);
-    let w = [TURNED, at(0.0), at(10.0)]
-        .iter()
-        .fold(w, |w, m| transform(w, m).fs(&[0.0, 0.0, 0.0, 1.0]).u16(0));
+    let scaled = |m: &Mat4, by: f32| {
+        let w = m[..3].iter().fold(W::default(), |w, r| w.fs(&r[..3]));
+        w.fs(&[m[0][3], m[1][3], m[2][3]]).f(by)
+    };
+    let w = W::default()
+        .raw(&scaled(&at(0.0), old.scales[1]).0)
+        .u32(3)
+        .u8(1);
+    let binds = [(TURNED, 1.0), (at(0.0), old.scales[0]), (at(10.0), 1.0)];
+    let w = binds.iter().fold(w, |w, (m, by)| {
+        w.raw(&scaled(m, *by).0).fs(&[0.0, 0.0, 0.0, 1.0]).u16(0)
+    });
     n.block("NiSkinData", w.0);
     let desc = (0x41u64 << 44) | 7;
     let w = W::default()
@@ -130,7 +156,9 @@ fn scene(bones: usize, old: &Old) -> Vec<u8> {
             .u8(0)
             .u8(0)
     });
-    let w = lists.iter().fold(w, |w, (tris, map)| {
+    let count = lists.len();
+    let w = lists.iter().enumerate().fold(w, |w, (i, (tris, map))| {
+        let lod = if i + 1 == count { old.lod } else { 0 };
         let w = w
             .u16(map.len() as u16)
             .u16(tris.len() as u16)
@@ -145,7 +173,7 @@ fn scene(bones: usize, old: &Old) -> Vec<u8> {
         let w = map
             .iter()
             .fold(w, |w, v| w.u8(if *v < 4 { 1 } else { 2 }).u8(0).u8(0).u8(0));
-        all(w.u8(0).u8(0).u64(desc))
+        all(w.u8(lod).u8(0).u64(desc))
     });
     n.block("NiSkinPartition", w.0);
     let mut shader = lsp(0, shape + 5);
@@ -587,18 +615,196 @@ fn what_a_skin_is_not_made_of() {
     assert!(e.contains("another shape"), "{e}");
 }
 
-/// A vertex that no triangle uses is in no partition; without a weight it is refused all the same, and told so.
-#[test]
-fn a_loose_vertex_needs_a_weight_too() {
-    let b = scene(3, &OLD);
+/// `plain` with a vertex in no triangle, with `weights`.
+fn with_loose(weights: [f32; 3]) -> Arrays {
     let mut a = plain();
     a.positions.push([50.0, 0.0, 0.0]);
     a.uvs.push([0.0; 2]);
     a.normals.push([0.0, 0.0, 1.0]);
-    a.skin.as_mut().unwrap().weights.extend([0.0; 3]);
+    a.skin.as_mut().unwrap().weights.extend(weights);
+    a
+}
+
+/// As the game stores some: no weight, in no partition and in no bone's sphere or list.
+#[test]
+fn a_loose_vertex_may_be_without_weight() {
+    let b = scene(3, &OLD);
+    let c = replace(&b, &with_loose([0.0; 3])).unwrap();
+    let got = read(&c.bytes, 4);
+    assert_eq!(got.positions[8], [50.0, 0.0, 0.0]);
+    assert_eq!(skin(&got).weights[24..], [0.0; 3]);
+    let t = told(&c);
+    assert!(t.contains("1 vertex in no triangle has no weight"), "{t}");
+    assert_eq!(partitions(&c.bytes).partitions[0].vertex_map.len(), 8);
+    // The bones' spheres and weights are those of the mesh without it.
+    let without = replace(&b, &plain()).unwrap();
+    assert_eq!(body(&c.bytes, 6), body(&without.bytes, 6));
+    assert_eq!(errors(&c.bytes), Vec::<String>::new());
+    // With a weight it keeps it, and nothing is told.
+    let c = replace(&b, &with_loose([1.0, 0.0, 0.0])).unwrap();
+    assert!(!told(&c).contains("has no weight"), "{}", told(&c));
+}
+
+/// A tree: partitions for the levels of detail, each with entries of its own in the list of bones.
+#[test]
+fn a_skin_with_levels_of_detail_is_refused() {
+    let lod = Old {
+        parts: vec![32, 34],
+        lod: 1,
+        ..OLD
+    };
+    let twice = Old { twice: true, ..OLD };
+    let like = Target::Like {
+        shape: b"A",
+        under: b"",
+        name: b"New",
+    };
+    for old in [lod, twice] {
+        let b = scene(3, &old);
+        // As its export, which names a bone twice.
+        let a = arrays(&["B0", "B0"], |v| vec![(usize::from(v >= 4), 1.0)]);
+        for target in [&Target::Replace(b"A"), &like] {
+            let e = put(&b, &a, target).unwrap_err().to_string();
+            assert!(
+                e.contains("levels of detail") && !e.contains("named"),
+                "{e}"
+            );
+        }
+    }
+}
+
+/// `b` with block `of` named as block `from` is.
+fn renamed(b: &[u8], of: u32, from: usize) -> Vec<u8> {
+    let name = body(b, from)[..4].to_vec();
+    let mut doc = nif::write::NifDoc::open(b).unwrap();
+    doc.patch(of, 0, &name).unwrap();
+    doc.bytes()
+}
+
+#[test]
+fn several_nodes_of_a_name_matter_only_with_a_weight() {
+    // B3 and B4 (blocks 4 and 5) are not in the old skin; both are then called B3.
+    let b = renamed(&scene(5, &OLD), 5, 4);
+    let mut a = arrays(&["B0", "B3"], |_| vec![(0, 1.0)]);
+    a.skin.as_mut().unwrap().skin2bone = vec![at(0.0), at(1.0)];
+    let c = replace(&b, &a).unwrap();
+    assert!(told(&c).contains("B3 left out"), "{}", told(&c));
+    let mut a = arrays(&["B0", "B3"], |_| vec![(1, 1.0)]);
+    a.skin.as_mut().unwrap().skin2bone = vec![at(0.0), at(1.0)];
     let e = why(&b, &a);
-    assert!(
-        e.contains("row 8 has no weight") && e.contains("no triangle"),
-        "{e}"
-    );
+    assert!(e.contains("several nodes named B3"), "{e}");
+}
+
+#[test]
+fn a_damaged_old_bind_is_not_taken() {
+    for bad in [0.0, f32::NAN, f32::INFINITY] {
+        let given = |root: Option<Mat4>| {
+            let mut a = plain();
+            let s = a.skin.as_mut().unwrap();
+            s.skin2bone = vec![at(10.0), at(0.0), TURNED];
+            s.root2skin = root;
+            a
+        };
+        let old = Old {
+            scales: [bad, 1.0],
+            ..OLD
+        };
+        let b = scene(3, &old);
+        let e = why(&b, &plain());
+        assert!(e.contains("B0") && e.contains("q_skin2bone"), "{bad}: {e}");
+        // The arrays' binds are taken in its place.
+        assert!(replace(&b, &given(None)).is_ok(), "{bad}");
+        let old = Old {
+            scales: [1.0, bad],
+            ..OLD
+        };
+        let b = scene(3, &old);
+        let e = why(&b, &plain());
+        assert!(e.contains("q_root2skin"), "{bad}: {e}");
+        assert!(replace(&b, &given(Some(at(0.0)))).is_ok(), "{bad}");
+    }
+}
+
+/// The weights and bone numbers that each partition has of its own, which the reader skips: for each, the skin's bone
+/// and the weight of each vertex of its map.
+fn own_pulls(b: &[u8]) -> Vec<Vec<Vec<(u16, f32)>>> {
+    let h = Header::parse(b).unwrap();
+    let i = (0..h.sizes.len()).find(|&i| h.kind(i) == b"NiSkinPartition");
+    let d = body(b, i.unwrap());
+    let two = |at: usize| u16::from_le_bytes([d[at], d[at + 1]]);
+    let four = |at: usize| u32::from_le_bytes(d[at..at + 4].try_into().unwrap());
+    let mut at = 20 + four(4) as usize;
+    let mut out = vec![];
+    for _ in 0..four(0) {
+        let [nv, nt, nb, ns, nw] = [0, 1, 2, 3, 4].map(|i| usize::from(two(at + 2 * i)));
+        assert_eq!((ns, nw), (0, 4));
+        let bones: Vec<u16> = (0..nb).map(|i| two(at + 10 + 2 * i)).collect();
+        // A flag before the map, the weights, the triangles and the bone numbers.
+        let weights = at + 10 + 2 * nb + 1 + 2 * nv + 1;
+        let numbers = weights + 16 * nv + 1 + 6 * nt + 1;
+        let vertex = |v: usize| {
+            let slot = |k: usize| {
+                let w = f32::from_bits(four(weights + 16 * v + 4 * k));
+                (bones[usize::from(d[numbers + 4 * v + k])], w)
+            };
+            (0..4).map(slot).filter(|x| x.1 > 0.0).collect()
+        };
+        out.push((0..nv).map(vertex).collect());
+        // Level, buffer, layout, triangles again.
+        at = numbers + 4 * nv + 2 + 8 + 6 * nt;
+    }
+    assert_eq!(at, d.len());
+    out
+}
+
+#[test]
+fn a_partition_names_its_bones_by_its_own_list() {
+    let old = Old {
+        parts: vec![32, 34],
+        ..OLD
+    };
+    // Skin bones B2, B0, B1; the first quad on B0, the second on B1 (3/4) and B0.
+    let mut a = arrays(&["B2", "B0", "B1"], |v| {
+        if v < 4 {
+            vec![(1, 1.0)]
+        } else {
+            vec![(1, 0.25), (2, 0.75)]
+        }
+    });
+    a.part = vec![32, 32, 34, 34];
+    let c = replace(&scene(3, &old), &a).unwrap();
+    let p = partitions(&c.bytes);
+    // Neither list is the skin's: its own numbers differ from the skin's.
+    assert_eq!(p.partitions[0].bones, [1]);
+    assert_eq!(p.partitions[1].bones, [1, 2]);
+    let pulls = own_pulls(&c.bytes);
+    assert_eq!(pulls[0], vec![vec![(1, 1.0)]; 4]);
+    assert_eq!(pulls[1], vec![vec![(2, 0.75), (1, 0.25)]; 4]);
+}
+
+#[test]
+fn of_equal_weights_the_first_columns_stay() {
+    let mut a = arrays(&["B0", "B1", "B2", "B3", "B4"], |v| match v {
+        0 => (0..5).map(|k| (k, 0.2)).collect(),
+        _ => vec![(0, 1.0)],
+    });
+    a.skin.as_mut().unwrap().skin2bone = vec![at(0.0); 5];
+    let got = read(&replace(&scene(5, &OLD), &a).unwrap().bytes, 6);
+    let w = [0, 1, 2, 3, 4].map(|k| weight(&got, 0, &format!("B{k}")));
+    assert_eq!(w, [0.25, 0.25, 0.25, 0.25, 0.0]);
+}
+
+#[test]
+fn a_partition_that_is_not_shown_stays_so_and_the_root_stays() {
+    let old = Old {
+        parts: vec![32, 34],
+        hidden: Some(34),
+        root: 2,
+        ..OLD
+    };
+    let mut a = plain();
+    a.part = vec![32, 32, 34, 34];
+    let c = replace(&scene(3, &old), &a).unwrap();
+    assert_eq!(dismember(&c.bytes, 5), [(0x101, 32), (0x100, 34)]);
+    assert_eq!(body(&c.bytes, 5)[8..12], 2i32.to_le_bytes());
 }
