@@ -82,7 +82,7 @@ Subtype {
     // XPMF landscape maps (design 2026-10-31): `_noise` is a BC4 projected-noise map, `_detail` (landscape sets only) a detail normal.
     ProjectedNoise = "projected_noise",
     DetailNormal = "detail_normal",
-    // A plain grey map (Note FM37): BC4 or R8, read from the red channel unless `channels.grayscale_source` says
+    // A plain grey map (Note FM37): BC4, R8 or L16, read from the red channel unless `channels.grayscale_source` says
     // otherwise. Picked by hand only: no suffix, suggestion or shader mapping.
     Gray = "gray",
     // A hair normal map that carries its flow map (Note PP): normal X/Y in RG, flow X/Y in BA. BC7 or RGBA8 UNORM, cs
@@ -379,7 +379,7 @@ pub use texcore::dds::{Format, HeaderForm};
 
 pub(crate) fn stores_xyz(format: Format) -> bool {
     match format {
-        Format::Bc4 | Format::Bc5 | Format::R8 | Format::Rg8 => false,
+        Format::Bc4 | Format::Bc5 | Format::R8 | Format::L16 | Format::Rg8 => false,
         Format::Bc1
         | Format::Bc3
         | Format::Bc6hUf16
@@ -1318,9 +1318,9 @@ pub struct Profile {
     /// what the scanned meshes say about this output's clamp mode, read by `mips.edge = auto` (Note NR9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge_evidence: Option<crate::edge_evidence::EdgeEvidence>,
-    /// Written by the planner, not a setting (left out of the config and preset schemas; a config value is refused): a
-    /// source loads with other pixels than in 3.6 (turned by its orientation tag, or divided by its associated alpha).
-    /// It moves this output's profile hash and no other, so `if-changed` writes it again (Note SD2).
+    /// The planner sets this when a source now honours orientation or associated alpha (SD2), or reads both
+    /// bytes of L16 DDS samples (VW4). The changed profile hash prevents keeping or copying an old output.
+    /// Configs and presets cannot set it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub source_reread: bool,
     pub encoder: EncoderSpec,
@@ -1394,10 +1394,10 @@ impl Profile {
     }
     /// What a tangent normal's output stores (Note PR2): `Xy` on BC5/RG8; `XyzA` when the alpha policy is `data` and
     /// the format keeps alpha (BC1 does not); else `Xyz`. `None` off the tangent family and on one-channel formats
-    /// (BC4, R8). Not the unit-base test: that stays `!stores_xyz`.
+    /// (BC4, R8, L16). Not the unit-base test: that stays `!stores_xyz`.
     pub fn stored_layout(&self) -> Option<StoredLayout> {
         if !matches!(self.subtype.normal_family(), Some(NormalFamily::Tangent(_)))
-            || matches!(self.format, Format::Bc4 | Format::R8)
+            || matches!(self.format, Format::Bc4 | Format::R8 | Format::L16)
         {
             None
         } else if stores_two_channels(self.format) {
@@ -1866,6 +1866,7 @@ mod tests {
             (Format::Rg8, AlphaPolicy::Remove, Some(Xy)),
             (Format::Bc4, AlphaPolicy::Data, None),
             (Format::R8, AlphaPolicy::Remove, None),
+            (Format::L16, AlphaPolicy::Remove, None),
         ] {
             assert_eq!(
                 layout(Subtype::PbrNormal, format, policy),
@@ -2088,6 +2089,7 @@ mod tests {
             (Format::Rgba8, "rgba8"),
             (Format::Rgb8, "rgb8"),
             (Format::R8, "r8"),
+            (Format::L16, "l16"),
             (Format::Rg8, "rg8"),
             (Format::Rgba16f, "rgba16f"),
         ] {

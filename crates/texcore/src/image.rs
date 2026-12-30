@@ -76,8 +76,8 @@ pub struct SourceInfo {
     /// colour sub-type they are read as sRGB-encoded values. False for every other source, RGBA32F DDS included.
     #[serde(default)]
     pub stored_half: bool,
-    /// The pixels differ from a plain read of the samples, which is what 3.6 and earlier made of the file: turned by
-    /// its orientation tag, or a TIFF's colour divided by its associated alpha (Note SD2).
+    /// Earlier releases read different pixels. Through 3.6 they ignored orientation and TIFF associated alpha
+    /// (SD2). Through 3.7 they read only the high byte of L16 DDS samples (VW4).
     #[serde(default)]
     pub reread: bool,
 }

@@ -1,14 +1,10 @@
-## 3.7.0
+## 3.7.1
 
-- **PBR and Advanced Skin normals are now BC5 by default, so you need Community Shaders 2.1.0 or newer.** An older one shows those surfaces almost black; set **Format** to BC7 for the type to go back. A PBR normal moves when its file is under `textures\pbr\`, and stays BC7 while something needs its blue channel, such as an XPMF profile or PGPatcher JSON left on disk.
-- **Roughness, gloss and hair got better maps.** Bumpy areas stay rougher in smaller mips, on `_rmaos`, `_rfaos`, `_cnr` and a complex `_m`, with the switch on the map that gets the roughness (**Variance bake**; `mips.normal` is ignored). A hair `_n` can carry its flow in blue and alpha, once Community Shaders (PR 3538) and PGPatcher (PR 905) release that.
-- **You see more of your work in Tessalith.** The 3D view draws effects, particles, collision and `.csskin.json` skins, and the NIF editor plays moving parts. A new slot path to your own texture follows it when the file is renamed.
-- **New commands.** `sdc export` writes a saved project's textures and JSON, `sdc nif` reads, edits and renders meshes, and `sdc png` turns a DDS back into an image. `sdc convert` now prints a short summary: a script that reads the line per file needs `--verbose`, and should keep checking exit 2 and also look for `CFG-SKIPPED`.
-- **Many fixes** for exports, **Also export**, project files, crash recovery, Pack and the editors. Settings Tessalith doesn't know or can't use are listed and skipped. Before exporting, move `mips` out of a preset's `[defaults]` into its `[categories.*]` tables; `[defaults] mips` in `sdc.toml` still works.
-- **After updating, the first open of a project analyses every source once more.** A normal export writes again the BC5 normals, JPEG and TIFF files with orientation 2 to 8, partly transparent premultiplied TIFFs, and files whose mip settings change with the `Sky` / `Interface` folder fix. PBR sets without a PBR albedo that write a PGPatcher entry move under `textures\pbr\`, unless a mapping places their files. Old files stay: check **Old names** and delete only what you're sure nothing uses.
-- **To encode older outputs again** (roughness and gloss, menu and sky art, RDO): in a project saved in the GUI use **Re-encode every output**, or `sdc export <project> --ev`. If you made the files with `sdc convert`, repeat your command with `--on-existing if-changed --ev` in place of its old `--on-existing`, `--ev` and `--property`.
-- **Check by hand:** write colours as 0 to 1 (divide a typed 0 to 255 colour by 255), redo marks on **unreadable file** rows, and scan your mods once more for `.csskin.json`; its textures replace a `_rfaos` or `_wet` beside the skin, but skin card picks still win. If your project set `mips.normal`, read its changelog entry before your first export.
+- **If you use both Pack and Create, update.** Since 3.3.0, packing and creating under one name into one folder could delete or silently replace each other's archives: `sdc pack` or **Pack…** removed the `<Name>.bsa` with your meshes and scripts, and Create could remove the textures archive. No copy was kept. Check that your archives are all there and build a missing one again from its source.
+- **Now neither touches the other's archives without your consent.** `sdc pack` stops, and **Pack…** asks or refuses, before replacing an archive that Create wrote. Create still asks before it replaces anything, and `--overwrite` is your yes. A loader plugin stays while an archive needs it. Archives from an earlier version are never removed, and a warning names them. Pack still replaces an old one that holds only `.dds` files under `textures\`, and says so.
+- **Don't go back to an older version in the same folder.** 3.7.0 and older can't read the new pack record in `_sdc`, so they refuse to pack or create under that name there. Your archives stay as they are.
+- **Nothing else changed.** Your textures aren't analysed or exported again.
 
-Source: https://github.com/Alistra-za/Tessalith/tree/v3.7.0
+Source: https://github.com/Alistra-za/Tessalith/tree/v3.7.1
 
 Full changelog: https://github.com/Alistra-za/Tessalith/blob/main/CHANGELOG.md

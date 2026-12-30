@@ -104,11 +104,15 @@ fn an_alias_declared_by_another_preset_conflicts() {
 fn the_format_list_follows_allowed_encodings() {
     let d = tempfile::tempdir().unwrap();
     let pm = copy_of_quality(d.path());
-    // Note JG: the GUI's list (BC4 and R8 only on a grey map); Note NS11: each format once, as the pair that keeps the
-    // profile's own tag where the format has it. Written out by hand for three types.
+    // Note JG: the GUI's list (BC4, R8 or L16 on a grey map); Note NS11: each format once, as the pair that keeps the
+    // profile's own tag where the format has it.
     let expect = |st: Subtype| -> Vec<serde_json::Value> {
         match st {
-            Subtype::Envmask => vec![json!(["bc4", "unorm"]), json!(["r8", "unorm"])],
+            Subtype::Envmask => vec![
+                json!(["bc4", "unorm"]),
+                json!(["r8", "unorm"]),
+                json!(["l16", "unorm"]),
+            ],
             _ => vec![],
         }
     };
@@ -144,7 +148,6 @@ fn reset_drops_the_override_so_the_base_shows_through() {
     let d = tempfile::tempdir().unwrap();
     let mut pm = copy_of_quality(d.path());
     let before = pm.toml_text();
-    // Note JG2: a grey type takes BC4 or R8 only, so the override is R8.
     pm.set_field(Subtype::Envmask, "format", json!(["r8", "unorm"]));
     assert_eq!(pm.field(Subtype::Envmask, "format"), Some(json!("r8")));
     let p = pm.row(Subtype::Envmask).unwrap().profile.clone().unwrap();

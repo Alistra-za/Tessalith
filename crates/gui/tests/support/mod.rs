@@ -633,7 +633,7 @@ pub fn format_option(label: &str, f: engine::config::Format) -> String {
     let bpp = match f {
         Bc1 | Bc4 => 4,
         Bc3 | Bc5 | Bc6hUf16 | Bc7 | R8 => 8,
-        Rg8 => 16,
+        Rg8 | L16 => 16,
         Rgb8 => 24,
         Rgba8 => 32,
         Rgba16f => 64,

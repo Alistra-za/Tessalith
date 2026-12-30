@@ -143,7 +143,7 @@ fn one(
     let kept = kept(out, &dest, to.overwrite)?;
     let b = file.read()?;
     let source = read_model(&b).map_err(|e| e.to_string())?;
-    let edited = match what {
+    let mut edited = match what {
         Change::Named(assignments) => edit(&b, &source, req, assignments)?,
         Change::Block(block, values) => edit_block(&b, *block, values)?,
         Change::Npz(npz) => {
@@ -155,6 +155,12 @@ fn one(
             }
         }
     };
+    // No edit renumbers a block, so its number says which one it is, whatever the names are.
+    let d = (edited.bytes != b).then(|| nif::diff::diff_numbered(&b, &edited.bytes));
+    let d = d.transpose().map_err(|e| e.to_string())?;
+    if d.as_ref().is_some_and(|d| d.unchecked) {
+        edited.notes.push(nif::diff::UNCHECKED.into());
+    }
     let row = |state, changes, findings| Row::Set {
         path: file.path.display().to_string(),
         out: req.out.join(&file.rel).display().to_string(),
@@ -164,15 +170,14 @@ fn one(
         notes: edited.notes.clone(),
         findings,
     };
-    if edited.bytes == b {
+    let Some(d) = d else {
         return Ok(row(SetState::Unchanged, vec![], vec![]));
-    }
-    let d = nif::diff::diff(&b, &edited.bytes).map_err(|e| e.to_string())?;
+    };
     let changes: Vec<BlockRow> = read::block_rows(d.blocks);
     if let Some(why) = lost(&b, &edited.bytes)? {
         return Ok(row(SetState::Refused(why), changes, vec![]));
     }
-    let findings = new_errors(&source, &edited.bytes)?;
+    let findings = new_errors(&source, &b, &edited.bytes)?;
     let state = write(to, &dest, kept, &edited.bytes, !findings.is_empty())?;
     Ok(row(state, changes, findings))
 }
@@ -439,15 +444,16 @@ fn lost(old: &[u8], new: &[u8]) -> Result<Option<String>, String> {
 
 /// The errors of `edited` that `source` doesn't have at the same place. Not `validate::new_errors`, which also blocks
 /// on some errors the source has: here a shape nobody asked to change must not stop the others.
-fn new_errors(source: &NifModel, edited: &[u8]) -> Result<Vec<Finding>, String> {
+fn new_errors(source: &NifModel, b: &[u8], edited: &[u8]) -> Result<Vec<Finding>, String> {
     let m = read_model(edited).map_err(|e| e.to_string())?;
-    let old = validate(source, None);
-    let mut new = validate(&m, None);
-    new.retain(|w| {
-        w.level == Level::Error
-            && !old
-                .iter()
-                .any(|o| o.level == w.level && o.target == w.target && o.text == w.text)
-    });
+    let said = |m: &NifModel, b: &[u8]| {
+        let mut all = validate(m, None);
+        all.extend(nif::check::check(b).into_iter().map(|f| f.warning));
+        all
+    };
+    let old = said(source, b);
+    let mut new = said(&m, edited);
+    let had = nif::check::had(&old);
+    new.retain(|w| w.level == Level::Error && !had(w));
     Ok(read::warning_rows(edited, &m, &new))
 }

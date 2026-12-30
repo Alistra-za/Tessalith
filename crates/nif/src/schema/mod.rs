@@ -8,6 +8,7 @@ mod walk;
 pub(crate) use set::changed;
 pub use set::{leaves, material, plain, set, text, NoPath, SetError};
 pub use walk::{links, read, Link, Links, List, Node, Raw, Value};
+pub(crate) use walk::{walk_body, File};
 
 /// A step of an expression in postfix order.
 #[derive(Clone, Copy)]

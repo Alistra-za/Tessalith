@@ -60,7 +60,7 @@ fn report(
     let reads = matches!(
         request.command,
         NifCommand::Info(_)
-            | NifCommand::Check(_)
+            | NifCommand::Check { .. }
             | NifCommand::Diff { .. }
             | NifCommand::Dump { .. }
     );
@@ -251,14 +251,19 @@ fn lines(row: &Row) -> Vec<String> {
             blocks,
             strings_added,
             strings_removed,
+            notes,
         } => {
-            let same = blocks.is_empty() && strings_added.is_empty() && strings_removed.is_empty();
+            let same = blocks.is_empty()
+                && strings_added.is_empty()
+                && strings_removed.is_empty()
+                && notes.is_empty();
             let word = if same { ": no difference" } else { "" };
             t.push(format!("{old} -> {new}{word}"));
             t.extend(blocks.iter().flat_map(block));
             for (word, all) in [("added", strings_added), ("removed", strings_removed)] {
                 t.extend(all.iter().map(|s| format!("  text {word}: \"{s}\"")));
             }
+            t.extend(notes.iter().map(|n| format!("  {n}")));
         }
         Row::Set {
             path,
@@ -309,6 +314,7 @@ fn lines(row: &Row) -> Vec<String> {
             state: s,
             shapes,
             skipped,
+            notes,
         } => {
             t.push(state(path, out, s));
             t.extend(shapes.iter().map(|s| {
@@ -316,6 +322,7 @@ fn lines(row: &Row) -> Vec<String> {
                 format!("  {}: #{}, {v} vertices, {f} triangles", s.name, s.block)
             }));
             t.extend(skipped.iter().map(|s| format!("  left out: {s}")));
+            after(&mut t, notes, &[]);
         }
         Row::Clips {
             path,
@@ -394,6 +401,27 @@ fn block(b: &BlockRow) -> Vec<String> {
         BlockChange::Bytes { was, now } => {
             vec![format!("{head}: other content, {was} bytes and now {now}")]
         }
+        BlockChange::Geometry {
+            vertices: [v, now_v],
+            triangles: [t, now_t],
+            arrays,
+        } => {
+            let head = format!(
+                "{head}: geometry differs, {v} -> {now_v} vertices, {t} -> {now_t} triangles"
+            );
+            let row = |a: &engine::nif_wire::ArrayRow| {
+                let by = a.largest.map(|d| format!(", by {d} at most"));
+                format!(
+                    "    {}: {} values{}",
+                    a.name,
+                    a.values,
+                    by.unwrap_or_default()
+                )
+            };
+            std::iter::once(head)
+                .chain(arrays.iter().map(row))
+                .collect()
+        }
         BlockChange::Fields(all) => {
             let row = |f: &engine::nif_wire::FieldRow| {
                 format!("    {}: {} -> {}", f.name, value(&f.was), value(&f.now))
@@ -448,13 +476,23 @@ fn info(t: &mut Vec<String>, i: &InfoRow) {
     t.push(format!("{}: {root}, {} blocks{le}", i.path, i.blocks));
     i.shapes.iter().for_each(|s| shape(t, s));
     for n in &i.nodes {
+        let under = n.parent.map(|p| format!(", under #{p}"));
+        let collision = n.collision.as_ref().map(|c| format!(", collision ({c})"));
         t.push(format!(
-            "  #{} {} {}",
+            "  #{} {} {}{}{}",
             n.block,
             n.kind,
-            name(n.name.as_deref())
+            name(n.name.as_deref()),
+            under.unwrap_or_default(),
+            collision.unwrap_or_default()
         ));
         values(t, &n.fields);
+    }
+    let collision: Vec<String> = i.collision.iter().map(|b| format!("#{b}")).collect();
+    match collision.is_empty() {
+        true if i.nodes.is_empty() => {}
+        true => t.push("  no collision".into()),
+        false => t.push(format!("  collision on: {}", collision.join(", "))),
     }
     t.extend(i.extra.iter().map(|e| format!("  {}", extra(e))));
     if !i.clips.is_empty() {
@@ -781,8 +819,11 @@ mod tests {
                 block: 0,
                 name: Some("Root".into()),
                 kind: "NiNode".into(),
+                parent: Some(3),
+                collision: Some("bhkCollisionObject".into()),
                 fields: vec![named("scale", "1")],
             }],
+            collision: vec![0],
             extra: vec![extra_of(Some("WeaponBack"))],
             clips: vec!["Open".into(), "Close".into()],
             problems: vec!["block 7".into()],
@@ -794,8 +835,9 @@ mod tests {
     #6 NiStringExtraData "Prn"
     animated: alpha
   #5 BSTriShape without a name
-  #0 NiNode "Root"
+  #0 NiNode "Root", under #3, collision (bhkCollisionObject)
     scale=1
+  collision on: #0
   #6 NiStringExtraData "Prn": WeaponBack
   clips: Open, Close
   can't be read: block 7"#;
@@ -806,6 +848,7 @@ mod tests {
             blocks: 0,
             shapes: vec![],
             nodes: vec![],
+            collision: vec![],
             extra: vec![],
             clips: vec![],
             problems: vec![],
@@ -855,6 +898,7 @@ mod tests {
                 blocks,
                 strings_added: texts(added),
                 strings_removed: texts(removed),
+                notes: vec![],
             }
         };
         shows(diff(vec![], &[], &[]), "a.nif -> b.nif: no difference");
@@ -1020,6 +1064,7 @@ mod tests {
                 triangles: 2,
             }],
             skipped: vec!["Smoke".into()],
+            notes: vec![],
         };
         let want = "written: out.npz\n  Door: #5, 4 vertices, 2 triangles\n  left out: Smoke";
         shows(row, want);

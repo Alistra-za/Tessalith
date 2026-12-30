@@ -26,7 +26,13 @@ pub struct Inputs {
 #[serde(rename_all = "snake_case")]
 pub enum NifCommand {
     Info(Inputs),
-    Check(Inputs),
+    Check {
+        #[serde(flatten)]
+        inputs: Inputs,
+        /// Also list the textures that aren't found.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        textures: bool,
+    },
     Diff {
         old: PathBuf,
         new: PathBuf,
@@ -249,6 +255,9 @@ pub enum Row {
         blocks: Vec<BlockRow>,
         strings_added: Vec<String>,
         strings_removed: Vec<String>,
+        /// What was not compared.
+        #[serde(default)]
+        notes: Vec<String>,
     },
     Set {
         path: String,
@@ -295,6 +304,9 @@ pub enum Row {
         shapes: Vec<ExportShape>,
         /// Shapes that are not in it, and why.
         skipped: Vec<String>,
+        /// What the arrays of its shapes leave out, or pass on as the file has it.
+        #[serde(default)]
+        notes: Vec<String>,
     },
     /// The clips of one NIF as text.
     Clips {
@@ -419,6 +431,9 @@ pub struct InfoRow {
     pub shapes: Vec<ShapeInfo>,
     /// The root and every other node.
     pub nodes: Vec<NodeInfo>,
+    /// The nodes and shapes that have Havok collision, by block.
+    #[serde(default)]
+    pub collision: Vec<u32>,
     /// The root's extra data.
     pub extra: Vec<ExtraInfo>,
     /// Names of the animation clips.
@@ -450,6 +465,12 @@ pub struct NodeInfo {
     pub block: u32,
     pub name: Option<String>,
     pub kind: String,
+    /// The node above it; none for the root and a node that no node holds.
+    #[serde(default)]
+    pub parent: Option<u32>,
+    /// The type of its collision object.
+    #[serde(default)]
+    pub collision: Option<String>,
     /// Like a shape's.
     pub fields: Vec<Named>,
 }
@@ -492,9 +513,28 @@ pub struct BlockRow {
 pub enum BlockChange {
     Added,
     Removed,
-    Kind { was: String },
+    Kind {
+        was: String,
+    },
     Fields(Vec<FieldRow>),
-    Bytes { was: u32, now: u32 },
+    Bytes {
+        was: u32,
+        now: u32,
+    },
+    /// The numbers of a shape that differ; the counts were and are.
+    Geometry {
+        vertices: [u32; 2],
+        triangles: [u32; 2],
+        arrays: Vec<ArrayRow>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArrayRow {
+    pub name: String,
+    pub values: usize,
+    /// None when the arrays are of other lengths, and for triangle corners.
+    pub largest: Option<f32>,
 }
 
 /// None where the file doesn't have the field.

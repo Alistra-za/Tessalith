@@ -9,10 +9,14 @@
 - Fixed: in `sdc nif render --view`, the yaw turns the picture at a pitch of 88 or 89 (or -88, -89) too. A view at those pitches can come out turned by half against before: in `top=0,89,1` the mesh's -Y is now up.
 - Fixed: `sdc nif render --pose` no longer says that the picture may be wrong for a vanilla bow clip on its own skeleton.
 - Fixed: `sdc nif render --pose` shows a bow or a door with the parents its own nodes have, as the game does, when the skeleton isn't an actor's. A bow whose bones hang under the wrong node now folds up in the picture; before, it looked right.
-- Fixed, data loss since 3.3.0 (when `sdc bsa create` and **Archives > Create** arrived): packing and creating under one name into one folder could delete or silently replace each other's archives. `sdc pack` or **Pack…** removed the `<Name>.bsa` that Create had written (meshes, scripts and the rest, with no copy kept, also with `--keep-main-bsa-free`) and replaced Create's textures archive; Create with `--overwrite` or **Replace** could remove Pack's textures archives. If you used both under one name, check that your archives are all there and rebuild what is missing.
-  - Each now removes only what it wrote. Pack stops at an archive of Create's under a name it wants to write (**Pack…** asks first), and a loader plugin stays while an archive needs it.
-  - Archives that an earlier version packed or created are never removed, and a warning names them. Pack still replaces one that holds only `.dds` files under `textures\`, and says so. A rebuild records who wrote it.
-  - Older versions of Tessalith refuse the new pack record in `_sdc`.
+- Fixed: CLI help explains `--recursive`, `--dry-run` and OpenGL normals. `--config` identifies a folder and `dilate` reports a missing mask once.
+- Fixed: Verbose `inspect`, `convert` and `export` show which channels fill a normal map, including coat normals and hair flow, and mark flipped green and rebuilt blue.
+- Fixed: `sdc convert --dry-run --json` includes `dry_run` and the number of files ready in `batch_done`.
+- Fixed: `sdc convert --dry-run` reports a file blocking an output folder or a folder blocking a DDS file with the same error as a conversion.
+- Fixed: Tessalith reports source images it finds in skipped output folders and explains why a `[files]` entry there was skipped.
+- Added L16 output for 16-bit grey textures such as Community Shaders terrain heightmaps. L16 DDS inputs keep all 16 bits and now count as 16-bit sources.
+- Fixed: `sdc png` keeps all 16 bits of an L16 DDS in a grey PNG.
+
 - New: `sdc nif check` warns about a bone of an animated mesh (a bow, a trap, a mill) that is below another bone than in its skeleton, so that its part doesn't follow the bone above it in game. It looks for the skeleton in `--mo2` or `--data`, then in the mesh's own data folder or archive, and a note says when it wasn't found.
 - Fixed: `sdc nif info`, `check` and `clips` tell you when the text keys of a clip can't be read. Such a clip used to look like one without text keys.
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
@@ -157,6 +161,29 @@
 - Fixed: The 3D preview filters BC5 and RG8 normals before rebuilding blue on TruePBR shapes (including built-ins) and Advanced Skin faces and bodies, even on shared maps.
 - Fixed: Screen readers name each reset button after its setting, both for one texture and for a selection.
 - Fixed: Problems warns when a shared map differs from the lending set’s PGPatcher entry and offers to share the other file when possible.
+
+### `sdc nif` tells what it passed over
+
+- `check` reads the geometry and the node tree: corners past the vertices, numbers that are no number, loops in the tree and shapes `render` could not draw are errors; scale 0, a wrong bounding sphere, flat normals or UVs, inside-out shapes and more are warnings. `set`, `copy`, `remove`, `node`, `order` and `convert` refuse a change that adds such an error, unless `--allow-errors`.
+- `check --textures` lists the textures that are not found.
+- `diff` pairs blocks by name first and place, not only by number, tells bone weights per bone, and tells which arrays of a shape differ. In `--json` that is a new change, `geometry`, also among the changes of `set`: a block can have two entries (fields and geometry), and a removed block has its number in the old file, every other entry the number in the new one.
+- `export` says which triangles it leaves out and which positions are no number (`notes`).
+- `info` says the node above each node, where there is collision, and the counts of LE shapes.
+- `set --npz` with a file that fits no shape ends with "nothing applied" (exit 1).
+
+## 3.7.1
+
+### Main
+
+- A bug-fix release: Pack and Create no longer delete or replace each other's archives without asking. Nothing else changes, and no texture is analysed or written again.
+
+### Common
+
+- Fixed, data loss since 3.3.0 (when `sdc bsa create` and **Archives > Create** arrived): packing and creating under one name into one folder could delete or silently replace each other's archives. `sdc pack` or **Pack…** removed the `<Name>.bsa` that Create had written (meshes, scripts and the rest, with no copy kept, also with `--keep-main-bsa-free`) and replaced Create's textures archive; Create with `--overwrite` or **Replace** could remove Pack's textures archives. If you used both under one name, check that your archives are all there and rebuild what is missing.
+  - Neither now removes or replaces an archive of the other without your consent (`--overwrite` for Create, **Replace** in the window). `sdc pack` stops at an archive of Create's under a name it wants to write; **Pack…** asks, or refuses when the file is not the one Pack recorded. A loader plugin stays while an archive needs it.
+  - The same holds for two names that overlap in one folder: `X` can write an `X1 - Textures.bsa`, which is also a file of the name `X1`. Once Create has written such a name, Pack under the other name asks or stops there every time.
+  - Archives that an earlier version packed or created are never removed, and a warning names them. Pack still replaces one that holds only `.dds` files under `textures\`, and says so. A rebuild records who wrote it.
+  - Older versions of Tessalith refuse the new pack record in `_sdc`, so 3.7.0 and older can't pack or create under that name in a folder 3.7.1 has written to.
 
 ## 3.7.0
 

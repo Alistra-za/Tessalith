@@ -132,7 +132,7 @@ One row per type: the first column is the id `sdc.toml` and the command line use
 | `projected_noise` | Projected noise | Grayscale | BC4 | UNORM | remove | yes | `_noise`, for an XPMF profile. |
 | `msn_specular` | Model-space specular | Grayscale | BC4 | UNORM | remove | yes | `_s` beside an `_msn`. |
 | `skin_sk` | Skin subsurface mask | Grayscale | BC4 | UNORM | remove | no | Red channel only. |
-| `gray` | Grey map | Grayscale | BC4 | UNORM | remove | yes | A plain grey map you pick on the file. BC4 or R8 only. Reads red unless [`channels.grayscale_source`](Project-Config-Fields.md#channels) says otherwise. <!-- D:FM37 --> |
+| `gray` | Grey map | Grayscale | BC4 | UNORM | remove | yes | A plain grey map you pick on the file. BC4, R8 or L16 only. Reads red unless [`channels.grayscale_source`](Project-Config-Fields.md#channels) says otherwise. <!-- D:FM37 --> |
 | `complex_material` | Complex material | MixedPacked | BC7 | UNORM | data, guard A | yes | Complex `_m`. |
 | `rmaos` | PBR RMAOS | MixedPacked | BC7 | UNORM | data | no | `cs` only. |
 | `skin_rfaos` | Skin RFAOS | MixedPacked | BC7 | UNORM | data | no | |
@@ -215,7 +215,9 @@ Skyrim reads DirectX normals. A file named only `_normal`, `_nrm` or `_norm` doe
 
 ### Formats and mips
 
-- **Use XYZ storage for a base normal.** Skyrim reads Z from blue. BC5, RG8, BC4 and R8 discard Z and alpha, so `FMT-BC5-NORMAL` blocks conversion until acknowledged. The Advanced Skin loader accepts BC5 for [`skin_detail`](#detail-names). Under `cs` a `pbr_normal` in an Advanced Skin set (CS PR 3404), and in a PBR set (PR 3385) when its file is under `textures\pbr\`, is BC5 by default; RG8 works too. This needs Community Shaders 2.1.0 or newer; an older one shows them almost black, so there set **Format** to BC7 for the type in the project or a preset. The default stays BC7 where the set, or one that borrows its normal, has a shader that reads Z directly, where an XPMF profile or a coat slot reads the normal, where a varying alpha is kept (any Alpha choice but **Remove**), and with Keep as the Normal base level. <!-- D:IP1,IR2,NZ1,SG1,SG2 -->
+Use L16 for Community Shaders terrain heightmaps that need 16-bit precision. For other grey maps, BC4 uses a quarter of the space per texel. <!-- D:VW2 -->
+
+- **Use XYZ storage for a base normal.** Skyrim reads Z from blue. A format with one or two channels has no room for Z or alpha, so `FMT-BC5-NORMAL` blocks conversion until acknowledged. The Advanced Skin loader accepts BC5 for [`skin_detail`](#detail-names). Under `cs` a `pbr_normal` in an Advanced Skin set (CS PR 3404), and in a PBR set (PR 3385) when its file is under `textures\pbr\`, is BC5 by default; RG8 works too. This needs Community Shaders 2.1.0 or newer; an older one shows them almost black, so there set **Format** to BC7 for the type in the project or a preset. The default stays BC7 where the set, or one that borrows its normal, has a shader that reads Z directly, where an XPMF profile or a coat slot reads the normal, where a varying alpha is kept (any Alpha choice but **Remove**), and with Keep as the Normal base level. <!-- D:IP1,IR2,NZ1,SG1,SG2 -->
 - **Normal mips default to unit length.** For deliberately short normals, see [Normal length by output](Project-Config-Fields.md#normal-length-by-output).
 - **A `hair_normal_flow` averages its two halves separately**, each back to unit length, with box mips only. Where the flow has no direction, a mip holds 128, 255 in blue and alpha. <!-- D:PP3 -->
 

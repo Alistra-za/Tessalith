@@ -1,5 +1,6 @@
 //! `nif::geom::Mesh` → D3D11 vertex streams (one buffer per reflected VS input), input layout and index buffer.
 use crate::device::Gpu;
+pub use nif::geom::validate;
 use nif::geom::Mesh;
 use std::ffi::CString;
 use windows::core::PCSTR;
@@ -12,58 +13,6 @@ use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_FORMAT, DXGI_FORMAT_R32G32B32A32_FLOAT, DXGI_FORMAT_R32G32_FLOAT, DXGI_FORMAT_R32_FLOAT,
     DXGI_FORMAT_R8G8B8A8_UNORM,
 };
-
-/// The `Mesh` invariant the renderer relies on (B5a carried minor): non-empty positions, every non-empty
-/// stream as long as `positions`, `tangents`/`bitangents` together, every triangle index in range.
-/// A violation is a per-shape error, never a panic.
-pub fn validate(m: &Mesh) -> Result<(), String> {
-    let n = m.positions.len();
-    if n == 0 {
-        return Err("no vertex positions".into());
-    }
-    let streams = [
-        ("uvs", m.uvs.len()),
-        ("normals", m.normals.len()),
-        ("tangents", m.tangents.len()),
-        ("bitangents", m.bitangents.len()),
-        ("colors", m.colors.len()),
-        ("bone weights", m.bone_weights.len()),
-        ("bone indices", m.bone_indices.len()),
-        ("eye data", m.eye.len()),
-    ];
-    for (name, len) in streams {
-        if len != 0 && len != n {
-            return Err(format!("{name}: {len} entries for {n} positions"));
-        }
-    }
-    if m.tangents.len() != m.bitangents.len() {
-        return Err("tangents and bitangents differ in length".into());
-    }
-    if m.bone_weights.len() != m.bone_indices.len() {
-        return Err("bone weights and bone indices differ in length".into());
-    }
-    // Note IW8: a NaN, infinite or overflowing vertex would give the camera invalid or overflowing bounds; 1e18 keeps
-    // squares finite.
-    const MAX_COORD: f32 = 1.0e18;
-    if let Some(i) = m
-        .positions
-        .iter()
-        .position(|p| p.iter().any(|v| !v.is_finite() || v.abs() > MAX_COORD))
-    {
-        return Err(format!("vertex {i} is not a usable position"));
-    }
-    if let Some(t) = m
-        .triangles
-        .iter()
-        .find(|t| t.iter().any(|&i| i as usize >= n))
-    {
-        return Err(format!("triangle {t:?} indexes past {n} vertices"));
-    }
-    if m.triangles.is_empty() {
-        return Err("no triangles".into());
-    }
-    Ok(())
-}
 
 /// [-1, 1] → UNORM8, the inverse of the reader's `b / 255 · 2 − 1`.
 fn unorm(v: f32) -> u8 {

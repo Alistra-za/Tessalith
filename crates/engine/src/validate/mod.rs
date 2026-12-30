@@ -248,7 +248,8 @@ pub fn validate(inp: &ValidationInput) -> ValidationReport {
         v
     };
     let mut decoded = vec![];
-    for (lw, lh, range) in file.surfaces() {
+    let surfaces = file.surfaces();
+    for (lw, lh, range) in surfaces.iter().cloned() {
         match decode_level(file.format, lw, lh, &file.data[range]) {
             Ok(d) => decoded.push((lw, lh, d)),
             Err(e) => {
@@ -271,7 +272,7 @@ pub fn validate(inp: &ValidationInput) -> ValidationReport {
             w.push(Warning::new(Code::ValHeader, msg));
         }
         let ch: Vec<usize> = match p.format {
-            Format::Bc4 | Format::R8 => vec![0],
+            Format::Bc4 | Format::R8 | Format::L16 => vec![0],
             Format::Bc5 | Format::Rg8 => vec![0, 1],
             Format::Bc1 | Format::Rgb8 => vec![0, 1, 2],
             _ if alpha_present => vec![0, 1, 2, 3],
@@ -282,7 +283,12 @@ pub fn validate(inp: &ValidationInput) -> ValidationReport {
         for (l, ((lw, lh, d), e)) in decoded.iter().zip(enc).enumerate() {
             // Texel counts are checked for both kinds (Codex-B M1); only LDR levels get the metrics below.
             let (dn, en) = match (d, e) {
-                (Decoded::Ldr(d), EncoderInput::Ldr(e)) => (d.len(), e.len()),
+                (Decoded::Ldr(d), EncoderInput::Ldr(e)) if p.format != Format::L16 => {
+                    (d.len(), e.len())
+                }
+                (Decoded::Ldr(d), EncoderInput::L16(e)) if p.format == Format::L16 => {
+                    (d.len(), e.len())
+                }
                 (Decoded::Hdr(d), EncoderInput::Hdr(e)) => (d.len(), e.len()),
                 _ => {
                     w.push(Warning::new(
@@ -301,18 +307,30 @@ pub fn validate(inp: &ValidationInput) -> ValidationReport {
                 w.push(Warning::new(Code::ValHeader, msg));
                 continue;
             }
-            let (Decoded::Ldr(d), EncoderInput::Ldr(e)) = (d, e) else {
-                continue;
-            };
+            let Decoded::Ldr(d) = d else { continue };
             if !smallest_only || (l + 1) % per_face == 0 {
                 // Note FM43: a perceptual BC1, BC3 or BC7 trades RGB error for luma error on purpose, so it is scored
                 // on the luma the encoder optimised, against the same floor.
                 let luma = p.encoder.perceptual
                     && matches!(p.format, Format::Bc1 | Format::Bc3 | Format::Bc7);
-                let q = if luma {
-                    psnr_luma(e, d)
-                } else {
-                    psnr(e, d, &ch)
+                let q = match e {
+                    EncoderInput::Ldr(e) if luma => psnr_luma(e, d),
+                    EncoderInput::Ldr(e) => psnr(e, d, &ch),
+                    EncoderInput::L16(e) => {
+                        // The inspection decoder keeps only the high byte. PSNR uses both, in 8-bit units.
+                        let bytes = &file.data[surfaces[l].2.clone()];
+                        let sum: f64 = bytes
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .zip(e)
+                            .map(|(&b, &v)| {
+                                ((f64::from(u16::from_le_bytes(b)) - f64::from(v)) / 257.0).powi(2)
+                            })
+                            .sum();
+                        psnr_from_mse(sum / en as f64)
+                    }
+                    EncoderInput::Hdr(_) => unreachable!(),
                 };
                 s.min_mip_psnr_db = Some(s.min_mip_psnr_db.map_or(q, |m| m.min(q)));
                 if q < MIN_MIP_PSNR_DB {
@@ -326,6 +344,7 @@ pub fn validate(inp: &ValidationInput) -> ValidationReport {
                     );
                 }
             }
+            let EncoderInput::Ldr(e) = e else { continue };
             if p.format == Format::Bc7 && p.alpha.exact_opaque {
                 let bad = opaque_block_violations(e, d, *lw, *lh);
                 if bad > 0 {

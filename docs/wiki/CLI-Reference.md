@@ -353,7 +353,7 @@ Plans the batch, then encodes every file whose status is ready. The first input 
 | `--ev` (alias `--encoder-version`) | off | With `if-changed`, also encode again the outputs written by an older encode version ([after an update](#re-encoding-after-an-update)). |
 | `--property <words>` | none | With `--ev`, only the outputs that have every word of the list. Repeatable: any list may match ([the words](#property-words)). |
 | `--validate` | off | Decode each output again after encoding and check it ([what is checked](Validation-and-Output.md#what-is-checked)). Without the flag the `done` line says `validation off` ([unless a complex output failed](#reading-the-log)). With it and `--on-existing if-changed`, outputs an earlier run left unchecked are checked in place, without encoding them again. <!-- D:LG1,LG10 --> |
-| `--dry-run` | off | Plan and report, write nothing. It doesn't look at existing outputs: `ready` also counts files a real run finds up to date or [keeps](#not-written). Only an [Also export](#also-export-as-vanilla--cm) reads the records of its PBR and Vanilla folders, to tell which files it would copy, and stops when it can't. |
+| `--dry-run` | off | Plan and report, write nothing. Both `convert` and `export` check for files in the way of folders and folders in the way of files, but can't tell whether a folder allows writing. For `convert`, `ready` also counts files a real run finds up to date or [keeps](#not-written). Only an [Also export](#also-export-as-vanilla--cm) reads the records of its PBR and Vanilla folders, to tell which files it would copy, and stops when it can't. |
 
 The GUI always runs with the defaults (all cores, 50% of RAM). These two flags are the only way to change them.
 
@@ -635,7 +635,7 @@ Questions (1):
 
 ### Dry run of an export
 
-`--dry-run` looks at every file that is there, unlike [that of `convert`](#sdc-convert), and ends with the exit code the export would have, as far as it can tell. <!-- D:PX39 --> `--verbose` adds the files that are fine and each PGPatcher entry.
+`--dry-run` checks existing files against the export records, unlike [that of `convert`](#sdc-convert), and ends with the exit code the export would have, as far as it can tell. <!-- D:PX39 --> `--verbose` adds the files that are fine and each PGPatcher entry.
 
 | List | It means |
 |---|---|
@@ -722,6 +722,8 @@ C:\Work\IronPlate\textures\pbr\armor\ironplate\ironplate.png
   status ready
 ...
 ```
+
+When a helper fills a normal map, `inspect`, `convert` and `export` with `--verbose` show a `pack` line for the ready file unless the conversion removes alpha or a swizzle changes the channels. The line names the alpha source for a normal or coat normal and both flow channels for a hair normal. `1-` means the channel is inverted. `B rebuilt` means Tessalith calculates blue from red and green.
 
 Skipped and failed files are the ones `convert` would report: the path, then an indented `skipped <CODE> <reason>` or `cannot be read: <error>` line. With `--json`, each field's provenance (which layer set it) is in the `file_planned` events ([JSON event stream](#json-event-stream)).
 
@@ -885,7 +887,7 @@ The first writes `iron_rmaos.r.png`, `.g.png`, `.b.png` and `.a.png`, the second
 What you see:
 
 - **The stored values.** There is no curve, no rebuilt blue for a normal map and no colour profile. Colour under alpha 0 is there too. BC1 is decoded the way an NVIDIA card does it. <!-- D:RK1 -->
-- **The channels of the format.** One channel (BC4, R8, L16) gives a grey picture. Two (BC5, RG8) give red and green, with blue 0. BC1 has alpha only when a pixel of that level is transparent. <!-- D:RK2 -->
+- **The channels of the format.** L16 gives a 16-bit grey PNG, even with `--clip`. BC4 and R8 give 8-bit grey PNGs. Two (BC5, RG8) give red and green, with blue 0. BC1 has alpha only when a pixel of that level is transparent. <!-- D:RK2,VW1 -->
 - **HDR as EXR.** BC6H and float formats keep their real values. With `--clip`, linear HDR values look darker than in the game, since no curve is applied. <!-- D:RK3 -->
 - **A cubemap as one strip** of six faces, in the order +X, −X, +Y, −Y, +Z, −Z. That is the [horizontal strip](Cubemaps.md#crosses-and-strips) Tessalith reads. <!-- D:RK2 -->
 
@@ -912,7 +914,7 @@ Packs the `.dds` files under `textures\` of a folder (normally your export folde
 
 Files go into the archives in the byte order of their lowercase path <!-- D:IK3 -->, and a new archive starts when the next file would push the current one past `--max-size`. <!-- D:IK4 --> The first archive is `<Name> - Textures.bsa`, then `<Name>.bsa`; more archives come in pairs, `<Name>1 - Textures.bsa` and `<Name>1.bsa` with `<Name>1.esp` to load them, then `<Name>2`, and so on. A small mod is one archive. The archives named after `<Name>` load only beside a plugin named `<Name>.esp`, `.esm` or `.esl`; if there is none in the folder or in `--out`, `sdc pack` warns you, and `--loader-plugin` writes one. <!-- D:IK2 --> A texture over 256 KiB is stored in independent blocks, so the [Faster Archives](https://github.com/1001Bits/Faster-Archives) mod can unpack large textures in parallel; the game reads them with or without it. The measured texture archives were about 3% larger. <!-- D:IK10 -->
 
-Pack records what it wrote in `<out>\_sdc`. It replaces only files that record lists and that still match it, and removes only those it wrote itself: what `sdc bsa create` wrote under the same name stays, with a warning. If Pack would write an archive that Create wrote, it stops with exit 2; move or delete that file, or use another `--name`. An archive recorded by Tessalith 3.7.0 or older names no writer: it is never removed, and Pack replaces it only when it holds nothing but `.dds` files under `textures\`, saying so. <!-- D:OX --> If a file at one of the names it is about to write or remove is there and Pack didn't write it, or you changed it since, `sdc pack` stops with exit 2 before publishing anything: move or delete that file, then pack again. An unrecorded `<Name>.esp` of your own is left alone unless `--loader-plugin` would write that name. A byte-identical copy at a recorded path counts as Pack's and can be removed on a later run. <!-- D:IK5 --> A pack run again on the same folder rewrites the archives and removes the ones an earlier, larger run of Pack left over. Because files fill the archives in path order, adding or changing one texture can change every archive after it. An `--out` inside the `textures` folder being packed is refused. Two runs into one `--out` at once are refused.
+Pack records what it wrote in `<out>\_sdc`. It replaces only files that record lists and that still match it, and removes only those it wrote itself: what `sdc bsa create` wrote under the same name stays, with a warning. If Pack would write an archive that Create wrote, it stops with exit 2; move or delete that file, or use another `--name`. An archive recorded by Tessalith 3.7.0 or older names no writer: it is never removed, and Pack replaces it only when it holds nothing but `.dds` files under `textures\`, saying so. <!-- D:OX --> A record that is damaged stops the run; before you move or delete it, move the archives to another folder, because without it Tessalith no longer knows which are Create's and a Pack under a name that overlaps can replace them. <!-- D:OX --> If a file at one of the names it is about to write or remove is there and Pack didn't write it, or you changed it since, `sdc pack` stops with exit 2 before publishing anything: move or delete that file, then pack again. An unrecorded `<Name>.esp` of your own is left alone unless `--loader-plugin` would write that name. A byte-identical copy at a recorded path counts as Pack's and can be removed on a later run. <!-- D:IK5 --> A pack run again on the same folder rewrites the archives and removes the ones an earlier, larger run of Pack left over. Because files fill the archives in path order, adding or changing one texture can change every archive after it. An `--out` inside the `textures` folder being packed is refused. Two runs into one `--out` at once are refused.
 
 ```powershell
 sdc pack export\MyMod --out release --max-size 1900M
@@ -1009,7 +1011,7 @@ Create lists the archives it asks to replace or remove and requires `--overwrite
 
 If an existing entry at a planned loader `.esp` name fails the record check, Create keeps it and prints a warning. Create replaces a matching recorded loader it still needs and may remove one that Create wrote when it becomes stale. A loader also stays while an archive of its name stays that the run does not write (`sdc pack` does the same). A stale loader stays, with a warning that says why, when it has changed, when another pack's record also lists it (by its name or by another name for the same file, such as a Windows short name), or when its ownership can't be checked. Other unrecorded plugins stay as they are. Give the `--exclude` and `--except` rules on each run.
 
-Create packs any files, starts with `<Name>.bsa` and requires `--overwrite` to replace archives. Pack packs only `.dds` files under `textures\`, starts with `<Name> - Textures.bsa` and replaces matching recorded archives without a flag. The two commands share one record per base name in `<out>\_sdc`, which names the writer of each file; neither removes what the other wrote. <!-- D:OX -->
+Create packs any files, starts with `<Name>.bsa` and requires `--overwrite` to replace archives. Pack packs only `.dds` files under `textures\`, starts with `<Name> - Textures.bsa` and replaces without a flag the matching recorded archives it wrote itself, and those of Tessalith 3.7.0 or older that hold only `.dds` files under `textures\`; it stops at one that Create wrote. The two commands share one record per base name in `<out>\_sdc`, which names the writer of each file; neither removes or replaces what the other wrote without your consent (`--overwrite` for Create, **Replace** in the window). <!-- D:OX --> Two names can share an archive file name (`X1 - Textures.bsa` is `X1`'s and also the second textures archive of `X`). Once Create has written, or started to write, such a file under one name, Pack under the other stops every time a file is there, even one Pack wrote after you deleted Create's. The window offers **Replace** only when the archive still matches Pack's own record; otherwise it refuses too: move the file away, or use another folder or name. <!-- D:OX -->
 
 Choose either example.
 
@@ -1040,9 +1042,9 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 
 | Command | What it does |
 |---|---|
-| `info` | Shapes, shaders, flags, texture slots, nodes, extra data, clips. |
-| `check` | What is wrong with a mesh, each with its fix, if there is one. It doesn't look for the textures. It [compares the bones of an animated mesh](#check-the-bones-of-an-animated-mesh) with its skeleton. |
-| `diff <old> <new>` | The blocks and fields in which two meshes differ. |
+| `info` | Shapes, shaders, flags, texture slots, nodes with the node above each, collision, extra data, clips. |
+| `check` | [What is wrong](#check-a-mesh) with a mesh, each with its fix, if there is one. It looks for the textures only with `--textures`. It [compares the bones of an animated mesh](#check-the-bones-of-an-animated-mesh) with its skeleton. |
+| `diff <old> <new>` | The [blocks, fields and shape numbers](#compare-two-meshes) in which two meshes differ. |
 | `dump` | Every field of every block, collision and animation included. `--block 5` shows one block, `--full` long lists whole. |
 | `render` | [Pictures](#draw-a-mesh) of a mesh, as the 3D view shows it. |
 | `set` | [Changes values](#change-values), [vertex colours](#edit-vertex-colours-in-python) or [clips](#make-a-door-that-opens). |
@@ -1083,6 +1085,20 @@ sdc nif check meshes\weapons\mybow\bow.nif --mo2 C:\MO2
 - **`--dry-run` writes nothing** and shows what would change.
 - **A mesh from your load order or from an archive keeps its game path:** `meshes\clutter\cup.nif` goes to `out\meshes\clutter\cup.nif`.
 
+### Check a mesh
+
+`check` reads the shader values, the geometry and the node tree, and [compares the bones of an animated mesh](#check-the-bones-of-an-animated-mesh) with its skeleton. <!-- D:OY,OW -->
+
+- **Errors** (exit 4): a triangle corner past the vertices, also in a skin partition; a vertex position, or a place, rotation or scale, that is no number; a node that is its own ancestor, or a block that is a child twice; a shape that `render` could not draw (one that counts no vertices or triangles of its own is only a warning); and the shader faults the editor shows.
+- **Warnings**, among them: scale 0; a bounding sphere that is empty or doesn't hold the vertices (the fix gives the values for `set --block`); normals without length, UVs that are no number or all in one point; triangles that face against their normals; an alpha test with threshold 255 that no controller moves, which leaves only fully opaque pixels; collision while the BSXFlags lack the Havok bit; Parallax without a height map; bone weights that add up to something else than 1 (a vertex with no weight at all is not listed: the game's own meshes have such); a shape very far from all others.
+- **`--textures`** also lists the textures that `--mo2`, `--data` or the mesh's own folder can't give, with shape and slot.
+
+`set`, `copy`, `remove`, `node`, `order` and `convert` use the same errors: a change that adds one writes nothing.
+
+### Compare two meshes
+
+`diff` pairs blocks by name, number and place in the tree, and only what is then left under one parent by type and order, so a block that only got another number is no difference. `set` changes no number, so its own list of changes pairs by number. For each shape it names the arrays whose values differ, how many values, and the largest difference. Bone weights are compared bone by bone: each vertex's weight on each bone is one value, and a renamed bone is still the same one. Files too large to compare in full get a line saying so (`notes` in `--json`). Between an LE mesh and its SE one, what the conversion only rounds is not listed. With `--json` a shape's numbers are a change of their own: `{"geometry":{"vertices":[4,4],"triangles":[2,2],"arrays":[{"name":"positions","values":1,"largest":0.5}]}}` (`largest` is null when the arrays are of other lengths, when a value that differs is no number, and for triangle corners). A shape's block can so have two entries in `blocks`, one with its fields and one with its geometry; the changes of `set --json` can have `geometry` too. A removed block has its number in the old file, every other entry the number in the new one. <!-- D:OY -->
+
 ### Change values
 
 ```powershell
@@ -1093,6 +1109,7 @@ sdc nif set meshes\armor\iron "shader_type=Environment Map" slot5=textures\cubem
 - **Slots count from 1:** `slot1` is the diffuse, `slot2` the normal map, `slot5` the cubemap, `slot6` its mask.
 - **`name=` renames** one shape or node, also where the file's own clips and palettes name it. <!-- D:KD6 -->
 - **For a field that `info` doesn't show,** find its path with `dump` and set it on one block of one file: `sdc nif set a.nif --block 5 "Rigid Body Info.Mass=4" -o out`. <!-- D:KD7 -->
+- **One vertex** is such a field: `"Vertex Data[12].Vertex=1,2,3"` on an SE shape (on its `NiSkinPartition` block when it is skinned), `"Vertices[12]=1,2,3"` on the data block of an LE one. The bounding sphere stays as it was; `check` tells when it no longer holds the vertices.
 
 ### Edit vertex colours in Python
 
@@ -1110,9 +1127,11 @@ sdc nif set meshes\armor\iron "shader_type=Environment Map" slot5=textures\cubem
 
 A shape without vertex colours has no `_c`. To give it some, add an array of ones, `np.ones((len(z["Cup_v"]), 4))`, and change that.
 
-Only colours (`_c`) and eye data (`_eye`) go back in, and only for a shape whose vertices are unchanged. Move vertices, UVs and weights in a 3D editor. <!-- D:KR5 -->
+Only colours (`_c`) and eye data (`_eye`) go back in, and only for a shape whose vertices are unchanged. An `.npz` of another mesh, which fits no shape, fails with "nothing applied". Move many vertices, UVs or weights in a 3D editor. <!-- D:KR5,OY -->
 
-The arrays of a shape: `_v` positions, `_uv`, `_n` normals, `_tan`, `_bit`, `_t` triangles, `_c` colours, `_eye`, `_tex` texture paths, `_world` its place (with the rotation of the top node, which the game leaves out), and for a skin `_W` weights, `_bones`, `_skin2bone`, `_root2skin`, `_part`. `names` lists the shapes. <!-- D:KR2 -->
+`export` leaves a triangle that names a vertex past the last out, and passes a position that is no number on; its row says so.
+
+The arrays of a shape: `_v` positions, `_uv`, `_n` normals, `_tan`, `_bit`, `_t` triangles, `_c` colours, `_eye`, `_tex` texture paths, `_world` its place (with the rotation of the top node, which the game leaves out), and for a skin `_W` weights, `_bones`, `_skin2bone`, `_root2skin`, `_part`. `names` lists the shapes and `blocks` their block numbers. `_tan` points along the V of the UVs and `_bit` along their U, as the file names them. `nodes`, `nodeparents` (an index into `nodes`, -1 for none) and `nodeworld` are the node tree. <!-- D:KR2 -->
 
 ### Draw a mesh
 
@@ -1235,7 +1254,7 @@ Exit codes: 0 done; 1 a mesh failed, was refused or kept, or you cancelled befor
 
 ### What it can't do
 
-Move vertices, make UVs or weights, write `.hkx` files, or change LE meshes other than converting them. I tried doors, collision and converted meshes in the game and they work there, but look at yours in the game too before you release it. <!-- D:OC1,OC2,OC3,OC5 -->
+Import geometry or add vertices and triangles, make UVs or weights, write `.hkx` files, or change LE meshes other than converting them (single values of an LE block `set --block` still changes). I tried doors, collision and converted meshes in the game and they work there, but look at yours in the game too before you release it. <!-- D:OC1,OC2,OC3,OC5 -->
 
 ## Cubemaps from the command line
 
@@ -1430,12 +1449,17 @@ sdc: sdc.toml [export]: skipped "also = ["vanila"]": not a value for this settin
 
 A setting written as one quoted key with a dot in it, such as `"export.skip" = ["iron"]`, needs your choice too: TOML reads it as one name, so `sdc` can't tell which setting it is. Write `export.skip` without the quotes. File names keep theirs: `[files."armor/iron.png"]`.
 
+### Sources in output folders
+
+A project can export into a subfolder. Recursive `convert` and `export` report source images skipped in output folders. Images included through another input don't count as skipped. With images elsewhere in the input, the check looks only at the top level of each skipped folder and stops at five images. With no image inputs, it looks deeper, up to 2,000 entries across all the folders. “At least” means the count can be higher. The check leaves out `_sdc` and the `png` folder beside it when the export has a manifest. <!-- D:VT1 -->
+
 ### Entries that match nothing
 
 These don't stop the run and don't change the exit code. `sdc` prints them before the summary. A `set:<id>` or an `[inputs]` entry that matches nothing is a problem in the summary instead (`SET-EDIT-STALE`, `IN-ALIAS-STALE`).
 
 | Message | Cause and fix |
 |---|---|
+| `[files] entry '<key>' is in the output folder.` | The key names an input file relative to `sdc.toml`, with or without the file extension. Discovery skipped its folder. Choose an output folder without your sources. <!-- D:VT1 --> |
 | `info CFG-FILE-UNMATCHED [files] entry '<key>' matches no file` | [`CFG-FILE-UNMATCHED`](Diagnostic-Codes.md#configuration). |
 | `warning: [files] "<key>" matches no file: keys are exact paths. Put a pattern in [[rules]] (match.glob).` | The key has a `*`, `?`, `[` or `{`. [Rules](Project-Config.md#rules) take patterns. |
 | `warning: --set "file:<glob>" matches no input file.` and what a glob is compared with | Give the path below the input folder or from `textures/`. A glob without a `/` is compared with the file name. |
@@ -1463,7 +1487,7 @@ These don't stop the run and don't change the exit code. `sdc` prints them befor
 | `file_done` | `output`, `validation` (`passed`, `levels`, `min_mip_psnr_db`, `alpha`, `coverage`, `bc6h_peak_ratio`, `skipped`: present, as `true`, only when the output was not checked), `copied_from` (the older output this file was copied from; absent for an encode). <!-- D:RE5 --> |
 | `file_skipped` | `skip`, `code`, `reason`. A file checked in place keeps `skip: up_to_date`. Only these events include `check_passed`, true for a pass and false for a failure. <!-- D:VJ1 --> |
 | `file_failed` | `stage`, `error`. |
-| `batch_done` | `converted`, `copied` (how many of `converted` were copied instead of encoded; absent when 0), `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:LY6 --> |
+| `batch_done` | Only for a dry run, `dry_run` (true) and `ready` (including zero). Every run lists `converted`, `copied` (how many of `converted` were copied instead of encoded; absent when 0), `up_to_date`, `skipped`, `skipped_intentional`, `failed`, `validation_failed`, `checked`, `checked_failed`, `cancelled` (list of inputs), `not_written` (list of `path` and `reason`, sorted by path; absent when empty). <!-- D:LY6 --> |
 
 **With `--json`, read stderr too.** These are on stderr only: <!-- D:PT6 -->
 

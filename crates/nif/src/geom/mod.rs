@@ -6,6 +6,7 @@ pub mod skin_partition;
 mod vertex_desc;
 
 pub use av::{read_av_head, AvHead};
+pub(crate) use bstrishape::read_shape_whole;
 pub use bstrishape::{bend, read_shape, read_skin, skin_counts, skin_to_root, Skin};
 pub use vertex_desc::{Attr, VertexDesc};
 
@@ -54,4 +55,59 @@ impl Default for Mesh {
             ],
         }
     }
+}
+
+/// Note IW8: a NaN, infinite or overflowing coordinate would give the camera invalid or overflowing bounds; 1e18
+/// keeps squares finite.
+pub fn usable(v: f32) -> bool {
+    v.is_finite() && v.abs() <= 1.0e18
+}
+
+/// The `Mesh` invariant the renderer relies on (B5a carried minor): non-empty positions, every non-empty
+/// stream as long as `positions`, `tangents`/`bitangents` together, every triangle index in range.
+/// A violation is a per-shape error, never a panic.
+pub fn validate(m: &Mesh) -> Result<(), String> {
+    let n = m.positions.len();
+    if n == 0 {
+        return Err("no vertex positions".into());
+    }
+    let streams = [
+        ("uvs", m.uvs.len()),
+        ("normals", m.normals.len()),
+        ("tangents", m.tangents.len()),
+        ("bitangents", m.bitangents.len()),
+        ("colors", m.colors.len()),
+        ("bone weights", m.bone_weights.len()),
+        ("bone indices", m.bone_indices.len()),
+        ("eye data", m.eye.len()),
+    ];
+    for (name, len) in streams {
+        if len != 0 && len != n {
+            return Err(format!("{name}: {len} entries for {n} positions"));
+        }
+    }
+    if m.tangents.len() != m.bitangents.len() {
+        return Err("tangents and bitangents differ in length".into());
+    }
+    if m.bone_weights.len() != m.bone_indices.len() {
+        return Err("bone weights and bone indices differ in length".into());
+    }
+    if let Some(i) = m
+        .positions
+        .iter()
+        .position(|p| !p.iter().all(|&v| usable(v)))
+    {
+        return Err(format!("vertex {i} is not a usable position"));
+    }
+    if let Some(t) = m
+        .triangles
+        .iter()
+        .find(|t| t.iter().any(|&i| i as usize >= n))
+    {
+        return Err(format!("triangle {t:?} indexes past {n} vertices"));
+    }
+    if m.triangles.is_empty() {
+        return Err("no triangles".into());
+    }
+    Ok(())
 }

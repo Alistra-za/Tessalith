@@ -123,6 +123,80 @@ impl Fx {
     }
 }
 
+#[test]
+fn l16_ramp_mips_reencode_and_png_are_exact() {
+    let f = Fx::new();
+    let ramp = ImageBuffer::from_fn(8, 8, |x, y| {
+        image::Luma([0x4200u16 + 2 * (x + 8 * y) as u16])
+    });
+    ramp.save(f.p("in/textures/a/hill.png")).unwrap();
+    f.project_config("[files.\"textures/a/hill.png\"]\nsubtype = \"gray\"\nformat = \"l16\"\nmips.filter = \"box\"\n");
+    let o = f.convert(&[]);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    let path = f.dds("textures/a/hill.dds");
+    let d = read_dds(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(d.format, DdsPixelFormat::R16);
+    let bytes: Vec<_> = ramp.as_raw().iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(&d.data[d.levels[0].2.clone()], bytes);
+    assert_eq!(
+        &d.data[d.levels[1].2.start..][..2],
+        &0x4209u16.to_le_bytes()
+    );
+    let o = f.sdc().arg("png").arg(&path).output().unwrap();
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    let png = image::open(f.dds("textures/a/png/hill.png")).unwrap();
+    assert_eq!(png.as_luma16(), Some(&ramp));
+
+    let inspect = f
+        .sdc()
+        .args(["inspect", "--json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(code(&inspect), 0);
+    assert!(text(&inspect.stdout).contains("R16"));
+    let validate = f
+        .sdc()
+        .args(["validate", "--subtype", "gray", "--json"])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(code(&validate), 0, "{}", text(&validate.stderr));
+    let v: Value = serde_json::from_slice(&validate.stdout).unwrap();
+    assert_eq!(v["judged"], true, "{v}");
+    assert_eq!(v["passed"], true, "{v}");
+
+    let next = Fx::new();
+    std::fs::copy(path, next.p("in/textures/a/hill.dds")).unwrap();
+    let o = next.convert(&[
+        "--set",
+        "reencode=true",
+        "--set",
+        "file:**/hill.dds.subtype=gray",
+        "--set",
+        "format=l16",
+    ]);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    let d = read_dds(&std::fs::read(next.dds("textures/a/hill.dds")).unwrap()).unwrap();
+    assert_eq!(d.format, DdsPixelFormat::R16);
+    assert_eq!(&d.data[d.levels[0].2.clone()], bytes);
+}
+
+#[test]
+fn l16_in_toml_also_converts_an_eight_bit_source() {
+    let f = Fx::new();
+    image::ImageBuffer::from_fn(16, 16, |x, y| image::Luma([(3 * x + 5 * y) as u8]))
+        .save(f.p("in/textures/a/low.png"))
+        .unwrap();
+    f.project_config("[files.\"textures/a/low.png\"]\nsubtype = \"gray\"\nformat = \"l16\"\n");
+    let o = f.convert(&[]);
+    assert_eq!(code(&o), 0, "{}", text(&o.stderr));
+    let d = read_dds(&std::fs::read(f.dds("textures/a/low.dds")).unwrap()).unwrap();
+    assert_eq!(d.format, DdsPixelFormat::R16);
+    assert_eq!(&d.data[2..6], &[3, 3, 6, 6]);
+    assert!(!text(&o.stdout).contains("CFG-SKIPPED"));
+}
+
 fn code(o: &Output) -> i32 {
     o.status.code().expect("sdc was killed by a signal")
 }

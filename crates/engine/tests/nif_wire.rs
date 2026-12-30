@@ -78,7 +78,10 @@ fn commands() -> Vec<NifCommand> {
     };
     vec![
         NifCommand::Info(files()),
-        NifCommand::Check(files()),
+        NifCommand::Check {
+            inputs: files(),
+            textures: true,
+        },
         NifCommand::Diff {
             old: "a".into(),
             new: "b".into(),
@@ -222,8 +225,11 @@ fn rows() -> Vec<Row> {
             block: 0,
             name: None,
             kind: "NiNode".into(),
+            parent: Some(0),
+            collision: Some("bhkCollisionObject".into()),
             fields: vec![named()],
         }],
+        collision: vec![0],
         extra: vec![extra()],
         clips: vec!["Open".into()],
         problems: vec!["p".into()],
@@ -279,6 +285,7 @@ fn rows() -> Vec<Row> {
             blocks: changes(),
             strings_added: vec!["x".into()],
             strings_removed: vec!["y".into()],
+            notes: vec!["z".into()],
         },
         Row::Block {
             path: path.clone(),
@@ -312,6 +319,7 @@ fn rows() -> Vec<Row> {
                 triangles: 1,
             }],
             skipped: vec!["x".into()],
+            notes: vec!["y".into()],
         },
         Row::Clips {
             path: path.clone(),

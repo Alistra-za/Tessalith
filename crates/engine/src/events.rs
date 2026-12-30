@@ -165,6 +165,10 @@ pub enum EventKind {
         error: String,
     },
     BatchDone {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ready: Option<u32>,
         converted: u32,
         /// Of `converted`, outputs copied from an earlier output's file instead of encoded (Note RE). Absent when 0,
         /// and in older streams.

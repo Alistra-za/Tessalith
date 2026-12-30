@@ -400,6 +400,7 @@ fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, route: Bc7Route, alpha_
                     | Format::Rgba8
                     | Format::Rgb8
                     | Format::R8
+                    | Format::L16
                     | Format::Rg8
                     | Format::Rgba16f => unreachable!("handled elsewhere"),
                 }
@@ -432,7 +433,7 @@ fn bc7_opaque_fix(o: &mut [u8], b: &[[u8; 4]], zero: bool) {
     }
 }
 
-/// Uncompressed level bytes (DECISIONS S4): `rgba8` as B8G8R8A8, `rgb8` as B8G8R8 (Note FM38), `r8` as R,
+/// Uncompressed level bytes (DECISIONS S4): `rgba8` as B8G8R8A8, `rgb8` as B8G8R8 (Note FM38), `r8` as R, `l16` as little-endian grey,
 /// `rg8` as R then G, `rgba16f` as four little-endian halves per texel. Rows are tightly packed (pitch
 /// `w * bytes_per_pixel`).
 pub(crate) fn pack_uncompressed(input: &EncoderInput, format: Format) -> Vec<u8> {
@@ -443,6 +444,7 @@ pub(crate) fn pack_uncompressed(input: &EncoderInput, format: Format) -> Vec<u8>
         (EncoderInput::Ldr(px), Format::Rgb8) => {
             px.iter().flat_map(|p| [p[2], p[1], p[0]]).collect()
         }
+        (EncoderInput::L16(px), Format::L16) => px.iter().flat_map(|v| v.to_le_bytes()).collect(),
         (EncoderInput::Ldr(px), Format::R8) => px.iter().map(|p| p[0]).collect(),
         (EncoderInput::Ldr(px), Format::Rg8) => px.iter().flat_map(|p| [p[0], p[1]]).collect(),
         (EncoderInput::Hdr(px), Format::Rgba16f) => px
@@ -516,6 +518,7 @@ fn encode_level_with(
         let n = match input {
             EncoderInput::Ldr(v) => v.len(),
             EncoderInput::Hdr(v) => v.len(),
+            EncoderInput::L16(v) => v.len(),
         };
         assert_eq!(
             n,
@@ -542,6 +545,7 @@ fn encode_level_with(
         !stop
     };
     let out = match input {
+        EncoderInput::L16(_) => unreachable!("L16 is uncompressed"),
         EncoderInput::Ldr(px) => {
             let blocks = {
                 let _span = profile::span(Timing::EncodeGather);

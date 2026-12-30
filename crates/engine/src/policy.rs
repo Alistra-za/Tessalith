@@ -2629,10 +2629,10 @@ fn encoding_warnings(
         add(CfgInvalid, msg);
     }
     // BC4, BC5, R8 and RG8 have no _SRGB DXGI format: the file would be written UNORM (owner, 2026-10-13, for BC4/BC5).
-    // Note FM38: RGB8 is a legacy header, which cannot carry the tag either.
+    // Note FM38: The legacy RGB8 and L16 headers cannot carry the tag either.
     if matches!(
         format,
-        Format::Bc4 | Format::Bc5 | Format::Rgb8 | Format::R8 | Format::Rg8
+        Format::Bc4 | Format::Bc5 | Format::Rgb8 | Format::R8 | Format::L16 | Format::Rg8
     ) && tag == ColorTag::Srgb
     {
         add(
@@ -2703,9 +2703,16 @@ fn encoding_warnings(
         && !stores_xyz(format)
         && !rebuilt
     {
+        let formats = if format == Format::L16 {
+            "L16"
+        } else {
+            "BC4/BC5/R8/RG8"
+        };
         add(
             FmtBc5Normal,
-            "BC4/BC5/R8/RG8 on a normal: Skyrim reads Z directly, so Z decodes -1 and alpha is lost".into(),
+            format!(
+                "{formats} on a normal: Skyrim reads Z directly, so Z decodes -1 and alpha is lost"
+            ),
         );
     }
     if st == Subtype::LandscapeDiffuse && format == Format::Bc1 && !alpha_removed {
@@ -2738,8 +2745,8 @@ fn encoding_warnings(
         );
     }
     // Note FM37: a Gray map is one channel, so only the one-channel formats fit.
-    if st == Subtype::Gray && !matches!(format, Format::Bc4 | Format::R8) {
-        add(CfgInvalid, "gray is written as BC4 or R8".into());
+    if st == Subtype::Gray && !matches!(format, Format::Bc4 | Format::R8 | Format::L16) {
+        add(CfgInvalid, "gray is written as BC4, R8 or L16".into());
     }
     // Note PP: four channels of vector data.
     if st == Subtype::HairNormalFlow
@@ -3210,24 +3217,21 @@ fn check_profile_with(
     }
     // Note FM38: rgb8 stores no alpha at all, so any policy but `remove` is a loss the user must choose (an empty `data`
     // alpha is not one, Note FM39).
-    if p.format == Format::Rgb8 {
-        if !alpha_gone {
-            let id = serde_json::to_value(p.alpha.policy).unwrap_or_default();
-            add(
-                FmtRgb8Alpha,
-                format!(
-                    "RGB8 stores no alpha, but alpha.policy is {}; choose a format with alpha or set alpha.policy to remove",
-                    id.as_str().unwrap_or("?")
-                ),
-            );
-        }
-        // DXGI has no 24-bit format, so the file can only be a legacy header.
-        if p.header == HeaderForm::Dx10 {
-            add(
-                CfgInvalid,
-                "no DX10 form for Rgb8; use header=legacy or auto".into(),
-            );
-        }
+    if p.format == Format::Rgb8 && !alpha_gone {
+        let id = serde_json::to_value(p.alpha.policy).unwrap_or_default();
+        add(
+            FmtRgb8Alpha,
+            format!(
+                "RGB8 stores no alpha, but alpha.policy is {}; choose a format with alpha or set alpha.policy to remove",
+                id.as_str().unwrap_or("?")
+            ),
+        );
+    }
+    if p.format.legacy_only() && p.header == HeaderForm::Dx10 {
+        add(
+            CfgInvalid,
+            format!("no DX10 form for {:?}; use header=legacy or auto", p.format),
+        );
     }
     if p.encoder.perceptual
         && !(p.category == Category::Color && p.alpha.policy != AlphaPolicy::Data)
@@ -4731,7 +4735,13 @@ mod tests {
                 .map(|w| w.code)
                 .collect()
         };
-        let non_xyz = [Format::Bc4, Format::Bc5, Format::R8, Format::Rg8];
+        let non_xyz = [
+            Format::Bc4,
+            Format::Bc5,
+            Format::R8,
+            Format::L16,
+            Format::Rg8,
+        ];
         let in_set = |s: &[Subtype], st: Subtype| s.contains(&st);
         let trio = [Normal, LandscapeNormal, PbrNormal];
         let tangent = [

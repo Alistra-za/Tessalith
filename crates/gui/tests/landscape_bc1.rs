@@ -215,6 +215,7 @@ fn the_landscape_bc1_lock_agrees_with_the_engine() {
                 Target::Cs,
                 &j,
                 item.analysis.as_deref(),
+                item.source.as_ref(),
                 false,
             );
             assert!(lock.is_none() && !raised, "premise");

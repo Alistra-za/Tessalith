@@ -575,7 +575,7 @@ fn dds_preview_refuses_when_no_mip_fits_the_limit() {
     assert!(sdc_gui::model::preview::dds_preview(&path, 64).is_ok());
 }
 
-/// AG55: |source − encoded| is over the channels the file holds. BC5 and RG8 decode blue as 0 and BC4 and R8 repeat red,
+/// AG55: |source − encoded| is over the channels the file holds. BC5 and RG8 decode blue as 0 and BC4, R8 and L16 repeat red,
 /// so a perfect encode reads as no error, and an error in a channel the file has still shows.
 #[test]
 fn the_error_leaves_out_channels_the_format_does_not_store() {
@@ -596,6 +596,7 @@ fn the_error_leaves_out_channels_the_format_does_not_store() {
         (Format::Rg8, two),
         (Format::Bc4, one),
         (Format::R8, one),
+        (Format::L16, one),
     ] {
         let o = out(0, vec![(3, 1)], vec![src()], vec![dec.to_vec()], format);
         let (_, _, px) = heatmap_of(&o, 0, Channel::Rgba, 0.1).unwrap();
@@ -689,9 +690,8 @@ fn dds_of(path: &std::path::Path, format: Format) {
         height: 4,
         format,
         srgb: false,
-        // 24-bit colour has only a legacy form.
         header: match format {
-            Format::Rgb8 => ResolvedHeader::Legacy,
+            Format::Rgb8 | Format::L16 => ResolvedHeader::Legacy,
             _ => ResolvedHeader::Dx10,
         },
     };

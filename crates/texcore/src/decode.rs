@@ -270,7 +270,7 @@ fn decode(
     })
 }
 
-/// Decode a level to float RGBA: LDR formats as `code / 255`, BC6H as RGB with alpha 1, RGBA16F/RGBA32F with their
+/// Decode a level to float RGBA: L16 as `code / 65535`, other LDR as `code / 255`, BC6H as RGB with alpha 1, RGBA16F/RGBA32F with their
 /// own alpha. For the DDS input loader (re-encode, DECISIONS S6) and the GUI preview.
 pub fn decode_level_rgba(
     fmt: DdsPixelFormat,
@@ -300,6 +300,15 @@ fn rgba(
 ) -> Result<Vec<[f32; 4]>, DdsError> {
     use DdsPixelFormat::*;
     match fmt {
+        R16 => Ok(data[..level_len(fmt, w, h, data)?]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&bytes| {
+                let v = f32::from(u16::from_le_bytes(bytes)) / 65535.0;
+                [v, v, v, 1.0]
+            })
+            .collect()),
         Rgba16f | Rgba32f => {
             let need = level_len(fmt, w, h, data)?;
             let data = &data[..need];

@@ -21,6 +21,50 @@ fn chain(format: Format, w: u32, h: u32) -> Vec<Vec<u8>> {
 }
 
 #[test]
+fn l16_legacy_luminance_header_and_cube() {
+    let f = Format::ALL
+        .into_iter()
+        .find(|f| f.id() == "l16")
+        .expect("L16 output");
+    assert!(!f.is_hdr() && !f.is_block() && !f.has_alpha());
+    assert_eq!(f.bytes_per_pixel(), 2);
+    let mut d = DdsDesc {
+        width: 3,
+        height: 3,
+        format: f,
+        srgb: false,
+        header: resolve_header(f, false, HeaderForm::Auto),
+    };
+    let levels = chain(f, 3, 3);
+    let b = dds_bytes(&d, &levels).unwrap();
+    assert_eq!(u(&b, 8) & (DDSD_PITCH | DDSD_LINEARSIZE), DDSD_PITCH);
+    assert_eq!(u(&b, 20), 6);
+    // Microsoft's DDS_PIXELFORMAT for DDPF_LUMINANCE uses the R mask for luminance.
+    assert_eq!(
+        [76, 80, 84, 88, 92, 96, 100, 104].map(|i| u(&b, i)),
+        [32, 0x20000, 0, 16, 0xffff, 0, 0, 0]
+    );
+    assert_payload(&b, 128, &levels);
+    let file = read_dds(&b).unwrap();
+    assert_eq!(file.format, DdsPixelFormat::R16);
+    assert_eq!(file.format.as_format(), Some((f, false)));
+    assert!(check_header(&file).is_empty());
+    let faces: Vec<_> = (0..6).flat_map(|_| levels.clone()).collect();
+    let cube = read_dds(&dds_bytes_cube(&d, &faces).unwrap()).unwrap();
+    assert!(cube.is_cubemap && cube.dx10.is_none());
+    assert_eq!(cube.surfaces().len(), 12);
+    assert_eq!(
+        resolve_header(f, false, HeaderForm::Dx10),
+        ResolvedHeader::Legacy
+    );
+    d.header = ResolvedHeader::Dx10;
+    assert!(matches!(
+        header_bytes(&d, 2),
+        Err(DdsError::NoDx10Form { .. })
+    ));
+}
+
+#[test]
 fn bc7_srgb_full_chain_header() {
     let d = DdsDesc {
         width: 256,
