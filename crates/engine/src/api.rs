@@ -2892,6 +2892,7 @@ pub(crate) struct Prepared {
     pub(crate) packed_outputs: Arc<BTreeMap<(String, String), PathBuf>>,
     /// Note RL9: the output each file of `BatchRequest::prefixed_outputs` has without its explicit path, by input path.
     own_names: Arc<BTreeMap<PathBuf, PathBuf>>,
+    pub(crate) outputs: BTreeMap<PathBuf, PathBuf>,
     /// The entries discovery could not read. `plan_full` moves them to its plan, so no skeleton copies them.
     unreadable: Vec<(PathBuf, String)>,
 }
@@ -3667,7 +3668,7 @@ impl Engine {
         }
         let found = found.map_or_else(|| self.find_inputs(req), Ok)?;
         let unreadable = found.unreadable_entries();
-        let Found { mut files, unread } = found;
+        let (mut files, unread) = (found.files, found.unread);
         let layout_warning = req
             .export_root
             .is_none()
@@ -3923,6 +3924,7 @@ impl Engine {
             gen_replaced: Arc::new(gen_replaced),
             packed_outputs: Arc::new(packed_outputs),
             own_names: Arc::new(own_names),
+            outputs: found.outputs,
             unreadable,
         })
     }
@@ -5626,11 +5628,10 @@ impl Engine {
                 .collect();
             unmatched_keys.retain(|k| !names.contains(&k.to_lowercase()));
         }
-        let skipped_sources = if scope.is_none() && !cancel.is_cancelled() {
-            crate::discover::skipped_sources(req, files, &mut unmatched_keys)
-        } else {
-            None
-        };
+        let scan = scope.is_none() && req.derive.is_none() && !req.keep_lost;
+        let skipped_sources = (scan && !p.outputs.is_empty())
+            .then(|| crate::discover::skipped_sources(p, &mut unmatched_keys, cancel))
+            .flatten();
         // PT8: the events still name genuine unmatched keys when the text stays silent.
         for key in &unmatched_keys {
             rep.emit(

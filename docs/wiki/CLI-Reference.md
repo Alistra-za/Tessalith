@@ -723,6 +723,8 @@ C:\Work\IronPlate\textures\pbr\armor\ironplate\ironplate.png
 ...
 ```
 
+When a helper fills a normal map, `inspect`, `convert` and `export` with `--verbose` show a `pack` line for the ready file. It names the alpha source for a normal or coat normal and both flow channels for a hair normal. `1-` means the channel is inverted. `B rebuilt` means Tessalith calculates blue from red and green.
+
 Skipped and failed files are the ones `convert` would report: the path, then an indented `skipped <CODE> <reason>` or `cannot be read: <error>` line. With `--json`, each field's provenance (which layer set it) is in the `file_planned` events ([JSON event stream](#json-event-stream)).
 
 Exit codes: 1 if an image or DDS file couldn't be read, or planning it failed (a refused helper fill, for example); 2 for a usage or config error; else 0, also when `Not converted` lists a file, or `Failed` does because of a value that isn't allowed.
@@ -1409,12 +1411,17 @@ sdc: sdc.toml [export]: skipped "also = ["vanila"]": not a value for this settin
 
 A setting written as one quoted key with a dot in it, such as `"export.skip" = ["iron"]`, needs your choice too: TOML reads it as one name, so `sdc` can't tell which setting it is. Write `export.skip` without the quotes. File names keep theirs: `[files."armor/iron.png"]`.
 
+### Sources in output folders
+
+A project can export into a subfolder. Recursive `convert` and `export` skip the output folders and report source images they find there. With images elsewhere in the input, the check looks only at the top level of each skipped folder and stops at five images. With no image inputs, it looks deeper, up to 2,000 entries across all the folders. “At least” means the count can be higher. The check leaves out `_sdc` and the `png` folder beside it when the export has a manifest. <!-- D:VT1 -->
+
 ### Entries that match nothing
 
 These don't stop the run and don't change the exit code. `sdc` prints them before the summary. A `set:<id>` or an `[inputs]` entry that matches nothing is a problem in the summary instead (`SET-EDIT-STALE`, `IN-ALIAS-STALE`).
 
 | Message | Cause and fix |
 |---|---|
+| `[files] entry '<key>' is in the output folder.` | The file exists relative to `sdc.toml`, but discovery skipped its folder. Choose an output folder without your sources. <!-- D:VT1 --> |
 | `info CFG-FILE-UNMATCHED [files] entry '<key>' matches no file` | [`CFG-FILE-UNMATCHED`](Diagnostic-Codes.md#configuration). |
 | `warning: [files] "<key>" matches no file: keys are exact paths. Put a pattern in [[rules]] (match.glob).` | The key has a `*`, `?`, `[` or `{`. [Rules](Project-Config.md#rules) take patterns. |
 | `warning: --set "file:<glob>" matches no input file.` and what a glob is compared with | Give the path below the input folder or from `textures/`. A glob without a `/` is compared with the file name. |

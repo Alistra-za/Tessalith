@@ -894,9 +894,6 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     let undecided = m.undecided_summary();
     let off = m.fix_off();
     let gate = m.review_gate();
-    if let Some(text) = &m.skipped_sources {
-        ui.colored_label(ui.visuals().warn_fg_color, text);
-    }
     // Notes FP8 (T30), PV: the gate also refuses for these and a read-only `sdc.toml`, so they are blockers.
     let choices = choice_rows(m);
     let hold = m.export_hold();
@@ -1380,6 +1377,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     };
     // Note HF9: a scoped review says what it exports above the columns.
     let scope = |ui: &mut egui::Ui| {
+        if let Some(text) = &m.skipped_sources {
+            ui.colored_label(ui.visuals().warn_fg_color, text);
+        }
         if let Some(s) = m.export_scope() {
             ui.add(egui::Label::new(egui::RichText::new(&s.label).strong()).truncate());
         }

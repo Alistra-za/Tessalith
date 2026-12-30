@@ -4641,3 +4641,21 @@ fn a_duplicates_role_is_the_one_inputs_gives_it() {
     let (derived, sets) = steel_set("ao", "g", true);
     assert!(derived, "two emissive maps read as such: {sets}");
 }
+
+#[test]
+fn trial_cancelled_dry_copy() {
+    let (_d, m, loc) = project(cup);
+    let sp = spec(&loc, &[AlsoTarget::Vanilla]);
+    let mut req = request(&m, &loc);
+    assert_eq!(also(req.clone(), &sp).0.unwrap().exit_code(), 0);
+    req.dry_run = true;
+    let copies = also(req.clone(), &sp).0.unwrap().copied;
+    assert!(copies > 0);
+    let cancel = CancelToken::default();
+    let token = cancel.clone();
+    let _hook = engine::publish::on_before_copies(&loc.join("Mod Vanilla"), move || token.cancel());
+    let s = also_with(req, &sp, Arc::new(VecSink::default()), &cancel).unwrap();
+    let van = &s.phases[1].1;
+    assert!(van.cancelled.len() >= copies as usize);
+    assert_eq!((s.copied, van.ready), (0, 0));
+}

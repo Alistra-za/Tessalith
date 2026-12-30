@@ -5235,4 +5235,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 
 ## Note VT — Source images in the export folder (main team, 2026-12-29)
 
-- **VT1** A project may export into a subfolder. Discovery still skips it, but a recursive plan reports source images there and keeps their `[files]` keys out of the unmatched list. To avoid walking an ordinary output tree, look below that folder only when no source images were found elsewhere or an unmatched key points inside it, and stop after five images once the keys are accounted for.
+- **VT1** A project may export into a subfolder. A recursive plan reports source images in the output folders discovery skipped, including other export locations. With image inputs it checks only the top level of each, stopping at five images per folder. Without image inputs it searches breadth first for up to 2,000 entries in all, using “at least” for a lower bound. It skips `_sdc` and each recorded export's `png` folder when `_sdc/manifest.jsonl` exists. Check an unmatched `[files]` path directly from its config folder and say when it names a file in a skipped output folder.

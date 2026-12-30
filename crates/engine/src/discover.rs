@@ -3,7 +3,7 @@
 use crate::codes::{Code, Warning};
 use crate::presets::ReadAs;
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 
 pub const IMAGE_EXTS: [&str; 14] = [
@@ -273,8 +273,11 @@ pub fn discover_reporting(
 }
 
 /// What the inputs of a request hold (`Engine::find_inputs`).
+#[derive(Default)]
 pub struct Found {
     pub files: Vec<InputFile>,
+    /// Output folders actually left out, keyed by resolved path.
+    pub(crate) outputs: BTreeMap<PathBuf, PathBuf>,
     /// Each entry that could not be read, once per walk that met it: its absolute path and discovery's text.
     pub(crate) unread: Vec<(PathBuf, String)>,
 }
@@ -297,85 +300,73 @@ impl Found {
     }
 }
 
-/// Note VT1. A normal export must not walk its own output tree. Look deeper only when all
-/// images went missing or a project key points into the skipped folder.
+/// VT1. Check keys by name independently of the bounded image search.
 pub(crate) fn skipped_sources(
-    req: &crate::api::BatchRequest,
-    files: &[InputFile],
-    unmatched: &mut Vec<String>,
+    p: &crate::api::Prepared,
+    keys: &mut Vec<String>,
+    cancel: &crate::api::CancelToken,
 ) -> Option<String> {
-    if req.inputs.len() != 1 || !req.recursive || req.derive.is_some() || req.keep_lost {
-        return None;
+    let mut lines = vec![];
+    if let Some(root) = &p.file_scopes.root {
+        let inside = |f: PathBuf| f.is_file() && f.ancestors().any(|d| p.outputs.contains_key(d));
+        keys.retain(|k| {
+            let found = || std::fs::canonicalize(root.join(k)).is_ok_and(inside);
+            if cancel.is_cancelled() || !found() {
+                return true;
+            }
+            lines.push(format!("[files] entry '{k}' is in the output folder."));
+            false
+        });
     }
-    let root = std::path::absolute(&req.inputs[0]).ok()?;
-    let out = std::path::absolute(req.skip_root.as_ref().unwrap_or(&req.output_root)).ok()?;
-    let rel = out.strip_prefix(&root).ok()?;
-    if rel.as_os_str().is_empty() || rel.iter().any(|p| p == SDC_DIR) {
-        return None;
-    }
-    let prefix = crate::manifest::slash(rel).to_lowercase() + "/";
-    let mut pending: std::collections::HashSet<_> = unmatched
-        .iter()
-        .map(|k| k.to_lowercase())
-        .filter(|k| k.starts_with(&prefix))
-        .collect();
-    let keyed = !pending.is_empty();
-    let deep = keyed || !files.iter().any(|f| f.kind == InputKind::Image);
-    let mut dirs = vec![out.to_owned()];
-    let mut n = 0;
+    let deep = !p.files.iter().any(|f| f.kind == InputKind::Image);
+    let mut queue: VecDeque<_> = p.outputs.values().map(|p| (p.clone(), p)).collect();
+    let mut counts = BTreeMap::new();
+    let mut left = if deep { 2000 } else { usize::MAX };
     let mut partial = false;
-    'scan: while let Some(dir) = dirs.pop() {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            partial = true;
-            continue;
-        };
-        for entry in entries {
+    while let Some((dir, out)) = queue.pop_front() {
+        if cancel.is_cancelled() || left == 0 {
+            break;
+        }
+        let entries = std::fs::read_dir(&dir).inspect_err(|_| partial = true);
+        for entry in entries.into_iter().flatten().take(left) {
+            if cancel.is_cancelled() {
+                return None;
+            }
+            left -= 1;
             let Ok((path, kind)) = entry.and_then(|e| Ok((e.path(), e.file_type()?))) else {
                 partial = true;
                 continue;
             };
-            if !kind.is_file() {
-                if kind.is_dir() && !path.ends_with(SDC_DIR) {
-                    partial |= !deep;
-                    if deep {
-                        dirs.push(path);
+            if kind.is_dir() && !path.ends_with(SDC_DIR) {
+                let png = dir == *out && path.ends_with("png");
+                if deep && !(png && out.join("_sdc/manifest.jsonl").is_file()) {
+                    queue.push_back((path, out));
+                }
+                partial |= !deep;
+            } else if kind.is_file() {
+                let ext = ext_lower(&path);
+                if IMAGE_EXTS.contains(&ext.as_str()) && !matches!(ext.as_str(), "kra" | "ora") {
+                    let n = counts.entry(out).or_insert(0);
+                    *n += 1;
+                    if !deep && *n == 5 {
+                        partial = true;
+                        break;
                     }
                 }
-                continue;
-            }
-            let ext = ext_lower(&path);
-            if !IMAGE_EXTS.contains(&ext.as_str()) || matches!(ext.as_str(), "kra" | "ora") {
-                continue;
-            }
-            n += 1;
-            if !pending.is_empty() {
-                let rel = crate::manifest::slash(path.strip_prefix(&root).ok()?);
-                let forms = crate::overrides::KeyForms::of(&rel);
-                for key in std::iter::once(forms.full).chain(forms.stem) {
-                    pending.remove(&key);
-                }
-            }
-            if n >= 5 && pending.is_empty() {
-                partial = true;
-                break 'scan;
             }
         }
     }
-    if keyed {
-        unmatched.retain(|k| {
-            let key = k.to_lowercase();
-            !key.starts_with(&prefix) || pending.contains(&key)
-        });
-    }
+    partial |= left == 0;
     let count = if partial { "at least " } else { "" };
-    let plural = if n == 1 { "" } else { "s" };
-    let folder = out.components().as_path().display();
-    (n > 0).then(|| {
-        format!(
+    for (out, n) in counts {
+        let plural = if n == 1 { "" } else { "s" };
+        let folder = out.display();
+        lines.push(format!(
             "Skipped {count}{n} source image{plural} in the output folder {folder}. \
              To export these images, choose an output folder without your sources."
-        )
-    })
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// A folder a walk leaves out.
@@ -397,10 +388,9 @@ pub(crate) fn find(
     own: &[PathBuf],
 ) -> std::io::Result<Found> {
     visit!(Discoveries, 1);
+    let mut found = Found::default();
     let mut outs = vec![std::path::absolute(skip.unwrap_or(output_root))?];
     outs.extend(own.iter().map(|p| crate::overrides::absolute_or_same(p)));
-    let mut files = vec![];
-    let mut unread = vec![];
     // Folders whose unreadable children are listed already.
     let mut listed = std::collections::HashSet::new();
     // Note BQ1: a file reached through two inputs is kept once, through the first.
@@ -433,13 +423,12 @@ pub(crate) fn find(
                 (outs.iter().any(|o| o.inside), outs.iter().any(|o| o.linked));
             // `resolve` costs a query of the disk, so a plain file, whose folder was resolved, goes without.
             let skipped = |p: &Path, resolve: bool| {
-                (any_inside
-                    && std::path::absolute(p)
-                        .is_ok_and(|a| outs.iter().any(|o| o.inside && is_under(&a, &o.abs))))
-                    || (resolve && any_linked && {
-                        let r = real(p);
-                        outs.iter().any(|o| o.linked && is_under(&r, &o.real))
-                    })
+                let abs = any_inside.then(|| std::path::absolute(p).ok()).flatten();
+                let r = (resolve && any_linked).then(|| real(p));
+                outs.iter().find(|o| {
+                    o.inside && abs.as_ref().is_some_and(|a| is_under(a, &o.abs))
+                        || o.linked && r.as_ref().is_some_and(|r| is_under(r, &o.real))
+                })
             };
             let max_depth = if recursive { usize::MAX } else { 1 };
             let walker = walkdir::WalkDir::new(input)
@@ -456,7 +445,14 @@ pub(crate) fn find(
                 let mut v = dirs.borrow_mut();
                 v.truncate(e.depth());
                 v.push(e.path().to_path_buf());
-                e.file_name() != SDC_DIR && !skipped(e.path(), true)
+                if e.file_name() == SDC_DIR {
+                    return false;
+                }
+                let skip = skipped(e.path(), true);
+                if recursive && skip.is_some_and(|o| o.linked) {
+                    found.outputs.insert(real(e.path()), e.path().to_owned());
+                }
+                skip.is_none()
             };
             for e in walker.into_iter().filter_entry(keep) {
                 let e = match e {
@@ -483,7 +479,7 @@ pub(crate) fn find(
                                     (None, Some(io)) => format!("{}: {io}", p.display()),
                                     (None, None) => err.to_string(),
                                 };
-                                unread.push((absolute(p), text));
+                                found.unread.push((absolute(p), text));
                             }
                             None => {
                                 let v = dirs.borrow();
@@ -493,7 +489,7 @@ pub(crate) fn find(
                                 if listed.insert(parent.clone()) {
                                     for bad in unreadable_children(parent) {
                                         let text = format!("{}: {err}", bad.display());
-                                        unread.push((absolute(&bad), text));
+                                        found.unread.push((absolute(&bad), text));
                                     }
                                 }
                             }
@@ -502,7 +498,7 @@ pub(crate) fn find(
                     }
                 };
                 let p = e.path();
-                if !e.file_type().is_file() || skipped(p, e.path_is_symlink()) {
+                if !e.file_type().is_file() || skipped(p, e.path_is_symlink()).is_some() {
                     continue;
                 }
                 let ext = ext_lower(p);
@@ -511,7 +507,7 @@ pub(crate) fn find(
                         .strip_prefix(input)
                         .map_err(std::io::Error::other)?
                         .to_path_buf();
-                    files.push(make(p.to_path_buf(), rel, output_root));
+                    found.files.push(make(p.to_path_buf(), rel, output_root));
                 }
             }
         } else {
@@ -521,11 +517,13 @@ pub(crate) fn find(
             if !first_sight(input) {
                 continue;
             }
-            files.push(make(input.clone(), PathBuf::from(name), output_root));
+            found
+                .files
+                .push(make(input.clone(), PathBuf::from(name), output_root));
         }
     }
-    files.sort_by(|a, b| a.rel.cmp(&b.rel));
-    Ok(Found { files, unread })
+    found.files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    Ok(found)
 }
 
 /// The sub-folders of `parent` that cannot be opened; `parent` itself when none is found (walkdir does not say which one

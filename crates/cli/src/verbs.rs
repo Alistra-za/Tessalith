@@ -217,23 +217,22 @@ fn print_dds_info(info: &DdsInfo) {
 }
 
 pub(crate) fn normal_pack(job: &ResolvedJob) -> Option<String> {
-    let fill = job.fill.as_ref()?;
-    if job.profile.subtype != Subtype::Normal || job.status != JobStatus::Ready {
+    let p = &job.profile;
+    if p.category != Category::Normal || job.status != JobStatus::Ready {
         return None;
     }
+    let alpha = job.provenance.get("fill.a")?;
     let output = job.output.to_string_lossy().replace('\\', "/");
     let normal = job.input.file_name()?.to_string_lossy();
-    let source = fill.source.path.file_name()?.to_string_lossy();
-    let ba = if fill.two_channel() {
-        format!("B source:{source}:R  A source:{source}:G")
-    } else {
-        let inv = if fill.invert { "1-" } else { "" };
-        let read = fill.read.map_or(0, |r| r.channel());
-        let channel = ["R", "G", "B", "A"].get(read as usize).unwrap_or(&"luma");
-        format!("B source:{normal}:B  A source:{inv}{source}:{channel}")
+    let subtype = p.subtype.id();
+    let flip = if p.channels.flip_green { "1-" } else { "" };
+    let blue = match job.provenance.get("fill.b") {
+        Some(source) => source.to_string(),
+        None if p.channels.reconstruct_z => "rebuilt".into(),
+        None => format!("source:{normal}:B"),
     };
     Some(format!(
-        "  pack {output} (normal) run\n    R source:{normal}:R  G source:{normal}:G  {ba}"
+        "  pack {output} ({subtype}) run\n    R source:{normal}:R  G source:{flip}{normal}:G  B {blue}  A {alpha}"
     ))
 }
 

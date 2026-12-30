@@ -3,10 +3,10 @@
 ## Unreleased
 
 - Fixed: CLI help explains `--recursive`, `--dry-run` and OpenGL normals. `--config` identifies a folder and `dilate` reports a missing mask once.
-- Fixed: Verbose `inspect`, `convert` and `export` output names the source of a normal map's packed alpha.
+- Fixed: Verbose `inspect`, `convert` and `export` show which channels fill a normal map, including coat normals and hair flow, and mark flipped green and rebuilt blue.
 - Fixed: `sdc convert --dry-run --json` includes `dry_run` and the number of files ready in `batch_done`.
 - Fixed: `sdc convert --dry-run` reports a file blocking an output folder or a folder blocking a DDS file with the same error as a conversion.
-- Fixed: Tessalith warns when the export folder inside a project contains source images that the folder scan skips.
+- Fixed: Tessalith reports source images it finds in skipped output folders and explains why a `[files]` entry there was skipped.
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
 - Fixed: `sdc uv` reports why an archive could not be opened for each affected mesh.
 - Fixed: The CLI uses PBR and CM in the text it prints when an Also export phase fails.

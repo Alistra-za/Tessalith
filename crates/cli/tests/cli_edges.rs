@@ -619,3 +619,145 @@ fn trial_missing_mask() {
     let text = stderr(&o);
     assert_eq!(text.matches("missing.png").count(), 1, "{text}");
 }
+
+#[test]
+fn trial_also_keeps_output_notice() {
+    for phase in ["vanilla", "cm"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("in");
+        for file in ["iron", "iron_n", "iron_rmaos"] {
+            img(&root.join(format!("textures/pbr/a/{file}.png")));
+        }
+        let out = root.join("out");
+        img(&out.join("hidden.png"));
+        std::fs::write(
+            root.join("sdc.toml"),
+            format!("[export]\nalso = [\"{phase}\"]\n"),
+        )
+        .unwrap();
+        let o = sdc()
+            .args(["convert", "--recursive", "--accept-suggestions", "high"])
+            .arg(&root)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        let text = stderr(&o);
+        assert_eq!(code(&o), 0, "{text}");
+        let folder = if phase == "cm" { "in CM" } else { "in Vanilla" };
+        assert!(out.join(folder).is_dir(), "{text}");
+        assert_eq!(
+            text.matches("choose an output folder").count(),
+            1,
+            "{phase}: {text}"
+        );
+    }
+}
+
+#[test]
+fn trial_output_keys_start_at_the_config() {
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("sub");
+    let out = input.join("out");
+    img(&input.join("other.png"));
+    img(&out.join("deep/wall.png"));
+    let cfg = d.path().join("sdc.toml");
+    std::fs::write(&cfg, "[files.'out/deep/wall.png']\nformat='bc7'\n[files.'sub/out/deep/wall.png']\nformat='bc7'\n").unwrap();
+    let o = convert(&input, &out, &["--dry-run"])
+        .arg("--config")
+        .arg(cfg)
+        .output()
+        .unwrap();
+    let text = stderr(&o);
+    assert_eq!(code(&o), 0, "{text}");
+    assert!(
+        text.contains("'out/deep/wall.png' matches no file"),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|l| l.contains("sub/out/deep/wall.png") && l.contains("output folder")),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Skipped 1 source"),
+        "no deep walk for a key: {text}"
+    );
+    let keys: Vec<_> = events(&o)
+        .into_iter()
+        .filter(|e| e["code"] == "CFG-FILE-UNMATCHED")
+        .map(|e| e["data"]["key"].clone())
+        .collect();
+    assert_eq!(keys, ["out/deep/wall.png"]);
+}
+
+fn inspect_fill(normal: &str, source: &str, settings: &[&str]) -> String {
+    let d = tempfile::tempdir().unwrap();
+    for file in [normal, source] {
+        img(&d.path().join("textures/a").join(file));
+    }
+    let mut cmd = sdc();
+    cmd.args([
+        "inspect",
+        "--recursive",
+        "--verbose",
+        "--accept-suggestions",
+        "high",
+    ])
+    .arg(d.path());
+    for s in settings {
+        cmd.args(["--set", s]);
+    }
+    let o = cmd.output().unwrap();
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    String::from_utf8(o.stdout).unwrap()
+}
+
+#[test]
+fn trial_hair_flow_pack() {
+    let line = inspect_fill(
+        "x_n.png",
+        "x_flow.png",
+        &["file:**/x_flow.png.helper.role=hairflow"],
+    );
+    assert!(
+        line.contains("x_n.dds (hair_normal_flow) run")
+            && line.contains("B source:x_flow.png:R  A source:x_flow.png:G"),
+        "{line}"
+    );
+}
+
+#[test]
+fn trial_coat_pack() {
+    let line = inspect_fill(
+        "x_cnr.png",
+        "x_glossiness.png",
+        &[
+            "file:**/x_cnr.png.subtype=coat_normal",
+            "file:**/x_glossiness.png.helper.fills=[\"cnr.a\"]",
+        ],
+    );
+    assert!(
+        line.contains("x_cnr.dds (coat_normal) run")
+            && line.contains("A source:x_glossiness.png:R"),
+        "{line}"
+    );
+}
+
+#[test]
+fn trial_flipped_normal_pack() {
+    let line = inspect_fill(
+        "x_n.png",
+        "x_specular.png",
+        &[
+            "file:**/x_n.png.channels.green_convention=opengl",
+            "file:**/x_n.png.channels.reconstruct_z=true",
+        ],
+    );
+    assert!(
+        line.contains("G source:1-x_n.png:G")
+            && line.contains("B rebuilt")
+            && line.contains("A source:x_specular.png:R"),
+        "{line}"
+    );
+}
