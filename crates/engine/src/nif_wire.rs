@@ -407,6 +407,9 @@ pub struct InfoRow {
     pub shapes: Vec<ShapeInfo>,
     /// The root and every other node.
     pub nodes: Vec<NodeInfo>,
+    /// The nodes and shapes that have Havok collision, by block.
+    #[serde(default)]
+    pub collision: Vec<u32>,
     /// The root's extra data.
     pub extra: Vec<ExtraInfo>,
     /// Names of the animation clips.
@@ -438,6 +441,12 @@ pub struct NodeInfo {
     pub block: u32,
     pub name: Option<String>,
     pub kind: String,
+    /// The node above it; none for the root and a node that no node holds.
+    #[serde(default)]
+    pub parent: Option<u32>,
+    /// The type of its collision object.
+    #[serde(default)]
+    pub collision: Option<String>,
     /// Like a shape's.
     pub fields: Vec<Named>,
 }

@@ -408,13 +408,23 @@ fn info(t: &mut Vec<String>, i: &InfoRow) {
     t.push(format!("{}: {root}, {} blocks{le}", i.path, i.blocks));
     i.shapes.iter().for_each(|s| shape(t, s));
     for n in &i.nodes {
+        let under = n.parent.map(|p| format!(", under #{p}"));
+        let collision = n.collision.as_ref().map(|c| format!(", collision ({c})"));
         t.push(format!(
-            "  #{} {} {}",
+            "  #{} {} {}{}{}",
             n.block,
             n.kind,
-            name(n.name.as_deref())
+            name(n.name.as_deref()),
+            under.unwrap_or_default(),
+            collision.unwrap_or_default()
         ));
         values(t, &n.fields);
+    }
+    let collision: Vec<String> = i.collision.iter().map(|b| format!("#{b}")).collect();
+    match collision.is_empty() {
+        true if i.nodes.is_empty() => {}
+        true => t.push("  no collision".into()),
+        false => t.push(format!("  collision on: {}", collision.join(", "))),
     }
     t.extend(i.extra.iter().map(|e| format!("  {}", extra(e))));
     if !i.clips.is_empty() {
@@ -706,8 +716,11 @@ mod tests {
                 block: 0,
                 name: Some("Root".into()),
                 kind: "NiNode".into(),
+                parent: Some(3),
+                collision: Some("bhkCollisionObject".into()),
                 fields: vec![named("scale", "1")],
             }],
+            collision: vec![0],
             extra: vec![extra_of(Some("WeaponBack"))],
             clips: vec!["Open".into(), "Close".into()],
             problems: vec!["block 7".into()],
@@ -719,8 +732,9 @@ mod tests {
     #6 NiStringExtraData "Prn"
     animated: alpha
   #5 BSTriShape without a name
-  #0 NiNode "Root"
+  #0 NiNode "Root", under #3, collision (bhkCollisionObject)
     scale=1
+  collision on: #0
   #6 NiStringExtraData "Prn": WeaponBack
   clips: Open, Close
   can't be read: block 7"#;
@@ -731,6 +745,7 @@ mod tests {
             blocks: 0,
             shapes: vec![],
             nodes: vec![],
+            collision: vec![],
             extra: vec![],
             clips: vec![],
             problems: vec![],

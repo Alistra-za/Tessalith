@@ -8,10 +8,12 @@ use nif::edit::validate::{ctrl_title, Level, Target, Warning};
 use nif::edit::{apply, Op, Outcome};
 use nif::extra::{Extra, ExtraValue, BSX_NAMES};
 use nif::geom::skin_counts;
+use nif::graph::{is_node, read_graph};
 use nif::header::Header;
 use nif::model::{read_model, NifModel, ShapeModel};
 use nif::net::read_net;
-use nif::shape_head::decode_head;
+use nif::shape_head::{decode_head, ShapeKind};
+use nif::stored::stored;
 use nif::text::lossy;
 
 pub(super) fn info(path: String, b: &[u8]) -> Result<InfoRow, String> {
@@ -25,13 +27,23 @@ pub(super) fn info(path: String, b: &[u8]) -> Result<InfoRow, String> {
         .map(|s| shape(&h, b, &m, s, &mut problems))
         .collect();
     let extra = m.root_net.as_ref().map(|n| m.extras_of(n));
+    let graph = read_graph(&h, b);
+    let collision = (0..h.sizes.len() as u32)
+        .filter(|&i| collision_of(&h, b, i).is_some())
+        .collect();
     Ok(InfoRow {
         path,
         le: h.bsver == 83,
         root: m.root_kind.clone(),
         blocks: h.sizes.len(),
         shapes,
-        nodes: super::nodes(&h).map(|i| node(&h, b, &m, i)).collect(),
+        nodes: super::nodes(&h)
+            .map(|i| NodeInfo {
+                parent: graph.parent.get(&i).copied(),
+                ..node(&h, b, &m, i)
+            })
+            .collect(),
+        collision,
         extra: extra
             .into_iter()
             .flatten()
@@ -65,6 +77,13 @@ fn shape(
                 .map(|(v, t)| (v as u32, t as u32))
                 .unzip()
         }
+        // An old shape counts in its data block.
+        Some(x) if x.num_vertices.is_none() => stored(h, b, s.block, s.kind)
+            .map_err(|e| problems.push(format!("block {}: {e}", s.block)))
+            .ok()
+            .flatten()
+            .map(|g| (g.positions.len() as u32, g.triangles.len() as u32))
+            .unzip(),
         Some(x) => (x.num_vertices, x.num_triangles),
         None => (None, None),
     };
@@ -109,8 +128,22 @@ fn node(h: &Header, b: &[u8], m: &NifModel, block: u32) -> NodeInfo {
         block,
         name: name.filter(|n| !n.is_empty()),
         kind: lossy(h.kind(block as usize)),
+        parent: None,
+        collision: collision_of(h, b, block),
         fields: named(h, b, m, block),
     }
+}
+
+/// The type of the Havok collision of a node or shape.
+fn collision_of(h: &Header, b: &[u8], block: u32) -> Option<String> {
+    let kind = h.kind(block as usize);
+    if !is_node(kind) && ShapeKind::from_name(kind).is_none() {
+        return None;
+    }
+    let links = nif::schema::links(h, b, block as usize).ok()?;
+    let at = links.refs.iter().find(|r| r.field == "Collision Object")?;
+    let to = usize::try_from(at.to).ok().filter(|&t| t < h.sizes.len())?;
+    Some(lossy(h.kind(to))).filter(|k| k.starts_with("bhk"))
 }
 
 /// The project file that a BSBehaviorGraphExtraData names.

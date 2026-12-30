@@ -338,6 +338,35 @@ fn diff_tells_what_differs_in_a_shape() {
     assert!(r.to_string().contains("\"triangles\":[2,1]"), "{r}");
 }
 
+#[test]
+fn info_says_the_parent_the_collision_and_the_counts_of_le_shapes() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../nif/tests/fixtures/");
+    let le = std::fs::read(format!("{dir}optimize_input_LE.nif")).unwrap();
+    let col = std::fs::read(format!("{dir}TestNifFile_Furniture_Col_SE.nif")).unwrap();
+    let info = |b: &[u8]| {
+        let p = [put(d.path(), "a.nif", b)];
+        let (_, r) = rows(|row| {
+            let c = CancelToken::default();
+            nif_cmd::info(&p, false, &Lookup::default(), &c, row)
+        });
+        r[0].clone()
+    };
+    let r = info(&le);
+    let shape = &r["shapes"][0];
+    assert!(
+        shape["vertices"].as_u64() > Some(0) && shape["triangles"].as_u64() > Some(0),
+        "{r}"
+    );
+    assert_eq!(r["collision"], json!([]), "{r}");
+    let r = info(&col);
+    let on = r["collision"].as_array().unwrap();
+    assert!(!on.is_empty(), "{r}");
+    let nodes = r["nodes"].as_array().unwrap();
+    assert!(nodes[0]["parent"].is_null(), "{r}");
+    assert!(nodes.iter().skip(1).all(|n| n["parent"].is_u64()), "{r}");
+}
+
 /// Through `run`, as the program does it.
 #[test]
 fn check_textures_lists_those_that_are_not_found() {
