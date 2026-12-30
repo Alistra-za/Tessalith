@@ -1026,6 +1026,45 @@ mod marker {
     }
 
     #[test]
+    fn cancel_while_save_is_open_ignores_the_late_path() {
+        let d = tempfile::tempdir().unwrap();
+        let kept = d.path().join("old_e.dds");
+        let target = d.path().join("late_e.dds");
+        let m = kept_model(&kept, b"theirs");
+        assert!(m.marker.kept.is_some() && m.marker_note.is_some());
+        let (picker, _, answer) = crate::support::held_picker(Some(target.clone()));
+        m.picker.set_backend(picker);
+        let mut h = dialog_harness(m);
+        h.get_by_label("Save…").click();
+        h.step();
+        assert!(h.state().picker.busy());
+        h.get_by_label("Cancel").click();
+        h.run();
+        let m = h.state_mut();
+        assert_eq!(m.dialog, None);
+        assert!(m.picker.busy() && m.marker.kept.is_none());
+
+        let draft = m.marker.clone();
+        let note = m.marker_note.clone();
+        let status = m.status_line.clone();
+        let messages = m.messages.len();
+        answer.send(()).unwrap();
+        crate::support::wait_picker(m);
+        assert!(!target.try_exists().unwrap());
+        assert_eq!(std::fs::read(kept).unwrap(), b"theirs");
+        assert_eq!(m.dialog, None);
+        assert_eq!(m.marker, draft);
+        assert_eq!(m.marker_note, note);
+        assert_eq!(m.status_line, status);
+        assert_eq!(m.messages.len(), messages);
+
+        m.open_marker_dialog();
+        assert_eq!(m.dialog, Some(Dialog::MakeMarker));
+        assert!(m.marker_note.is_none() && m.marker.kept.is_none());
+        assert!(!m.picker.busy());
+    }
+
+    #[test]
     fn escape_and_cancel_close_without_asking_for_a_file() {
         for esc in [true, false] {
             let mut m = AppModel::placeholder(GuiSettings::default());
