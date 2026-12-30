@@ -5381,3 +5381,148 @@ fn a_stopped_approved_replacement_still_knows_creates_archive() {
     assert!(matches!(e, PackError::OtherRecipe(_)), "{e}");
     assert_eq!(fx.read("X - Textures.bsa"), textures);
 }
+
+/// Pack's input in two textures, `a` and `b`, which a 4000-byte cap splits into two archives.
+fn two_textures(fx: &Fx) -> PackOptions {
+    let mut po = both(fx);
+    std::fs::write(po.input.join(r"textures\p\b.dds"), noise(3000, 9)).unwrap();
+    po.max_size = 4000;
+    po
+}
+
+/// Pack's rule reads the stored name: ` textures\a.dds` is no file Pack writes.
+#[test]
+fn a_released_archive_with_a_space_before_textures_is_refused() {
+    let fx = Fx::new();
+    let po = two_textures(&fx);
+    let input = fx.root.join("Spaced");
+    std::fs::create_dir_all(input.join(" textures")).unwrap();
+    std::fs::write(input.join(r" textures\a.dds"), noise(1000, 1)).unwrap();
+    let mut co = fx.opts();
+    co.input = input;
+    run(&co).unwrap();
+    assert_eq!(members(&fx.dest.join("X.bsa")), [r" textures\a.dds"]);
+    as_released(&fx);
+    let before = listing(&fx.dest);
+    let e = do_pack(&po).unwrap_err();
+    assert!(matches!(e, PackError::OtherRecipe(_)), "{e}");
+    assert_eq!(listing(&fx.dest), before);
+}
+
+/// Pack `X` writes `X1 - Textures.bsa`; Create `X1` then writes the very same bytes there.
+fn overlapping(fx: &Fx) -> PackOptions {
+    let mut po = two_textures(fx);
+    po.keep_main_free = true;
+    do_pack(&po).unwrap();
+    let input = fx.root.join("Other");
+    std::fs::create_dir_all(input.join("meshes")).unwrap();
+    std::fs::create_dir_all(input.join(r"textures\p")).unwrap();
+    std::fs::write(input.join(r"meshes\m.nif"), noise(3000, 7)).unwrap();
+    std::fs::write(input.join(r"textures\p\b.dds"), noise(3000, 9)).unwrap();
+    let before = fx.read("X1 - Textures.bsa");
+    let mut co = fx.opts();
+    co.input = input;
+    co.name = "X1".into();
+    co.max_size = 4000;
+    let mut asked = Vec::new();
+    ask_with(&co, TestHooks::default(), &mut |f| {
+        asked.extend(f.iter().map(|f| f.name.clone()));
+        true
+    })
+    .unwrap();
+    // Create asks, though the other record says Pack wrote it.
+    assert_eq!(asked, ["X1 - Textures.bsa"]);
+    assert_eq!(fx.read("X1 - Textures.bsa"), before, "the same bytes");
+    std::fs::write(po.input.join(r"textures\p\b.dds"), noise(3000, 10)).unwrap();
+    po
+}
+
+fn peer_record(fx: &Fx) -> PathBuf {
+    fx.dest.join("_sdc").join("pack-x1.json")
+}
+
+#[test]
+fn an_archive_another_base_records_for_create_is_refused() {
+    let fx = Fx::new();
+    let po = overlapping(&fx);
+    let before = listing(&fx.dest);
+    let e = do_pack(&po).unwrap_err();
+    assert!(
+        matches!(&e, PackError::OtherRecipe(p) if p == &[fx.dest.join("X1 - Textures.bsa")]),
+        "{e}"
+    );
+    assert_eq!(listing(&fx.dest), before);
+    // The window's list says whose it is.
+    let files = vfs::pack::recorded_files(&fx.dest, "X").unwrap().unwrap();
+    let x1 = files
+        .iter()
+        .find(|f| f.file == "X1 - Textures.bsa")
+        .unwrap();
+    assert!(x1.by == vfs::pack::WrittenBy::Create && x1.asks, "{x1:?}");
+}
+
+#[test]
+fn an_unreadable_record_of_another_base_refuses_only_its_names() {
+    let fx = Fx::new();
+    let po = overlapping(&fx);
+    std::fs::write(peer_record(&fx), b"not a record").unwrap();
+    let e = do_pack(&po).unwrap_err();
+    assert!(
+        matches!(&e, PackError::OtherRecipe(p) if p == &[fx.dest.join("X1 - Textures.bsa")]),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_released_record_of_another_base_replaces_only_textures_and_says_so() {
+    let fx = Fx::new();
+    let po = overlapping(&fx);
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(peer_record(&fx)).unwrap()).unwrap();
+    v["version"] = 1.into();
+    for f in v["files"].as_array_mut().unwrap() {
+        f.as_object_mut().unwrap().remove("writer");
+    }
+    std::fs::write(peer_record(&fx), v.to_string()).unwrap();
+    let r = do_pack(&po).unwrap();
+    assert!(
+        warned(&r.warnings, "X1 - Textures.bsa was replaced"),
+        "{:?}",
+        r.warnings
+    );
+}
+
+#[test]
+fn create_keeps_the_record_of_a_loader_it_finds_changed() {
+    let fx = Fx::new();
+    let mut po = both(&fx);
+    po.loader_plugin = true;
+    do_pack(&po).unwrap();
+    std::fs::write(fx.dest.join("X.esp"), b"my own plugin").unwrap();
+    let mut co = fx.opts();
+    co.loader_plugin = true;
+    run(&co).unwrap();
+    assert_eq!(fx.read("X.esp"), b"my own plugin");
+    std::fs::write(fx.dest.join("X.esp"), BLANK_PLUGIN).unwrap();
+    do_pack(&po).unwrap();
+}
+
+#[test]
+fn a_read_only_loader_that_stays_does_not_stop_the_run() {
+    let fx = Fx::new();
+    let mut po = both(&fx);
+    po.loader_plugin = true;
+    do_pack(&po).unwrap();
+    run(&fx.opts()).unwrap();
+    let esp = fx.dest.join("X.esp");
+    let set = |on: bool| {
+        let mut p = std::fs::metadata(&esp).unwrap().permissions();
+        p.set_readonly(on);
+        std::fs::set_permissions(&esp, p).unwrap();
+    };
+    set(true);
+    po.loader_plugin = false;
+    let r = do_pack(&po);
+    set(false);
+    r.unwrap();
+}

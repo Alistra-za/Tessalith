@@ -1713,6 +1713,15 @@ fn pack_impl(
     let mut targets = Vec::with_capacity(staged.len());
     let me = job.recipe.writer();
     let mut others = Vec::new();
+    // Pack reads the peers once, for the archives it writes and for its stale files.
+    let pack_claims = (job.recipe == Recipe::Pack).then(|| {
+        record::other_claims(
+            hooks.entries(&dirs.sdc),
+            own_record,
+            &dirs.dest,
+            hooks.lookup.clone(),
+        )
+    });
     for (name, temp, new) in staged {
         let path = dirs.dest.join(&name);
         let matched = match job.recipe {
@@ -1725,10 +1734,18 @@ fn pack_impl(
             Recipe::Create(_) => looked.next().flatten(),
         };
         // A stopped replacement leaves the old file still its first writer's.
-        let writer = recorded(&name).and_then(|f| {
+        let mut writer = recorded(&name).and_then(|f| {
             f.writer
                 .or_else(|| f.before.filter(|_| matched.as_ref() == f.accepted.first()))
         });
+        // Another base can write this name too (`X1` and `X`'s second archive), with the same bytes.
+        if let (Some(claims), Some(t), true) = (&pack_claims, &matched, is_archive(&name)) {
+            match claims.peer_writer(&name, || Some(t.clone())) {
+                Some(Some(Writer::Create)) => writer = Some(Writer::Create),
+                Some(None) if writer == Some(me) => writer = None,
+                _ => {}
+            }
+        }
         let shared = matched.is_some() && writer != Some(me);
         // Create asks about every archive it replaces; Pack has no question, so it refuses (Note OX).
         if shared
@@ -1761,9 +1778,13 @@ fn pack_impl(
     for f in record.iter().flat_map(|r| &r.files) {
         if f.writer == Some(me)
             || targets.iter().any(|t| t.name.eq_ignore_ascii_case(&f.file))
-            || kept.iter().any(|k| k.eq_ignore_ascii_case(&f.file))
             || is_gone(&dirs.dest.join(&f.file))
         {
+            continue;
+        }
+        // A plugin Create found changed has its own note already.
+        if kept.iter().any(|k| k.eq_ignore_ascii_case(&f.file)) {
+            carried.push(f.clone());
             continue;
         }
         notes.push(match f.writer {
@@ -1793,18 +1814,11 @@ fn pack_impl(
         .collect();
     if !stale_files.is_empty() {
         // Drop overlapping claims before even looking at those paths, so publication cannot move or claim them.
-        let pack_claims;
-        let claims = if let Some(check) = &archive_check {
-            &check.claims
-        } else {
-            pack_claims = record::other_claims(
-                hooks.entries(&dirs.sdc),
-                own_record,
-                &dirs.dest,
-                hooks.lookup.clone(),
-            );
-            &pack_claims
-        };
+        let claims = archive_check
+            .as_ref()
+            .map(|c| &c.claims)
+            .or(pack_claims.as_ref())
+            .expect("Create has its check, Pack its scan");
         // These names are looked at and removed at this spelling, so protection compares it.
         stale_files.retain(|f| {
             let Some(kept) = claims.protect(&f.file) else {
@@ -1848,24 +1862,6 @@ fn pack_impl(
             present,
         });
     }
-    // A read-only file can be moved aside but not deleted, which would stop publishing part way, a stale one in every
-    // later run too. Nothing has changed yet.
-    let replaced = targets
-        .iter()
-        .filter(|t| t.matched.is_some())
-        .map(|t| &t.name);
-    let removed = stale.iter().filter(|s| s.present).map(|s| &s.name);
-    if let Some(path) = replaced
-        .chain(removed)
-        .map(|n| dirs.dest.join(n))
-        .find(|p| std::fs::metadata(p).is_ok_and(|m| m.permissions().readonly()))
-    {
-        return Err(PackError::Usage(format!(
-            "{} is read-only, so it cannot be replaced or removed; clear its Read-only attribute first",
-            path.display()
-        ))
-        .into());
-    }
     let mut record_file = RecordFile {
         path: record_path,
         found,
@@ -1889,6 +1885,7 @@ fn pack_impl(
             &mut carried,
             &mut notes,
         );
+        refuse_read_only_files(&dirs.dest, &targets, &stale)?;
         let recorded: Vec<String> = names
             .iter()
             .chain(&plugins)
@@ -1924,6 +1921,7 @@ fn pack_impl(
             &mut carried,
             &mut notes,
         );
+        refuse_read_only_files(&dirs.dest, &targets, &stale)?;
         record_file.carried = carried;
         // shortcut: Pack can omit unrecorded names without scanning for warnings. Upgrade its report
         // if Pack needs to tell users about unrecorded archives it left live.
@@ -2022,13 +2020,35 @@ fn is_gone(path: &Path) -> bool {
 }
 
 /// Whether the archive at `path` can be read and holds nothing but `.dds` files under `textures\`, as Pack writes.
+/// The names are the stored ones: `Bsa`'s are trimmed, and ` textures\a.dds` is no file of Pack's.
 fn textures_only(path: &Path) -> bool {
-    crate::bsa::Bsa::open(path).is_ok_and(|b| {
-        b.entries.iter().all(|e| {
-            let name = e.norm.replace('/', "\\").to_ascii_lowercase();
-            is_texture(&name) && name.ends_with(".dds")
+    crate::bsa::open_with_raw(path).is_ok_and(|(_, raw)| {
+        raw.names.iter().zip(&raw.folder_of).all(|(file, &folder)| {
+            let stored = [&raw.folders[folder as usize][..], b"\\", file].concat();
+            String::from_utf8(stored).is_ok_and(|mut name| {
+                name.make_ascii_lowercase();
+                is_pack_input(Path::new(&name), &name) && check_name(&name).is_ok()
+            })
         })
     })
+}
+
+/// A read-only file can be moved aside but not deleted, which would stop publishing part way, a stale one in every
+/// later run too. Looks at what the run will replace or remove; nothing has changed yet.
+fn refuse_read_only_files(
+    dest: &Path,
+    targets: &[Target],
+    stale: &[Stale],
+) -> Result<(), PackError> {
+    let replaced = targets
+        .iter()
+        .filter(|t| t.matched.is_some())
+        .map(|t| &t.name);
+    let removed = stale.iter().filter(|s| s.present).map(|s| &s.name);
+    for name in replaced.chain(removed) {
+        refuse_read_only(&dest.join(name))?;
+    }
+    Ok(())
 }
 
 /// A loader plugin stays while an archive it loads stays and this run does not write it, whoever wrote either.
@@ -2505,6 +2525,17 @@ impl<'a> ArchiveCheck<'a> {
             }
         }
     }
+}
+
+/// A read-only file can be moved aside but not deleted.
+fn refuse_read_only(path: &Path) -> Result<(), PackError> {
+    if std::fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) {
+        return Err(PackError::Usage(format!(
+            "{} is read-only, so it cannot be replaced or removed; clear its Read-only attribute first",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 fn archive_name(path: &Path) -> &str {
@@ -3190,6 +3221,14 @@ fn fill_order(recipe: Recipe, mut files: Vec<Candidate>, loose: &mut Vec<Loose>)
     kept
 }
 
+/// The files Pack stores: a `.dds` (by `rel`'s extension) whose lowercased stored `name` is under `textures\`.
+fn is_pack_input(rel: &Path, name: &str) -> bool {
+    let is_dds = rel
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("dds"));
+    is_dds && name.starts_with("textures\\")
+}
+
 /// The stored name of the file at `rel` (relative to the input folder, which is itself `textures` when
 /// `input_is_textures`), or why it stays loose. Pack takes the `.dds` files under `textures\`; Create every file in a
 /// sub-folder (a file directly in the input is `AtRoot`).
@@ -3210,10 +3249,7 @@ fn classify(
     name.make_ascii_lowercase();
     match recipe {
         Recipe::Pack => {
-            let is_dds = rel
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("dds"));
-            if !is_dds || !name.starts_with("textures\\") {
+            if !is_pack_input(rel, &name) {
                 return Err(LooseReason::NotTexture);
             }
         }
@@ -3683,6 +3719,7 @@ pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<Recorded>>, 
         .join(format!("pack-{}.json", name.to_ascii_lowercase()));
     let bad = |why: String| PackError::BadRecord(path.clone(), why);
     let mut bytes = Vec::new();
+    let own;
     match record::open_entry(&path).map_err(io_at(&path))? {
         record::Opened::Nothing => return Ok(None),
         record::Opened::LinkOrFolder => {
@@ -3693,16 +3730,31 @@ pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<Recorded>>, 
             }));
         }
         record::Opened::File(mut file, _) => {
+            own = record::file_id(&file).ok();
             file.read_to_end(&mut bytes).map_err(io_at(&path))?;
         }
     }
     let record = record::validate(&bytes, name).map_err(bad)?;
+    let claims = record::other_claims(
+        std::fs::read_dir(dest.join(SDC)).map(|d| d.map(|e| e.map(|e| e.path()))),
+        own,
+        dest,
+        record::Lookup::default(),
+    );
     let files = record.files.into_iter().map(|f| {
-        let by = match f.writer {
+        let mut by = match f.writer {
             Some(Writer::Pack) => WrittenBy::Pack,
             Some(Writer::Create) => WrittenBy::Create,
             None => WrittenBy::Unrecorded,
         };
+        if is_archive(&f.file) {
+            let disk = || hash_file(&dest.join(&f.file)).ok().flatten();
+            match claims.peer_writer(&f.file, disk) {
+                Some(Some(Writer::Create)) => by = WrittenBy::Create,
+                Some(None) if by == WrittenBy::Pack => by = WrittenBy::Unrecorded,
+                _ => {}
+            }
+        }
         let asks = is_archive(&f.file)
             && match by {
                 WrittenBy::Pack => false,
