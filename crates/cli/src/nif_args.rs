@@ -26,10 +26,13 @@ pub enum NifCmd {
     },
     /// List what is wrong with a mesh, each with its fix, if there is one. Exit 4 when one is an error.
     ///
-    /// It doesn't look for the textures.
+    /// It looks for the textures only with --textures.
     Check {
         #[command(flatten)]
         files: Files,
+        /// Also list the textures that --data or --mo2, or the mesh's own data folder, can't give.
+        #[arg(long)]
+        textures: bool,
         #[command(flatten)]
         common: Common,
     },
@@ -436,7 +439,14 @@ pub fn request(cmd: NifCmd, cwd: PathBuf) -> Result<(NifRequest, bool), String> 
     let nothing = WriteTo::default;
     let (command, to, common) = match cmd {
         NifCmd::Info { files, common } => (NifCommand::Info(files.into()), nothing(), common),
-        NifCmd::Check { files, common } => (NifCommand::Check(files.into()), nothing(), common),
+        NifCmd::Check {
+            files,
+            textures,
+            common,
+        } => {
+            let inputs = files.into();
+            (NifCommand::Check { inputs, textures }, nothing(), common)
+        }
         NifCmd::Diff { old, new, common } => (NifCommand::Diff { old, new }, nothing(), common),
         NifCmd::Dump {
             file,

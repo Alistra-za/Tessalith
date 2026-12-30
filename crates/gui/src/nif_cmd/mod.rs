@@ -14,6 +14,7 @@ mod read;
 mod render;
 mod set;
 mod sources;
+mod textures;
 
 pub use blocks::{copy, new, node, order, remove};
 pub use clips::{clips, set_clips};
@@ -47,7 +48,10 @@ pub fn run(
     let (at, to) = (&req.lookup, &req.to);
     match req.command {
         C::Info(i) => info(&i.paths, i.recursive, at, cancel, row),
-        C::Check(i) => check(&i.paths, i.recursive, at, cancel, row),
+        C::Check {
+            inputs: i,
+            textures,
+        } => check_with(&i.paths, i.recursive, at, textures, cancel, row),
         C::Diff { old, new } => diff(&old, &new, at, row),
         C::Dump { file, block, full } => dump(&file, block, full, at, cancel, row),
         C::Set(set) => {
@@ -105,13 +109,14 @@ pub fn info(
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
-    each(inputs, recursive, lookup, cancel, row, |path, b| {
+    each(inputs, recursive, lookup, cancel, row, |file, b| {
+        let path = file.path.display().to_string();
         Ok(Row::Info(Box::new(read::info(path, b)?)))
     })
 }
 
-/// One [`Row::Check`] per file: the editor's warnings, and the parts of the file that don't read. Whether a texture
-/// exists is not looked at, because the load order isn't read.
+/// One [`Row::Check`] per file: the editor's warnings, what the geometry and the tree have wrong, and the parts of the
+/// file that don't read.
 pub fn check(
     inputs: &[PathBuf],
     recursive: bool,
@@ -119,14 +124,31 @@ pub fn check(
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
+    check_with(inputs, recursive, lookup, false, cancel, row)
+}
+
+/// [`check`]; with `textures` it also lists those that aren't found.
+fn check_with(
+    inputs: &[PathBuf],
+    recursive: bool,
+    lookup: &Lookup,
+    textures: bool,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
     let mut errors = false;
-    let mut done = each(inputs, recursive, lookup, cancel, row, |path, b| {
+    let sources = Sources::new(lookup)?;
+    let mut done = each(inputs, recursive, lookup, cancel, row, |file, b| {
+        let path = file.path.display().to_string();
         let m = read_model(b).map_err(|e| e.to_string())?;
         let mut said = validate(&m, None);
         let h = Header::parse(b).map_err(|e| e.to_string())?;
         said.extend(nif::edit::clips::check(&h, b, &m));
         let mut findings = read::findings(b, &m, &said);
         findings.extend(read::found_rows(b, &m, nif::check::check(b)));
+        if textures {
+            findings.extend(textures::missing(file, b, &sources));
+        }
         errors |= findings.iter().any(|f| f.error);
         Ok(Row::Check { path, findings })
     })?;
@@ -261,7 +283,7 @@ fn each(
     lookup: &Lookup,
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
-    mut f: impl FnMut(String, &[u8]) -> Result<Row, String>,
+    mut f: impl FnMut(&Input, &[u8]) -> Result<Row, String>,
 ) -> Result<Done, Usage> {
     let (files, failed) = collect(inputs, recursive, &Sources::new(lookup)?)?;
     let mut tally = Tally::default();
@@ -275,8 +297,7 @@ fn each(
             break;
         }
         let path = file.path.display().to_string();
-        let r = guarded(|| f(path.clone(), &file.read()?))
-            .unwrap_or_else(|why| Row::Failed { path, why });
+        let r = guarded(|| f(&file, &file.read()?)).unwrap_or_else(|why| Row::Failed { path, why });
         tally.0.files += 1;
         tally.count(&r);
         row(r);

@@ -26,7 +26,13 @@ pub struct Inputs {
 #[serde(rename_all = "snake_case")]
 pub enum NifCommand {
     Info(Inputs),
-    Check(Inputs),
+    Check {
+        #[serde(flatten)]
+        inputs: Inputs,
+        /// Also list the textures that aren't found.
+        #[serde(default)]
+        textures: bool,
+    },
     Diff {
         old: PathBuf,
         new: PathBuf,

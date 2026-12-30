@@ -337,3 +337,34 @@ fn diff_tells_what_differs_in_a_shape() {
     let r = diff(&a, &quad(|q| q.triangles.truncate(1)));
     assert!(r.to_string().contains("\"triangles\":[2,1]"), "{r}");
 }
+
+/// Through `run`, as the program does it.
+#[test]
+fn check_textures_lists_those_that_are_not_found() {
+    let d = tempfile::tempdir().unwrap();
+    let data = d.path().join("data");
+    let file = put(&data, "meshes/a.nif", &mesh(&[Quad::default()]));
+    put(&data, "textures/a.dds", b"x");
+    let run = |textures: bool| {
+        let req: NifRequest = serde_json::from_value(json!({
+            "cwd": d.path(), "lookup": {"data": [], "mo2": null, "profile": null},
+            "to": {"out": "", "dry_run": false, "overwrite": false, "allow_errors": false},
+            "command": {"check": {"paths": [&file], "recursive": false, "textures": textures}},
+        }))
+        .unwrap();
+        let c = CancelToken::default();
+        rows(|row| nif_cmd::run(req, d.path().into(), &c, row))
+    };
+    let (done, r) = run(false);
+    assert_eq!((done.exit_code, &r[0]["findings"]), (0, &json!([])));
+    let (done, r) = run(true);
+    let f = r[0]["findings"].as_array().unwrap();
+    assert_eq!((done.exit_code, f.len()), (0, 1), "{r}");
+    assert_eq!(
+        (&f[0]["shape"], &f[0]["text"]),
+        (
+            &json!("Quad"),
+            &json!("Texture not found, slot 2: textures/a_n.dds")
+        )
+    );
+}

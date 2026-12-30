@@ -78,7 +78,10 @@ fn commands(text: &Path, more: &Path) -> Vec<(NifCommand, Direct)> {
     );
     let a = all.paths.clone();
     add(
-        C::Check(all.clone()),
+        C::Check {
+            inputs: all.clone(),
+            textures: false,
+        },
         Box::new(move |at, _, row| cmd::check(&a, true, at, &go(), row)),
     );
     let (old, new) = (A.into(), B.into());
@@ -206,7 +209,7 @@ fn each_request_runs_its_command() {
         use NifCommand as C;
         let reads = matches!(
             command,
-            C::Info(_) | C::Check(_) | C::Diff { .. } | C::Dump { .. }
+            C::Info(_) | C::Check { .. } | C::Diff { .. } | C::Dump { .. }
         );
         // The files are there from the third time on.
         for (time, dry_run, overwrite) in [

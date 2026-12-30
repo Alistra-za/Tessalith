@@ -77,7 +77,10 @@ fn commands() -> Vec<NifCommand> {
     };
     vec![
         NifCommand::Info(files()),
-        NifCommand::Check(files()),
+        NifCommand::Check {
+            inputs: files(),
+            textures: true,
+        },
         NifCommand::Diff {
             old: "a".into(),
             new: "b".into(),

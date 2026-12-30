@@ -60,7 +60,7 @@ fn report(
     let reads = matches!(
         request.command,
         NifCommand::Info(_)
-            | NifCommand::Check(_)
+            | NifCommand::Check { .. }
             | NifCommand::Diff { .. }
             | NifCommand::Dump { .. }
     );
