@@ -197,3 +197,49 @@ fn a_file_that_is_no_npz_is_refused() {
     assert_eq!(done.unwrap().exit_code, 1);
     assert!(state(&rows[0]).0 != &SetState::Written);
 }
+
+#[test]
+fn arrays_that_are_not_taken_are_told() {
+    let mut all = arrays("x");
+    all.push(floats("x_col", &[3], &[0.0; 3]));
+    all.push(floats("x_color", &[3], &[0.0; 3]));
+    all.push(floats("x_tex", &[1], &[0.0]));
+    // Of another shape, whose name begins the same.
+    all.extend(arrays("x_low"));
+    let req = ShapeRequest {
+        name: Some("x".into()),
+        ..replace()
+    };
+    let (done, row, _) = run(&all, req);
+    assert_eq!(done.exit_code, 0, "{row:?}");
+    let notes = state(&row).1;
+    let told: Vec<_> = notes.iter().filter(|n| n.contains("not used")).collect();
+    assert_eq!(told.len(), 1, "{notes:?}");
+    assert!(told[0].starts_with("x_col, x_color:"), "{told:?}");
+}
+
+#[test]
+fn the_npz_is_not_written_over() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("m.nif");
+    std::fs::write(&file, mesh()).unwrap();
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    // An npz by the name the mesh will have.
+    let from = out.join("m.nif");
+    let npz = npz::write(&arrays("x")).unwrap();
+    std::fs::write(&from, &npz).unwrap();
+    let to = WriteTo {
+        out,
+        overwrite: true,
+        ..WriteTo::default()
+    };
+    let req = ShapeRequest {
+        from: from.clone(),
+        ..replace()
+    };
+    let got = nif_cmd::shape(&file, &req, &Lookup::default(), &to, &mut |_| {});
+    let e = got.unwrap_err().text;
+    assert!(e.contains("--from"), "{e}");
+    assert_eq!(std::fs::read(&from).unwrap(), npz);
+}

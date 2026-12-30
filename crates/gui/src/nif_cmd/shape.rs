@@ -1,10 +1,10 @@
 //! `shape`: the arrays of an npz as a shape of a mesh (Note QC).
-use super::blocks::change;
+use super::blocks::change_sparing;
 use super::npz::{Data, Npz};
 use super::out::usage;
 use super::rows::{Done, Row, ShapeRequest, Usage, WriteTo};
 use super::Lookup;
-use nif::blocks::Refused;
+use nif::blocks::{Note, Refused};
 use nif::put_shape::{put, Arrays, Target};
 use nif::text::{label, win1252};
 use std::path::Path;
@@ -29,8 +29,9 @@ pub fn shape(
     let replace = bytes(req.replace.as_deref())?;
     let like = bytes(req.like.as_deref())?;
     let under = bytes(Some(&req.under))?;
-    change(&[file], None, lookup, to, row, |b| {
-        let arrays = arrays(&npz, req.name.as_deref()).map_err(Refused::Shape)?;
+    let spared = Some((req.from.as_path(), "--from"));
+    change_sparing(&[file], spared, None, lookup, to, row, |b| {
+        let (arrays, unused) = arrays(&npz, req.name.as_deref()).map_err(Refused::Shape)?;
         // `export` adds the block to a name that two shapes have.
         let new = match arrays.key.rsplit_once('#') {
             Some((name, n)) if n.parse::<u32>().is_ok() => name,
@@ -45,12 +46,20 @@ pub fn shape(
                 name: &new,
             },
         };
-        put(&b[0], &arrays, &target)
+        let mut changed = put(&b[0], &arrays, &target)?;
+        if !unused.is_empty() {
+            let unused = unused.join(", ");
+            changed.notes.push(Note::Told(format!(
+                "{}: not used; a shape takes _v, _t, _uv, _n, _c, _tan and _bit",
+                label(&unused)
+            )));
+        }
+        Ok(changed)
     })
 }
 
-/// The arrays of the shape `name`, or of the only one.
-fn arrays(npz: &[u8], name: Option<&str>) -> Result<Arrays, String> {
+/// The arrays of the shape `name`, or of the only one, and the names of those of it that aren't taken.
+fn arrays(npz: &[u8], name: Option<&str>) -> Result<(Arrays, Vec<String>), String> {
     let bad = |e: String| format!("the npz: {e}");
     let npz = Npz::open(npz).map_err(bad)?;
     let shapes: Vec<&str> = npz
@@ -101,13 +110,26 @@ fn arrays(npz: &[u8], name: Option<&str>) -> Result<Arrays, String> {
             _ => return Err(format!("{}: its type must be int32", of("t"))),
         },
     };
+    // `export` writes the texture's path beside them.
+    const TAKEN: [&str; 9] = ["v", "t", "uv", "n", "c", "tan", "bit", "world", "tex"];
+    // `x_low_v` is of the shape x_low, not of x.
+    let of_longer = |n: &str| {
+        shapes
+            .iter()
+            .any(|s| s.len() > key.len() && n.strip_prefix(s).is_some_and(|r| r.starts_with('_')))
+    };
+    let unused = npz.names.iter().filter(|n| {
+        let rest = n.strip_prefix(key).and_then(|r| r.strip_prefix('_'));
+        rest.is_some_and(|r| !TAKEN.contains(&r)) && !of_longer(n)
+    });
+    let unused: Vec<String> = unused.cloned().collect();
     let world = floats::<4>(&npz, &of("world"))?;
     let world = match <[[f32; 4]; 4]>::try_from(world) {
         Ok(m) => Some(m),
         Err(w) if w.is_empty() => None,
         Err(_) => return Err(format!("{}: it is no 4 x 4 matrix", of("world"))),
     };
-    Ok(Arrays {
+    let arrays = Arrays {
         positions: floats(&npz, &of("v"))?,
         uvs: floats(&npz, &of("uv"))?,
         normals: floats(&npz, &of("n"))?,
@@ -117,7 +139,8 @@ fn arrays(npz: &[u8], name: Option<&str>) -> Result<Arrays, String> {
         triangles: t,
         world,
         key: key.to_string(),
-    })
+    };
+    Ok((arrays, unused))
 }
 
 fn wrong(name: &str, shape: &[usize], wanted: &str) -> String {
@@ -271,7 +294,7 @@ mod tests {
                 counted = true;
             }
             let at = format!("#{}", s.block);
-            let made = arrays(&npz, Some(&s.name)).and_then(|a| {
+            let made = arrays(&npz, Some(&s.name)).and_then(|(a, _)| {
                 put(&b, &a, &Target::Replace(at.as_bytes())).map_err(|e| e.to_string())
             });
             let what = format!("{} {}", path.display(), s.name);
