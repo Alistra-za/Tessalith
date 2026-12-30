@@ -1040,9 +1040,9 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 
 | Command | What it does |
 |---|---|
-| `info` | Shapes, shaders, flags, texture slots, nodes, extra data, clips. |
-| `check` | What is wrong with a mesh, each with its fix, if there is one. It doesn't look for the textures. |
-| `diff <old> <new>` | The blocks and fields in which two meshes differ. |
+| `info` | Shapes, shaders, flags, texture slots, nodes with the node above each, collision, extra data, clips. |
+| `check` | [What is wrong](#check-a-mesh) with a mesh, each with its fix, if there is one. It looks for the textures only with `--textures`. |
+| `diff <old> <new>` | The [blocks, fields and shape numbers](#compare-two-meshes) in which two meshes differ. |
 | `dump` | Every field of every block, collision and animation included. `--block 5` shows one block, `--full` long lists whole. |
 | `render` | [Pictures](#draw-a-mesh) of a mesh, as the 3D view shows it. |
 | `set` | [Changes values](#change-values), [vertex colours](#edit-vertex-colours-in-python) or [clips](#make-a-door-that-opens). |
@@ -1070,6 +1070,20 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 - **`--dry-run` writes nothing** and shows what would change.
 - **A mesh from your load order or from an archive keeps its game path:** `meshes\clutter\cup.nif` goes to `out\meshes\clutter\cup.nif`.
 
+### Check a mesh
+
+`check` reads the shader values, the geometry and the node tree. <!-- D:OY -->
+
+- **Errors** (exit 4): a triangle corner past the vertices, also in a skin partition; a vertex position, or a place, rotation or scale, that is no number; a node that is its own ancestor, or a block that is a child twice; a shape that `render` could not draw; and the shader faults the editor shows.
+- **Warnings**, among them: scale 0; a bounding sphere that is empty or doesn't hold the vertices (the fix gives the values for `set --block`); normals without length, UVs that are no number or all in one point; triangles that face against their normals; an alpha test with threshold 255 that no controller moves; collision while the BSXFlags lack the Havok bit; Parallax without a height map; bone weights that add up to something else than 1 (a vertex with no weight at all is not listed: the game's own meshes have such); a shape very far from all others.
+- **`--textures`** also lists the textures that `--mo2`, `--data` or the mesh's own folder can't give, with shape and slot.
+
+`set`, `copy`, `remove`, `node`, `order` and `convert` use the same errors: a change that adds one writes nothing.
+
+### Compare two meshes
+
+`diff` pairs blocks by name and place in the tree, then by type and order, so a block that only got another number is no difference. For each shape it names the arrays whose values differ, how many values, and the largest difference. Between an LE mesh and its SE one, what the conversion only rounds is not listed. With `--json` a shape's numbers are a change of their own: `{"geometry":{"vertices":[4,4],"triangles":[2,2],"arrays":[{"name":"positions","values":1,"largest":0.5}]}}` (`largest` is null when the arrays are of other lengths, and for triangle corners). <!-- D:OY -->
+
 ### Change values
 
 ```powershell
@@ -1080,6 +1094,7 @@ sdc nif set meshes\armor\iron "shader_type=Environment Map" slot5=textures\cubem
 - **Slots count from 1:** `slot1` is the diffuse, `slot2` the normal map, `slot5` the cubemap, `slot6` its mask.
 - **`name=` renames** one shape or node, also where the file's own clips and palettes name it. <!-- D:KD6 -->
 - **For a field that `info` doesn't show,** find its path with `dump` and set it on one block of one file: `sdc nif set a.nif --block 5 "Rigid Body Info.Mass=4" -o out`. <!-- D:KD7 -->
+- **One vertex** is such a field: `"Vertex Data[12].Vertex=1,2,3"` on an SE shape (on its `NiSkinPartition` block when it is skinned), `"Vertices[12]=1,2,3"` on the data block of an LE one. The bounding sphere stays as it was; `check` tells when it no longer holds the vertices.
 
 ### Edit vertex colours in Python
 
@@ -1097,9 +1112,11 @@ sdc nif set meshes\armor\iron "shader_type=Environment Map" slot5=textures\cubem
 
 A shape without vertex colours has no `_c`. To give it some, add an array of ones, `np.ones((len(z["Cup_v"]), 4))`, and change that.
 
-Only colours (`_c`) and eye data (`_eye`) go back in, and only for a shape whose vertices are unchanged. Move vertices, UVs and weights in a 3D editor. <!-- D:KR5 -->
+Only colours (`_c`) and eye data (`_eye`) go back in, and only for a shape whose vertices are unchanged. An `.npz` of another mesh, which fits no shape, fails with "nothing applied". Move many vertices, UVs or weights in a 3D editor. <!-- D:KR5,OY -->
 
-The arrays of a shape: `_v` positions, `_uv`, `_n` normals, `_tan`, `_bit`, `_t` triangles, `_c` colours, `_eye`, `_tex` texture paths, `_world` its place (with the rotation of the top node, which the game leaves out), and for a skin `_W` weights, `_bones`, `_skin2bone`, `_root2skin`, `_part`. `names` lists the shapes. <!-- D:KR2 -->
+`export` leaves a triangle that names a vertex past the last out, and passes a position that is no number on; its row says so.
+
+The arrays of a shape: `_v` positions, `_uv`, `_n` normals, `_tan`, `_bit`, `_t` triangles, `_c` colours, `_eye`, `_tex` texture paths, `_world` its place (with the rotation of the top node, which the game leaves out), and for a skin `_W` weights, `_bones`, `_skin2bone`, `_root2skin`, `_part`. `names` lists the shapes and `blocks` their block numbers. `_tan` points along the V of the UVs and `_bit` along their U, as the file names them. `nodes`, `nodeparents` (an index into `nodes`, -1 for none) and `nodeworld` are the node tree. <!-- D:KR2 -->
 
 ### Draw a mesh
 
@@ -1214,7 +1231,7 @@ Exit codes: 0 done; 1 a mesh failed, was refused or kept, or you cancelled befor
 
 ### What it can't do
 
-Move vertices, make UVs or weights, write `.hkx` files, or change LE meshes other than converting them. I tried doors, collision and converted meshes in the game and they work there, but look at yours in the game too before you release it. <!-- D:OC1,OC2,OC3,OC5 -->
+Import geometry or add vertices and triangles, make UVs or weights, write `.hkx` files, or change LE meshes other than converting them (single values of an LE block `set --block` still changes). I tried doors, collision and converted meshes in the game and they work there, but look at yours in the game too before you release it. <!-- D:OC1,OC2,OC3,OC5 -->
 
 ## Cubemaps from the command line
 

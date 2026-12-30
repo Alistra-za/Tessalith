@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### `sdc nif` tells what it passed over
+
+- `check` reads the geometry and the node tree: corners past the vertices, numbers that are no number, loops in the tree and shapes `render` could not draw are errors; scale 0, a wrong bounding sphere, flat normals or UVs, inside-out shapes and more are warnings. `set`, `copy`, `remove`, `node`, `order` and `convert` refuse a change that adds such an error, unless `--allow-errors`.
+- `check --textures` lists the textures that are not found.
+- `diff` pairs blocks by name and place, not by number, and tells which arrays of a shape differ. In `--json` that is a new change, `geometry`.
+- `export` says which triangles it leaves out and which positions are no number (`notes`).
+- `info` says the node above each node, where there is collision, and the counts of LE shapes.
+- `set --npz` with a file that fits no shape ends with "nothing applied" (exit 1).
+
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
 - Fixed: `sdc uv` reports why an archive could not be opened for each affected mesh.
 - Fixed: The CLI uses PBR and CM in the text it prints when an Also export phase fails.

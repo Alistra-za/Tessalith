@@ -63,12 +63,26 @@ pub enum NifCmd {
     /// Change values: textures, flags, shader and alpha values, names, places. The input files stay as they are.
     ///
     /// `sdc nif info` shows the names. Without --shape and --node every shape is meant.
+    ///
+    /// --block with `sdc nif dump`'s paths also moves single vertices: `Vertex Data[12].Vertex=1,2,3` on an SE shape (on its
+    /// NiSkinPartition block when skinned), `Vertices[12]=1,2,3` on an LE shape's data block. The bounding sphere stays.
+    ///
+    /// --npz takes the arrays <shape>_c and <shape>_eye of an export, beside its <shape>_v. --clips takes the text of
+    /// `sdc nif clips`. The manual's page on `sdc nif` has the rest.
     Set(SetArgs),
     /// Write the clips that move nodes as text (<name>.clips.json). `sdc nif set --clips` takes them back.
+    ///
+    /// {"format": "tessalith-clips-1", "clips": [{"name", "stop", "text_keys": [[time, text]], "tracks": [{"node",
+    /// "rotation", "translation", "scale"}]}]}. Times are seconds, turns degrees. The manual's page on `sdc nif` has an
+    /// example.
     Clips(Many),
     /// Write the shapes as arrays (<name>.npz) for Python: vertices, triangles, normals, UVs, colours, weights.
     ///
     /// `sdc nif set --npz` takes vertex colours and eye data back.
+    ///
+    /// names lists the shapes, and each has <name>_v, _uv, _n, _tan (along the V of the UVs), _bit (along their U), _c,
+    /// _eye, _t, _world, _tex and, when skinned, _W, _bones, _skin2bone, _root2skin, _part. The node tree is nodes,
+    /// nodeparents (index into nodes, -1 for none) and nodeworld. The manual's page on `sdc nif` has the rest.
     Export(Many),
     /// Draw a mesh as Tessalith's 3D view does, lit by a studio: <name>_<view>.png.
     Render(Box<RenderArgs>),
