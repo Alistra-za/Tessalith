@@ -10,6 +10,7 @@
 
 - Fixed, data loss since 3.3.0 (when `sdc bsa create` and **Archives > Create** arrived): packing and creating under one name into one folder could delete or silently replace each other's archives. `sdc pack` or **Pack…** removed the `<Name>.bsa` that Create had written (meshes, scripts and the rest, with no copy kept, also with `--keep-main-bsa-free`) and replaced Create's textures archive; Create with `--overwrite` or **Replace** could remove Pack's textures archives. If you used both under one name, check that your archives are all there and rebuild what is missing.
   - Each now removes only what it wrote. Pack stops at an archive of Create's under a name it wants to write (**Pack…** asks first), and a loader plugin stays while an archive needs it.
+  - The same holds for two names that overlap in one folder: `X` can write an `X1 - Textures.bsa`, which is also a file of the name `X1`.
   - Archives that an earlier version packed or created are never removed, and a warning names them. Pack still replaces one that holds only `.dds` files under `textures\`, and says so. A rebuild records who wrote it.
   - Older versions of Tessalith refuse the new pack record in `_sdc`, so 3.7.0 and older can't pack or create under that name in a folder 3.7.1 has written to.
 
