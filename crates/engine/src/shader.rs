@@ -1819,7 +1819,7 @@ mod tests {
     }
 
     /// N-7 (Note JS2): a plain normal bakes under a PBR-set shader, picked or automatic, never derived (the Vanilla
-    /// derive's kept-landscape pick, api.rs:2286-2293).
+    /// derive's kept-landscape pick, `api/plan_sets.rs`).
     #[test]
     fn a_derived_pick_never_bakes_a_plain_normal() {
         assert!(pick_of(
