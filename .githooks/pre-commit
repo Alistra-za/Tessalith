@@ -10,6 +10,15 @@ if git diff --cached --name-only --diff-filter=ACMR | grep -q '\.rs$'; then
     fi
 fi
 
+# Reads the working tree, like fmt above. CI has the same check, so a clone without the py launcher goes on.
+if command -v py >/dev/null 2>&1; then
+    if ! lint=$(py -3.13 -I -B -X utf8 tools/index-lint.py 2>&1); then
+        printf '%s\n' "$lint" | sed 's/^/pre-commit: /' >&2
+        echo "pre-commit: index-lint failed. Shortcut rows: run py -3.13 -I tools/index-lint.py --fix and fill the empty cells. Backlog rows: correct .claude/backlog.md by hand. Then stage the file" >&2
+        fail=1
+    fi
+fi
+
 # PowerShell double quotes turn `a and `e into BEL and ESC (.claude/mistakes/general.md, 2026-11-03).
 bad=$(git diff --cached -U0 --no-color --diff-filter=ACMR -- . \
     ':(exclude)crates/encoders-sys/vendor' ':(glob,exclude)crates/*/tests/fixtures/**' ':(glob,exclude)crates/*/tests/data/**' \

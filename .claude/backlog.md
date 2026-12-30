@@ -5,12 +5,21 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-237
+- Next number: bug-246
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-245 | 2026-12-30 | NB-21 review 2 | 4 | The manual's Blender script writes over the export it reads when the object has its name, and `A:0` and `A_0` both go to `A_0.npz`. | Minor, edge case | docs/wiki/CLI-Reference.md | open |
+| bug-244 | 2026-12-30 | NB-21 review 2 | 3 | The tests of the place note of `nif shape` cover no turned or scaled shape and no root with a place of its own. | Minor, test gap | nif/tests/put_shape.rs | open |
+| bug-243 | 2026-12-30 | NB-21 review 1 | M8 | `nif shape` leaves the bound of a `BSMultiBoundNode` above the shape as it was, without a note; what the game leaves out because of it is untried. | Minor, edge case | nif/src/put_shape.rs | open |
+| bug-242 | 2026-12-30 | NB-21 review 1 | M1 | `nif shape --like` and `nif copy` copy shader controllers that a controller manager drives, but no clip names the copies, so they never play; no note says so. | Minor, edge case | nif/src/put_shape.rs | open |
+| bug-241 | 2026-12-30 | NB-20 review 2 | m5 | No test that `nif set` prints the notes of `animate.`. | Minor, test gap | gui/src/nif_cmd/set.rs | open |
+| bug-240 | 2026-12-30 | NB-20 review 2 | m4 | `nif move` says nothing when a block leaves or comes under a node that a clip moves, so it stops or starts moving with the clip. | Minor, normal use | nif/src/nodes.rs | open |
+| bug-239 | 2026-12-30 | NB-20 review 2 | m3 | `nif set animate.`: the line `info` gives can answer "keys are cut off" for a rounding step in the stop time. | Minor, edge case | nif/src/edit/assign.rs | open |
+| bug-238 | 2026-12-30 | NB-20 review 2 | m2 | `nif info` has no `animate.` line when the last of two controllers of one value is off and the first one plays; no such mesh is known. | Minor, edge case | nif/src/edit/assign.rs | open |
+| bug-237 | 2026-12-30 | NB-20 review 2 | m1 | `nif move` says that a clip sets the place, turn or scale of a block also where the clip changes nothing there: a controller with only `Scale: 1`, or a clip that only turns between parents with the same turn and scale. | Minor, normal use | nif/src/motion.rs, nif/src/nodes.rs | open |
 | bug-236 | 2026-12-30 | NB-19 review 2 | N3 to N5 | `nif render`: some notes about a hidden shape stay; `--look-at` a part that a switch doesn't show answers "no shape"; the `--hide` name check over many files can't be cancelled. | Minor, edge case | gui/src/nif_cmd/render.rs | open |
 | bug-235 | 2026-12-30 | NB-19 review 2 | N2 | `nif render --hide` over several files: one unreadable file hides a mistyped name, and nothing says so; Note OZ5 has it, the help and the wiki don't; no test. | Minor, edge case | gui/src/nif_cmd/render.rs | open |
 | bug-234 | 2026-12-30 | NB-19 review 2 | N1 | `nif render --collision`: the collision of a part that a switch node doesn't show is still drawn (10 installed files). | Minor, edge case | gui/src/nif_cmd/render.rs | open |
