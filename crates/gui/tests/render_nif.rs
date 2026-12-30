@@ -1678,3 +1678,42 @@ fn a_mesh_of_heat_haze_says_why_it_is_empty() {
         "{why}"
     );
 }
+
+/// The door, whose leaf has a vertex that is no number.
+fn broken_leaf() -> Vec<u8> {
+    let mut b = scenes::door(&[], false);
+    let triangles: Vec<u8> = [0u16, 1, 2, 0, 2, 1]
+        .iter()
+        .flat_map(|i| i.to_le_bytes())
+        .collect();
+    // The leaf's are the second in the file, and three vertices of 16 bytes stand before them.
+    let at = b.windows(12).rposition(|w| w == triangles).unwrap();
+    b[at - 48..at - 44].copy_from_slice(&f32::NAN.to_le_bytes());
+    b
+}
+
+#[test]
+fn a_broken_part_that_a_switch_does_not_show_fails_no_file() {
+    let (_d, file) = doors(&[], false);
+    let under = |holds: &[&[u8]]| {
+        let switch = nif::nodes::NewNode {
+            kind: "NiSwitchNode",
+            name: b"Switch",
+            under: b"",
+            at: [0.0; 3],
+            holds,
+        };
+        let b = nif::nodes::add_node(&broken_leaf(), &switch).unwrap().bytes;
+        std::fs::write(&file, b).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let r = run(std::slice::from_ref(&file), &small(), out.path());
+        (r.done.failed, picture(&r.rows[0]).clone())
+    };
+    // The first of them is shown; the leaf is below "Door".
+    let (failed, p) = under(&[b"Post", b"Door"]);
+    assert_eq!((failed, p.problems.len()), (0, 0), "{p:?}");
+    assert!(noted(&p, &["Leaf", "switch"]), "{p:?}");
+    let (failed, p) = under(&[b"Door", b"Post"]);
+    assert_eq!(failed, 1, "{p:?}");
+    assert!(p.problems.iter().any(|w| w.contains("Leaf")), "{p:?}");
+}

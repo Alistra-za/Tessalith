@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: a part that a switch node doesn't show and that can't be read no longer makes `sdc nif render` fail the mesh; it is a note.
 - Fixed: in `sdc nif render --view`, the yaw turns the picture at a pitch of 88 or 89 (or -88, -89) too.
 - Fixed: `sdc nif render --pose` no longer says that the picture may be wrong for a vanilla bow clip on its own skeleton.
 - Fixed: `sdc nif render --pose` shows a bow or a door with the parents its own nodes have, as the game does. A bow whose bones hang under the wrong node now folds up in the picture; before, it looked right.

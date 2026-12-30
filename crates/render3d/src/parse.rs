@@ -232,21 +232,24 @@ pub fn parse_again(nif_bytes: &[u8], old: &ParsedNif) -> ParsedNif {
             });
             continue;
         }
-        let mesh = match nif::geom::read_shape(&header, nif_bytes, row.block as usize) {
+        let read = nif::geom::read_shape(&header, nif_bytes, row.block as usize);
+        let read = read.map_err(|e| e.to_string());
+        let read = read.and_then(|m| crate::mesh::validate(&m).map(|()| m));
+        let mesh = match read {
             Ok(m) => m,
             Err(e) => {
                 let why = format!("{short}: {e}");
-                out.errors.push(why.clone());
+                // What a switch doesn't show is not missing from the picture.
+                if nif::graph::switched_off(&graph, &header, nif_bytes, row.block) {
+                    out.warnings
+                        .push(format!("{why} (a switch node above it shows another part)"));
+                } else {
+                    out.errors.push(why.clone());
+                }
                 out.skipped.push((id, why));
                 continue;
             }
         };
-        if let Err(e) = crate::mesh::validate(&mesh) {
-            let why = format!("{short}: {e}");
-            out.errors.push(why.clone());
-            out.skipped.push((id, why));
-            continue;
-        }
         let world = if row.head.skinned {
             skin_place(&header, nif_bytes, row.block).unwrap_or_else(|e| {
                 out.warnings.push(format!(
