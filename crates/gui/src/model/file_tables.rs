@@ -127,6 +127,9 @@ pub(super) fn spared(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
         cubes.collect::<HashMap<String, Vec<String>>>()
     });
     move |key| {
+        if m.uses_engine_types(key) {
+            return true;
+        }
         let Some(doc) = m.project.as_ref().filter(|d| d.has_skipped(&["files"])) else {
             return false;
         };

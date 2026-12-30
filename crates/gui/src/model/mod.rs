@@ -6938,9 +6938,13 @@ impl AppModel {
             return;
         }
         self.auto_replans = 0;
-        // Window follow-ups can promote a normal or clear a tag the engine must check under
-        // the chosen target. Report the jobs themselves whenever the command sets a layer.
-        if !self.has_run_settings() {
+        // For a selection, file_tables::spared protects only the named files from window follow-ups.
+        if !self.has_run_settings()
+            || self
+                .export_mode
+                .as_ref()
+                .is_some_and(|m| !m.settings.files.is_empty())
+        {
             // Task 9 (Z11): the final pass; a cleanup re-plans once.
             if self.settle_types() {
                 return;

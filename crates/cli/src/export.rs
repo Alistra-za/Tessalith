@@ -58,6 +58,24 @@ pub fn run(a: &ExportArgs) -> Result<i32, EngineError> {
     )
 }
 
+fn project_above(
+    parent: &Path,
+    metadata: impl Fn(&Path) -> std::io::Result<std::fs::Metadata>,
+) -> Result<Option<&Path>, String> {
+    for dir in parent.ancestors().take_while(|d| d.parent().is_some()) {
+        for name in ["sdc.toml", "sdc-project.toml"] {
+            let path = dir.join(name);
+            match metadata(&path) {
+                Ok(m) if m.is_file() => return Ok(Some(dir)),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("Can't check {}: {e}", path.display())),
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
     let mut files = given
         .iter()
@@ -73,8 +91,8 @@ fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
             files[usize::from(dir == 0)].display()
         ));
     }
-    let mut project = None;
-    for file in &files {
+    let mut project: Option<PathBuf> = None;
+    for file in &mut files {
         if !file.is_file() {
             return Err(format!("There is no folder {}", file.display()));
         }
@@ -83,40 +101,52 @@ fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
         }) {
             return Err(format!("{} is not an image or a DDS file", file.display()));
         }
-        let parent = file.parent().ok_or("An input has no parent folder")?;
-        let mut root = parent;
-        'parents: for dir in parent.ancestors() {
-            for name in ["sdc.toml", "sdc-project.toml"] {
-                let path = dir.join(name);
-                match std::fs::symlink_metadata(&path) {
-                    Ok(_) => {
-                        root = dir;
-                        break 'parents;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(format!("Can't check {}: {e}", path.display())),
+        // The lexical parents of a junction can miss the project. Compare and select using
+        // the same spelling that discovery sees, including when the caller mixed path forms.
+        let resolved = std::fs::canonicalize(&*file)
+            .map_err(|e| format!("Can't resolve {}: {e}", file.display()))?;
+        let plain = resolved
+            .to_str()
+            .and_then(|s| s.strip_prefix(r"\\?\"))
+            .filter(|s| Path::new(s).is_absolute())
+            .map(PathBuf::from);
+        let canonical = plain
+            .filter(|p| engine::publish::same_file(p, &resolved).unwrap_or(false))
+            .unwrap_or(resolved);
+        let parent = canonical.parent().ok_or("An input has no parent folder")?;
+        let project_dir = project_above(parent, |p| std::fs::metadata(p))?;
+        if *file != canonical {
+            if let Some(lexical) = project_above(file.parent().unwrap(), |p| std::fs::metadata(p))?
+            {
+                if !project_dir
+                    .is_some_and(|d| engine::publish::same_file(d, lexical).unwrap_or(false))
+                {
+                    return Err(format!(
+                        "{} resolves outside the project {}",
+                        file.display(),
+                        lexical.display()
+                    ));
                 }
             }
         }
+        let root = project_dir.unwrap_or(parent);
         if root.parent().is_none() {
             return Err(format!(
                 "The project folder of {} is a whole drive. Give a file in a project folder",
                 file.display()
             ));
         }
-        if engine::publish::path_key(project.get_or_insert(root)) != engine::publish::path_key(root)
-        {
+        let first = project.get_or_insert_with(|| root.to_owned());
+        if first != root && !engine::publish::same_file(first, root).unwrap_or(false) {
             return Err(format!(
                 "{} and {} must belong to the same project",
-                files[0].display(),
+                given[0].display(),
                 file.display()
             ));
         }
+        *file = canonical;
     }
-    Ok((
-        project.ok_or("Give a project folder or files")?.to_owned(),
-        files,
-    ))
+    Ok((project.ok_or("Give a project folder or files")?, files))
 }
 
 /// The request, with whole paths: the program has a working folder of its own.
@@ -243,7 +273,11 @@ fn report<W: Write + Send>(
 ) -> Result<i32, EngineError> {
     let lines = a.json.then(|| JsonLinesSink::new(out()));
     let summary = Arc::new(if a.manual {
-        Summary::new(&request.files, true).for_export(manual_words)
+        Summary::new(&request.files, true).for_export(if a.ignore_suffixes {
+            unnamed_words
+        } else {
+            manual_words
+        })
     } else {
         summary_of(&request.folder)
     });
@@ -411,6 +445,18 @@ fn words(code: Option<Code>, text: &str) -> Cow<'_, str> {
         }
     }
     said
+}
+
+fn unnamed_words(code: Option<Code>, text: &str) -> Cow<'_, str> {
+    if code == Some(Code::SugContradiction)
+        && text == crate::summary::fix_sentence(Code::SugContradiction)
+    {
+        Cow::Borrowed(
+            "The contents look different from the chosen type. Check the subtype given with --set",
+        )
+    } else {
+        manual_words(code, text)
+    }
 }
 
 /// A manual command reads no project and has no acknowledgements.
@@ -2514,5 +2560,18 @@ mod tests {
         let t = text(&args(&["."]), &summary, &r);
         assert!(t.contains("SUG-LOW-CONFIDENCE (1)"), "guard: {t}");
         check(&t);
+    }
+
+    #[test]
+    fn drive_root_marker_is_not_a_project() {
+        let parent = Path::new(r"C:\Loose");
+        let marker = |p: &Path| {
+            if p == Path::new(r"C:\sdc.toml") {
+                std::fs::metadata("Cargo.toml")
+            } else {
+                Err(std::io::ErrorKind::NotFound.into())
+            }
+        };
+        assert_eq!(project_above(parent, marker).unwrap(), None);
     }
 }

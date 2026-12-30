@@ -120,6 +120,19 @@ impl AppModel {
         })
     }
 
+    /// File flags leave the rest of the plan to the window, including other sets' shared JSON entries.
+    pub(super) fn uses_engine_types(&self, key: &str) -> bool {
+        self.export_mode.as_ref().is_some_and(|mode| {
+            let files = &mode.settings.files;
+            !files.is_empty()
+                && self.has_run_settings()
+                && self.item(key).is_some_and(|i| {
+                    i.export_inputs()
+                        .any(|p| files.contains(&engine::publish::path_key(p)))
+                })
+        })
+    }
+
     /// The first plan already used the picks for joins. Give the JSON writers the same picks, under
     /// their full ids, without the follow-up edits that a change in the window would make.
     pub(super) fn apply_run_shaders(
@@ -152,9 +165,24 @@ impl AppModel {
     /// The `[files]` settings the app made by itself since `sdc.toml` was read, by full key and field. Compared with the
     /// text as read, never with the file: another program's later edit is none.
     pub fn choices_made(&self) -> Vec<Choice> {
+        let mut made = BTreeMap::new();
+        let selected = self
+            .export_mode
+            .as_ref()
+            .is_some_and(|mode| !mode.settings.files.is_empty());
+        if !self.has_run_settings() || selected {
+            if let Some(doc) = self.project.as_ref() {
+                let mut read = file_settings(doc.saved_text());
+                for (at, value) in file_settings(&doc.text()) {
+                    if read.remove(&at).as_ref() != Some(&value) {
+                        made.insert(at, Some(value));
+                    }
+                }
+                made.extend(read.into_keys().map(|at| (at, None)));
+            }
+        }
         if self.has_run_settings() {
             use super::items::{ItemKind, ItemStatus};
-            let mut made = Vec::new();
             for item in &self.items {
                 let own = matches!(item.kind, ItemKind::Image | ItemKind::Dds)
                     && !matches!(
@@ -164,29 +192,16 @@ impl AppModel {
                 let Some(job) = item.job.as_ref().filter(|_| own) else {
                     continue;
                 };
+                if selected && !self.uses_engine_types(&item.key) {
+                    continue;
+                }
                 for (field, value) in self.automatic_values(&item.key, job) {
                     if value.is_some() {
-                        made.push(Choice {
-                            key: item.key.clone(),
-                            field: field.into(),
-                            value,
-                        });
+                        made.insert((item.key.clone(), field.into()), value);
                     }
                 }
             }
-            made.sort_by(|a, b| (&a.key, &a.field).cmp(&(&b.key, &b.field)));
-            return made;
         }
-        let Some(doc) = self.project.as_ref() else {
-            return vec![];
-        };
-        let (mut read, now) = (file_settings(doc.saved_text()), file_settings(&doc.text()));
-        let mut made: BTreeMap<_, _> = now
-            .into_iter()
-            .filter(|(at, value)| read.remove(at).as_ref() != Some(value))
-            .map(|(at, value)| (at, Some(value)))
-            .collect();
-        made.extend(read.into_keys().map(|at| (at, None)));
         let choice = |((key, field), value)| Choice { key, field, value };
         made.into_iter().map(choice).collect()
     }

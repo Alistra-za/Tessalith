@@ -1710,6 +1710,36 @@ fn set_reaches_only_the_named_files() {
             assert_ne!(profile["alpha"]["threshold"], 59);
         }
     }
+    let missed =
+        |line: &String| line.contains("file:**/*_n.png") && line.contains("matches no input file");
+    let RunTotals::Plain { lines, .. } = &r.run else {
+        panic!("{r:?}")
+    };
+    let preview = selected_run(
+        &at,
+        &[STEEL_PNG],
+        "preview",
+        &["--dry-run", "--set", "file:**/*_n.png.alpha.threshold=59"],
+    );
+    assert!(
+        preview.notes.iter().any(missed) && lines.iter().any(missed),
+        "{:?} {lines:?}",
+        preview.notes
+    );
+    let allowed = selected_run(
+        &at,
+        &[STEEL_PNG],
+        "shader",
+        &["--set", "set:steel.shader=pbr"],
+    );
+    assert_eq!(allowed.exit_code, 0, "{allowed:?}");
+    assert!(
+        allowed
+            .files
+            .iter()
+            .any(|f| f.kind == FileKind::PgPatcher && f.path.is_file()),
+        "{allowed:?}"
+    );
     let r = selected_run(&at, &[STEEL_PNG], "bad", &["--set", "set:iron.shader=pbr"]);
     assert_eq!(r.exit_code, 2);
     assert!(r.message.unwrap().contains("iron"));
@@ -2877,4 +2907,284 @@ fn manual_accepts_a_single_strip_as_a_cube() {
     let bytes = std::fs::read(at.join("out/sky_px.dds")).unwrap();
     let caps = u32::from_le_bytes(bytes[112..116].try_into().unwrap());
     assert_eq!(caps & 0xfe00, 0xfe00);
+}
+
+fn named_project(at: &Path, names: &str, config: &str, sets: &str) {
+    for n in names.split_whitespace() {
+        let path = at.join(format!("Mod/textures/pbr/a/{n}.png"));
+        if n.ends_with("_n") {
+            support::flat(&path);
+        } else {
+            support::colour(&path, 93);
+        }
+    }
+    std::fs::write(at.join("Mod/sdc.toml"), config).unwrap();
+    std::fs::write(at.join("Mod/sdc-project.toml"), sets).unwrap();
+}
+const PBR_STEEL: &str = "Mod/textures/pbr/a/steel.png";
+#[test]
+fn named_export_keeps_another_sets_fuzz_switch() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    named_project(
+        &at,
+        "steel steel_n steel_rmaos iron iron_n iron_fuzz",
+        "[files.'textures/pbr/a/iron.png']\nsubtype='skin_albedo'\n",
+        "",
+    );
+    let all = selected_run(&at, &["Mod"], "out", &[]);
+    assert_eq!(all.exit_code, 0, "{all:?}");
+    let json = at.join("out/PBRNIFPatcher/Mod.json");
+    let bytes = std::fs::read(&json).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&bytes).unwrap()["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let record = at.join("Mod/_sdc/generated.json");
+    let hash = std::fs::read(&record).unwrap();
+    let part = selected_run(&at, &[PBR_STEEL], "out", &["--set", "encoder.effort=fast"]);
+    assert_eq!(part.exit_code, 0, "{part:?}");
+    assert!(
+        std::fs::read(&json).unwrap() == bytes,
+        "{}",
+        std::fs::read_to_string(json).unwrap()
+    );
+    assert_eq!(std::fs::read(record).unwrap(), hash);
+}
+
+#[test]
+fn named_cs_borrow_writes_no_copy_or_record() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    named_project(&at,"steel steel_rmaos iron iron_n iron_rmaos","","[[sets]]\nid='textures/pbr/a/steel'\nshader='pbr'\n[sets.borrow]\nslot2='textures/pbr/a/iron'\n");
+    let all = selected_run(&at, &["Mod"], "out", &[]);
+    assert_eq!(all.exit_code, 0, "{all:?}");
+    let copy = at.join("out/textures/pbr/a/steel_n.dds");
+    let record = at.join("Mod/_sdc/generated.json");
+    let hash = std::fs::read(&record).unwrap();
+    assert!(
+        std::fs::read_to_string(at.join("out/PBRNIFPatcher/Mod.json"))
+            .unwrap()
+            .contains("slot2")
+    );
+    assert!(!copy.exists());
+    for flags in [["--preset", "cs-compact"], ["--target", "cs"]] {
+        let r = selected_run(&at, &[PBR_STEEL], "out", &flags);
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        assert!(!copy.exists(), "{flags:?}");
+        assert_eq!(std::fs::read(&record).unwrap(), hash);
+    }
+}
+#[test]
+fn named_file_keeps_its_hair_json() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = saved(support::projects::hair::project(&at, true));
+    for (out, flags) in [
+        ("one", ["--preset", "cs-compact"]),
+        ("two", ["--target", "cs"]),
+    ] {
+        let r = selected_run(
+            &at,
+            &[root.join("hair/x_n.png").to_str().unwrap()],
+            out,
+            &flags,
+        );
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        assert!(
+            r.files
+                .iter()
+                .any(|f| f.kind == FileKind::Hair && f.path.is_file()),
+            "{r:?}"
+        );
+    }
+}
+#[test]
+fn named_shared_raw_selects_its_own_set() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    named_project(
+        &at,
+        "steel steel_n steel_roughness iron iron_n",
+        "",
+        "[[sets]]\nid='textures/pbr/a/iron'\nshare=['textures/pbr/a/steel_roughness.png']\n",
+    );
+    let input = "Mod/textures/pbr/a/steel_roughness.png";
+    let r = selected_run(&at, &[input], "out", &[]);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert!(
+        at.join("out/textures/pbr/a/steel.dds").exists()
+            && !at.join("out/textures/pbr/a/iron.dds").exists(),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn named_raw_setting_does_not_reach_a_shared_pack() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    named_project(
+        &at,
+        "steel steel_n steel_roughness iron iron_n",
+        "",
+        "[[sets]]\nid='textures/pbr/a/iron'\nshare=['textures/pbr/a/steel_roughness.png']\n",
+    );
+    let all = selected_run(&at, &["Mod"], "out", &[]);
+    assert_eq!(all.exit_code, 0, "{all:?}");
+    let read = || {
+        let doc: Value =
+            serde_json::from_slice(&std::fs::read(at.join("out/PBRNIFPatcher/Mod.json")).unwrap())
+                .unwrap();
+        doc["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|j| j.to_string().contains("iron"))
+            .unwrap()
+            .clone()
+    };
+    let old = read();
+    let r = selected_run(
+        &at,
+        &["Mod/textures/pbr/a/steel_roughness.png"],
+        "out",
+        &["--set", "packing.enabled=false"],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(read(), old);
+    let both = selected_run(
+        &at,
+        &[
+            "Mod/textures/pbr/a/steel_roughness.png",
+            "Mod/textures/pbr/a/iron_n.png",
+        ],
+        "both",
+        &["--set", "packing.enabled=false"],
+    );
+    assert_eq!(both.exit_code, 0, "{both:?}");
+    assert!(
+        at.join("both/textures/pbr/a/iron_rmaos.dds").is_file(),
+        "{both:?}"
+    );
+}
+#[test]
+fn named_cube_accepts_every_face() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let names = ["px", "nx", "py", "ny", "pz", "nz"]
+        .map(|side| format!("Mod/textures/cubemaps/sky_{side}.png"));
+    for (n, file) in names.iter().enumerate() {
+        support::colour(&at.join(file), 90 + n as u8);
+    }
+    std::fs::write(at.join("Mod/sdc.toml"), "").unwrap();
+    for name in &names {
+        let r = selected_run(&at, &[name], "out", &[]);
+        assert_eq!(r.exit_code, 0, "{name} {r:?}");
+        assert!(at.join("out/textures/cubemaps/sky.dds").is_file());
+    }
+}
+#[test]
+fn named_files_through_junctions_use_the_real_project() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    std::fs::write(at.join("Mod/sdc.toml"), "target='vanilla'\n").unwrap();
+    crate::command_check::dir_link(&at.join("Link"), &at.join("Mod/textures/a"));
+    crate::command_check::dir_link(&at.join("Root"), &at.join("Mod"));
+    for (out, files) in [
+        ("one", vec!["Link/steel.png"]),
+        (
+            "two",
+            vec!["Root/textures/a/steel.png", "Mod/textures/a/iron.png"],
+        ),
+    ] {
+        let r = selected_run(&at, &files, out, &["--set", "encoder.effort=fast"]);
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        let data = records(&at.join(out));
+        assert_eq!(data.len(), files.len() * 2);
+        for (_, v, path) in data {
+            assert_eq!(v["profile"]["target"], "vanilla");
+            if path.ends_with("steel.dds") {
+                assert_eq!(v["profile"]["encoder"]["effort"], "fast");
+            }
+        }
+    }
+}
+#[test]
+fn named_files_mix_verbatim_and_ordinary_paths() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let path = std::fs::canonicalize(at.join(STEEL_PNG)).unwrap();
+    let r = selected_run(
+        &at,
+        &[path.to_str().unwrap(), "mod/TEXTURES/a/Iron.png"],
+        "out",
+        &[],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(r.files.len(), 4);
+}
+#[test]
+fn named_files_ignore_a_folder_named_sdc_toml() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    std::fs::create_dir_all(at.join("Mod/textures/sdc.toml")).unwrap();
+    let r = selected_run(&at, &[STEEL_PNG], "out", &[]);
+    assert_eq!(r.project, at.join("Mod"));
+    assert_eq!(r.exit_code, 0, "{r:?}");
+}
+#[test]
+fn ignore_suffixes_describes_contents_without_a_name() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::flat(&at.join("x_n.png"));
+    let (code, out, err) = ended(
+        sdc(
+            &at,
+            &at.join("app"),
+            &[
+                "export",
+                "--manual",
+                "--ignore-suffixes",
+                "x_n.png",
+                "-o",
+                "out",
+                "--set",
+                "subtype=diffuse",
+            ],
+        )
+        .output()
+        .unwrap(),
+    );
+    assert_eq!(code, 0, "{out} {err}");
+    assert!(
+        err.contains("SUG-CONTRADICTION") && !err.contains("file name"),
+        "{err}"
+    );
+}
+
+#[test]
+fn named_link_leaving_its_project_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    support::colour(&at.join("other/brass.png"), 93);
+    crate::command_check::dir_link(&at.join("Mod/Link"), &at.join("other"));
+    let (code, _, err) = ended(
+        sdc(
+            &at,
+            &at.join("app"),
+            &["export", "Mod/Link/brass.png", "-o", "out"],
+        )
+        .output()
+        .unwrap(),
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("outside the project"), "{err}");
+    assert!(!at.join("out").exists());
 }

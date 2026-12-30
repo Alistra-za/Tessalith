@@ -22,6 +22,18 @@ pub fn one_set_label(id: &str) -> String {
     format!("Export set {id}")
 }
 
+impl super::TextureItem {
+    /// A pack carries its first input's path, and a cube has only one item for all its faces.
+    pub(super) fn export_inputs(&self) -> impl Iterator<Item = &Path> {
+        let own = (self.kind != super::items::ItemKind::Packed).then_some(self.input.as_path());
+        let cube = self.job.as_ref().and_then(|j| j.cube.as_ref());
+        own.into_iter().chain(
+            cube.into_iter()
+                .flat_map(|c| c.sources.iter().map(|s| s.path.as_path())),
+        )
+    }
+}
+
 impl AppModel {
     /// `in_run` for set id `id`.
     pub(super) fn in_run_id(&self, id: &str) -> bool {
@@ -206,10 +218,11 @@ impl AppModel {
             .map(|p| (engine::publish::path_key(p), p))
             .collect();
         for item in &self.items {
-            if wanted
-                .remove(&engine::publish::path_key(&item.input))
-                .is_none()
-            {
+            let mut matched = false;
+            for path in item.export_inputs() {
+                matched |= wanted.remove(&engine::publish::path_key(path)).is_some();
+            }
+            if !matched {
                 continue;
             }
             let Some(key) = item

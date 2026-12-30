@@ -1321,7 +1321,7 @@ pub fn prepare(m: &AppModel) -> Option<PendingJson> {
 /// Review asks each second and reads neither, so it gets none.
 pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson> {
     let views = set_views(m);
-    if m.target != Target::Cs || m.keep_shared_json() {
+    if m.target != Target::Cs {
         let mut copies = vec![];
         // Note HF9: copies are per-set files, made only for the sets in the run.
         for v in views.iter().filter(|v| m.in_run(&v.key)) {
@@ -1343,6 +1343,9 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
             held: vec![],
             outside: BTreeSet::new(),
         });
+    }
+    if m.keep_shared_json() {
+        return None;
     }
     // Review E1 (Task 15a): the local files the JSON names (`json_files`): a link that names a set's output is a dep as
     // a borrow is; an own or borrowed file a `slotN` overrides is none (the set still converts its own).

@@ -2926,6 +2926,8 @@ fn a_dry_run_of_files_is_what_the_run_does() {
     let d = tempfile::tempdir().unwrap();
     let root = clean(d.path());
     let req = selected(request(&root), &["textures/clutter/cup.png"]);
+    let preview = dry(&req);
+    assert!(preview.entries.is_empty(), "{:?}", preview.entries);
     let (plan, code) = foretold(d.path(), &req);
     assert_eq!(code, 0);
     assert_eq!(plan.len(), 2, "{plan:?}");
@@ -3274,4 +3276,70 @@ fn manual_wire_asks_for_no_project_or_set() {
     assert_eq!(planned, 1);
     assert!(r.validated && matches!(r.run, engine::command_wire::RunTotals::Plain { .. }));
     assert!(d.path().join("out/a.dds").exists());
+}
+
+#[test]
+fn named_choices_are_only_for_the_run() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    support::colour(&root.join("textures/clutter/extra.png"), 91);
+    support::colour(&root.join("textures/clutter/other.png"), 93);
+    let req = selected(request(&root), &["textures/clutter/extra.png"]);
+    for r in [dry(&req), run(&req)] {
+        assert!(
+            !r.choices.is_empty() && r.choices.iter().all(|c| c.key.ends_with("extra.png")),
+            "{:?}",
+            r.choices
+        );
+    }
+}
+
+#[test]
+fn named_flags_leave_window_cleanup_and_recording_on_the_rest() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    for stem in ["iron", "steel"] {
+        support::colour(&root.join(format!("{stem}.png")), 91);
+        support::flat(&root.join(format!("{stem}_n.png")));
+    }
+    let text =
+        "[files.'iron.png']\nsubtype='pbr_albedo'\nformat='bc7'\ncolor.tag='unorm'\nencoder.bc1_weights='channel'\n";
+    std::fs::write(root.join("sdc.toml"), text).unwrap();
+    std::fs::write(
+        root.join("sdc-project.toml"),
+        "[[sets]]\nid='iron'\nshader='pbr'\n[[sets]]\nid='steel'\nshader='pbr'\n",
+    )
+    .unwrap();
+    let mut req = selected(request(&root), &["steel_n.png"]);
+    req.out = Some(d.path().join("out"));
+    req.settings.set.push("encoder.effort=fast".into());
+    let mut m = model();
+    let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    let doc = m.project.as_ref().unwrap();
+    for field in ["format", "color.tag", "encoder.bc1_weights"] {
+        assert_eq!(
+            doc.file_value("iron.png", field),
+            None,
+            "{field} {}",
+            doc.text()
+        );
+    }
+    assert_eq!(
+        doc.file_value("iron_n.png", "subtype"),
+        Some(json!("pbr_normal")),
+        "{}",
+        doc.text()
+    );
+    assert_eq!(doc.file_value("steel_n.png", "subtype"), None);
+    assert_eq!(
+        std::fs::read_to_string(root.join("sdc.toml")).unwrap(),
+        text
+    );
+    let files = records(&d.path().join("out"));
+    let normal = files
+        .iter()
+        .find(|(_, _, p)| p.ends_with("steel_n.dds"))
+        .unwrap();
+    assert_eq!(normal.1["profile"]["subtype"], "normal");
 }

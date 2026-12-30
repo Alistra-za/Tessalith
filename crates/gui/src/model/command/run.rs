@@ -594,6 +594,7 @@ impl Export<'_> {
         let mode = self.m.export_mode.as_mut().unwrap();
         let flags = std::mem::take(&mut mode.settings);
         mode.settings.saved = true;
+        mode.settings.files.clone_from(&flags.files);
         let mut edits = Saved { flags, previous };
         let skipped = project.skip_paths();
         project.hold();
