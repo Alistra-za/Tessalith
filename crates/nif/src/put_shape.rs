@@ -467,7 +467,7 @@ fn world(
     let Some(place) = place else { return };
     let own = root.is_some_and(|root| !near(&place, &root));
     let at = match own {
-        true => format!(", which stands at {} from the root", stands(&place)),
+        true => format!(", which stands at {}", stands(&place)),
         false => String::new(),
     };
     let key = &a.key;

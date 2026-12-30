@@ -389,7 +389,7 @@ fn a_place_that_is_not_the_roots_is_told() {
     let moved = patched(&still, 1, 16, &floats(&[0.0, 9.5, 0.25]));
     let t = told(&replace(&moved, &quad()).unwrap());
     assert!(
-        t.contains("q_v counts from the shape, which stands at 0, 9.5, 0.25 from the root"),
+        t.contains("q_v counts from the shape, which stands at 0, 9.5, 0.25"),
         "{t}"
     );
     // With the shape's own place in the arrays there is nothing to tell; with another, that it isn't applied.

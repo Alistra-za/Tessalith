@@ -1166,19 +1166,18 @@ if PLACE:
 units = mathutils.Matrix.Scale(100 * bpy.context.scene.unit_settings.scale_length / CM, 4)
 into = place.inverted() @ units @ obj.matrix_world
 mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
-mesh.transform(into)
-if into.determinant() < 0:
-    mesh.flip_normals()
+turn = into.to_3x3().inverted().transposed()  # for normals
+mirrored = into.determinant() < 0
 uv = mesh.uv_layers.active.data
 keys, verts, tris = {}, [], []
 for t in mesh.loop_triangles:
-    for i in t.loops:
+    for i in (reversed(t.loops) if mirrored else t.loops):
         v = mesh.loops[i].vertex_index
-        n = tuple(mesh.corner_normals[i].vector)  # sharp edges have two
+        n = tuple((turn @ mesh.corner_normals[i].vector).normalized())  # sharp edges have two
         key = (v, *uv[i].uv, *(round(x, 4) for x in n))  # and so do UV seams
         if key not in keys:
             keys[key] = len(verts)
-            verts.append((*mesh.vertices[v].co, uv[i].uv[0], 1 - uv[i].uv[1], *n))
+            verts.append((*(into @ mesh.vertices[v].co), uv[i].uv[0], 1 - uv[i].uv[1], *n))
         tris.append(keys[key])
 a = np.array(verts, np.float32)
 out = {obj.name + "_v": a[:, :3], obj.name + "_uv": a[:, 3:5], obj.name + "_n": a[:, 5:],
