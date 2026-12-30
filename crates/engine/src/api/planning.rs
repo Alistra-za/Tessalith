@@ -1,5 +1,6 @@
 //! Planning failures, source refusals, unmatched override messages and test hooks.
 
+#[cfg(feature = "test-hooks")]
 use super::error::CancelToken;
 use crate::codes::Code;
 use crate::events::Stage;
@@ -7,7 +8,10 @@ use crate::load::LoadError;
 use crate::pack;
 use crate::policy::*;
 use crate::unmade::FailedRecipe;
-use std::path::{Path, PathBuf};
+#[cfg(feature = "test-hooks")]
+use std::path::Path;
+use std::path::PathBuf;
+#[cfg(feature = "test-hooks")]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Why planning produced no job for a file: its Load failed, or it panicked at the stage it had entered.
