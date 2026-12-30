@@ -11,7 +11,7 @@ How it is kept:
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
-| bug-228 | 2026-12-30 | NB-17 review 3 | 3 | After two base names met with identical bytes, an unchanged Pack is refused each time (the window asks each time). Nothing is lost (Note OX5). | Minor, edge case | vfs/src/pack.rs | open |
+| bug-228 | 2026-12-30 | NB-17 review 3 | 3 | Once Create has written, or tried to write, an archive name under one base, a Pack under the base that shares it asks or refuses every time a file is there: also an unchanged one after identical bytes, and one it wrote after the user deleted Create's. Nothing is lost (Note OX5). | Minor, edge case | vfs/src/pack/record.rs | open |
 | bug-227 | 2026-12-30 | NB-16 review 2 | N4 | No test has the .hkx files lying loose beside an archive that holds the mesh. | Minor, test gap | gui/tests/nif_bones.rs | open |
 | bug-226 | 2026-12-30 | NB-16 review 2 | N1, N2 | `nif check`, bones: with --mo2 one unreadable active .bsa stops the search for the skeleton before the mesh's own folder is tried; the project path is cut at its last `meshes`, not only at a leading `Data\`. | Minor, edge case | gui/src/nif_cmd/sources.rs, gui/src/nif_cmd/bones.rs | open |
 | bug-225 | 2026-12-29 | NB-17 review 2 | m1, m2, m4 | Pack window: with a record without writers the question can list an archive that a shrinking Pack keeps; after a stopped replacement the row says "writer not recorded" though the record knows it. No test stops an approved replacement after the swap. | Minor, edge case | gui/src/model/pack.rs, vfs/src/pack.rs | open |
