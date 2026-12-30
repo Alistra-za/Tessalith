@@ -167,6 +167,68 @@ fn dry(req: &ExportRequest) -> ExportResult {
     })
 }
 
+#[test]
+fn dry_run_lists_each_removed_hair_json_once_without_a_dds() {
+    use sdc_gui::model::command::inventory::inspect;
+    let sigmas = ["σ_n.json", "ς_n.json"];
+    for (names, link) in [
+        (["x_n.json", "X_n.json"], false),
+        (sigmas, false),
+        (sigmas, true),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let Some((m, [a, b], separate)) =
+            crate::hair_json::removed_normal_records(d.path(), names, link)
+        else {
+            eprintln!("skipped: this volume folds the two sigmas into one file");
+            continue;
+        };
+        let root = saved(m);
+        let before = disk(d.path());
+        let seen = inspect(
+            &crate::command_check::headless(&root, None),
+            &CancelToken::default(),
+        )
+        .unwrap();
+        let said = dry(&request(&root));
+        assert_eq!(disk(d.path()), before);
+        let mut found: Vec<_> = seen
+            .json
+            .iter()
+            .filter(|f| f.kind == FileKind::Hair)
+            .map(|f| &f.path)
+            .collect();
+        if separate {
+            let mut expected = [&a, &b];
+            expected.sort();
+            found.sort();
+            assert_eq!(found, expected);
+            // Both real entries must reach the export's check for paths that fold together.
+            assert!(
+                said.blocks
+                    .iter()
+                    .any(|b| b.text.contains("is one path for")),
+                "{said:#?}"
+            );
+        } else {
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert!(found[0] == &a || found[0] == &b);
+            assert!(said.blocks.is_empty(), "{said:#?}");
+            let planned: Vec<_> = said
+                .planned
+                .iter()
+                .filter(|f| f.kind == FileKind::Hair)
+                .collect();
+            assert_eq!(planned.len(), 1, "{said:#?}");
+            assert_eq!(&planned[0].output, found[0]);
+            assert!(
+                matches!(planned[0].state, OutputState::NotMade { failed: true, .. }),
+                "{planned:?}"
+            );
+        }
+    }
+}
+
 /// The folder of an Also export that `path` is in, by its name; `Pbr` for a plain export.
 fn phase_of(path: &Path) -> Phase {
     let is = |name: &str| (path.iter()).any(|part| part.to_string_lossy().ends_with(name));

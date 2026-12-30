@@ -1612,7 +1612,7 @@ fn landscape_puts_p_in_the_diffuse_alpha_and_uses_ao_0_3() {
 /// Final review I1b (owner ruling, Note GI27): the Vanilla folder keeps a derived landscape set's Projected noise and
 /// Detail normal jobs as it keeps the `_p` (O6), re-pathed by TA12; the CM folder never has them. Under `textures/pbr/`
 /// the Vanilla path loses the `pbr` folder (fix round 1, Minor 1); `_detailnorm` is a `_detail` alias (the same slot);
-/// and the kept `_p` is planned as it is in a set without the two maps (the api.rs pick must not change it).
+/// and the kept `_p` is planned as it is in a set without the two maps (the `api/plan_sets.rs` pick must not change it).
 #[test]
 fn landscape_noise_and_detail_stay_in_the_vanilla_folder() {
     for sub in ["textures/landscape", "textures/pbr/landscape"] {

@@ -2459,7 +2459,7 @@ pub(crate) fn first_line(s: &str) -> &str {
     s.lines().next().unwrap_or(s)
 }
 
-/// The folder that holds an IN-UNREADABLE entry: the engine writes `skipped: <path>: <error>` (engine `api.rs`,
+/// The folder that holds an IN-UNREADABLE entry: the engine writes `skipped: <path>: <error>` (engine `api/prepare.rs`,
 /// `discover.rs`), with no `data` field.
 /// shortcut: parses the IN-UNREADABLE message; switch to `w.data` once the engine puts the path there (Note NU3).
 fn unreadable_folder(message: &str) -> Option<PathBuf> {

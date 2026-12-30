@@ -2728,7 +2728,7 @@ fn a_missing_map_row_offers_change_shader() {
 }
 
 /// Review E10: each code's row carries the fix the table gives it, and SHADER-EXTRA-MAP's member is matched by the
-/// name the engine writes (the member's output file, `api.rs` `shader_members`) as well as by its source name.
+/// name the engine writes (the member's output file, `api/grouping.rs` `map_members`) as well as by its source name.
 #[test]
 fn each_row_carries_the_tables_fix() {
     use engine::codes::{Code, Warning};
