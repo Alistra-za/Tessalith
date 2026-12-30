@@ -5036,14 +5036,20 @@ fn as_packs(fx: &Fx) {
     std::fs::write(fx.record_path(), edited).unwrap();
 }
 
-/// The record as a released version wrote it: version 1, no writers.
-fn as_released(fx: &Fx) {
-    let mut v: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(fx.record_path()).unwrap()).unwrap();
+/// A released version writes version 1, without `writer` or `created`.
+fn released_form(v: &mut serde_json::Value) {
     v["version"] = 1.into();
+    v.as_object_mut().unwrap().remove("created");
     for f in v["files"].as_array_mut().unwrap() {
         f.as_object_mut().unwrap().remove("writer");
     }
+}
+
+/// The record as a released version wrote it.
+fn as_released(fx: &Fx) {
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fx.record_path()).unwrap()).unwrap();
+    released_form(&mut v);
     std::fs::write(fx.record_path(), serde_json::to_vec(&v).unwrap()).unwrap();
 }
 
@@ -5479,10 +5485,7 @@ fn a_released_record_of_another_base_replaces_only_textures_and_says_so() {
     let po = overlapping(&fx);
     let mut v: serde_json::Value =
         serde_json::from_slice(&std::fs::read(peer_record(&fx)).unwrap()).unwrap();
-    v["version"] = 1.into();
-    for f in v["files"].as_array_mut().unwrap() {
-        f.as_object_mut().unwrap().remove("writer");
-    }
+    released_form(&mut v);
     std::fs::write(peer_record(&fx), v.to_string()).unwrap();
     let r = do_pack(&po).unwrap();
     assert!(
@@ -5525,4 +5528,278 @@ fn a_read_only_loader_that_stays_does_not_stop_the_run() {
     let r = do_pack(&po);
     set(false);
     r.unwrap();
+}
+
+/// The second Create `X1` of `overlapping`'s folder, under `X1`.
+fn other_create(fx: &Fx) -> CreateOptions {
+    let mut co = fx.opts();
+    co.input = fx.root.join("Other");
+    co.name = "X1".into();
+    co
+}
+
+fn assert_pack_refuses_x1_textures(fx: &Fx, po: &PackOptions) {
+    let before = listing(&fx.dest);
+    let e = do_pack(po).unwrap_err();
+    assert!(
+        matches!(&e, PackError::OtherRecipe(p) if p == &[fx.dest.join("X1 - Textures.bsa")]),
+        "{e}"
+    );
+    assert_eq!(listing(&fx.dest), before);
+}
+
+/// Both records of `overlapping`'s folder: each entry with its writer, and each `created` name.
+fn claims(fx: &Fx) -> Vec<String> {
+    let mut out = Vec::new();
+    for base in ["x", "x1"] {
+        let path = fx.dest.join("_sdc").join(format!("pack-{base}.json"));
+        let Ok(bytes) = std::fs::read(path) else {
+            continue;
+        };
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        for f in v["files"].as_array().unwrap() {
+            let (file, writer) = (f["file"].as_str().unwrap(), f["writer"].as_str());
+            out.push(format!("{base} {file} {}", writer.unwrap_or("-")));
+        }
+        for c in v["created"].as_array().into_iter().flatten() {
+            out.push(format!("{base} created {}", c.as_str().unwrap()));
+        }
+    }
+    out
+}
+
+/// Pack `X` splits, Create `X1` writes over its second set, then both go on: Create's bytes stay to the end.
+#[test]
+fn neither_recipe_loses_the_others_archive_over_a_whole_sequence() {
+    let fx = Fx::new();
+    let mut po = overlapping(&fx);
+    let creates = fx.read("X1 - Textures.bsa");
+    let there = || {
+        assert_eq!(
+            root_names(&fx.dest),
+            ["X - Textures.bsa", "X1 - Textures.bsa", "X1.bsa", "X1.esp"]
+        );
+        assert_eq!(fx.read("X1 - Textures.bsa"), creates, "Create's bytes");
+    };
+    let split = [
+        "x X - Textures.bsa pack",
+        "x X1 - Textures.bsa pack",
+        "x X1.esp pack",
+        "x1 X1.bsa create",
+        "x1 X1 - Textures.bsa create",
+        "x1 created x1 - textures.bsa",
+        "x1 created x1.bsa",
+    ];
+    // 1 and 2: Pack split, then Create over its second textures archive.
+    there();
+    assert_eq!(claims(&fx), split);
+    // 3: Pack with a changed texture.
+    assert_pack_refuses_x1_textures(&fx, &po);
+    there();
+    assert_eq!(claims(&fx), split);
+    // 4: Create without a split.
+    run(&other_create(&fx)).unwrap();
+    there();
+    let kept = [
+        "x X - Textures.bsa pack",
+        "x X1 - Textures.bsa pack",
+        "x X1.esp pack",
+        "x1 X1.bsa create",
+        "x1 created x1 - textures.bsa",
+        "x1 created x1.bsa",
+    ];
+    assert_eq!(claims(&fx), kept);
+    // 5: Pack with a changed texture again.
+    std::fs::write(po.input.join(r"textures\p\b.dds"), noise(3000, 11)).unwrap();
+    assert_pack_refuses_x1_textures(&fx, &po);
+    there();
+    assert_eq!(claims(&fx), kept);
+    // 6: Pack without a split.
+    std::fs::remove_file(po.input.join(r"textures\p\b.dds")).unwrap();
+    po.max_size = DEFAULT_MAX_SIZE;
+    do_pack(&po).unwrap();
+    there();
+    assert_eq!(
+        claims(&fx),
+        [
+            "x X - Textures.bsa pack",
+            "x X1.esp pack",
+            "x1 X1.bsa create",
+            "x1 created x1 - textures.bsa",
+            "x1 created x1.bsa",
+        ]
+    );
+}
+
+/// Create `X1` again, the same textures: the first install fails and the old archive is put back.
+fn fail_the_first_install(fx: &Fx) {
+    let mut co = other_create(fx);
+    co.max_size = 4000;
+    let blocker = fx.dest.join("X1.bsa");
+    let hooks = pause(Step::BeforeTarget(0), move || {
+        std::fs::write(&blocker, b"blocker").unwrap();
+    });
+    moved(hooked(&co, hooks).unwrap_err());
+}
+
+#[test]
+fn an_identical_archive_put_back_after_a_failed_create_is_still_creates() {
+    let fx = Fx::new();
+    let po = overlapping(&fx);
+    let creates = fx.read("X1 - Textures.bsa");
+    fail_the_first_install(&fx);
+    assert_eq!(fx.read("X1 - Textures.bsa"), creates);
+    assert_pack_refuses_x1_textures(&fx, &po);
+}
+
+#[test]
+fn a_released_records_archive_put_back_after_a_failed_create_is_creates() {
+    let fx = Fx::new();
+    let po = overlapping(&fx);
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(peer_record(&fx)).unwrap()).unwrap();
+    released_form(&mut v);
+    std::fs::write(peer_record(&fx), v.to_string()).unwrap();
+    fail_the_first_install(&fx);
+    assert_pack_refuses_x1_textures(&fx, &po);
+}
+
+/// The destination holds names apart by case: Create's claim holds under any spelling.
+#[test]
+#[cfg(windows)]
+fn a_claim_holds_when_the_archive_is_spelled_differently() {
+    let fx = Fx::new();
+    std::fs::create_dir_all(&fx.dest).unwrap();
+    let _ = std::process::Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(&fx.dest)
+        .arg("enable")
+        .output();
+    std::fs::write(fx.dest.join("probe"), b"").unwrap();
+    let apart = !fx.dest.join("PROBE").exists();
+    std::fs::remove_file(fx.dest.join("probe")).unwrap();
+    if !apart {
+        eprintln!("skipped: this system refused a case-sensitive folder");
+        return;
+    }
+    let mut po = two_textures(&fx);
+    po.keep_main_free = true;
+    do_pack(&po).unwrap();
+    let input = fx.root.join("Other");
+    std::fs::create_dir_all(input.join(r"textures\p")).unwrap();
+    std::fs::create_dir_all(input.join("meshes")).unwrap();
+    std::fs::write(input.join(r"meshes\m.nif"), noise(3000, 7)).unwrap();
+    std::fs::write(input.join(r"textures\p\b.dds"), noise(3000, 9)).unwrap();
+    let mut co = fx.opts();
+    co.input = input;
+    co.name = "x1".into();
+    co.max_size = 4000;
+    ask_with(&co, TestHooks::default(), &mut |_| true).unwrap();
+    let real = fx.dest.join("X1 - Textures.bsa");
+    std::fs::rename(fx.dest.join("x1 - Textures.bsa"), &real).unwrap();
+    co.max_size = DEFAULT_MAX_SIZE;
+    ask_with(&co, TestHooks::default(), &mut |_| true).unwrap();
+    std::fs::write(po.input.join(r"textures\p\b.dds"), noise(3000, 10)).unwrap();
+    assert_pack_refuses_x1_textures(&fx, &po);
+}
+
+/// Create `X1` stopped at every point it can be, writing its textures archive again or no longer writing it: an
+/// archive Create leaves at the name stays there through a Pack that would replace it and one that would remove it.
+#[test]
+fn a_create_stopped_anywhere_never_costs_it_the_archive() {
+    let points: Vec<Option<Step>> = STEPS[1..]
+        .iter()
+        .map(|s| Some(*s))
+        .chain([None, None, None, None])
+        .collect();
+    let mut stopped = 0;
+    for rewrite in [true, false] {
+        for (i, step) in points.iter().enumerate() {
+            let fx = Fx::new();
+            let mut po = overlapping(&fx);
+            let mut co = other_create(&fx);
+            if rewrite {
+                co.max_size = 4000;
+            }
+            std::fs::write(co.input.join(r"meshes\m.nif"), noise(3000, 21)).unwrap();
+            let die_now = || -> Box<dyn FnMut() + Send> { Box::new(|| panic!("interrupted")) };
+            let mut hooks = TestHooks::default();
+            match (step, points.len() - i) {
+                (Some(step), _) => hooks = die(*step),
+                (None, 4) => hooks.before_let_go = Some(die_now()),
+                (None, 3) => hooks.after_let_go = Some(die_now()),
+                (None, 2) => hooks.after_move = Some(Box::new(|_: &str| panic!("interrupted"))),
+                (None, _) => hooks.after_publish = Some(die_now()),
+            }
+            let run =
+                std::panic::AssertUnwindSafe(|| ask_with(&co, hooks, &mut |_| true).map(|_| ()));
+            // A point this run never reaches lets it finish; that state is checked too.
+            stopped += usize::from(std::panic::catch_unwind(run).is_err());
+            let name = fx.dest.join("X1 - Textures.bsa");
+            let Ok(left) = std::fs::read(&name) else {
+                continue;
+            };
+            let ctx = format!("rewrite {rewrite}, point {i}");
+            let e = do_pack(&po).unwrap_err();
+            assert!(matches!(e, PackError::OtherRecipe(_)), "{ctx}: {e}");
+            assert_eq!(fx.read("X1 - Textures.bsa"), left, "{ctx}");
+            std::fs::remove_file(po.input.join(r"textures\p\b.dds")).unwrap();
+            po.max_size = DEFAULT_MAX_SIZE;
+            do_pack(&po).unwrap();
+            assert_eq!(fx.read("X1 - Textures.bsa"), left, "{ctx}");
+        }
+    }
+    assert!(stopped >= 12, "only {stopped} points stopped a run");
+}
+
+#[test]
+fn a_record_with_a_malformed_created_name_is_unreadable() {
+    for bad in [
+        r#"["X.bsa"]"#,
+        r#"["y.bsa"]"#,
+        r#"["x.esp"]"#,
+        r#"["..\\x.bsa"]"#,
+        r#"["x.bsa","x.bsa"]"#,
+    ] {
+        let fx = Fx::new();
+        let po = both(&fx);
+        do_pack(&po).unwrap();
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fx.record_path()).unwrap()).unwrap();
+        v["created"] = serde_json::from_str(bad).unwrap();
+        std::fs::write(fx.record_path(), v.to_string()).unwrap();
+        let e = do_pack(&po).unwrap_err();
+        assert!(matches!(e, PackError::BadRecord(..)), "{bad}: {e}");
+    }
+}
+
+/// Runs that met no other recipe's file before still ask and refuse nothing new.
+#[test]
+fn ordinary_runs_are_refused_nothing() {
+    // One base: Pack, Create, then each again.
+    let fx = Fx::new();
+    let po = both(&fx);
+    for _ in 0..2 {
+        do_pack(&po).unwrap();
+        do_pack(&po).unwrap();
+        ask_with(&fx.opts(), TestHooks::default(), &mut |_| true).unwrap();
+        ask_with(&fx.opts(), TestHooks::default(), &mut |_| true).unwrap();
+    }
+    // `Armor` and `Armor2` in one folder, neither split: the second name is also the first's second set.
+    let fx = Fx::new();
+    let mut first = both(&fx);
+    first.name = "Armor".into();
+    let mut second = fx.opts();
+    second.name = "Armor2".into();
+    for _ in 0..2 {
+        do_pack(&first).unwrap();
+        ask_with(&second, TestHooks::default(), &mut |_| true).unwrap();
+    }
+    // The first runs after a released version's record.
+    let fx = Fx::new();
+    let po = both(&fx);
+    do_pack(&po).unwrap();
+    as_released(&fx);
+    do_pack(&po).unwrap();
+    do_pack(&po).unwrap();
 }

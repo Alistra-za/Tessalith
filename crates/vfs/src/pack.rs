@@ -1862,11 +1862,26 @@ fn pack_impl(
             present,
         });
     }
+    // Create's names go into its first record, before a file moves, and stay: an entry it lets go of, or one a failed
+    // run drops, would otherwise leave another base name no word of who wrote the file (Note OX5).
+    let mut created = record.as_ref().map_or_else(Vec::new, |r| r.created.clone());
+    if me == Writer::Create {
+        let listed = record.iter().flat_map(|r| &r.files);
+        created.extend(
+            listed
+                .filter(|f| f.writer != Some(Writer::Pack))
+                .map(|f| &f.file)
+                .chain(targets.iter().map(|t| &t.name))
+                .filter(|n| is_archive(n))
+                .cloned(),
+        );
+    }
     let mut record_file = RecordFile {
         path: record_path,
         found,
         by: me,
         carried: Vec::new(),
+        created,
     };
     let published = if let (Some(check), Some(ask)) = (&archive_check, ask) {
         let names: Vec<_> = summary.iter().map(|a| a.file_name.clone()).collect();
@@ -2617,7 +2632,8 @@ impl CreatePublish<'_> {
                 .filter(|f| !is_archive(&f.file) || self.record.carried.contains(f))
                 .cloned()
                 .collect();
-            let trimmed = Record::new(&record.name, plugins).to_bytes();
+            let trimmed =
+                Record::new(&record.name, plugins, self.record.created.clone()).to_bytes();
             // An absent archive must lose its claim too: someone can put its old bytes back at any time.
             publish::write_record(
                 self.dirs,
@@ -2904,7 +2920,7 @@ fn create_provisional(
             pending_removal: true,
         }))
         .chain(record.carried.iter().cloned());
-    Record::new(base, entries.collect())
+    Record::new(base, entries.collect(), record.created.clone())
 }
 
 /// A file to pack: where it is, its path relative to the input, its stored name and its size at the walk.
