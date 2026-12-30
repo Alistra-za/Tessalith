@@ -427,7 +427,7 @@ fn a_flat_bow_is_moved_into_the_skeleton_s_tree() {
     assert!(f.iter().all(|f| f
         .fix
         .as_deref()
-        .is_some_and(|x| x.contains("--as-skeleton"))));
+        .is_some_and(|x| x.contains("--as-skeleton") && x.contains("--mo2"))));
     let out = d.path().join("out");
     let fix = |file: &Path| {
         let req = MoveRequest {

@@ -176,7 +176,7 @@ impl Bones {
         let wrong = compare(&named, tree, &skeleton);
         // `move` changes SE meshes only.
         let fix = (h.bsver == 100).then(|| {
-            "sdc nif move <mesh> --as-skeleton -o <folder> puts the bones where the skeleton has them"
+            "sdc nif move <mesh> --as-skeleton -o <folder>, with the --mo2 or --data of this check, puts the bones where the skeleton has them"
                 .to_string()
         });
         let warning = |block, text| Finding {
