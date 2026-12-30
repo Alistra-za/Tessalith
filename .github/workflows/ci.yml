@@ -21,8 +21,8 @@ env:
   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
 
 jobs:
-  # Main's tests are skipped when the same commit already passed them as test/* (Note VX1). Any failed lookup leaves the
-  # output empty, and the tests run.
+  # Main's tests are skipped when the same files already passed them as test/* (Note VX1): the tree is compared, because a
+  # merge can give a tested tree a new commit. Any failed lookup leaves the output empty, and the tests run.
   tested:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -38,6 +38,7 @@ jobs:
           REPO: ${{ github.repository }}
           BEFORE: ${{ github.event.before }}
           SHA: ${{ github.sha }}
+          TREE: ${{ github.event.head_commit.tree_id }}
         run: |
           # Only main's test jobs save the build cache, so they run when the dependencies or the compiler changed.
           for f in Cargo.lock rust-toolchain.toml; do
@@ -45,9 +46,10 @@ jobs:
             new=$(gh api "repos/$REPO/contents/$f?ref=$SHA" --jq .sha) || exit 0
             [ "$old" = "$new" ] || { echo "$f changed: the tests run"; exit 0; }
           done
-          runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$SHA&event=push&status=success" \
-            --jq '[.workflow_runs[] | select(.head_branch | startswith("test/"))] | length') || exit 0
-          echo "green test/* runs of $SHA: $runs"
+          runs=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?event=push&status=success&per_page=100" \
+            --jq '.workflow_runs[] | select(.head_branch | startswith("test/")) | .head_commit.tree_id') || exit 0
+          runs=$(printf '%s\n' "$runs" | grep -cxF -- "${TREE:-none}") || true
+          echo "green test/* runs of tree $TREE: $runs"
           if [ "$runs" -gt 0 ]; then echo "green=true" >> "$GITHUB_OUTPUT"; fi
 
   lint:
