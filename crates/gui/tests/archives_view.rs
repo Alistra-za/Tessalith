@@ -2910,6 +2910,17 @@ fn an_open_folder_request_for_a_file_opens_nothing_and_says_why() {
     h.run_steps(2);
     assert_eq!(h.state().shell_log, Some(vec![]), "nothing opened");
     assert_eq!(warned(&h), 2);
+    // bug-182: with no thread to look with, it says so and a close waits for nothing.
+    h.state_mut().archives.fail_look_in = Some(0);
+    h.state_mut().archives.open_folder_request = Some(dest.clone());
+    h.run_steps(2);
+    let why = format!(
+        "could not start a thread to check {}, so it was not opened",
+        dest.display()
+    );
+    let said = h.state().model.messages.entries();
+    assert_eq!(said.filter(|e| e.text == why).count(), 1);
+    assert!(!h.state().archives.open_folder_pending());
 }
 
 /// The pA-I1 shape: a file `m\a` and a file `m\a\x.nif`, with `m\a` a folder at the destination. The name-only preview

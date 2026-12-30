@@ -1897,8 +1897,9 @@ pub struct ArchivesModel {
     tickets: u64,
     /// Threads joining replaced open workers that have not answered.
     joining: u32,
-    /// The Open folder request's answer, for `SdcApp::ui`: the path, and whether it is a folder.
-    open_folder_answer: Option<(PathBuf, bool)>,
+    /// The Open folder request's answer, for `SdcApp::ui`: the path, and whether it is a folder (`None`: no thread
+    /// could be started to look).
+    open_folder_answer: Option<(PathBuf, Option<bool>)>,
     /// The UI thread's shared picker (`Picker::default`), so one open file dialog blocks every picker button.
     pub picker: super::picker::Picker,
     pub tab: PageTab,
@@ -2696,13 +2697,18 @@ impl ArchivesModel {
     /// The Open folder request: a thread asks whether `path` is (still) a folder, `take_open_folder` has the answer.
     pub fn look_open_folder(&mut self, path: PathBuf) {
         self.open_look = Some(Instant::now());
-        self.look(move || {
+        let asked = path.clone();
+        let started = self.look(move || {
             let folder = path.is_dir();
             Box::new(move |m: &mut ArchivesModel| {
                 m.open_look = None;
-                m.open_folder_answer = Some((path, folder));
+                m.open_folder_answer = Some((path, Some(folder)));
             })
         });
+        if !started {
+            self.open_look = None;
+            self.open_folder_answer = Some((asked, None));
+        }
     }
 
     /// Whether a close should still wait to serve **Open folder** (Note IQ4): at most half a second for its look.
@@ -2723,7 +2729,7 @@ impl ArchivesModel {
         std::mem::take(&mut self.check_failed)
     }
 
-    pub fn take_open_folder(&mut self) -> Option<(PathBuf, bool)> {
+    pub fn take_open_folder(&mut self) -> Option<(PathBuf, Option<bool>)> {
         self.open_folder_answer.take()
     }
 

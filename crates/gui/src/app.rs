@@ -1044,16 +1044,23 @@ impl eframe::App for SdcApp {
         }
         if let Some((p, folder)) = self.archives.take_open_folder() {
             // A file would be launched, not shown: the destination may have changed since the result landed (Note IY4).
-            if folder {
-                self.model.open_in_explorer(p);
-            } else {
-                self.model.messages.notify(
-                    crate::model::messages::Severity::Warning,
-                    format!(
-                        "{} is not a folder any more, so it was not opened.",
-                        p.display()
-                    ),
-                );
+            let why = match folder {
+                Some(true) => None,
+                Some(false) => Some(format!(
+                    "{} is not a folder any more, so it was not opened.",
+                    p.display()
+                )),
+                None => Some(format!(
+                    "could not start a thread to check {}, so it was not opened",
+                    p.display()
+                )),
+            };
+            match why {
+                None => self.model.open_in_explorer(p),
+                Some(why) => self
+                    .model
+                    .messages
+                    .notify(crate::model::messages::Severity::Warning, why),
             }
         }
         if self.close_after_look {
