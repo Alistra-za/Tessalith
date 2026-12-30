@@ -10,7 +10,7 @@ use crate::header::Header;
 use crate::model::{read_model, NifModel};
 use crate::net::read_net;
 use crate::scan::{scan, Shader, ShapeRow};
-use crate::stored::{stored, Stored};
+use crate::stored::{failed_cost, stored, Stored};
 use crate::text::{label, lossy};
 use std::collections::{BTreeMap, HashMap};
 
@@ -31,7 +31,18 @@ const BSX_HAVOK: u32 = 1 << 1;
 pub fn kind_and_count(text: &str) -> (String, Option<u64>) {
     let count = text.split(|c: char| !c.is_ascii_digit()).next();
     let count = count.and_then(|d| d.parse().ok());
-    (text.replace(|c: char| c.is_ascii_digit(), ""), count)
+    let mut kind = text.to_string();
+    // A block is named `"X" (block N)`, or `block N` without a name: a rename is no new finding.
+    if let Some(end) = kind.find("\" (block ") {
+        if let Some(start) = kind[..end].find('"') {
+            kind.replace_range(start..end + 3, "");
+            if let Some(close) = kind[start..].find(')') {
+                kind.remove(start + close);
+            }
+        }
+    }
+    kind.retain(|c| !c.is_ascii_digit());
+    (kind, count)
 }
 
 /// Whether `old` already had a finding: of its level, kind and place, with a count as high.
@@ -65,8 +76,7 @@ pub fn check(b: &[u8]) -> Vec<Found> {
     let mut room = MOST;
     let graph = read_graph(&h, b);
     let mut boxes = vec![];
-    // A read that fails is charged as if it had gone through the largest block.
-    let failed = h.sizes.iter().max().map_or(0, |&s| s as usize / 4) + 1;
+    let failed = failed_cost(&h);
     for row in &s.shapes {
         if room == 0 {
             push(

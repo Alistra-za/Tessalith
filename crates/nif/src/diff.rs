@@ -5,7 +5,7 @@ use crate::model::read_model;
 use crate::net::read_net;
 use crate::schema::{changed, is_a, leaves, read, walk_body, File};
 use crate::shape_head::ShapeKind;
-use crate::stored::{stored, Stored};
+use crate::stored::{failed_cost, stored, Stored};
 use crate::text::lossy;
 use crate::NifError;
 use std::collections::hash_map::DefaultHasher;
@@ -52,7 +52,13 @@ pub struct NifDiff {
     pub blocks: Vec<BlockChange>,
     pub strings_added: Vec<String>,
     pub strings_removed: Vec<String>,
+    /// The budget ran out: the numbers of the shapes from there on were not compared.
+    pub unchecked: bool,
 }
+
+/// What to say when [`NifDiff::unchecked`].
+pub const UNCHECKED: &str =
+    "the files have too much geometry to compare all of it: the numbers of the other shapes were not compared";
 
 /// Fields listed by path at most, and the size of a block that is looked at that way.
 const MANY: usize = 32;
@@ -110,7 +116,8 @@ fn diff_by(old: &[u8], new: &[u8], numbered: bool) -> Result<NifDiff, NifError> 
     for j in (0..hn.sizes.len()).filter(|&j| !pairs.new[j]) {
         row(j, hn.kind(j), Change::Added);
     }
-    let mut room = MOST;
+    let (mut room, mut unchecked) = (MOST, false);
+    let failed = (failed_cost(&ho), failed_cost(&hn));
     for i in 0..ho.sizes.len() {
         let Some(j) = number(i) else { continue };
         let (was, size) = (ho.sizes[i], hn.sizes[j]);
@@ -188,21 +195,19 @@ fn diff_by(old: &[u8], new: &[u8], numbered: bool) -> Result<NifDiff, NifError> 
         );
         if let (Some(ko), Some(kn)) = kinds {
             if room == 0 {
+                unchecked = true;
                 continue;
             }
             let of = |h: &Header, b: &[u8], i: usize, k| stored(h, b, i as u32, k).ok().flatten();
             let (x, y) = (of(&ho, old, i, ko), of(&hn, new, j, kn));
-            // A read that fails may have gone through blocks as large as these.
-            let cost = |s: &Option<Stored>, size: u32| {
-                s.as_ref().map_or(size as usize / 4 + 1, Stored::cost)
-            };
-            room = room.saturating_sub(cost(&x, was) + cost(&y, size));
+            let cost = |s: &Option<Stored>, failed| s.as_ref().map_or(failed, Stored::cost);
+            room = room.saturating_sub(cost(&x, failed.0) + cost(&y, failed.1));
             let (Some(x), Some(y)) = (x, y) else {
                 continue;
             };
             // Another layout stores the same numbers more coarsely, and may list the triangles in another order.
             let other = ho.bsver != hn.bsver || ko != kn;
-            if let Some(change) = geometry(&x, &y, (&pairs.names.0, &pairs.names.1), other) {
+            if let Some(change) = geometry(&x, &y, (&pairs.old, hn.sizes.len()), other) {
                 row(j, hn.kind(j), change);
             }
         }
@@ -215,6 +220,7 @@ fn diff_by(old: &[u8], new: &[u8], numbered: bool) -> Result<NifDiff, NifError> 
         blocks,
         strings_added: sn.difference(&so).cloned().collect(),
         strings_removed: so.difference(&sn).cloned().collect(),
+        unchecked,
     })
 }
 
@@ -226,8 +232,6 @@ struct Pairs {
     old: Vec<Option<usize>>,
     /// Whether an old block has this new one.
     new: Vec<bool>,
-    /// The name of each block of either file, as a number the two files share; 0 for none.
-    names: (Vec<u32>, Vec<u32>),
 }
 
 /// What pairing looks at, of one file.
@@ -235,11 +239,28 @@ struct Looked {
     /// The blocks each block owns, in the order it lists them.
     owned: Vec<Vec<usize>>,
     names: Vec<u32>,
-    /// Of a named block: its bytes without its refs and string numbers.
+    /// Of a named block: its bytes without its refs and string numbers, and those of the blocks with its geometry.
     content: Vec<u64>,
     /// Of a block the roots reach: the names above it, as a number the two files share.
     path: Vec<Option<u32>>,
     roots: Vec<usize>,
+}
+
+/// Of a block's bytes without its refs and string numbers, which differ between files.
+fn bare_hash(h: &Header, b: &[u8], i: usize) -> u64 {
+    let start = h.offsets()[i];
+    let mut body = b[start..start + h.sizes[i] as usize].to_vec();
+    if let Ok(links) = crate::schema::links(h, b, i) {
+        let refs = links.refs.iter().map(|l| l.at);
+        for at in refs.chain(links.strings) {
+            if let Some(number) = body.get_mut(at..at + 4) {
+                number.fill(0);
+            }
+        }
+    }
+    let mut hasher = DefaultHasher::new();
+    body.hash(&mut hasher);
+    hasher.finish()
 }
 
 impl Looked {
@@ -279,21 +300,30 @@ impl Looked {
                 let to = owns.filter_map(|l| usize::try_from(l.to).ok());
                 out.owned[i] = to.filter(|&t| t < n).collect();
             }
-            if out.names[i] != 0 {
-                let start = h.offsets()[i];
-                let mut body = b[start..start + h.sizes[i] as usize].to_vec();
-                if let Some(links) = links {
-                    let refs = links.refs.iter().map(|l| l.at);
-                    for at in refs.chain(links.strings) {
-                        if let Some(number) = body.get_mut(at..at + 4) {
-                            number.fill(0);
-                        }
-                    }
+        }
+        // A shape's numbers can lie in other blocks: its data, or its skin partition. Each block is hashed once.
+        let holds = |c: &usize| {
+            matches!(
+                h.kind(*c),
+                b"NiTriShapeData"
+                    | b"NiTriStripsData"
+                    | b"NiSkinInstance"
+                    | b"BSDismemberSkinInstance"
+                    | b"NiSkinPartition"
+            )
+        };
+        let mut hashes: HashMap<usize, u64> = HashMap::new();
+        let mut hashed = |i: usize| *hashes.entry(i).or_insert_with(|| bare_hash(h, b, i));
+        for i in (0..n).filter(|&i| out.names[i] != 0) {
+            let mut content = DefaultHasher::new();
+            hashed(i).hash(&mut content);
+            for &c in out.owned[i].iter().filter(|c| holds(c)) {
+                hashed(c).hash(&mut content);
+                for &g in out.owned[c].iter().filter(|c| holds(c)) {
+                    hashed(g).hash(&mut content);
                 }
-                let mut hasher = DefaultHasher::new();
-                body.hash(&mut hasher);
-                out.content[i] = hasher.finish();
             }
+            out.content[i] = content.finish();
         }
         let roots = h.roots(b)?.into_iter();
         out.roots = roots
@@ -377,7 +407,6 @@ fn pair(
     let mut p = Pairs {
         old: vec![None; count],
         new: vec![false; new_count],
-        names: (o.names.clone(), n.names.clone()),
     };
     let mut queue = VecDeque::new();
     if numbered && (0..count).all(|i| i < new_count && ho.kind(i) == hn.kind(i)) {
@@ -490,7 +519,7 @@ fn pair(
     }
 }
 /// What differs in the numbers of a shape. With `coarse`, by more than the rounding of a conversion.
-fn geometry(x: &Stored, y: &Stored, names: (&[u32], &[u32]), coarse: bool) -> Option<Change> {
+fn geometry(x: &Stored, y: &Stored, bones: Bones, coarse: bool) -> Option<Change> {
     let mut arrays = vec![];
     let mut add = |name, a: &[f32], b: &[f32], most: f32| {
         if a.len() != b.len() {
@@ -544,7 +573,7 @@ fn geometry(x: &Stored, y: &Stored, names: (&[u32], &[u32]), coarse: bool) -> Op
         0.005,
     );
     add("eye data", &x.eye, &y.eye, 0.0);
-    let (a, b) = by_bone(x, y, names);
+    let (a, b) = by_bone(x, y, bones);
     add("bone weights", &a, &b, 0.004);
     let triangles = |s: &Stored| {
         let mut t = s.triangles.clone();
@@ -581,37 +610,42 @@ fn geometry(x: &Stored, y: &Stored, names: (&[u32], &[u32]), coarse: bool) -> Op
         arrays,
     })
 }
-/// The weights of each vertex by the names of its bones, side by side: one value for each bone either file has it on.
-fn by_bone(x: &Stored, y: &Stored, names: (&[u32], &[u32])) -> (Vec<f32>, Vec<f32>) {
+/// The new number of each old block, and how many blocks the new file has.
+type Bones<'a> = (&'a [Option<usize>], usize);
+
+/// The weights of each vertex by its bones, side by side: one value for each bone either file has it on. A bone is its
+/// block as the two files are paired, not its name, which may have been changed, nor its place in the skin's list.
+fn by_bone(x: &Stored, y: &Stored, (paired, new_blocks): Bones) -> (Vec<f32>, Vec<f32>) {
     // Another number of vertices: nothing to set side by side, and every value counts.
     if x.weights.len() != y.weights.len() {
         let all = |s: &Stored| s.weights.iter().flatten().map(|w| w.1).collect();
         return (all(x), all(y));
     }
-    let of = |s: &Stored, names: &[u32], v: &[(u16, f32); 4]| {
+    let of = |s: &Stored, block: &dyn Fn(usize) -> usize, v: &[(u16, f32); 4]| {
         v.iter()
             .filter(|w| w.1 != 0.0)
             .map(|&(bone, weight)| {
-                let block = s.bones.get(usize::from(bone));
-                let block = block.and_then(|&b| usize::try_from(b).ok());
-                let name = block.and_then(|b| names.get(b));
-                (name.copied().unwrap_or(0), weight)
+                let at = s.bones.get(usize::from(bone));
+                let at = at.and_then(|&b| usize::try_from(b).ok());
+                (at.map_or(usize::MAX, block), weight)
             })
             .collect::<Vec<_>>()
     };
+    // An old block without a new one gets a number past the new file's.
+    let old_block = |i: usize| paired.get(i).copied().flatten().unwrap_or(new_blocks + i);
     let (mut a, mut b) = (vec![], vec![]);
     for (v, w) in x.weights.iter().zip(&y.weights) {
-        let (old, new) = (of(x, names.0, v), of(y, names.1, w));
-        let bones: BTreeSet<u32> = old.iter().chain(&new).map(|w| w.0).collect();
+        let (old, new) = (of(x, &old_block, v), of(y, &|i| i, w));
+        let bones: BTreeSet<usize> = old.iter().chain(&new).map(|w| w.0).collect();
         for bone in bones {
-            let on = |v: &[(u32, f32)]| v.iter().filter(|w| w.0 == bone).map(|w| w.1).sum::<f32>();
+            let on =
+                |v: &[(usize, f32)]| v.iter().filter(|w| w.0 == bone).map(|w| w.1).sum::<f32>();
             a.push(on(&old));
             b.push(on(&new));
         }
     }
     (a, b)
 }
-
 /// The old block's names in order, then the ones only the new block has.
 fn field_changes(old: Vec<(String, String)>, new: Vec<(String, String)>) -> Vec<FieldChange> {
     let index = |v: &[(String, String)]| -> HashMap<String, String> { v.iter().cloned().collect() };

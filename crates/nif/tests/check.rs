@@ -1,10 +1,11 @@
 //! Parts of `check` and `diff` that the command's tests don't reach (Note OY).
 mod builder;
 
-use builder::{scenes, Nif};
+use builder::{scenes, Nif, W};
 use nif::diff::{diff, ArrayChange, Change};
 use nif::edit::validate::Level;
 use nif::header::Header;
+use nif::shape_head::ShapeKind;
 use nif::write::NifDoc;
 
 /// Only what a conversion really changed: the rounding of UVs and normals and the order of triangles are no difference.
@@ -174,4 +175,98 @@ fn a_shape_that_counts_triangles_it_has_no_data_for_is_an_error() {
         drawn.is_some_and(|f| f.warning.level == Level::Error),
         "{found:?}"
     );
+}
+
+fn weight_arrays(a: &[u8], b: &[u8]) -> Vec<ArrayChange> {
+    let found = changed(a, b).into_iter().filter_map(|(_, c)| match c {
+        Change::Geometry { arrays, .. } => Some(arrays),
+        _ => None,
+    });
+    found
+        .flatten()
+        .filter(|a| a.name == "bone weights")
+        .collect()
+}
+
+/// The skin lists its bones in another order and the vertices follow: each weight is still on the same bone.
+#[test]
+fn bones_listed_in_another_order_are_no_difference_in_weights() {
+    let b = include_bytes!("fixtures/TestNifFile_Skinned_SE.nif");
+    let h = Header::parse(b).unwrap();
+    let of = |kind: &[u8]| (0..h.sizes.len()).find(|&i| h.kind(i) == kind);
+    let shape = of(b"BSTriShape").unwrap() as u32;
+    let kind = ShapeKind::from_name(b"BSTriShape").unwrap();
+    let s = nif::stored::stored(&h, b, shape, kind).unwrap().unwrap();
+    let part = of(b"NiSkinPartition").unwrap() as u32;
+    let skin = s.skin.unwrap();
+    let mut doc = NifDoc::open(b).unwrap();
+    // `set` changes no ref: swap the first two bones' refs in the block.
+    let links = nif::schema::links(&h, b, skin as usize).unwrap().refs;
+    let at: Vec<usize> = links
+        .iter()
+        .filter(|l| l.field == "Bones")
+        .map(|l| l.at)
+        .collect();
+    for (to, from) in [(at[0], s.bones[1]), (at[1], s.bones[0])] {
+        doc.patch(skin, to, &from.to_le_bytes()).unwrap();
+    }
+    let mut moved = 0;
+    for (v, weights) in s.weights.iter().enumerate() {
+        for (k, &(bone, _)) in weights.iter().enumerate() {
+            let Some(other) = [1, 0].get(usize::from(bone)) else {
+                continue;
+            };
+            let path = format!("Vertex Data[{v}].Bone Indices[{k}]");
+            nif::schema::set(&mut doc, part, &path, &other.to_string()).unwrap();
+            moved += 1;
+        }
+    }
+    assert!(moved > 0);
+    let got = weight_arrays(b, &doc.bytes());
+    assert!(got.is_empty(), "{got:?}");
+}
+
+/// Two LE shapes of one name have the same bytes of their own: their numbers are in other blocks.
+#[test]
+fn of_two_skinned_shapes_with_one_name_the_first_removed_leaves_the_second_itself() {
+    let le = include_bytes!("fixtures/optimize_input_LE.nif");
+    let mut doc = NifDoc::open(le).unwrap();
+    nif::schema::set(&mut doc, 10, "Name", "cylinder_1").unwrap();
+    nif::schema::set(&mut doc, 11, "Vertices[0].x", "5").unwrap();
+    let two = doc.bytes();
+    let one = nif::blocks::remove(&two, 3).unwrap().bytes;
+    let numbers = |c: &(u32, Change)| matches!(c.1, Change::Geometry { .. });
+    let got = changed(&two, &one);
+    assert!(!got.iter().any(numbers), "{got:?}");
+}
+
+/// A shape whose read fails in `diff` costs what it may have read, too.
+#[test]
+fn shapes_that_cant_be_read_use_up_the_budget_of_diff_too() {
+    let of = |x: f32| {
+        let mut n = Nif::new(100);
+        let root = n.string("Root");
+        let children: Vec<i32> = (1..=101).collect();
+        n.block("NiNode", scenes::node(root, &[], &children));
+        for _ in 0..100 {
+            let mut body = scenes::bstri_named(-1, -1, -1);
+            // The skin, after the name, the flags, the place and the bounding sphere, is a block the file lacks.
+            body[88..92].copy_from_slice(&5000i32.to_le_bytes());
+            n.block("BSTriShape", body);
+        }
+        let head = scenes::bstri_named(-1, -1, -1);
+        let mut good = W::default().raw(&head[..head.len() - 20]);
+        good = good.u64((1 << 44) | 4).u16(1).u16(3).u32(3 * 16 + 6);
+        good = good.fs(&[x, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+        good = good.fs(&[0.0, 0.0, 1.0, 0.0]);
+        n.block("BSTriShape", good.u16(0).u16(1).u16(2).u32(0).0);
+        n.block("NiStringExtraData", vec![0; 8 << 20]);
+        n.bytes()
+    };
+    let d = diff(&of(0.0), &of(0.5)).unwrap();
+    let numbers = d
+        .blocks
+        .iter()
+        .any(|b| matches!(b.change, Change::Geometry { .. }));
+    assert!(!numbers && d.unchecked, "{d:?}");
 }

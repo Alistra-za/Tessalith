@@ -47,6 +47,11 @@ impl Stored {
     }
 }
 
+/// What a read that fails costs: it may have gone through the largest block.
+pub(crate) fn failed_cost(h: &Header) -> usize {
+    h.sizes.iter().max().map_or(0, |&s| s as usize / 4) + 1
+}
+
 /// `None` for a kind whose numbers are not read (particles, and an SE shape with levels of detail of its own). An
 /// error completes "its geometry can't be read: ...".
 pub fn stored(h: &Header, b: &[u8], block: u32, kind: ShapeKind) -> Result<Option<Stored>, String> {

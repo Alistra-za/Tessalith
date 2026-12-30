@@ -249,6 +249,9 @@ pub enum Row {
         blocks: Vec<BlockRow>,
         strings_added: Vec<String>,
         strings_removed: Vec<String>,
+        /// What was not compared.
+        #[serde(default)]
+        notes: Vec<String>,
     },
     Set {
         path: String,

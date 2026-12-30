@@ -137,9 +137,9 @@ fn check_with(
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
     let mut errors = false;
-    // Only where asked for: an MO2 instance takes a while to read, and `each` reads it for the inputs already.
-    let sources = textures.then(|| Sources::new(lookup)).transpose()?;
-    let mut done = each(inputs, recursive, lookup, cancel, row, |file, b| {
+    // Read once for the inputs and the textures: an MO2 instance takes a while.
+    let sources = Sources::new(lookup)?;
+    let mut done = each_of(inputs, recursive, &sources, cancel, row, |file, b| {
         let path = file.path.display().to_string();
         let m = read_model(b).map_err(|e| e.to_string())?;
         let mut said = validate(&m, None);
@@ -147,8 +147,8 @@ fn check_with(
         said.extend(nif::edit::clips::check(&h, b, &m));
         let mut findings = read::findings(b, &m, &said);
         findings.extend(read::found_rows(b, &m, nif::check::check(b)));
-        if let Some(sources) = &sources {
-            findings.extend(textures::missing(file, b, sources));
+        if textures {
+            findings.extend(textures::missing(file, b, &sources));
         }
         errors |= findings.iter().any(|f| f.error);
         Ok(Row::Check { path, findings })
@@ -284,9 +284,22 @@ fn each(
     lookup: &Lookup,
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
+    f: impl FnMut(&Input, &[u8]) -> Result<Row, String>,
+) -> Result<Done, Usage> {
+    let sources = Sources::new(lookup)?;
+    each_of(inputs, recursive, &sources, cancel, row, f)
+}
+
+/// [`each`] for a caller that has read `sources` itself.
+fn each_of(
+    inputs: &[PathBuf],
+    recursive: bool,
+    sources: &Sources,
+    cancel: &CancelToken,
+    row: &mut dyn FnMut(Row),
     mut f: impl FnMut(&Input, &[u8]) -> Result<Row, String>,
 ) -> Result<Done, Usage> {
-    let (files, failed) = collect(inputs, recursive, &Sources::new(lookup)?)?;
+    let (files, failed) = collect(inputs, recursive, sources)?;
     let mut tally = Tally::default();
     for r in failed {
         tally.count(&r);

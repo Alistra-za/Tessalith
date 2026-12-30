@@ -348,5 +348,10 @@ pub(super) fn diff(old: String, new: String, d: NifDiff) -> Row {
         blocks: block_rows(d.blocks),
         strings_added: d.strings_added,
         strings_removed: d.strings_removed,
+        notes: d
+            .unchecked
+            .then(|| nif::diff::UNCHECKED.to_string())
+            .into_iter()
+            .collect(),
     }
 }

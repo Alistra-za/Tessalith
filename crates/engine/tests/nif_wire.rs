@@ -276,6 +276,7 @@ fn rows() -> Vec<Row> {
             blocks: changes(),
             strings_added: vec!["x".into()],
             strings_removed: vec!["y".into()],
+            notes: vec!["z".into()],
         },
         Row::Block {
             path: path.clone(),

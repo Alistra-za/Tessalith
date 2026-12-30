@@ -143,7 +143,7 @@ fn one(
     let kept = kept(out, &dest, to.overwrite)?;
     let b = file.read()?;
     let source = read_model(&b).map_err(|e| e.to_string())?;
-    let edited = match what {
+    let mut edited = match what {
         Change::Named(assignments) => edit(&b, &source, req, assignments)?,
         Change::Block(block, values) => edit_block(&b, *block, values)?,
         Change::Npz(npz) => {
@@ -155,6 +155,12 @@ fn one(
             }
         }
     };
+    // No edit renumbers a block, so its number says which one it is, whatever the names are.
+    let d = (edited.bytes != b).then(|| nif::diff::diff_numbered(&b, &edited.bytes));
+    let d = d.transpose().map_err(|e| e.to_string())?;
+    if d.as_ref().is_some_and(|d| d.unchecked) {
+        edited.notes.push(nif::diff::UNCHECKED.into());
+    }
     let row = |state, changes, findings| Row::Set {
         path: file.path.display().to_string(),
         out: req.out.join(&file.rel).display().to_string(),
@@ -164,11 +170,9 @@ fn one(
         notes: edited.notes.clone(),
         findings,
     };
-    if edited.bytes == b {
+    let Some(d) = d else {
         return Ok(row(SetState::Unchanged, vec![], vec![]));
-    }
-    // No edit renumbers a block, so its number says which one it is, whatever the names are.
-    let d = nif::diff::diff_numbered(&b, &edited.bytes).map_err(|e| e.to_string())?;
+    };
     let changes: Vec<BlockRow> = read::block_rows(d.blocks);
     if let Some(why) = lost(&b, &edited.bytes)? {
         return Ok(row(SetState::Refused(why), changes, vec![]));

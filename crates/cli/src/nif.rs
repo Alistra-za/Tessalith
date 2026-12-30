@@ -190,14 +190,19 @@ fn lines(row: &Row) -> Vec<String> {
             blocks,
             strings_added,
             strings_removed,
+            notes,
         } => {
-            let same = blocks.is_empty() && strings_added.is_empty() && strings_removed.is_empty();
+            let same = blocks.is_empty()
+                && strings_added.is_empty()
+                && strings_removed.is_empty()
+                && notes.is_empty();
             let word = if same { ": no difference" } else { "" };
             t.push(format!("{old} -> {new}{word}"));
             t.extend(blocks.iter().flat_map(block));
             for (word, all) in [("added", strings_added), ("removed", strings_removed)] {
                 t.extend(all.iter().map(|s| format!("  text {word}: \"{s}\"")));
             }
+            t.extend(notes.iter().map(|n| format!("  {n}")));
         }
         Row::Set {
             path,
@@ -786,6 +791,7 @@ mod tests {
                 blocks,
                 strings_added: texts(added),
                 strings_removed: texts(removed),
+                notes: vec![],
             }
         };
         shows(diff(vec![], &[], &[]), "a.nif -> b.nif: no difference");

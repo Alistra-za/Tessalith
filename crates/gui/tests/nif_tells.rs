@@ -565,3 +565,45 @@ fn check_tells_of_a_shape_far_from_all_others_and_of_weights() {
     let (_, f) = check(&b);
     assert!(has(&f, false, "don't add up to 1"), "{f:?}");
 }
+
+#[test]
+fn a_renamed_bone_is_no_changed_weight() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../nif/tests/fixtures/");
+    let b = std::fs::read(format!("{dir}TestNifFile_Skinned_SE.nif")).unwrap();
+    let file = put(d.path(), "a.nif", &b);
+    let req = SetRequest {
+        inputs: vec![file.clone()],
+        nodes: vec!["BoneA".into()],
+        assignments: vec!["name=BoneC".into()],
+        out: d.path().join("out"),
+        ..SetRequest::default()
+    };
+    let (done, r) = rows(|row| set(&req, &CancelToken::default(), row));
+    assert_eq!(done.exit_code, 0, "{r}");
+    assert!(!r.to_string().contains("geometry"), "{r}");
+    let new = d.path().join("out/a.nif");
+    let (_, r) = rows(|row| nif_cmd::diff(&file, &new, &Lookup::default(), row));
+    assert!(!r.to_string().contains("geometry"), "{r}");
+}
+
+/// The error names the shape, and the new name doesn't make it a new one.
+#[test]
+fn a_shape_whose_place_is_no_number_can_be_renamed() {
+    let d = tempfile::tempdir().unwrap();
+    let file = put(d.path(), "a.nif", &quad(|q| q.scale = f32::NAN));
+    let req = SetRequest {
+        inputs: vec![file],
+        shapes: vec!["#1".into()],
+        assignments: vec!["name=Other".into()],
+        out: d.path().join("out"),
+        dry_run: true,
+        ..SetRequest::default()
+    };
+    let (done, r) = rows(|row| set(&req, &CancelToken::default(), row));
+    assert_eq!(
+        (done.exit_code, &r[0]["state"]),
+        (0, &json!("would_write")),
+        "{r}"
+    );
+}
