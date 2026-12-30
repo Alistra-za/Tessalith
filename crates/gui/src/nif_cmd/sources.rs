@@ -111,6 +111,39 @@ impl Sources {
         Ok(None)
     }
 
+    /// What the game path `game` names for the mesh `mesh`: what [`Sources::find`] gets, as in the game, and else what
+    /// its own data folder or archive has, for a mod that isn't switched on.
+    pub fn near(&self, mesh: &Input, game: &str) -> Result<Option<Input>, String> {
+        if let Some(hit) = self.find(game)? {
+            return Ok(Some(hit));
+        }
+        let rel = PathBuf::from(game);
+        let folder = match &mesh.packed {
+            None => data_folder(&mesh.path),
+            Some((a, _)) => a.path().parent().map(Path::to_path_buf),
+        };
+        let loose = folder.map(|f| f.join(&rel)).filter(|p| p.is_file());
+        if let Some(path) = loose {
+            return Ok(Some(Input::found(path, rel)));
+        }
+        let Some((a, _)) = &mesh.packed else {
+            return Ok(None);
+        };
+        let own = self.opened(a.path());
+        let (archive, names) = own.index().as_ref().map_err(String::clone)?;
+        match names.get(&canon_mesh(game)) {
+            Some(&i) => Input::packed(archive, i).map(Some).map_err(|e| e.1),
+            None => Ok(None),
+        }
+    }
+
+    /// The archive at `path`, opened once for the run.
+    fn opened(&self, path: &Path) -> Rc<Archive> {
+        let mut all = self.beside.borrow_mut();
+        let new = || Rc::new(Archive::at(path.to_path_buf()));
+        all.entry(path.to_path_buf()).or_insert_with(new).clone()
+    }
+
     /// Every mesh whose game path `rule` takes, once, from where the game loads it, by game path; and the rows of those
     /// whose names are no paths.
     pub fn matching(&self, rule: &str) -> Result<(Vec<Input>, Vec<Row>), String> {
@@ -182,11 +215,6 @@ impl Sources {
         problems: &'a RefCell<Vec<String>>,
     ) -> impl Fn(&str) -> Option<Vec<u8>> + 'a {
         let (mut own, mut beside) = (vec![], Vec::<Rc<Archive>>::new());
-        let open = |path: PathBuf| {
-            let mut all = self.beside.borrow_mut();
-            let new = || Rc::new(Archive::at(path.clone()));
-            all.entry(path.clone()).or_insert_with(new).clone()
-        };
         for n in nifs.iter().filter(|_| self.own) {
             match &n.packed {
                 None => own.extend(data_folder(&n.path)),
@@ -199,9 +227,9 @@ impl Sources {
                     let mut name = file.file_stem().unwrap_or_default().to_os_string();
                     name.push(" - Textures.bsa");
                     let textures = file.with_file_name(name);
-                    beside.push(open(file.to_path_buf()));
+                    beside.push(self.opened(file));
                     if textures.is_file() {
-                        beside.push(open(textures));
+                        beside.push(self.opened(&textures));
                     }
                 }
             }
@@ -309,7 +337,7 @@ fn walk(
 
 /// The folder that stands for the game's Data folder: the one that holds the mesh's `meshes` folder, else the nearest
 /// one above the mesh that has a `textures` folder.
-fn data_folder(nif: &Path) -> Option<PathBuf> {
+pub(super) fn data_folder(nif: &Path) -> Option<PathBuf> {
     let full = std::path::absolute(nif).ok()?;
     let is_meshes = |a: &&Path| {
         a.file_name()

@@ -177,6 +177,60 @@ fn a_text_that_cannot_be_read_starts_nothing() {
     assert!(e.is_err() && rows.is_empty());
 }
 
+/// Text keys that don't read are told by `info`, `check` and `clips`; the clip is still written.
+#[test]
+fn text_keys_that_dont_read_are_told() {
+    let (d, o) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let door = scenes::door(&["Open", "Vanish"], false);
+    // "Vanish" gets text keys.
+    let start = r#""text_keys":[[0.0,"start"],[1.0,"end"]],"tracks":[]"#;
+    let keyed = OPEN.replacen(r#""text_keys":[],"tracks":[]"#, start, 1);
+    let keyed = serde_json::from_str(&keyed).unwrap();
+    let mut b = nif::edit::clips::apply(&door, &keyed).unwrap().bytes;
+    let h = nif::header::Header::parse(&b).unwrap();
+    let keys = (0..h.sizes.len()).find(|&i| h.kind(i) == b"NiTextKeyExtraData");
+    // One key more than the block has room for.
+    let count = h.offsets()[keys.expect("premise: the clip has text keys")] + 4;
+    b[count] += 1;
+    let p = [put(d.path(), "a.nif", &b)];
+    let told = "its text keys can't be read";
+
+    let (cancel, lookup) = (CancelToken::default(), Lookup::default());
+    let mut rows = vec![];
+    let mut row = |r| rows.push(r);
+    sdc_gui::nif_cmd::info(&p, false, &lookup, &cancel, &mut row).unwrap();
+    let done = check(&p, false, &lookup, &cancel, &mut row).unwrap();
+    assert_eq!(done.exit_code, 4);
+    let [Row::Info(i), Row::Check { findings, .. }] = rows.as_slice() else {
+        panic!("{rows:?}");
+    };
+    assert!(i.problems.iter().any(|p| p.contains(told)), "{i:?}");
+    assert!(findings.iter().any(|f| f.error && f.text.contains(told)));
+    // Its keys may well be there.
+    let none = |f: &&_| {
+        let f: &sdc_gui::nif_cmd::rows::Finding = f;
+        f.text.contains("Vanish has no text key")
+    };
+    assert!(!findings.iter().any(|f| none(&f)), "{findings:?}");
+
+    let (done, rows) = exported(&p, &to(o.path()));
+    assert_eq!(done.unwrap().exit_code, 0);
+    let [Row::Clips {
+        state,
+        clips,
+        notes,
+        ..
+    }] = rows.as_slice()
+    else {
+        panic!("{rows:?}");
+    };
+    assert_eq!((state, clips.len()), (&SetState::Written, 2));
+    let [note] = notes.as_slice() else {
+        panic!("{notes:?}");
+    };
+    assert!(note.contains(told) && note.contains("\"Vanish\""), "{note}");
+}
+
 #[test]
 fn check_knows_broken_clips() {
     let d = tempfile::tempdir().unwrap();

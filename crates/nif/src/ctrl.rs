@@ -283,6 +283,8 @@ pub struct Sequence {
     /// The NiTextKeyExtraData the sequence names: (time, raw string or None for -1); empty when there is none or it
     /// does not read.
     pub text_keys: Vec<(f32, Option<Arc<[u8]>>)>,
+    /// Why the text keys it names don't read.
+    pub bad_text_keys: Option<String>,
 }
 
 impl Sequence {
@@ -301,17 +303,19 @@ impl Sequence {
     }
 }
 
+/// Time and string of each text key.
+type Keys = Vec<(f32, Option<Arc<[u8]>>)>;
+
 /// NiTextKeyExtraData `r` (name i32, count u32, then time f32 + value string index i32 per key, nif.xml 5180).
 /// The strings are shared ([`Header::string_arc`]), so one large string named by many keys cannot amplify.
-fn text_keys(h: &Header, b: &[u8], r: i32) -> Vec<(f32, Option<Arc<[u8]>>)> {
-    // shortcut: a malformed text-key block reads as none; the sequence itself still reads.
-    let read = usize::try_from(r)
-        .ok()
-        .and_then(|r| read_text_keys(h, b, r).ok());
-    let keys = read.map_or_else(Vec::new, |k| k.1);
-    keys.into_iter()
-        .map(|(t, s)| (t, h.string_arc(s)))
-        .collect()
+fn text_keys(h: &Header, b: &[u8], r: i32) -> Result<Keys, NifError> {
+    if r == -1 {
+        return Ok(vec![]);
+    }
+    // Another negative number becomes one past every block.
+    let (_, keys) = read_text_keys(h, b, r as usize)?;
+    let shared = |(t, s)| (t, h.string_arc(s));
+    Ok(keys.into_iter().map(shared).collect())
 }
 
 /// One string-table entry, shared ([`Header::string_arc`]); -1 is None, any other index outside the table an error.
@@ -350,6 +354,10 @@ pub fn read_sequence(h: &Header, b: &[u8], block: usize) -> Result<Sequence, Nif
                 .ok_or_else(|| geo(block, "name: string index outside the string table"))?,
         ),
     };
+    let (text_keys, bad_text_keys) = match text_keys(h, b, s.text_keys) {
+        Ok(keys) => (keys, None),
+        Err(e) => (vec![], Some(e.to_string())),
+    };
     Ok(Sequence {
         block: block as u32,
         name,
@@ -359,7 +367,8 @@ pub fn read_sequence(h: &Header, b: &[u8], block: usize) -> Result<Sequence, Nif
         frequency: s.freq,
         start: s.start,
         stop: s.stop,
-        text_keys: text_keys(h, b, s.text_keys),
+        text_keys,
+        bad_text_keys,
     })
 }
 

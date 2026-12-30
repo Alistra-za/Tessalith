@@ -113,7 +113,7 @@ fn node(h: &Header, b: &[u8], m: &NifModel, block: u32) -> NodeInfo {
 }
 
 /// The project file that a BSBehaviorGraphExtraData names.
-fn behaviour(h: &Header, b: &[u8], e: &Extra) -> Option<String> {
+pub(super) fn behaviour(h: &Header, b: &[u8], e: &Extra) -> Option<String> {
     if &*e.kind != "BSBehaviorGraphExtraData" || e.size < 8 {
         return None;
     }

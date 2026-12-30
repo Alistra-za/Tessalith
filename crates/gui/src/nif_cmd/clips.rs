@@ -8,6 +8,7 @@ use engine::api::CancelToken;
 use nif::clipfile::{self, ClipFile};
 use nif::header::Header;
 use nif::model::read_model;
+use nif::text::label;
 use std::path::{Path, PathBuf};
 
 /// One [`Row::Clips`] per file, which becomes `<name>.clips.json` at the same place below the output folder.
@@ -30,12 +31,19 @@ pub fn clips(
             other_tracks: c.other_tracks,
         });
         let clips: Vec<ClipRow> = clips.collect();
+        let notes = m.sequences.iter().filter_map(|s| {
+            let why = s.bad_text_keys.as_deref()?;
+            let name = label(s.name.as_deref().unwrap_or_default());
+            Some(format!("\"{name}\": its text keys can't be read ({why})"))
+        });
+        let notes = notes.collect();
         let text = (!clips.is_empty()).then(|| text(&file)).transpose()?;
         let row = |path, out, state| Row::Clips {
             path,
             out,
             state,
             clips,
+            notes,
         };
         Ok((text, row))
     })

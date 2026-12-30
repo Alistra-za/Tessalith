@@ -14,6 +14,8 @@
 - Added L16 output for 16-bit grey textures such as Community Shaders terrain heightmaps. L16 DDS inputs keep all 16 bits and now count as 16-bit sources.
 - Fixed: `sdc png` keeps all 16 bits of an L16 DDS in a grey PNG.
 
+- New: `sdc nif check` warns about a bone of an animated mesh (a bow, a trap, a mill) that is below another bone than in its skeleton, so that its part doesn't follow the bone above it in game. It looks for the skeleton in `--mo2` or `--data`, then in the mesh's own data folder or archive, and a note says when it wasn't found.
+- Fixed: `sdc nif info`, `check` and `clips` tell you when the text keys of a clip can't be read. Such a clip used to look like one without text keys.
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
 - Fixed: `sdc uv` reports why an archive could not be opened for each affected mesh.
 - Fixed: The CLI uses PBR and CM in the text it prints when an Also export phase fails.

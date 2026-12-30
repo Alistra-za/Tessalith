@@ -1043,7 +1043,7 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 | Command | What it does |
 |---|---|
 | `info` | Shapes, shaders, flags, texture slots, nodes, extra data, clips. |
-| `check` | What is wrong with a mesh, each with its fix, if there is one. It doesn't look for the textures. |
+| `check` | What is wrong with a mesh, each with its fix, if there is one. It doesn't look for the textures. It [compares the bones of an animated mesh](#check-the-bones-of-an-animated-mesh) with its skeleton. |
 | `diff <old> <new>` | The blocks and fields in which two meshes differ. |
 | `dump` | Every field of every block, collision and animation included. `--block 5` shows one block, `--full` long lists whole. |
 | `render` | [Pictures](#draw-a-mesh) of a mesh, as the 3D view shows it. |
@@ -1056,6 +1056,19 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 | `convert` | [Makes SE meshes](#convert-le-meshes) from LE ones. |
 
 `sdc nif <command> --help` lists the options of each.
+
+### Check the bones of an animated mesh
+
+A mesh with a behaviour graph, such as a bow, a trap or a mill, is moved by a skeleton. When a bone of the mesh is below another bone than in the skeleton, its part doesn't follow the bone above it in game, although a picture of the mesh looks right. `check` warns about that and has no fix for it: put the bones in the skeleton's order in your 3D editor. <!-- D:OW1 -->
+
+```powershell
+sdc nif check meshes\weapons\mybow\bow.nif --mo2 C:\MO2
+```
+
+- **The skeleton is found** through the project the mesh names: first in `--mo2` or `--data`, where the file that wins counts as in the game. Then, and without them, in the mesh's own data folder (the folder that holds `meshes`); for a mesh in an archive, in the archive's folder and then the archive. `--data` looks at loose files only. <!-- D:OW2 -->
+- **A note says when the bones weren't checked,** and why. It doesn't change the exit code. When files weren't found and you check several meshes, the text has one line for all of them at the end; `--json` keeps the note in each row. <!-- D:OW2 -->
+- **Not checked:** worn meshes with projects below `AuxBones` (tails, SOS, TNG), and meshes without a behaviour graph, such as armour. <!-- D:OW1 -->
+- **Only the command checks this,** not the editor in the window. <!-- D:OW1 -->
 
 ### Name the meshes
 

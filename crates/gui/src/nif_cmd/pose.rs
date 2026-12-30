@@ -44,7 +44,7 @@ fn file_name(f: &Input) -> String {
 }
 
 /// Names for a message, the first ten of them.
-fn listed(names: &[String]) -> String {
+pub(super) fn listed(names: &[String]) -> String {
     let (first, more) = names.split_at(names.len().min(10));
     let first: Vec<_> = first.iter().map(|n| label(n)).collect();
     match more.len() {
@@ -60,12 +60,12 @@ fn read<T>(f: &Input, of: impl FnOnce(&[u8]) -> Result<T, String>) -> Result<T, 
 }
 
 /// `n` and the nodes above it. They can form a ring.
-fn upward(g: &NodeGraph, n: u32) -> impl Iterator<Item = u32> + '_ {
+pub(super) fn upward(g: &NodeGraph, n: u32) -> impl Iterator<Item = u32> + '_ {
     std::iter::successors(Some(n), |n| g.parent.get(n).copied()).take(MAX_DEPTH + 1)
 }
 
 /// The names of the nodes that have one.
-fn names(h: &Header, b: &[u8], g: &NodeGraph) -> BTreeMap<u32, String> {
+pub(super) fn names(h: &Header, b: &[u8], g: &NodeGraph) -> BTreeMap<u32, String> {
     let name = |n: &u32| {
         let net = read_net(h, b, *n as usize).ok()?;
         let name = h.string(net.name).filter(|name| !name.is_empty())?;

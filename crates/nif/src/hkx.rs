@@ -1,4 +1,5 @@
-//! Havok's animation files (Note KZ): a skeleton, and a clip as each of its tracks has it at a time. Reads the packfiles of
+//! Havok's animation files (Note KZ): a skeleton, a clip as each of its tracks has it at a time, and the names that lead
+//! from a project to its skeleton (Note OW). Reads the packfiles of
 //! Skyrim SE alone: version 8, `hk_2010.2.0`, 64 bit. Where members are is known from the class's signature; the files don't
 //! tell. Pure.
 use crate::cursor::Cursor;
@@ -80,6 +81,8 @@ const BINDING: (&str, u32) = ("hkaAnimationBinding", 0x66ea_c971);
 const SPLINE: (&str, u32) = ("hkaSplineCompressedAnimation", 0x792e_e0bb);
 const INTERLEAVED: (&str, u32) = ("hkaInterleavedUncompressedAnimation", 0x930a_f031);
 const WAY: (&str, u32) = ("hkaDefaultAnimatedReferenceFrame", 0x6d85_e445);
+const PROJECT: (&str, u32) = ("hkbProjectStringData", 0x076a_d60a);
+const CHARACTER: (&str, u32) = ("hkbCharacterStringData", 0x655b_42bc);
 
 /// The objects of a packfile. All places count from the start of its data.
 struct Pack<'a> {
@@ -321,6 +324,31 @@ pub fn skeleton(b: &[u8]) -> Result<Skeleton, HkxError> {
         name: p.string(at + 16),
         bones: bones.collect::<Result<_, _>>()?,
     })
+}
+
+/// The first character file that a project file names, as it names it: from the project's folder.
+pub fn character(b: &[u8]) -> Result<String, HkxError> {
+    let p = Pack::open(b)?;
+    let at = p.all(PROJECT)?.first().copied();
+    let at = at.ok_or(HkxError::Nothing("project"))?;
+    // `characterFilenames`: an array of pointers to texts.
+    let (to, names) = p.array(at + 48, 8)?;
+    let first = (!names.is_empty()).then(|| p.string(to));
+    let first = first.filter(|name| !name.is_empty());
+    first.ok_or(HkxError::Nothing("character"))
+}
+
+/// The skeleton that a character file names for its animations, from the project's folder.
+pub fn rig(b: &[u8]) -> Result<String, HkxError> {
+    let p = Pack::open(b)?;
+    let at = p.all(CHARACTER)?.first().copied();
+    let at = at.ok_or(HkxError::Nothing("character"))?;
+    // `rigName`
+    let name = p.string(at + 168);
+    match name.is_empty() {
+        true => Err(HkxError::Nothing("skeleton name")),
+        false => Ok(name),
+    }
 }
 
 /// A value that is fixed, or a curve over the frames of its block.
