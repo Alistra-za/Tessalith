@@ -1058,6 +1058,8 @@ pub struct TestHooks {
     pub after_move: Option<Box<AfterArchiveMove>>,
     pub after_publish: Option<Box<dyn FnMut() + Send>>,
     pub fail_delete: bool,
+    /// `pack_approved`'s names, for a `pack_with_hooks` run.
+    pub approved: Vec<String>,
 }
 
 #[cfg(feature = "fault-inject")]
@@ -1077,6 +1079,7 @@ impl Default for TestHooks {
             after_move: None,
             after_publish: None,
             fail_delete: false,
+            approved: Vec::new(),
         }
     }
 }
@@ -1321,8 +1324,10 @@ pub fn pack_with_hooks(
     progress: &mut dyn FnMut(Progress),
     hooks: TestHooks,
 ) -> Result<PackReport, PackError> {
+    let mut job = Job::pack(opts);
+    job.approved.clone_from(&hooks.approved);
     pack_result(pack_impl(
-        &Job::pack(opts),
+        &job,
         cancelled,
         progress,
         None,
@@ -1719,7 +1724,11 @@ fn pack_impl(
             Recipe::Create(_) if is_archive(&name) => None,
             Recipe::Create(_) => looked.next().flatten(),
         };
-        let writer = recorded(&name).and_then(|f| f.writer);
+        // A stopped replacement leaves the old file still its first writer's.
+        let writer = recorded(&name).and_then(|f| {
+            f.writer
+                .or_else(|| f.before.filter(|_| matched.as_ref() == f.accepted.first()))
+        });
         let shared = matched.is_some() && writer != Some(me);
         // Create asks about every archive it replaces; Pack has no question, so it refuses (Note OX).
         if shared
@@ -1741,6 +1750,7 @@ fn pack_impl(
             new,
             matched,
             shared,
+            was: writer.filter(|_| shared),
         });
     }
     if !others.is_empty() {
@@ -1761,8 +1771,13 @@ fn pack_impl(
                 "{} was kept: the pack record does not say whether Pack or Create wrote it",
                 f.file
             ),
-            Some(Writer::Pack) => format!("{} was kept: Pack wrote it", f.file),
-            Some(Writer::Create) => format!("{} was kept: Create wrote it", f.file),
+            // Not "wrote it": the file is not read here, and may have changed since.
+            Some(Writer::Pack) => {
+                format!("{} was kept: the pack record lists it as Pack's", f.file)
+            }
+            Some(Writer::Create) => {
+                format!("{} was kept: the pack record lists it as Create's", f.file)
+            }
         });
         carried.push(f.clone());
     }
@@ -1998,12 +2013,13 @@ fn is_gone(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
-/// Whether the archive at `path` can be read and holds nothing but textures.
+/// Whether the archive at `path` can be read and holds nothing but `.dds` files under `textures\`, as Pack writes.
 fn textures_only(path: &Path) -> bool {
     crate::bsa::Bsa::open(path).is_ok_and(|b| {
-        b.entries
-            .iter()
-            .all(|e| is_texture(&e.norm.replace('/', "\\")))
+        b.entries.iter().all(|e| {
+            let name = e.norm.replace('/', "\\").to_ascii_lowercase();
+            is_texture(&name) && name.ends_with(".dds")
+        })
     })
 }
 
@@ -2896,6 +2912,7 @@ fn create_provisional(
                 file: t.name.clone(),
                 // Until the swap, the file may still be the other recipe's.
                 writer: (!t.shared).then_some(record.by),
+                before: t.was,
                 accepted,
                 pending_removal: false,
             }
@@ -2903,6 +2920,7 @@ fn create_provisional(
         .chain(stale.iter().map(|s| FileEntry {
             file: s.name.clone(),
             writer: Some(record.by),
+            before: None,
             accepted: s.keep.clone(),
             pending_removal: true,
         }))
@@ -3691,10 +3709,27 @@ fn refuse_links(sdc: &Path) -> Result<(), PackError> {
     Ok(())
 }
 
+/// Who a record says wrote a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrittenBy {
+    Pack,
+    Create,
+    Unrecorded,
+}
+
+/// One file of a pack record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    pub file: String,
+    pub by: WrittenBy,
+    /// An archive `pack` replaces only when told to (Note OX).
+    pub asks: bool,
+}
+
 /// The files `<dest>\_sdc\pack-<name>.json` lists, read and checked as [`pack`] does it, for a question asked before
 /// packing: `None` without a record, and the error [`pack`] will end in for one that is a link, unreadable or not
 /// valid. A link at `_sdc` itself is the caller's to check.
-pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<String>>, PackError> {
+pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<Recorded>>, PackError> {
     let path = dest
         .join("_sdc")
         .join(format!("pack-{}.json", name.to_ascii_lowercase()));
@@ -3714,7 +3749,25 @@ pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<String>>, Pa
         }
     }
     let record = record::validate(&bytes, name).map_err(bad)?;
-    Ok(Some(record.files.into_iter().map(|f| f.file).collect()))
+    let files = record.files.into_iter().map(|f| {
+        let by = match f.writer {
+            Some(Writer::Pack) => WrittenBy::Pack,
+            Some(Writer::Create) => WrittenBy::Create,
+            None => WrittenBy::Unrecorded,
+        };
+        let asks = is_archive(&f.file)
+            && match by {
+                WrittenBy::Pack => false,
+                WrittenBy::Create => true,
+                WrittenBy::Unrecorded => !textures_only(&dest.join(&f.file)),
+            };
+        Recorded {
+            file: f.file,
+            by,
+            asks,
+        }
+    });
+    Ok(Some(files.collect()))
 }
 
 /// Why a record that is a link is refused (`BadRecord`).

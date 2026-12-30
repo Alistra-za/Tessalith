@@ -300,7 +300,7 @@ fn question_body<'a>(
     rows: impl ExactSizeIterator<Item = &'a str>,
 ) {
     ui.label(format!(
-        "{} already holds {} that Tessalith packed under this name:",
+        "{} already holds {} under this name:",
         dest.display(),
         counted(rows.len(), "archive", "archives")
     ));
@@ -323,7 +323,7 @@ fn question_body<'a>(
             });
     });
     ui.label(
-        "They can be another mod's. Pack replaces them, and removes one it packed itself that this folder no longer needs.",
+        "They can be another mod's. Pack replaces them, or removes one of its own that it no longer needs.",
     );
 }
 

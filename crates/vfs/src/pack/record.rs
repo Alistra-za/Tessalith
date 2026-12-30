@@ -26,6 +26,9 @@ pub(crate) struct FileEntry {
     /// `None`: a version 1 record, or an interrupted run that was replacing the other recipe's file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub writer: Option<Writer>,
+    /// While a publish is replacing the other recipe's file: who wrote `accepted[0]`, the file being replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<Writer>,
     pub accepted: Vec<Tuple>,
     pub pending_removal: bool,
 }
@@ -521,6 +524,7 @@ mod tests {
         let entry = FileEntry {
             file: "X - Textures.bsa".into(),
             writer: None,
+            before: None,
             accepted: vec![Tuple {
                 sha256: "a".repeat(64),
                 size: 1,
@@ -530,7 +534,8 @@ mod tests {
         let path = sdc.join("pack-x.json");
         std::fs::write(&path, Record::new("X", vec![entry]).to_bytes()).unwrap();
         let names = recorded_files(d.path(), "X").unwrap().unwrap();
-        assert_eq!(names, ["X - Textures.bsa"]);
+        assert_eq!(names[0].file, "X - Textures.bsa");
+        assert_eq!(names.len(), 1);
         let refused = || match recorded_files(d.path(), "X") {
             Err(e @ (PackError::BadRecord(..) | PackError::Io { .. })) => e.to_string(),
             other => panic!("{other:?}"),
