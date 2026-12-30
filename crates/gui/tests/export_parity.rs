@@ -2004,10 +2004,14 @@ fn an_unsavable_setting_writes_neither_document() {
             .unwrap(),
         );
         assert_eq!(code, 2, "{setting}: {err}");
-        assert!(
-            err.contains("--save:") || err.contains("--set 'format=bogus'"),
-            "{setting}: {err}"
-        );
+        let reason = match setting {
+            "set:missing.shader=pbr" => {
+                "Planning failed: --set set:missing.shader: no set named 'missing'"
+            }
+            "format=bogus" => "--set 'format=bogus'",
+            _ => "--save:",
+        };
+        assert!(err.contains(reason), "{setting}: {err}");
         assert_eq!(std::fs::read(at.join("Mod/sdc.toml")).unwrap(), b"");
         assert!(!at.join("Mod/sdc-project.toml").exists());
         assert!(!at.join("out").exists());
@@ -3187,4 +3191,71 @@ fn named_link_leaving_its_project_is_refused() {
     assert_eq!(code, 2, "{err}");
     assert!(err.contains("outside the project"), "{err}");
     assert!(!at.join("out").exists());
+}
+
+#[test]
+fn save_a_cube_spares_a_shared_face_table() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let dir = at.join("Mod/textures/cubemaps");
+    for side in ["px", "nx", "py", "ny", "pz", "nz"] {
+        support::colour(&dir.join(format!("sky_{side}.png")), 91);
+    }
+    image::RgbImage::from_fn(64, 64, |x, y| image::Rgb([x as u8 * 4, y as u8 * 4, 91]))
+        .save(dir.join("sky_nx.tga"))
+        .unwrap();
+    std::fs::write(at.join("Mod/sdc.toml"),"[inputs.'textures/cubemaps/sky_nx.tga']\nas='textures/cubemaps/other.tga'\n[files.'textures/cubemaps/sky_nx']\nencoder.effort='ultrafast' # keep\n[files.'textures/cubemaps/sky_nx.tga']\nsubtype='diffuse'\n").unwrap();
+    let r = selected_run(
+        &at,
+        &["Mod"],
+        "saved",
+        &["--save", "--set", "file:**/sky_*.png.encoder.effort=fast"],
+    );
+    let doc = saved_values(&at);
+    assert_eq!(
+        doc["files"]["textures/cubemaps/sky_nx"]["encoder"]["effort"].as_str(),
+        Some("ultrafast"),
+        "{r:?}"
+    );
+    assert_eq!(
+        doc["files"]["textures/cubemaps/sky_nx.png"]["encoder"]["effort"].as_str(),
+        Some("fast")
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+}
+
+fn plan_refusal(file: &str, flags: &[&str]) {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let before = disk(&at);
+    let plain = selected_run(&at, &[file], "out", flags);
+    assert_eq!(plain.exit_code, 2, "{plain:?}");
+    let mut save = flags.to_vec();
+    save.push("--save");
+    let r = selected_run(&at, &[file], "out", &save);
+    assert_eq!((r.exit_code, r.message), (plain.exit_code, plain.message));
+    assert_eq!(disk(&at), before);
+}
+#[test]
+fn save_stops_at_the_vanilla_refusal() {
+    for setting in ["color.tag=srgb", "format=bc6h_uf16"] {
+        plan_refusal("Mod", &["--target", "vanilla", "--set", setting]);
+    }
+}
+#[test]
+fn save_names_the_missing_shader_set() {
+    plan_refusal(
+        "Mod",
+        &[
+            "--set",
+            "set:steel.shader=pbr",
+            "--set",
+            "set:missing.shader=pbr",
+        ],
+    );
+}
+#[test]
+fn save_reports_the_plan_before_selecting() {
+    plan_refusal(STEEL_PNG, &["--set", "set:missing.shader=pbr"]);
 }

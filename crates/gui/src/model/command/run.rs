@@ -451,7 +451,7 @@ impl Saved {
                             "--save: cannot write {field} for {key} alone in sdc.toml"
                         ))
                     };
-                    let tables = m.row_tables(key);
+                    let tables = m.save_tables(key, project);
                     if tables.why(project, field).is_some()
                         || m.packed_field(key, field)
                         || packed && (field == "subtype" || engine::overrides::is_selector(field))
@@ -569,6 +569,15 @@ pub(super) fn open_for_status(
     })
 }
 
+/// Both comparisons read their settings from the project. Keep the engine's type choices
+/// for the same named files in each pass.
+fn take_flags(mode: &mut ExportMode) -> ExportSettings {
+    let flags = std::mem::take(&mut mode.settings);
+    mode.settings.saved = true;
+    mode.settings.files.clone_from(&flags.files);
+    flags
+}
+
 impl Export<'_> {
     /// Only this pair of fresh documents may be written. The model remains in export mode,
     /// including its normal ban on saving automatic decisions, recovery and preferences.
@@ -593,7 +602,7 @@ impl Export<'_> {
         // the same settings as the requested export before choosing a destination for each edit.
         let mut previous = BTreeMap::new();
         if !flags.files.is_empty() && (flags.target.is_some() || flags.preset.is_some()) {
-            let settings = std::mem::take(&mut mode.settings);
+            let settings = take_flags(mode);
             self.m.open_folder(root.clone());
             self.m.refresh_known_paths();
             self.settle(RunPhase::Opening)?;
@@ -616,15 +625,19 @@ impl Export<'_> {
             unchanged_document(&files[1], &was[1], s.disk_sha256(), s.read_only())
         };
         check(&project, &sets)?;
+        if self.m.plan_failed {
+            return Err(Stop::Refused(
+                self.m.plan_exit_code.unwrap_or(3),
+                super::check::plan_failure(self.m).text,
+            ));
+        }
         if !self.req.files.is_empty() {
             self.m
                 .select_export_files(&self.req.files)
                 .map_err(|why| Stop::Refused(2, why))?;
         }
         let mode = self.m.export_mode.as_mut().unwrap();
-        let flags = std::mem::take(&mut mode.settings);
-        mode.settings.saved = true;
-        mode.settings.files.clone_from(&flags.files);
+        let flags = take_flags(mode);
         let mut edits = Saved { flags, previous };
         let skipped = project.skip_paths();
         project.hold();

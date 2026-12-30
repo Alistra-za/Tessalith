@@ -3362,3 +3362,24 @@ fn named_flags_leave_window_cleanup_and_recording_on_the_rest() {
         .unwrap();
     assert_eq!(normal.1["profile"]["subtype"], "normal");
 }
+
+#[test]
+fn save_baseline_leaves_named_types_to_the_engine() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("Mod");
+    support::colour(&root.join("steel.png"), 91);
+    let mut req = selected(request(&root), &["steel.png"]);
+    req.settings.target = Some(engine::config::Target::Cs);
+    req.save = true;
+    req.dry_run = true;
+    req.out = Some(d.path().join("out"));
+    // A window recording would add a replan only to the untyped file's baseline.
+    let plans = |config: &str| {
+        std::fs::write(root.join("sdc.toml"), config).unwrap();
+        let mut m = model();
+        let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        m.plan_marks().1
+    };
+    assert_eq!(plans(""), plans("[files.'steel.png']\nsubtype='diffuse'\n"));
+}

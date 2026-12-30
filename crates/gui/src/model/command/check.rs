@@ -362,7 +362,7 @@ fn of_model(i: &ExportIssue) -> Issue {
     }
 }
 
-fn plan_failure(m: &AppModel) -> Issue {
+pub(super) fn plan_failure(m: &AppModel) -> Issue {
     let said = Some(m.status_line.as_str()).filter(|s| s.starts_with("Planning failed"));
     let fix = match &m.root {
         Some(root) if !root.is_dir() => format!(
