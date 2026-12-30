@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: in `sdc nif render --view`, the yaw turns the picture at a pitch of 88 or 89 (or -88, -89) too.
 - Fixed: `sdc nif render --pose` no longer says that the picture may be wrong for a vanilla bow clip on its own skeleton.
 - Fixed: `sdc nif render --pose` shows a bow or a door with the parents its own nodes have, as the game does. A bow whose bones hang under the wrong node now folds up in the picture; before, it looked right.
 - Fixed, data loss since 3.3.0 (when `sdc bsa create` and **Archives > Create** arrived): packing and creating under one name into one folder could delete or silently replace each other's archives. `sdc pack` or **Pack…** removed the `<Name>.bsa` that Create had written (meshes, scripts and the rest, with no copy kept, also with `--keep-main-bsa-free`) and replaced Create's textures archive; Create with `--overwrite` or **Replace** could remove Pack's textures archives. If you used both under one name, check that your archives are all there and rebuild what is missing.

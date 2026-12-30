@@ -4807,3 +4807,6 @@ ARCHIVED (wording before the edit, superseded in part by Note OZ, 2026-12-29)
 
 ARCHIVED (wording before the edit, superseded in part by Note OZ, 2026-12-29)
   - Told: a clip that names another skeleton than the one it is put on. It may be another creature or only another name (`NPC Root [Root] Male`), and the 54 skeletons of actors share one, so a fit isn't proven either; the row gives the numbers of tracks and bones.
+
+ARCHIVED (wording before the edit, superseded in part by Note OZ, 2026-12-29)
+- **GQ8** `esp::mato_data` takes the last EDID and the last DATA of a record, as the scan (`records::read`) does, so a name the scan stored finds its record (a good DATA followed by a short one gives None in both). The orbit pitch clamps to +-1.52 rad, below asin(0.999) where the view's up vector switches; the pan basis is unchanged.
