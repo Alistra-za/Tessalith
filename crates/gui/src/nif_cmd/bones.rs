@@ -51,7 +51,7 @@ fn key(name: &str) -> String {
 
 /// The game path of the project that the mesh names. None without one, and for one below `AuxBones`: what is worn that
 /// way (tails, SOS, TNG) is flat in the mesh and right.
-fn project(h: &Header, b: &[u8], m: &NifModel) -> Option<String> {
+pub(super) fn project(h: &Header, b: &[u8], m: &NifModel) -> Option<String> {
     let named = m.extras.values().find_map(|e| behaviour(h, b, e))?;
     // As a model path: some name it `Data\Meshes\...`.
     let named = canon_model_str(&named);

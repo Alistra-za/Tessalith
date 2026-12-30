@@ -1134,6 +1134,8 @@ sdc nif render cuirass.nif --mo2 C:\MO2 --pose meshes\actors\character\animation
 
 Take the skeleton of the creature the animation was made for: an animation holds numbers of bones, not their names. A note tells when the two name different skeletons. <!-- D:KZ2,KZ4 -->
 
+A mesh with an animation of its own (a bow, a door) hangs as its own nodes have it, as in the game: a bow with a bone under the wrong node folds up. Armour and other worn parts hang as the skeleton has them. <!-- D:OZ1 -->
+
 ### Make a door that opens
 
 This makes a door from a mesh that has none of the moving parts. Its shape is called `Door01:7`, and its hinge is where the mesh has its zero point.

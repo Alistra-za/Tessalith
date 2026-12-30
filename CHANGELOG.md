@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed: `sdc nif render --pose` shows a bow or a door with the parents its own nodes have, as the game does. A bow whose bones hang under the wrong node now folds up in the picture; before, it looked right.
 - Fixed, data loss since 3.3.0 (when `sdc bsa create` and **Archives > Create** arrived): packing and creating under one name into one folder could delete or silently replace each other's archives. `sdc pack` or **Pack…** removed the `<Name>.bsa` that Create had written (meshes, scripts and the rest, with no copy kept, also with `--keep-main-bsa-free`) and replaced Create's textures archive; Create with `--overwrite` or **Replace** could remove Pack's textures archives. If you used both under one name, check that your archives are all there and rebuild what is missing.
   - Each now removes only what it wrote. Pack stops at an archive of Create's under a name it wants to write (**Pack…** asks first), and a loader plugin stays while an archive needs it.
   - Archives that an earlier version packed or created are never removed, and a warning names them. Pack still replaces one that holds only `.dds` files under `textures\`, and says so. A rebuild records who wrote it.

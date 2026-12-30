@@ -1034,6 +1034,58 @@ fn a_pose_moves_the_bones_of_a_mesh() {
     );
 }
 
+/// `file` as a mesh with an animation of its own, as a bow is.
+fn behaved(file: &Path) {
+    let bytes = std::fs::read(file).unwrap();
+    let mut doc = nif::write::NifDoc::open(&bytes).unwrap();
+    let name = doc.string(b"BGED").unwrap();
+    let path = doc.string(b"Weapons\\BowProject.hkx").unwrap();
+    let body = builder::W::default().i32(name).i32(path).u8(0).0;
+    doc.append(b"BSBehaviorGraphExtraData", body).unwrap();
+    std::fs::write(file, doc.bytes()).unwrap();
+}
+
+/// Its nodes hang as the mesh has them, as in the game; without one, as the skeleton has them.
+#[test]
+fn a_mesh_with_its_own_animation_keeps_its_tree() {
+    let (d, file, mut req) = posed();
+    req.at = vec![0.0, 2.0];
+    // The door hangs on "Base" in the skeleton and on the root in the mesh; the clip turns "Base".
+    let bones = [
+        ("NPC Root [Root]", -1, 0.0),
+        ("Base", 0, 0.0),
+        ("door", 1, 10.0),
+    ];
+    put(d.path(), "skeleton.hkx", &skeleton(&bones));
+    let mut places = [at_x(0.0), at_x(0.0), at_x(10.0)].repeat(2);
+    let half = std::f32::consts::FRAC_PI_4;
+    places[4][3..7].copy_from_slice(&[0.0, 0.0, half.sin(), half.cos()]);
+    let mut p = hkx::Pack::default();
+    let clip = p.plain(2.0, 3, &places);
+    p.binding(clip, &[], 0);
+    put(d.path(), "open.hkx", &p.bytes());
+    let (_out, rows) = pictures(&file, &req);
+    assert!(gone(&rows), "{:?}", reds(&rows));
+
+    behaved(&file);
+    let (_out, rows) = pictures(&file, &req);
+    let red = reds(&rows);
+    assert!(red[0] > 100 && red[1] == red[0], "{red:?}");
+    assert!(
+        noted(&rows[0], &["animation of its own"]),
+        "{:?}",
+        rows[0].notes
+    );
+    // The bone's own track still moves it.
+    let bones = [("NPC Root [Root]", -1, 0.0), ("door", 0, 10.0)];
+    put(d.path(), "skeleton.hkx", &skeleton(&bones));
+    put(d.path(), "open.hkx", &quarter(&[0.0, 10.0]));
+    let (_out, rows) = pictures(&file, &req);
+    // Edge on to the camera.
+    let red = reds(&rows);
+    assert!(red[0] > 100 && red[1] < 5, "{red:?}");
+}
+
 /// A clip that moves nothing changes no pixel.
 #[test]
 fn a_pose_at_rest_is_todays_picture() {

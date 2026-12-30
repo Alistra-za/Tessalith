@@ -335,8 +335,8 @@ fn in_reach(mut points: impl Iterator<Item = [f32; 3]>) -> bool {
 enum By {
     /// A clip of its own.
     Clip(Motion),
-    /// An animation file, and which node goes with which of its bones.
-    Pose(Rc<Posed>, Vec<(u32, usize)>),
+    /// An animation file, which node goes with which of its bones, and whether they hang as the mesh has them.
+    Pose(Rc<Posed>, Vec<(u32, usize)>, bool),
 }
 
 /// What the asked clip does to one of the files.
@@ -353,7 +353,7 @@ impl Moves {
     fn places(&self, t: f32) -> Vec<Place> {
         let pose = match &self.by {
             By::Clip(m) => m.pose(&self.rig.graph, t),
-            By::Pose(p, nodes) => p.pose(&self.rig.graph, nodes, t),
+            By::Pose(p, nodes, own_tree) => p.pose(&self.rig.graph, nodes, *own_tree, t),
         };
         let mut places = self.rig.places(&pose);
         for p in &mut places {
@@ -366,7 +366,7 @@ impl Moves {
     fn range(&self) -> [f32; 2] {
         match &self.by {
             By::Clip(m) => [m.start, m.stop],
-            By::Pose(p, _) => [0.0, p.stop()],
+            By::Pose(p, ..) => [0.0, p.stop()],
         }
     }
 }
@@ -526,10 +526,19 @@ fn read(
                 Some(((nodes, notes), rig)) => {
                     p.warnings.extend(notes);
                     p.warnings.extend(rig.notes.iter().cloned());
+                    let own_tree = whole
+                        .as_ref()
+                        .is_some_and(|(h, m)| super::bones::project(h, &bytes, m).is_some());
+                    if own_tree {
+                        p.warnings.push(
+                            "it has an animation of its own, so its bones hang as the mesh has them, as in the game"
+                                .into(),
+                        );
+                    }
                     moves.push(Moves {
                         looks: vec![],
                         rig,
-                        by: By::Pose(posed.clone(), nodes),
+                        by: By::Pose(posed.clone(), nodes, own_tree),
                         ids: ids.clone(),
                     });
                 }

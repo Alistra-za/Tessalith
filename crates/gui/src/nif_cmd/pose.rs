@@ -26,6 +26,8 @@ pub(super) struct Posed {
     clip: Clip,
     /// Those of the .hkx, which the clip counts, then those that the .nif alone has.
     bones: Vec<Bone>,
+    /// How many of `bones` the .hkx has.
+    in_hkx: usize,
     /// By [`key`]; the first of two with one name.
     of_name: HashMap<String, usize>,
     /// The file name of the skeleton.
@@ -95,6 +97,7 @@ impl Posed {
         let mut p = Posed {
             clip,
             bones: vec![],
+            in_hkx: 0,
             of_name: HashMap::new(),
             skeleton: file_name(&from),
             notes: vec![],
@@ -108,6 +111,7 @@ impl Posed {
             p.add(b.name, b.parent, rest.unwrap_or(IDENTITY));
         }
         let (tracks, bones) = (p.clip.tracks, p.bones.len());
+        p.in_hkx = bones;
         if (0..tracks).any(|t| p.clip.bone_of(t) >= bones) {
             return usage(format!(
                 "{}: {tracks} tracks, but {} has {bones} bones: they belong to two creatures",
@@ -201,14 +205,20 @@ impl Posed {
         self.clip.duration
     }
 
-    /// Where each bone is at `t`, from the skeleton's root.
-    fn bones(&self, t: f32) -> Vec<Mat3x4> {
+    /// The place of each bone in its parent at `t`.
+    fn locals(&self, t: f32) -> Vec<Mat3x4> {
         let mut own: Vec<Mat3x4> = self.bones.iter().map(|b| b.rest).collect();
         for (track, place) in self.clip.locals(t).iter().enumerate() {
             if let Some(m) = place.matrix() {
                 own[self.clip.bone_of(track)] = m;
             }
         }
+        own
+    }
+
+    /// Where each bone is at `t`, from the skeleton's root.
+    fn bones(&self, t: f32) -> Vec<Mat3x4> {
+        let mut own = self.locals(t);
         for i in 0..own.len() {
             if let Some(p) = self.bones[i].parent {
                 own[i] = mul(&own[p], &own[i]);
@@ -262,13 +272,24 @@ impl Posed {
         (nodes, notes)
     }
 
-    /// The mesh with its `nodes` where their bones are at `t`.
-    pub fn pose(&self, rest: &NodeGraph, nodes: &[(u32, usize)], t: f32) -> Pose {
-        let bones = self.bones(t);
+    /// The mesh with its `nodes` where their bones are at `t`. With `own_tree` it has an animation of its own: the game
+    /// puts each bone's place into the node of its name, whose parent stays.
+    pub fn pose(&self, rest: &NodeGraph, nodes: &[(u32, usize)], own_tree: bool, t: f32) -> Pose {
         let mut graph = rest.clone();
-        for (node, bone) in nodes {
-            graph.parent.remove(node);
-            graph.local.insert(*node, bones[*bone]);
+        if own_tree {
+            let bones = self.locals(t);
+            for (node, bone) in nodes {
+                // The root is where the thing lies in the world; the .nif of the skeleton has bones for actors alone.
+                if *bone < self.in_hkx && rest.parent.contains_key(node) {
+                    graph.local.insert(*node, bones[*bone]);
+                }
+            }
+        } else {
+            let bones = self.bones(t);
+            for (node, bone) in nodes {
+                graph.parent.remove(node);
+                graph.local.insert(*node, bones[*bone]);
+            }
         }
         // A clip of a skeleton hides nothing, and what the file hides `Rig` knows.
         Pose {

@@ -4801,3 +4801,6 @@ ARCHIVED (wording before the edit, superseded in part by Note VP, 2026-12-29)
 
 ARCHIVED (wording before the edit, superseded in part by Note VP, 2026-12-29)
 - **PJ2 Shared JSON lines.** The Review JSON cache holds its lines in an `Arc<Vec<JsonLine>>`; `review_json_shared` is what Review draws, `review_json` still returns an owned Vec. The 1 s TTL, the evidence revision and approval invalidation are unchanged, and the JSON rows stay before the Also line. The cache is also dropped when the currency check is invalidated (an overwrite was dropped) and is keyed by the project revision, since the lines carry the overwrite approvals (I2).
+
+ARCHIVED (wording before the edit, superseded in part by Note OZ, 2026-12-29)
+- **KZ3 A node of the mesh goes with the bone of its name,** without regard to case, whatever is above it in the mesh. A bone that the skeleton lacks goes with the nearest known one above it, or stays where the file has it; each kind is told by name, the second as not the game's. A mesh with none of the bones fails, or stays as it is as a part of one model.
