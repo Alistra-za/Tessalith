@@ -127,6 +127,7 @@ fn read_back(b: &[u8], block: u32) -> Arrays {
         colors: g.colors,
         triangles: g.triangles,
         world: Some(g.world),
+        ..Arrays::default()
     }
 }
 
@@ -256,7 +257,7 @@ fn what_is_refused() {
 }
 
 #[test]
-fn a_skinned_shape_is_refused_in_one_sentence() {
+fn a_skinned_shape_needs_weights() {
     let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/");
     let b = std::fs::read(format!("{dir}TestNifFile_Skinned_SE.nif")).unwrap();
     let m = read_model(&b).unwrap();
@@ -526,4 +527,11 @@ fn what_can_not_be_changed() {
     a.positions[1][0] = 1e20;
     let e = replace(&b, &a).unwrap_err().to_string();
     assert!(e.contains("q_v: row 1") && e.contains("1e18"), "{e}");
+}
+
+#[test]
+fn a_facegen_head_is_refused() {
+    let b = other("BSDynamicTriShape", &[0; 4], lit(1 << 31), false);
+    let e = replace(&b, &quad()).unwrap_err().to_string();
+    assert!(e.contains("FaceGen"), "{e}");
 }

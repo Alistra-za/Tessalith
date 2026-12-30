@@ -1,5 +1,6 @@
-//! Static geometry from arrays into an SE mesh, as a new shape or in place of one (Note QC). Sdc works out what the
-//! arrays don't say: the vertex layout, the tangents, the bounding sphere and the copy for particles.
+//! Geometry from arrays into an SE mesh, as a new shape or in place of one (Notes QC, QD). Sdc works out what the arrays
+//! don't say: the vertex layout, the tangents, the bounding sphere and the copy for particles, and for a skinned shape
+//! the skin (`put_skin`).
 use crate::arrays::{int, Block, Mat4};
 use crate::blocks::{add, all_links, moved, name_of, place, reached, Changed, Note, Refused};
 use crate::edit::vertex::describe;
@@ -9,6 +10,7 @@ use crate::header::Header;
 use crate::model::{read_model, NifModel, ShapeModel};
 use crate::net::{encode_net, read_net};
 use crate::props::decode_effect;
+use crate::put_skin;
 use crate::schema::{self, is_a};
 use crate::text::lossy;
 use crate::vertices::{self, numbers, particle_copy, Three, Vertices};
@@ -30,6 +32,21 @@ pub struct Arrays {
     pub triangles: Vec<[i32; 3]>,
     /// Shape to root; never applied.
     pub world: Option<Mat4>,
+    pub skin: Option<Weights>,
+    /// The body part of each triangle, -1 for not said; empty for none.
+    pub part: Vec<i32>,
+}
+
+/// The weights of a skinned shape, as `export` writes them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Weights {
+    /// Names as the file stores them, in the order of the weights' columns.
+    pub bones: Vec<Vec<u8>>,
+    /// Vertices x bones.
+    pub weights: Vec<f32>,
+    /// From the space of the vertices to that of each bone; empty: as the replaced shape has them.
+    pub skin2bone: Vec<Mat4>,
+    pub root2skin: Option<Mat4>,
 }
 
 /// Shapes and nodes by name, or `#` and a block number.
@@ -51,6 +68,7 @@ const UV: u64 = 0x2;
 const NORMAL: u64 = 0x8;
 const TANGENT: u64 = 0x10;
 const COLOR: u64 = 0x20;
+const SKIN: u64 = 0x40;
 /// A second UV set, landscape, eye and instance data: none of them can be written here.
 const OTHERS: u64 = 0x4 | 0x80 | 0x100 | 0x200;
 const MODEL_SPACE: u32 = 1 << 12;
@@ -59,15 +77,15 @@ const HALF: f32 = 65504.0;
 /// NiObjectNET is followed by flags, transform and collision.
 const AV: usize = 4 + 52 + 4;
 
-fn refuse<T>(why: String) -> Result<T, Refused> {
+pub(crate) fn refuse<T>(why: String) -> Result<T, Refused> {
     Err(Refused::Shape(why))
 }
 
-fn told(why: String) -> Note {
+pub(crate) fn told(why: String) -> Note {
     Note::Told(why)
 }
 
-fn count(n: usize, one: &str, many: &str) -> String {
+pub(crate) fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
@@ -144,7 +162,7 @@ struct Checked {
     triangles: Vec<[u16; 3]>,
 }
 
-fn dot(a: Three, b: Three) -> f32 {
+pub(crate) fn dot(a: Three, b: Three) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
@@ -306,7 +324,7 @@ fn check(a: &Arrays, notes: &mut Vec<Note>) -> Result<Checked, Refused> {
 }
 
 /// The middle of the box and the farthest vertex from it, as the game's meshes have it.
-fn sphere(positions: &[Three]) -> [f32; 4] {
+pub(crate) fn sphere(positions: &[Three]) -> [f32; 4] {
     let (mut low, mut high) = ([f32::MAX; 3], [f32::MIN; 3]);
     for p in positions {
         for i in 0..3 {
@@ -326,15 +344,30 @@ fn sphere(positions: &[Three]) -> [f32; 4] {
     ]
 }
 
-/// What a shape block has from its bounding sphere on. `refs` are skin, shader and alpha.
+/// The skin to make: after `old`, with the numbers that its data and partitions have.
+struct Hung<'a> {
+    h: &'a Header,
+    b: &'a [u8],
+    old: &'a put_skin::Old,
+    weights: &'a Weights,
+    replaced: bool,
+    at: [u32; 2],
+}
+
+/// Instance, data and partitions.
+type SkinBlocks = Option<[Vec<u8>; 3]>;
+
+/// What a shape block has from its bounding sphere on, and the three blocks of its skin. `refs` are skin, shader and
+/// alpha.
 fn geometry(
     a: &Arrays,
     had: u64,
     needs: &Needs,
     refs: &[u8],
     emitter: bool,
+    skin: Option<Hung>,
     notes: &mut Vec<Note>,
-) -> Result<Vec<u8>, Refused> {
+) -> Result<(Vec<u8>, SkinBlocks), Refused> {
     let key = &a.key[..];
     let mut c = check(a, notes)?;
     let lit = needs.lit && !needs.model_space;
@@ -388,7 +421,20 @@ fn geometry(
         )));
     }
 
+    let plan = match &skin {
+        Some(s) => Some(put_skin::plan(
+            s.h,
+            s.b,
+            a,
+            s.weights,
+            (s.old, s.replaced),
+            &c.triangles,
+            notes,
+        )?),
+        None => None,
+    };
     let flags = [
+        (SKIN, plan.is_some()),
         (UV, !a.uvs.is_empty()),
         (NORMAL, !c.normals.is_empty()),
         (TANGENT, !c.tangents.is_empty()),
@@ -406,9 +452,19 @@ fn geometry(
         bitangents: &c.bitangents,
         colors: &a.colors,
         add: 0.5,
+        hung: plan.as_ref().map(|p| &p.hung[..]),
         ..Vertices::default()
     };
     let records = lists.records(desc as usize % 16 * 4);
+    if let (Some(plan), Some(s)) = (&plan, &skin) {
+        // As the game's: the shape itself has an empty sphere, no vertices or triangles and no copy for particles.
+        let mut out = vec![0; 16];
+        out.extend(refs);
+        out.extend(desc.to_le_bytes());
+        out.extend([0; 12]);
+        let blocks = put_skin::blocks(plan, &a.positions, &c.triangles, &records, desc, s.at);
+        return Ok((out, Some(blocks)));
+    }
     let triangles = numbers(&c.triangles);
     let mut out: Vec<u8> = sphere(&a.positions)
         .iter()
@@ -429,7 +485,7 @@ fn geometry(
     } else {
         out.extend([0; 4]);
     }
-    Ok(out)
+    Ok((out, None))
 }
 
 fn near(a: &[[f32; 4]; 3], b: &[[f32; 4]; 3]) -> bool {
@@ -493,10 +549,20 @@ pub fn put(b: &[u8], a: &Arrays, target: &Target) -> Result<Changed, Refused> {
     let i = of.block as usize;
     let name = lossy(&name_of(&h, b, i));
     let s = Block::read(&h, b, of.block.into(), 0).or_else(refuse)?;
-    if int(&s.fields, "Skin").is_some_and(|s| s >= 0) {
-        return refuse(format!(
-            "{name} is skinned, and only static shapes can be made so far"
-        ));
+    let key = &a.key;
+    let skinned = int(&s.fields, "Skin").is_some_and(|s| s >= 0);
+    match (skinned, &a.skin) {
+        (true, None) => {
+            return refuse(format!(
+                "{name} is skinned, and the arrays have no weights ({key}_W and {key}_bones)"
+            ))
+        }
+        (false, Some(_)) => {
+            return refuse(format!(
+                "{key}_W: weights, and {name} has no skin; a skinned shape is made from one with --like"
+            ))
+        }
+        _ => {}
     }
     let desc = s.fields.iter().find(|f| f.name == "Vertex Desc");
     let had = match desc.map(|f| &f.value) {
@@ -519,6 +585,12 @@ pub fn put(b: &[u8], a: &Arrays, target: &Target) -> Result<Changed, Refused> {
     let root = h.roots(b)?.first().and_then(|r| u32::try_from(*r).ok());
     let root = root.and_then(|r| world_of(&g, &h, b, r));
     let mut notes = vec![];
+    let old = read_shape(&h, b, i).ok();
+    let skin = match (&a.skin, &old) {
+        (None, _) => None,
+        (Some(w), Some(mesh)) => Some((put_skin::old(&h, b, of.block, mesh)?, w)),
+        (Some(_), None) => return refuse(format!("{name}: its geometry can't be read")),
+    };
     let now = format!(
         "{} and {}",
         count(a.positions.len(), "vertex", "vertices"),
@@ -536,21 +608,43 @@ pub fn put(b: &[u8], a: &Arrays, target: &Target) -> Result<Changed, Refused> {
             };
             let emitter = int(&s.fields, "Particle Data Size").is_some_and(|n| n > 0)
                 || (0..h.sizes.len()).any(|e| h.kind(e) == b"NiPSysMeshEmitter" && emits(e));
-            let place = world_of(&g, &h, b, of.block);
-            world(a, place, root, "the shape", &mut notes);
+            // A skinned shape is placed by its bones.
+            if skin.is_none() {
+                let place = world_of(&g, &h, b, of.block);
+                world(a, place, root, "the shape", &mut notes);
+            }
+            let hung = match &skin {
+                None => None,
+                Some((from, weights)) => {
+                    put_skin::alone(&h, b, &name, from)?;
+                    Some(Hung {
+                        h: &h,
+                        b,
+                        old: from,
+                        weights,
+                        replaced: true,
+                        at: [from.blocks[1], from.blocks[2]],
+                    })
+                }
+            };
             let mut body = s.bytes[..sphere_at].to_vec();
-            body.extend(geometry(a, had, &needs, refs, emitter, &mut notes)?);
-            let (vertices, triangles) = (
-                int(&s.fields, "Num Vertices").unwrap_or(0),
-                int(&s.fields, "Num Triangles").unwrap_or(0),
-            );
+            let (rest, blocks) = geometry(a, had, &needs, refs, emitter, hung, &mut notes)?;
+            body.extend(rest);
+            // A skinned shape counts nothing of its own.
+            let counted = |field: &str| int(&s.fields, field).and_then(|n| usize::try_from(n).ok());
+            let (vertices, triangles) = match (&skin, &old) {
+                (Some(_), Some(old)) => (old.positions.len(), old.triangles.len()),
+                _ => (
+                    counted("Num Vertices").unwrap_or(0),
+                    counted("Num Triangles").unwrap_or(0),
+                ),
+            };
             notes.push(told(format!(
                 "{name}: {now} (it had {vertices} and {triangles})"
             )));
-            let old = read_shape(&h, b, i).ok();
-            let same = old.is_some_and(|old| {
+            let same = old.as_ref().is_some_and(|old| {
                 let corners = a.triangles.iter().map(|t| t.map(|v| v as u16));
-                old.positions == a.positions && old.triangles.into_iter().eq(corners)
+                old.positions == a.positions && old.triangles.iter().copied().eq(corners)
             });
             if !same {
                 notes.push(told(
@@ -559,6 +653,11 @@ pub fn put(b: &[u8], a: &Arrays, target: &Target) -> Result<Changed, Refused> {
             }
             let mut doc = NifDoc::open(b)?;
             doc.set_block(of.block, body);
+            if let (Some((from, _)), Some(blocks)) = (&skin, blocks) {
+                for (at, block) in from.blocks.into_iter().zip(blocks) {
+                    doc.set_block(at, block);
+                }
+            }
             (doc.bytes(), vec![])
         }
         Target::Like {
@@ -605,30 +704,48 @@ pub fn put(b: &[u8], a: &Arrays, target: &Target) -> Result<Changed, Refused> {
                 p.and_then(|p| number.get(&(p as usize)))
                     .map_or(-1, |p| *p as i32)
             };
-            let refs = [-1, link(of.shader), link(of.alpha)].map(i32::to_le_bytes);
+            // The skin data, the partitions and the instance come next.
+            let next = first + set.len() as u32;
+            let skin_at = if skin.is_some() { next as i32 + 2 } else { -1 };
+            let refs = [skin_at, link(of.shader), link(of.alpha)].map(i32::to_le_bytes);
             if h.kind(parent) == b"NiSwitchNode" {
                 notes.push(told(
                     "the new shape is under a switch node, which shows one of its children at a time".into(),
                 ));
             }
-            let place = world_of(&g, &h, b, parent as u32);
-            let whose = "the node that holds the new shape";
-            world(a, place, root, whose, &mut notes);
+            if skin.is_none() {
+                let place = world_of(&g, &h, b, parent as u32);
+                let whose = "the node that holds the new shape";
+                world(a, place, root, whose, &mut notes);
+            }
             let mut body = encode_net(doc.string(new)?, &[], -1);
-            body.extend(0x8000Eu32.to_le_bytes()); // the flags most of the game's shapes have
+            body.extend(0x8000Eu32.to_le_bytes()); // the flags most of the game's static shapes have
             let place = [
                 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0f32,
             ];
             body.extend(place.iter().flat_map(|v| v.to_le_bytes()));
             body.extend((-1i32).to_le_bytes()); // collision
-            body.extend(geometry(
-                a,
-                had,
-                &needs,
-                refs.as_flattened(),
-                false,
-                &mut notes,
-            )?);
+            let hung = skin.as_ref().map(|(from, weights)| Hung {
+                h: &h,
+                b,
+                old: from,
+                weights,
+                replaced: false,
+                at: [next, next + 1],
+            });
+            let (rest, blocks) =
+                geometry(a, had, &needs, refs.as_flattened(), false, hung, &mut notes)?;
+            body.extend(rest);
+            if let (Some((from, _)), Some([instance, data, partition])) = (&skin, blocks) {
+                let kind = h.kind(from.blocks[0] as usize);
+                for (kind, block) in [
+                    (&b"NiSkinData"[..], data),
+                    (b"NiSkinPartition", partition),
+                    (kind, instance),
+                ] {
+                    added.push((doc.append(kind, block)?, lossy(kind)));
+                }
+            }
             let shape = doc.append(b"BSTriShape", body)?;
             added.push((shape, "BSTriShape".into()));
             let mut d = doc.block(parent as u32).to_vec();

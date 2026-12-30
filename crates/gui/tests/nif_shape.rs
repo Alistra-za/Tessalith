@@ -152,7 +152,8 @@ fn what_an_npz_must_not_be() {
     assert!(why.contains("x_uv") && why.contains("[2, 3]"), "{why}");
     let why = edit(0, &|a| a.shape = vec![9]);
     assert!(why.contains("x_v"), "{why}");
-    for (k, say) in [("eye", "eye data"), ("W", "skinned"), ("bones", "skinned")] {
+    // Weights and the names of their bones go together.
+    for (k, say) in [("eye", "eye data"), ("W", "x_bones"), ("bones", "x_W")] {
         let mut all = arrays("x");
         all.push(floats(&format!("x_{k}"), &[3], &[0.0; 3]));
         let why = refused(&all, replace());
@@ -242,4 +243,121 @@ fn the_npz_is_not_written_over() {
     let e = got.unwrap_err().text;
     assert!(e.contains("--from"), "{e}");
     assert_eq!(std::fs::read(&from).unwrap(), npz);
+}
+
+/// The arrays that `export` writes of the skinned fixture's first shape, and the fixture.
+fn skinned() -> (Vec<u8>, Vec<Array>, String) {
+    let b = include_bytes!("../../nif/tests/fixtures/TestNifFile_Skinned_SE.nif").to_vec();
+    let (all, name) = exported(&b);
+    (b, all, name)
+}
+
+/// The arrays of the first skinned shape of the export of `mesh`, and its name.
+fn exported(mesh: &[u8]) -> (Vec<Array>, String) {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("m.nif"), mesh).unwrap();
+    let to = WriteTo {
+        out: d.path().join("out"),
+        ..WriteTo::default()
+    };
+    let inputs = [d.path().join("m.nif")];
+    nif_cmd::export(
+        &inputs,
+        false,
+        &Lookup::default(),
+        &to,
+        &engine::api::CancelToken::default(),
+        &mut |_| {},
+    )
+    .unwrap();
+    let b = std::fs::read(d.path().join("out/m.npz")).unwrap();
+    let npz = npz::Npz::open(&b).unwrap();
+    let name = npz.names.iter().find_map(|n| n.strip_suffix("_W")).unwrap();
+    let name = name.to_string();
+    let of = npz
+        .names
+        .iter()
+        .filter(|n| n.starts_with(&format!("{name}_")));
+    let all = of
+        .map(|n| npz.get(n, npz::MOST).unwrap().unwrap())
+        .collect();
+    (all, name)
+}
+
+fn on(mesh: &[u8], all: &[Array], name: &str) -> (Done, Row, Option<Vec<u8>>) {
+    let d = tempfile::tempdir().unwrap();
+    let (file, from) = (d.path().join("m.nif"), d.path().join("a.npz"));
+    std::fs::write(&file, mesh).unwrap();
+    std::fs::write(&from, npz::write(all).unwrap()).unwrap();
+    let to = WriteTo {
+        out: d.path().join("out"),
+        ..WriteTo::default()
+    };
+    let req = ShapeRequest {
+        from,
+        name: Some(name.into()),
+        replace: Some(name.into()),
+        ..ShapeRequest::default()
+    };
+    let mut rows = vec![];
+    let done = nif_cmd::shape(&file, &req, &Lookup::default(), &to, &mut |r| rows.push(r));
+    let written = std::fs::read(d.path().join("out/m.nif")).ok();
+    (done.unwrap(), rows.pop().unwrap(), written)
+}
+
+#[test]
+fn an_export_of_a_skinned_shape_goes_back() {
+    let (b, all, name) = skinned();
+    let (done, row, written) = on(&b, &all, &name);
+    let (_, notes) = state(&row);
+    assert_eq!(done.exit_code, 0, "{row:?}");
+    assert!(!notes.iter().any(|n| n.contains("not used")), "{notes:?}");
+    let (again, _) = exported(&written.unwrap());
+    for k in ["v", "t", "W", "bones", "skin2bone", "root2skin", "part"] {
+        let of = |v: &[Array]| v.iter().find(|a| a.name == format!("{name}_{k}")).cloned();
+        assert_eq!(of(&again), of(&all), "{k}");
+    }
+}
+
+#[test]
+fn skin_arrays_that_are_wrong_are_refused_by_name() {
+    let (b, all, name) = skinned();
+    let refused = |k: &str, f: &dyn Fn(&mut Array)| {
+        let mut all = all.clone();
+        let want = format!("{name}_{k}");
+        match all.iter_mut().find(|a| a.name == want) {
+            Some(a) => f(a),
+            None => panic!("no {want}"),
+        }
+        let (done, row, written) = on(&b, &all, &name);
+        assert_eq!((done.exit_code, written), (1, None), "{k}");
+        match state(&row).0 {
+            SetState::Refused(why) => assert!(why.contains(&want), "{k}: {why}"),
+            s => panic!("{s:?}"),
+        }
+    };
+    refused("W", &|a| a.shape = vec![a.shape.iter().product()]);
+    refused("bones", &|a| {
+        a.data = Data::F32(vec![0.0; a.shape[0]]);
+    });
+    refused("skin2bone", &|a| a.shape = vec![a.shape[0] * 16]);
+    refused("root2skin", &|a| a.shape = vec![2, 8]);
+    refused("part", &|a| {
+        a.data = Data::F32(vec![0.0; a.shape[0]]);
+    });
+}
+
+#[test]
+fn skin_arrays_beside_a_static_shape_are_told() {
+    let mut all = arrays("x");
+    for k in ["part", "root2skin", "skin2bone"] {
+        all.push(floats(&format!("x_{k}"), &[1], &[0.0]));
+    }
+    let (done, row, _) = run(&all, replace());
+    assert_eq!(done.exit_code, 0, "{row:?}");
+    let notes = state(&row).1;
+    let told = notes.iter().find(|n| n.contains("not used")).unwrap();
+    for k in ["x_part", "x_root2skin", "x_skin2bone"] {
+        assert!(told.contains(k), "{told}");
+    }
 }
