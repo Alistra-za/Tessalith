@@ -1143,21 +1143,31 @@ sdc nif shape step1\lantern.nif --from Glass.npz --like Lantern:0 -o step2
 
 - **`--replace`** gives the shape new vertices and triangles, in any number. Its name, place, shader, textures, alpha, extra data and collision stay. <!-- D:QC1 -->
 - **`--like`** makes a new shape with a copy of that shape's shader, texture set and alpha, named as in the `.npz`, under the same node (`--under` for another). It has no place of its own: `_v` counts from the node. <!-- D:QC1 -->
-- **The arrays** are those `export` writes: `<name>_v` and `_t`, and `_uv`, `_n`, `_c`, `_tan`, `_bit` as far as there are any. `_v`, `_n` and `_tan` count from the shape, not from the root; `_world` is not applied, and a note says when it differs. UVs have V downwards. A triangle's front is where its corners run counterclockwise. An `.npz` with several shapes needs `--name`. <!-- D:QC2 -->
+- **The arrays** are those `export` writes: `<name>_v` and `_t`, and `_uv`, `_n`, `_c`, `_tan`, `_bit` as far as there are any. `_v`, `_n` and `_tan` count from the shape, not from the root; `_world` is not applied. A note says where the shape stands when that isn't at the root, or when `_world` says otherwise. UVs have V downwards. A triangle's front is where its corners run counterclockwise. An `.npz` with several shapes needs `--name`. <!-- D:QC2 -->
 - **Sdc works out** the tangents when there are none (give `_tan` and `_bit` both or neither), the bounding sphere and the vertex layout. A normal that is no unit vector is made one. <!-- D:QC3 -->
-- **Refused:** a corner past the vertices, a value that is no finite number, more than 65,535 vertices or triangles, no UVs when the shader has textures, no normals unless the normal map is in model space, skinned shapes and eye data. <!-- D:QC4 -->
+- **Refused:** a corner past the vertices, a value that is no finite number, more than 65,535 vertices or triangles, no UVs when the shader has textures, no normals unless the normal map is in model space, skinned shapes, eye data, and an output that is the `.npz` itself. A note names arrays it doesn't take. <!-- D:QC4 -->
 
 After it, `.tri` and BodySlide files made for the old vertices no longer fit, and the collision is as it was: `sdc nif collision --replace` makes it anew. <!-- D:QC5 -->
 
-From Blender, this script writes the active object as `<name>.npz` beside the `.blend` file. Save the file first. The object needs a UV map; what it has in Blender's world is what `_v` holds, with +Z up and 1 game unit = 1.42875 cm.
+From Blender, this script writes the active object as `<name>.npz` beside the `.blend` file (a `:` or another character a file name can't have becomes `_` in the file's name). Save the file first. The object needs a UV map. +Z is up and 1 game unit is 1.42875 cm.
+
+**Where it lands.** `_v` counts from the shape, so Blender's origin becomes the shape's zero point (with `--like`, the zero point of its node). Many shapes stand somewhere else than the mesh's zero point, and `sdc nif shape` says so in a note with the place. For such a one, model where the part is to be in the mesh, run `sdc nif export` on the mesh, put the `.npz` beside the `.blend` file and set `PLACE` to its name and the shape's (with `--like`, the node's). The script then counts `_v` from that place.
 
 ```python
-import bpy, numpy as np
+import bpy, mathutils, re, numpy as np
 CM = 1.42875  # one game unit
+PLACE = None  # for a shape that has a place of its own: ("dagger.npz", "Scb")
 obj = bpy.context.active_object
+place = mathutils.Matrix()
+if PLACE:
+    z, at = np.load(bpy.path.abspath("//" + PLACE[0])), PLACE[1] + "_world"
+    of = z[at] if at in z else z["nodeworld"][list(z["nodes"]).index(PLACE[1])]
+    place = mathutils.Matrix(of.tolist())
+units = mathutils.Matrix.Scale(100 * bpy.context.scene.unit_settings.scale_length / CM, 4)
+into = place.inverted() @ units @ obj.matrix_world
 mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
-mesh.transform(obj.matrix_world)
-if obj.matrix_world.determinant() < 0:
+mesh.transform(into)
+if into.determinant() < 0:
     mesh.flip_normals()
 uv = mesh.uv_layers.active.data
 keys, verts, tris = {}, [], []
@@ -1168,13 +1178,15 @@ for t in mesh.loop_triangles:
         key = (v, *uv[i].uv, *(round(x, 4) for x in n))  # and so do UV seams
         if key not in keys:
             keys[key] = len(verts)
-            co = mesh.vertices[v].co * (100 * bpy.context.scene.unit_settings.scale_length / CM)
-            verts.append((*co, uv[i].uv[0], 1 - uv[i].uv[1], *n))
+            verts.append((*mesh.vertices[v].co, uv[i].uv[0], 1 - uv[i].uv[1], *n))
         tris.append(keys[key])
 a = np.array(verts, np.float32)
-np.savez(bpy.path.abspath("//" + obj.name + ".npz"), **{
-    obj.name + "_v": a[:, :3], obj.name + "_uv": a[:, 3:5], obj.name + "_n": a[:, 5:],
-    obj.name + "_t": np.array(tris, np.int32).reshape(-1, 3)})
+out = {obj.name + "_v": a[:, :3], obj.name + "_uv": a[:, 3:5], obj.name + "_n": a[:, 5:],
+       obj.name + "_t": np.array(tris, np.int32).reshape(-1, 3)}
+if PLACE:
+    out[obj.name + "_world"] = np.array(place, np.float32)
+file = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", obj.name) + ".npz"
+np.savez(bpy.path.abspath("//" + file), **out)
 ```
 
 ### Draw a mesh
