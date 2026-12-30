@@ -5,12 +5,15 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-226
+- Next number: bug-229
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-228 | 2026-12-30 | NB-17 review 3 | 3 | After two base names met with identical bytes, an unchanged Pack is refused each time (the window asks each time). Nothing is lost (Note OX5). | Minor, edge case | vfs/src/pack.rs | open |
+| bug-227 | 2026-12-30 | NB-16 review 2 | N4 | No test has the .hkx files lying loose beside an archive that holds the mesh. | Minor, test gap | gui/tests/nif_bones.rs | open |
+| bug-226 | 2026-12-30 | NB-16 review 2 | N1, N2 | `nif check`, bones: with --mo2 one unreadable active .bsa stops the search for the skeleton before the mesh's own folder is tried; the project path is cut at its last `meshes`, not only at a leading `Data\`. | Minor, edge case | gui/src/nif_cmd/sources.rs, gui/src/nif_cmd/bones.rs | open |
 | bug-225 | 2026-12-29 | NB-17 review 2 | m1, m2, m4 | Pack window: with a record without writers the question can list an archive that a shrinking Pack keeps; after a stopped replacement the row says "writer not recorded" though the record knows it. No test stops an approved replacement after the swap. | Minor, edge case | gui/src/model/pack.rs, vfs/src/pack.rs | open |
 | bug-224 | 2026-12-29 | NB-17 review 2 | m3 | With a typed name or folder, the Pack window asks about Create's textures archive only after everything is compressed, and Replace compresses it again. | Minor, normal use | gui/src/model/pack.rs, vfs/src/pack.rs | open |
 | bug-223 | 2026-12-29 | NB-15 review 2 | R2-2 | Adding a controller or clip puts a second BSXFlags beside a damaged one. | Minor, edge case | nif/src/edit/structural.rs | open |
