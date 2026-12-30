@@ -1,10 +1,13 @@
 //! Names and values of scripted edits (Note KB).
 mod builder;
 use builder::scenes;
-use nif::edit::assign::{names, object_fields, ops, parse, step, Assignment, Lacks, Step};
-use nif::edit::{apply, Op, Outcome};
+use nif::edit::assign::{
+    animation_notes, names, object_fields, ops, parse, step, Assignment, Lacks, Step,
+};
+use nif::edit::{anchor_role, apply, keys_of, Op, Outcome, Role};
 use nif::fields::{locate, Field, Value};
 use nif::header::Header;
+use nif::keys::KeyData;
 use nif::model::{read_model, NifModel};
 use nif::write::NifDoc;
 
@@ -738,4 +741,92 @@ fn a_value_that_a_clip_drives_is_not_animated_beside_it() {
     let want = Lacks::Managed("animate.emissive_multiple".into());
     assert_eq!(put(&b, shape, &line("emissive_multiple")), Err(want));
     assert_eq!(shows(&b, shape, "animate.emissive_multiple"), None);
+}
+
+/// `rooted` with two controllers of the emissive multiple; the second plays.
+fn twice_animated() -> Vec<u8> {
+    let b = set(&rooted(), 0, "animate.emissive_multiple=0:1,1:2");
+    let (_, m) = open(&b);
+    let c = m.ctrls.values().next().expect("one");
+    let add = Op::AddController {
+        at: anchor_role(&m, Some(0), Role::Shader).expect("a shader"),
+        class: c.class.to_string(),
+        var: c.var,
+        keys: keys_of(&b, &m, c.block, None).expect("keys"),
+        flags: 0x48,
+        freq: 1.0,
+        start: 0.0,
+        stop: 1.0,
+    };
+    apply(&b, &[add]).unwrap().bytes
+}
+
+fn chain(b: &[u8]) -> Vec<u32> {
+    let (_, m) = open(b);
+    let l = m.lighting.values().next().expect("a shader");
+    l.prop.ctrls.clone()
+}
+
+#[test]
+fn of_several_controllers_the_last_gets_the_keys_and_none_takes_all() {
+    let b = twice_animated();
+    let [first, last] = chain(&b)[..] else {
+        panic!("two");
+    };
+    let now = set(&b, 0, "animate.emissive_multiple=0:5,1:6");
+    let (_, m) = open(&now);
+    let value = |c| match keys_of(&now, &m, c, None).unwrap() {
+        KeyData::Float(g) => g.keys[0].value,
+        k => panic!("{k:?}"),
+    };
+    assert_eq!((value(first), value(last)), (1.0, 5.0));
+    let none = set(&b, 0, "animate.emissive_multiple=none");
+    assert_eq!(chain(&none), Vec::<u32>::new());
+}
+
+/// `rooted`'s controller with `flags`, `frequency` and a stop time of `stop`.
+fn altered(flags: u16, frequency: f32, stop: f32) -> Vec<u8> {
+    let b = set(&rooted(), 0, "animate.emissive_multiple=0:1,2:2");
+    let mut d = NifDoc::open(&b).unwrap();
+    let c = chain(&b)[0];
+    d.patch(c, 4, &flags.to_le_bytes()).unwrap();
+    d.patch(c, 6, &frequency.to_le_bytes()).unwrap();
+    d.patch(c, 18, &stop.to_le_bytes()).unwrap();
+    d.bytes()
+}
+
+fn kept(b: &[u8], text: &str) -> Vec<String> {
+    let (h, m) = open(b);
+    animation_notes(&h, b, &m, 0, &given(text))
+}
+
+/// What a line says must come true, or be said not to.
+#[test]
+fn what_a_controller_keeps_is_told_and_one_that_is_off_is_switched_on() {
+    let line = "animate.emissive_multiple=0:1,2:2";
+    assert_eq!(kept(&altered(0x48, 1.0, 2.0), line), Vec::<String>::new());
+    let slow = altered(0x4C, 4.0, 2.0);
+    let said = kept(&slow, line).join("\n");
+    assert!(
+        said.contains("frequency of 4") && said.contains("plays once"),
+        "{said}"
+    );
+    assert!(put(&slow, 0, line).unwrap() == slow, "nothing to change");
+    let said = kept(&altered(0x4A, 1.0, 0.5), line).join("\n");
+    assert!(
+        said.contains("there and back") && said.contains("cut off"),
+        "{said}"
+    );
+    // Off, and cut off: the line that would play is not there.
+    let off = altered(0x40, 1.0, 0.5);
+    assert_eq!(shows(&off, 0, "animate.emissive_multiple"), None);
+    assert!(kept(&off, line).join("\n").contains("switched off"));
+    let on = set(&off, 0, line);
+    let (_, m) = open(&on);
+    let c = &m.ctrls[&chain(&on)[0]];
+    assert_eq!((c.flags, c.start, c.stop), (0x48, 0.0, 2.0));
+    assert_eq!(
+        shows(&on, 0, "animate.emissive_multiple").as_deref(),
+        Some("0:1,2:2")
+    );
 }

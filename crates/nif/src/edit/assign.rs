@@ -526,8 +526,67 @@ fn drivers(m: &NifModel, property: u32, of: Animated) -> Vec<u32> {
     chain.iter().filter(drives).copied().collect()
 }
 
+fn active(m: &NifModel, ctrl: u32) -> bool {
+    let c = m.ctrls.get(&ctrl);
+    c.is_some_and(|c| u32::from(c.flags) & CTRL_ACTIVE != 0)
+}
+
+/// What the controller that gets the keys keeps, and why the line isn't what plays.
+pub fn animation_notes(
+    h: &Header,
+    b: &[u8],
+    m: &NifModel,
+    shape: u32,
+    a: &Assignment,
+) -> Vec<String> {
+    let What::Animate {
+        of,
+        keys: Some(keys),
+    } = &a.what
+    else {
+        return vec![];
+    };
+    let role = match of.owner() {
+        Owner::Shader => Role::Shader,
+        Owner::Alpha => Role::Alpha,
+    };
+    let property = anchor_role(m, Some(shape), role);
+    let last = property.and_then(|p| drivers(m, p.block, *of).last().copied());
+    let Some(c) = last
+        .filter(|&c| !m.managed(c))
+        .and_then(|c| m.ctrls.get(&c))
+    else {
+        return vec![];
+    };
+    let mut v = vec![];
+    if c.frequency != 1.0 {
+        v.push(format!(
+            "the controller keeps its frequency of {}, so the seconds of the keys aren't the game's",
+            c.frequency
+        ));
+    }
+    match (c.flags >> 1) & 3 {
+        0 => {}
+        1 => v.push("the controller keeps its cycle, which runs there and back".into()),
+        _ => v.push("the controller keeps its cycle, which plays once".into()),
+    }
+    let times = points(keys);
+    let same = keys_of_in(h, b, m, c.block, None).is_ok_and(|now| same_points(&now, keys));
+    let cut =
+        times.first().is_some_and(|k| k.0 < c.start) || times.last().is_some_and(|k| k.0 > c.stop);
+    if !active(m, c.block) {
+        v.push("the controller was switched off and is on now".into());
+    } else if same && cut {
+        v.push(format!(
+            "keys are cut off: the controller runs from {} to {} seconds",
+            c.start, c.stop
+        ));
+    }
+    v
+}
+
 /// The `animate.` lines of a shape: of each value the controller that plays, the last one, when its keys can be given
-/// back. A clip's controller is left out: the clip has the keys.
+/// back. A clip's controller and one that is switched off are left out: what they have doesn't play.
 fn animations(h: &Header, b: &[u8], m: &NifModel, shape: u32) -> Vec<(String, String)> {
     let line = |of: &Animated| {
         let role = match of.owner() {
@@ -536,9 +595,9 @@ fn animations(h: &Header, b: &[u8], m: &NifModel, shape: u32) -> Vec<(String, St
         };
         let property = anchor_role(m, Some(shape), role)?.block;
         let ctrl = *drivers(m, property, *of).last()?;
-        let keys = keys_of_in(h, b, m, ctrl, None)
-            .ok()
-            .filter(|_| !m.managed(ctrl))?;
+        // A line says that the value plays.
+        let plays = !m.managed(ctrl) && active(m, ctrl);
+        let keys = keys_of_in(h, b, m, ctrl, None).ok().filter(|_| plays)?;
         let value: Vec<String> = points(&keys)
             .iter()
             .map(|(t, v)| {
@@ -615,20 +674,26 @@ fn animate(
         }),
     };
     let base = keys_of_in(h, b, m, last, None).unwrap_or_else(|_| empty(keys));
-    if same_points(&base, keys) {
+    let same = same_points(&base, keys);
+    // One that is off gets its times and is switched on, also when it has the keys.
+    if same && active(m, last) {
         return Ok(vec![]);
     }
     if m.managed(last) {
         return Err(Lacks::Managed(format!("{ANIMATE_PREFIX}{}", of.name)));
     }
     let at = ctrl(have.len() - 1)?;
-    let mut ops = vec![Op::SetKeys {
-        at: at.clone(),
-        clip: None,
-        clip_name: None,
-        keys: keys.clone(),
-        base,
-    }];
+    let mut ops = vec![];
+    // Keys that are there keep their tangents.
+    if !same {
+        ops.push(Op::SetKeys {
+            at: at.clone(),
+            clip: None,
+            clip_name: None,
+            keys: keys.clone(),
+            base,
+        });
+    }
     // The controller's own times cut the keys off.
     for (field, time) in [(Field::StartTime, start), (Field::StopTime, stop)] {
         let value = Value::F32(time.to_bits());

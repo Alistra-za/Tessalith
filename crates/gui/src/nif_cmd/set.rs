@@ -381,6 +381,9 @@ fn edit(
             let Ok(Step::Ops(ops)) = assign::step(&h, &bytes, &m, object, a) else {
                 return Err(format!("{name}: {} can't be set", a.name));
             };
+            for kept in assign::animation_notes(&h, &bytes, &m, object, a) {
+                note(format!("{name}: {}: {kept}", a.name));
+            }
             if ops.is_empty() {
                 continue;
             }
