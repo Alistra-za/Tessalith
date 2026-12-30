@@ -2555,6 +2555,63 @@ fn says_no_texture_set(mut m: AppModel, case: &str) -> bool {
     listed
 }
 
+fn check_restarted_statics(db: &Path, expected: StaticsStatus) {
+    use sdc_gui::model::cs_pbr::statics_text;
+
+    let d = tempfile::tempdir().unwrap();
+    let mut m = rock_on(d.path(), db);
+    let v = view_of(&m, ROCK);
+    let unused = statics_text(&StaticsStatus::Unused);
+    let rows = problems(&m);
+    let info = rows.iter().find(|p| p.text == unused).map(|p| p.level);
+    assert_eq!(
+        (m.statics_status(&v), info),
+        (
+            Some(expected.clone()),
+            (expected == StaticsStatus::Unused).then_some(Level::Info)
+        )
+    );
+    assert!(m.pgp_entry_wanted(&v));
+    export_through(&mut m);
+    idle(&mut m);
+    let json: Value = serde_json::from_slice(&std::fs::read(pgp_json_path(&m)).unwrap()).unwrap();
+    assert_eq!(json["entries"].as_array().unwrap().len(), 1, "{json}");
+    m.select_set(&v.key);
+    let mut h = tall(m);
+    h.run();
+    if h.query_by_label("EDIDs (the file names, exact case):")
+        .is_none()
+    {
+        h.get_by_label(sdc_gui::ui::cs_pbr::SECTION).click();
+        h.run();
+    }
+    h.get_by_label(&statics_text(&expected));
+}
+
+#[test]
+fn restarted_statics_with_disabled_origins_do_not_claim_the_diffuse_is_unused() {
+    let inst = esm_instance();
+    run_scan(
+        inst.path(),
+        &std::sync::atomic::AtomicBool::new(false),
+        &|_| {},
+    );
+    let db = inst.path().join("scan.db");
+    let mut store = modscan::store::Store::open(&db).unwrap();
+    assert!(!store.mods().unwrap().is_empty());
+    store.begin_scan().unwrap();
+    assert!(store.mods().unwrap().is_empty());
+    drop(store);
+    check_restarted_statics(&db, StaticsStatus::Unsettled);
+}
+
+#[test]
+fn restarted_statics_after_plugin_cancel_still_report_an_unused_diffuse() {
+    let inst = esm_instance();
+    let db = cancelled_plugin_scan(inst.path());
+    check_restarted_statics(&db, StaticsStatus::Unused);
+}
+
 #[test]
 fn a_scan_cancelled_while_it_reads_the_plugins_claims_no_missing_record() {
     let inst = esm_instance();
