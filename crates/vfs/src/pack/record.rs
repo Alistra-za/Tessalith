@@ -38,6 +38,10 @@ pub(crate) struct Record {
     pub version: u64,
     pub name: String,
     pub files: Vec<FileEntry>,
+    /// Who had a file that `files` no longer lists as it was, while something may still hold those bytes. Only the
+    /// records of other base names read it (Note OX): for this record's own runs such a file is unrecorded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub released: Vec<FileEntry>,
 }
 
 impl Record {
@@ -46,6 +50,7 @@ impl Record {
             version: 2,
             name: name.to_owned(),
             files,
+            released: Vec::new(),
         }
     }
 
@@ -310,6 +315,7 @@ pub(super) fn other_claims(
                     .push(file.to_string());
                 claims.entries.push(f);
             }
+            claims.entries.extend(record.released);
         } else {
             claims.complete = false;
             claims.unreadable.push(file.into_owned());

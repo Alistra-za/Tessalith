@@ -1867,6 +1867,11 @@ fn pack_impl(
         found,
         by: me,
         carried: Vec::new(),
+        had: record
+            .iter()
+            .flat_map(|r| r.files.iter().chain(&r.released))
+            .cloned()
+            .collect(),
     };
     let published = if let (Some(check), Some(ask)) = (&archive_check, ask) {
         let names: Vec<_> = summary.iter().map(|a| a.file_name.clone()).collect();
@@ -2666,7 +2671,9 @@ impl CreatePublish<'_> {
                 .filter(|f| !is_archive(&f.file) || self.record.carried.contains(f))
                 .cloned()
                 .collect();
-            let trimmed = Record::new(&record.name, plugins).to_bytes();
+            let mut trimmed = Record::new(&record.name, plugins);
+            trimmed.released = publish::unlisted(&self.record.had, &trimmed.files);
+            let trimmed = trimmed.to_bytes();
             // An absent archive must lose its claim too: someone can put its old bytes back at any time.
             publish::write_record(
                 self.dirs,
@@ -2953,7 +2960,9 @@ fn create_provisional(
             pending_removal: true,
         }))
         .chain(record.carried.iter().cloned());
-    Record::new(base, entries.collect())
+    let mut provisional = Record::new(base, entries.collect());
+    provisional.released = publish::unlisted(&record.had, &provisional.files);
+    provisional
 }
 
 /// A file to pack: where it is, its path relative to the input, its stored name and its size at the walk.

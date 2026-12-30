@@ -4230,9 +4230,13 @@ fn a_later_publish_failure_puts_the_old_archive_back_at_an_emptied_install() {
     assert_ne!(new, old);
     assert_eq!(fx.read("X1.bsa"), b"blocker");
     assert_eq!(fx.record_files(), ["X.bsa", "X1.esp"]);
-    let record = std::fs::read_to_string(fx.record_path()).unwrap();
-    assert!(record.contains(&sha(&new)));
-    assert!(!record.contains(&sha(&old)));
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fx.record_path()).unwrap()).unwrap();
+    let (listed, released) = (record["files"].to_string(), record["released"].to_string());
+    assert!(listed.contains(&sha(&new)));
+    assert!(!listed.contains(&sha(&old)));
+    // The old archive is back, so another base still learns who wrote it (Note OX5).
+    assert!(released.contains(&sha(&old)));
 }
 
 #[test]
@@ -5693,6 +5697,76 @@ fn a_read_only_loader_that_stays_does_not_stop_the_run() {
     set(true);
     po.loader_plugin = false;
     let r = do_pack(&po);
+    set(false);
+    r.unwrap();
+}
+
+/// The second Create `X1` of `overlapping`'s folder, under `X1`.
+fn other_create(fx: &Fx) -> CreateOptions {
+    let mut co = fx.opts();
+    co.input = fx.root.join("Other");
+    co.name = "X1".into();
+    co
+}
+
+fn assert_pack_refuses_x1_textures(fx: &Fx, po: &PackOptions) {
+    let before = listing(&fx.dest);
+    let e = do_pack(po).unwrap_err();
+    assert!(
+        matches!(&e, PackError::OtherRecipe(p) if p == &[fx.dest.join("X1 - Textures.bsa")]),
+        "{e}"
+    );
+    assert_eq!(listing(&fx.dest), before);
+}
+
+/// Create no longer writes its textures archive and keeps it for `X`'s sake: its claim stays.
+#[test]
+fn a_create_that_keeps_an_archive_still_claims_it() {
+    let fx = Fx::new();
+    let po = overlapping(&fx);
+    let r = run(&other_create(&fx)).unwrap();
+    assert!(warned(
+        &r.pack.warnings,
+        "X1 - Textures.bsa is no longer written and was kept"
+    ));
+    // Twice: the run after must carry the claim on.
+    run(&other_create(&fx)).unwrap();
+    assert_pack_refuses_x1_textures(&fx, &po);
+}
+
+/// Create stopped after it released its own record and before it moved the archive.
+#[test]
+fn a_create_killed_before_the_move_still_claims_its_archive() {
+    let fx = Fx::new();
+    let po = overlapping(&fx);
+    let mut co = other_create(&fx);
+    co.max_size = 4000;
+    std::fs::write(co.input.join(r"meshes\m.nif"), noise(3000, 21)).unwrap();
+    let hooks = TestHooks {
+        after_let_go: Some(Box::new(|| panic!("interrupted"))),
+        ..TestHooks::default()
+    };
+    interrupt(|| hooked(&co, hooks));
+    assert_pack_refuses_x1_textures(&fx, &po);
+}
+
+#[test]
+fn a_read_only_loader_that_stays_does_not_stop_a_create() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    let mut co = fx.opts();
+    co.loader_plugin = true;
+    run(&co).unwrap();
+    do_pack(&po).unwrap();
+    let esp = fx.dest.join("X.esp");
+    let set = |on: bool| {
+        let mut p = std::fs::metadata(&esp).unwrap().permissions();
+        p.set_readonly(on);
+        std::fs::set_permissions(&esp, p).unwrap();
+    };
+    set(true);
+    // Create without the switch: its `X.esp` is stale, and Pack's textures archive still needs it.
+    let r = run(&fx.opts());
     set(false);
     r.unwrap();
 }

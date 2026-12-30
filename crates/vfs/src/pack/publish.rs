@@ -208,6 +208,19 @@ pub(super) struct RecordFile {
     /// The recipe publishing, and the entries it keeps in the record without writing them.
     pub by: Writer,
     pub carried: Vec<FileEntry>,
+    /// Every entry, listed or released, of the record this run found.
+    pub had: Vec<FileEntry>,
+}
+
+/// `had`'s entries that `files` does not list as they were: the next record releases them, not forgets them.
+pub(super) fn unlisted(had: &[FileEntry], files: &[FileEntry]) -> Vec<FileEntry> {
+    let mut out: Vec<FileEntry> = Vec::new();
+    for h in had {
+        if !files.contains(h) && !out.contains(h) {
+            out.push(h.clone());
+        }
+    }
+    out
 }
 
 /// Publishes `targets` and removes `stale`; returns the stale files removed.
@@ -270,6 +283,7 @@ pub(super) fn publish(
         })
         .chain(record.carried.iter().cloned())
         .collect();
+    let wrote: Vec<String> = targets.iter().map(|t| t.name.clone()).collect();
     for (n, t) in targets.into_iter().enumerate() {
         hooks.at(Step::BeforeTarget(n), &dirs.sdc);
         let path = dirs.dest.join(&t.name);
@@ -372,7 +386,14 @@ pub(super) fn publish(
         hooks.at(Step::AfterStale(n), &dirs.sdc);
     }
 
-    let last = Record::new(name, finals).to_bytes();
+    let mut last = Record::new(name, finals);
+    last.released = unlisted(&record.had, &last.files);
+    // Now a claim ends: the run replaced the file, or it is gone.
+    last.released.retain(|f| {
+        !wrote.iter().any(|w| w.eq_ignore_ascii_case(&f.file))
+            && !super::is_gone(&dirs.dest.join(&f.file))
+    });
+    let last = last.to_bytes();
     write_record(dirs, run, &record.path, &last, Some(&provisional), &written)?;
     hooks.at(Step::D, &dirs.sdc);
     Ok(removed)
