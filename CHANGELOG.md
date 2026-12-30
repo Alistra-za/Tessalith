@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Fixed: Pack keeps a loader plugin while its archive stays under other capitals, in a folder that tells upper and lower case apart.
-- Fixed: Pack and Create stop before anything moves when a file they would replace or remove is open in another program.
+- Fixed: Pack and Create stop before anything moves when a file they would replace or remove is open in another program (`sdc pack` then exits with 3, not 1).
 - Fixed: Pack refuses a read-only archive before it compresses anything, and the window before it asks.
 - Fixed: With a typed name or folder, the Pack window asks about Create's textures archive before it compresses, not after.
 - Fixed: Pack no longer refuses to write an archive again when its bytes haven't changed, just because another name's record lists it for Create.

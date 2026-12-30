@@ -2124,12 +2124,19 @@ fn refuse_unmovable(dest: &Path, targets: &[Target], stale: &[Stale]) -> Result<
         let path = dest.join(name);
         refuse_read_only(&path)?;
         // Opened as publishing will, and let go at once.
-        let why = match publish::hold(&path).map_err(io_at(&path))? {
-            publish::Hold::InUse => "the file is open in another program",
-            publish::Hold::NotAFile => "it is a link or a folder, not a file",
-            publish::Hold::File { .. } | publish::Hold::Missing => continue,
-        };
-        return Err(io_at(&path)(io::Error::other(why)));
+        match publish::hold(&path).map_err(io_at(&path))? {
+            publish::Hold::InUse => {
+                let why = io::Error::other("the file is open in another program");
+                return Err(io_at(&path)(why));
+            }
+            publish::Hold::NotAFile => {
+                return Err(PackError::Usage(format!(
+                    "{} is a link or a folder, not a file; move it away first",
+                    path.display()
+                )));
+            }
+            publish::Hold::File { .. } | publish::Hold::Missing => {}
+        }
     }
     Ok(())
 }
