@@ -14,6 +14,7 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime};
+use vfs::archive::Seen;
 use vfs::pack::{
     check_pack_name, default_name, pack_approved, parse_size, Loose, PackError, PackOptions,
     PackReport, Progress, Recorded, WrittenBy, DEFAULT_MAX_SIZE,
@@ -456,9 +457,15 @@ impl AppModel {
                     return;
                 }
                 Ok(found) => {
-                    let names: Vec<String> = found.iter().map(|a| a.file.clone()).collect();
+                    let shown: Vec<(String, Seen)> = found
+                        .iter()
+                        .map(|a| {
+                            let (len, modified) = (a.bytes, a.modified);
+                            (a.file.clone(), Seen { len, modified })
+                        })
+                        .collect();
                     let cancelled = || cancel.load(Ordering::Relaxed);
-                    let r = pack_approved(&opts, &names, &cancelled, &mut |p| {
+                    let r = pack_approved(&opts, &shown, &cancelled, &mut |p| {
                         // Never blocks (unbounded channel); an error only means the dialog's model is gone.
                         let _ = tx.send(Msg::Progress(p));
                         if let Some(h) = hold.take() {
