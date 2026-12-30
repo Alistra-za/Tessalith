@@ -289,6 +289,9 @@ pub enum Row {
         shapes: Vec<ExportShape>,
         /// Shapes that are not in it, and why.
         skipped: Vec<String>,
+        /// What the arrays of its shapes leave out, or pass on as the file has it.
+        #[serde(default)]
+        notes: Vec<String>,
     },
     /// The clips of one NIF as text.
     Clips {

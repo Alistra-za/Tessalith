@@ -303,6 +303,7 @@ fn rows() -> Vec<Row> {
                 triangles: 1,
             }],
             skipped: vec!["x".into()],
+            notes: vec!["y".into()],
         },
         Row::Clips {
             path: path.clone(),

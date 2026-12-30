@@ -248,6 +248,7 @@ fn lines(row: &Row) -> Vec<String> {
             state: s,
             shapes,
             skipped,
+            notes,
         } => {
             t.push(state(path, out, s));
             t.extend(shapes.iter().map(|s| {
@@ -255,6 +256,7 @@ fn lines(row: &Row) -> Vec<String> {
                 format!("  {}: #{}, {v} vertices, {f} triangles", s.name, s.block)
             }));
             t.extend(skipped.iter().map(|s| format!("  left out: {s}")));
+            after(&mut t, notes, &[]);
         }
         Row::Clips {
             path,
@@ -934,6 +936,7 @@ mod tests {
                 triangles: 2,
             }],
             skipped: vec!["Smoke".into()],
+            notes: vec![],
         };
         let want = "written: out.npz\n  Door: #5, 4 vertices, 2 triangles\n  left out: Smoke";
         shows(row, want);

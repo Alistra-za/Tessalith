@@ -238,6 +238,40 @@ fn a_change_that_adds_an_error_is_refused() {
     assert_eq!(done.exit_code, 1, "{r}");
 }
 
+fn export(b: &[u8]) -> Value {
+    let d = tempfile::tempdir().unwrap();
+    let p = [put(d.path(), "a.nif", b)];
+    let to = WriteTo {
+        out: d.path().join("out"),
+        ..WriteTo::default()
+    };
+    let (done, r) = rows(|row| {
+        let c = CancelToken::default();
+        nif_cmd::export(&p, false, &Lookup::default(), &to, &c, row)
+    });
+    assert_eq!(done.exit_code, 0, "{r}");
+    r
+}
+
+#[test]
+fn export_says_what_it_leaves_out_and_passes_on() {
+    let r = export(&quad(|q| {
+        q.triangles = vec![[0, 1, 2], [0, 2, 9], [0, 9, 3]];
+        q.at[3][1] = f32::INFINITY;
+    }));
+    let notes = r[0]["notes"].to_string();
+    assert!(
+        notes.contains("2 triangles name a vertex past the 4 there are and are left out, the first is triangle 1"),
+        "{r}"
+    );
+    assert!(
+        notes.contains("1 vertex positions are no number or not finite, the first vertex 3"),
+        "{r}"
+    );
+    let r = export(&mesh(&[Quad::default()]));
+    assert_eq!(r[0]["notes"], json!([]), "{r}");
+}
+
 fn diff(a: &[u8], b: &[u8]) -> Value {
     let d = tempfile::tempdir().unwrap();
     let (a, b) = (put(d.path(), "a.nif", a), put(d.path(), "b.nif", b));

@@ -14,6 +14,7 @@ use nif::header::Header;
 use nif::model::{read_model, NifModel, ShapeModel};
 use nif::net::read_net;
 use nif::shape_head::ShapeKind;
+use nif::stored::stored;
 use nif::text::{label, lossy, LABEL_CAP};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,13 +30,14 @@ pub fn export(
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
     beside("npz", (inputs, recursive), lookup, to, cancel, row, |b| {
-        let (bytes, shapes, skipped) = arrays(b, npz::MOST)?;
+        let (bytes, shapes, skipped, notes) = arrays(b, npz::MOST)?;
         let row = |path, out, state| Row::Export {
             path,
             out,
             state,
             shapes,
             skipped,
+            notes,
         };
         Ok((Some(bytes), row))
     })
@@ -150,7 +152,7 @@ fn matrices(name: String, v: &[Mat4]) -> Array {
     floats(name, &[v.len(), 4, 4], v.as_flattened().concat())
 }
 
-type Exported = (Vec<u8>, Vec<ExportShape>, Vec<String>);
+type Exported = (Vec<u8>, Vec<ExportShape>, Vec<String>, Vec<String>);
 
 /// The npz of a NIF, what is in it, and which shapes and nodes aren't and why. A shape that would bring the values of
 /// all over `room` is left out: a small file can name one skin many times.
@@ -158,7 +160,7 @@ fn arrays(b: &[u8], mut room: usize) -> Result<Exported, String> {
     let h = Header::parse(b).map_err(|e| e.to_string())?;
     let m = read_model(b).map_err(|e| e.to_string())?;
     let g = read_graph(&h, b);
-    let (mut all, mut shapes) = (vec![], vec![]);
+    let (mut all, mut shapes, mut notes) = (vec![], vec![], vec![]);
     let (mut skipped, others) = unread(&h, &m, &g);
     for (block, name) in keys(&m)? {
         match shape_arrays(&h, b, &m, &g, block, room) {
@@ -168,6 +170,7 @@ fn arrays(b: &[u8], mut room: usize) -> Result<Exported, String> {
             )),
             Ok(a) => {
                 room -= a.values();
+                notes.extend(amiss(&h, b, &m, block, &name));
                 shapes.push(ExportShape {
                     block,
                     vertices: a.positions.len(),
@@ -191,7 +194,33 @@ fn arrays(b: &[u8], mut room: usize) -> Result<Exported, String> {
     out.extend(all);
     out.extend(nodes(&h, b, &g)?);
     out.push(text("source".into(), hash(b)));
-    Ok((npz::write(&out)?, shapes, skipped))
+    Ok((npz::write(&out)?, shapes, skipped, notes))
+}
+
+/// What the arrays of an exported shape leave out of the file, or pass on as it is.
+fn amiss(h: &Header, b: &[u8], m: &NifModel, block: u32, name: &str) -> Vec<String> {
+    let kind = m.shape(block).map(|s| s.kind);
+    let of = kind.and_then(|k| stored(h, b, block, k).ok().flatten());
+    let Some(s) = of else {
+        return vec![];
+    };
+    let n = s.positions.len();
+    let mut out = vec![];
+    let past = |t: &[u16; 3]| t.iter().any(|&v| usize::from(v) >= n);
+    if let Some(first) = s.triangles.iter().position(past) {
+        let count = s.triangles.iter().filter(|t| past(t)).count();
+        out.push(format!(
+            "{name}: {count} triangles name a vertex past the {n} there are and are left out, the first is triangle {first}"
+        ));
+    }
+    let odd = |p: &[f32; 3]| !p.iter().all(|v| v.is_finite());
+    if let Some(first) = s.positions.iter().position(odd) {
+        let count = s.positions.iter().filter(|p| odd(p)).count();
+        out.push(format!(
+            "{name}: {count} vertex positions are no number or not finite, the first vertex {first}"
+        ));
+    }
+    out
 }
 
 /// The mesh shapes that the reader left out, and what else is missing.
@@ -472,7 +501,7 @@ mod tests {
         let slow = Mutex::new((0u128, String::new()));
         let one = |p: &PathBuf| -> Result<(), String> {
             let (b, at) = (std::fs::read(p).unwrap(), std::time::Instant::now());
-            let (npz, _, skipped) = arrays(&b, npz::MOST)?;
+            let (npz, _, skipped, _) = arrays(&b, npz::MOST)?;
             let m = read_model(&b).map_err(|e| e.to_string())?;
             let (back, _) = import(&b, &m, &npz)?;
             let took = (at.elapsed().as_millis(), p.display().to_string());
