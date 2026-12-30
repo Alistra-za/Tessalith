@@ -11234,6 +11234,44 @@ fn the_last_drop_wins() {
         });
     }
 }
+/// bug-183: a later drop with no folder takes nothing from an earlier one, whichever answers first.
+#[test]
+fn a_drop_without_a_folder_leaves_the_earlier_drop_alone() {
+    let fx = Fx::new();
+    let other = fx.dir.path().join("Other");
+    std::fs::create_dir(&other).unwrap();
+    let wrong = fx.put("readme.txt", b"x");
+    let bsa = fx.put("A.bsa", b"a");
+    for (first, later) in [(&other, &wrong), (&other, &bsa), (&bsa, &wrong)] {
+        for later_first in [false, true] {
+            let case = format!("{first:?} then {later:?}, later first {later_first}");
+            let gates: [std::sync::Arc<std::sync::Mutex<()>>; 2] = Default::default();
+            let mut m = chosen(&fx);
+            let held = [gates[0].lock().unwrap(), gates[1].lock().unwrap()];
+            hold_looks(&mut m, &gates[0]);
+            m.drop_folders(std::slice::from_ref(first));
+            hold_looks(&mut m, &gates[1]);
+            m.drop_folders(std::slice::from_ref(later));
+            m.look_gate = None;
+            let [a, b] = held;
+            let (now, then) = if later_first { (b, a) } else { (a, b) };
+            drop(now);
+            poll_a_while(&mut m);
+            drop(then);
+            poll_a_while(&mut m);
+            if *first == other {
+                assert_eq!(m.create.input.as_deref(), Some(other.as_path()), "{case}");
+            }
+            if first.extension().is_some() || later == &bsa {
+                assert!(
+                    matches!(&m.browse, Browse::Failed { path, .. } if path == &bsa),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn an_open_or_a_dismissed_result_keeps_a_choice_being_checked() {
     let fx = Fx::new();
