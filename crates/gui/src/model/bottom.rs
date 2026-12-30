@@ -536,13 +536,14 @@ pub enum Fix {
     Unlink(String, u8, bool),
     /// Note RG6: **Use {path}** on a slot of the set (by id), with `Unlink`'s last field.
     UsePath(String, u8, super::slot_paths::PathHint, bool),
-    GoToLender(super::SetTarget),
+    /// Note VQ1: the lending set and its id.
+    GoToLender(super::SetTarget, String),
     ShareInstead {
         item: String,
         from: String,
         kind: sets::SlotKind,
         existing: sets::BorrowOccupant,
-        label: String,
+        file: String,
     },
     /// Note HG: copy the winning record's current paths into the set's (by id) mapping.
     UseRecordPaths(String),
@@ -552,10 +553,7 @@ pub enum Fix {
     /// Review E10 (ALPHA-PARALLAX-NO-ALPHA): write `alpha.parallax = false` for this item.
     ParallaxOff(String),
     /// Review E10 (SHADER-EXTRA-MAP): take the member `item` (an item key) out of the set `set_id`.
-    RemoveMember {
-        set_id: String,
-        item: String,
-    },
+    RemoveMember { set_id: String, item: String },
     /// Note PW (SHADER-EXTRA-MAP): give `item` the type the set's shader reads in its slot. The button's text and its
     /// accessible name, and why this item can't take the type, are read once for the list.
     ChangeType {
@@ -1386,7 +1384,7 @@ fn share_drift(m: &AppModel, views: &[sets::SetView]) -> Vec<Problem> {
                     from: owner.id.clone(),
                     kind,
                     existing: sets::BorrowOccupant::from_shown(sets::slot_shown(a, kind))?,
-                    label: format!("Share {} instead", file_name(&l.path)),
+                    file: file_name(&l.path).into(),
                 })
             });
             let at = At::Set {
@@ -1395,7 +1393,11 @@ fn share_drift(m: &AppModel, views: &[sets::SetView]) -> Vec<Problem> {
             };
             out.push(Problem {
                 mark: Some(mark),
-                fix: Some(share.unwrap_or_else(|| Fix::GoToLender(super::SetTarget::view(b)))),
+                fix: Some(
+                    share.unwrap_or_else(|| {
+                        Fix::GoToLender(super::SetTarget::view(b), b.id.clone())
+                    }),
+                ),
                 target: Some(SlotTarget::Slot(kind)),
                 ..row(Level::Warning, at, text, None)
             });

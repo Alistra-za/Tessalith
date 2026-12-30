@@ -822,14 +822,21 @@ pub(super) fn fix_click(
             )
         }
         // Drawn by `fix_button`.
-        Fix::ChangeShader(_) | Fix::SetType(_) | Fix::GoToLender(_) => false,
-        Fix::ShareInstead { label, .. } => click_only_button(
-            ui,
-            egui::Button::new(label),
-            None,
-            "Replace this share with the file the other set uses.",
-            off.or(sets_off),
-        ),
+        Fix::ChangeShader(_) | Fix::SetType(_) | Fix::GoToLender(..) => false,
+        Fix::ShareInstead { file, kind, .. } => {
+            let At::Set { id, .. } = &p.at else {
+                return None;
+            };
+            let short = super::dialogs::short_name(file);
+            let slot = kind.slot_number().unwrap_or_default();
+            click_only_button(
+                ui,
+                egui::Button::new(format!("Share {short} instead")),
+                Some(&format!("Share {file} instead for slot {slot} of {id}")),
+                &format!("Replace this share with {file}, which the other set uses."),
+                off.or(sets_off),
+            )
+        }
         // Owner A1-8: it writes sdc.toml, so a read-only one disables it with its reason; a pointer click only (FC5).
         Fix::ClearRecipe(k) => {
             let out = format!("{}.dds", k.rsplit('/').next().unwrap_or(k));
@@ -1098,14 +1105,24 @@ fn row_ui(ui: &mut egui::Ui, c: &RowsIn, i: usize, out: &mut RowsOut) {
                     // layout is right to left, so Go to set is drawn first.
                     let mut a = None;
                     if let At::Set { key, id } = &p.at {
-                        if !matches!(p.fix, Some(Fix::ShareInstead { .. }))
-                            && ui.button("Go to set").clicked()
-                        {
-                            let target = match &p.fix {
-                                Some(Fix::GoToLender(to)) => to.clone(),
-                                _ => SetTarget::of(key, id),
-                            };
-                            a = Some(Act::Set(target, p.target.clone()));
+                        if !matches!(p.fix, Some(Fix::ShareInstead { .. })) {
+                            let mut r = ui.button("Go to set");
+                            let mut target = SetTarget::of(key, id);
+                            if let Some(Fix::GoToLender(to, lender)) = &p.fix {
+                                let name = format!("Go to {lender}");
+                                r.widget_info(|| {
+                                    egui::WidgetInfo::labeled(
+                                        egui::Role::Button,
+                                        r.enabled(),
+                                        &name,
+                                    )
+                                });
+                                r = r.on_hover_text(name);
+                                target = to.clone();
+                            }
+                            if r.clicked() {
+                                a = Some(Act::Set(target, p.target.clone()));
+                            }
                         }
                     }
                     // Review E4: the widgets from here to the fix are Mark, the second fix and the fix; the last one
@@ -1549,7 +1566,7 @@ fn apply_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
             }
         }
         // Their buttons ask for `Act::Shader` and `Act::Pick` (`fix_button`).
-        Fix::ChangeShader(_) | Fix::SetType(_) | Fix::GoToLender(_) => {}
+        Fix::ChangeShader(_) | Fix::SetType(_) | Fix::GoToLender(..) => {}
         Fix::ShareInstead {
             item,
             from,

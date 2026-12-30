@@ -221,7 +221,7 @@ fn share_drift_go_to_set_opens_the_lender() {
     m.open_problems(Some(ProblemsFilter::Set(borrower.key)));
     let mut h = harness(m);
     h.run_steps(4);
-    h.get_by_label("Go to set").click();
+    h.get_by_label(&format!("Go to {B}")).click();
     h.run_steps(6);
     assert_eq!(h.state().resolved_selection().view().unwrap().id, B);
 }
@@ -278,7 +278,7 @@ fn share_drift_only_offers_the_map_the_owner_can_lend() {
     assert_eq!(rows.len(), 2);
     let row = rows.iter().find(|r| r.text.contains("_sk.dds")).unwrap();
     assert!(
-        matches!(row.fix, Some(Fix::GoToLender(_))),
+        matches!(row.fix, Some(Fix::GoToLender(..))),
         "slot 3 lends the emissive first"
     );
 }
@@ -320,7 +320,7 @@ fn share_drift_button_changes_the_bake_and_alpha_in_one_step_or_explains_a_refus
     let steps = m.history.undo.len();
     m.open_problems(Some(ProblemsFilter::Set(cape_view(&m, wall).key)));
     let mut h = harness(m);
-    let button = "Share brick_n.dds instead";
+    let button = "Share brick_n.dds instead for slot 2 of pbr/wall";
     h.run_steps(4);
     h.get_by_label(button).click();
     h.step();

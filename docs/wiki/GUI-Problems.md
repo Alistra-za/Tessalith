@@ -72,7 +72,7 @@ A row you must act on has its fix as a button.
 | *sdc.toml: skipped "{setting}": …* (or *User config*, *Preset {id}*) | Tessalith left this setting out and exports without it. Fix it in the file (hover for its path), or [mark the row](#mark-as-intended). |
 | *{n} saved settings name no file in this mode ({mode})* (grey, on Project; hover lists them) | **Entries ▾** lists each `[files]` entry with its own **Remove**; **Remove all** deletes every one as one undo step. [Before you remove one](#unmatched-files-entries). <!-- D:JI6 --> |
 
-**Remove from set**, **Delete set**, **Remove match**, **Turn off {feature}**, **Turn parallax off**, **Clear read-only flag**, **Clear recipe**, **Use the default** and **Remove aliases from {id}** run on a mouse click only. Enter and Space do nothing on them, so a key press never takes a file out of a set or switches a feature off. <!-- D:JO16 -->
+**Remove from set**, **Delete set**, **Remove match**, **Turn off {feature}**, **Turn parallax off**, **Clear read-only flag**, **Clear recipe**, **Use the default**, **Remove aliases from {id}** and **Share {file} instead** run on a mouse click only. Enter and Space do nothing on them, so a key press never takes a file out of a set or switches a feature off. <!-- D:JO16 -->
 
 ### Clear recipe
 
