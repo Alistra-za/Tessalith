@@ -7,11 +7,12 @@ use super::out::{kept, no_clash, real_output, usage, write};
 use super::rows::{BlockRow, Done, Finding, Row, SetRequest, SetState, Usage, WriteTo};
 use super::sources::Sources;
 use super::{guarded, means, nodes, read, Tally};
+use crate::pgp::alpha::{DEFAULT_FLAGS, DEFAULT_THRESH};
 use engine::api::CancelToken;
 use nif::edit::assign::{self, Assignment, Lacks, Step, What};
 use nif::edit::validate::{validate, Level};
 use nif::edit::vertex::{self, VertexError};
-use nif::edit::{apply, Outcome, Owner};
+use nif::edit::{anchor_shape, apply, Op, Outcome, Owner};
 use nif::header::Header;
 use nif::model::{read_model, NifModel, ShapeModel};
 use nif::net::read_net;
@@ -315,6 +316,18 @@ fn edit(
             skipped.extend(lacking);
             continue;
         }
+        if matches!(a.what, What::Fields(Owner::Alpha, _)) {
+            for &object in &objects {
+                if let Some(new) = with_alpha(&bytes, object)? {
+                    let h = Header::parse(&new).map_err(|e| e.to_string())?;
+                    note(format!(
+                        "{}: had no alpha property and has one now, with flags {DEFAULT_FLAGS} and threshold {DEFAULT_THRESH} where none is given",
+                        label(&h, &new, object)
+                    ));
+                    bytes = new;
+                }
+            }
+        }
         // The shapes the editor's operations are for: these can add blocks, so each needs a fresh look at the file.
         let mut by_ops = vec![];
         let h = Header::parse(&bytes).map_err(|e| e.to_string())?;
@@ -392,6 +405,24 @@ fn edit(
         skipped,
         notes,
     })
+}
+
+/// `b` with the editor's new alpha property on `object`; None when it is no shape or has one.
+fn with_alpha(b: &[u8], object: u32) -> Result<Option<Vec<u8>>, String> {
+    let m = read_model(b).map_err(|e| e.to_string())?;
+    if !m.shape(object).is_some_and(|s| s.alpha.is_none()) {
+        return Ok(None);
+    }
+    let add = Op::AddAlpha {
+        at: anchor_shape(&m, object),
+        flags: DEFAULT_FLAGS,
+        threshold: DEFAULT_THRESH,
+    };
+    let r = apply(b, &[add]).map_err(|e| e.to_string())?;
+    match r.outcomes.first() {
+        Some(Outcome::Conflict(why) | Outcome::Refused(why)) => Err(why.clone()),
+        _ => Ok(Some(r.bytes)),
+    }
 }
 
 fn skinned(h: &Header, b: &[u8], shape: u32) -> bool {

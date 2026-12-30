@@ -835,7 +835,7 @@ fn a_shape_that_lacks_it_is_skipped_or_fails_the_file() {
     req.out = d.path().join("o2");
     for (shapes, set) in [
         (vec!["B".to_string()], "env_map_scale=0.5"),
-        (vec![], "alpha.threshold=5"),
+        (vec![], "skin_tint_r=0.5"),
     ] {
         req.shapes = shapes;
         req.assignments = vec!["glossiness=5".into(), set.into()];
@@ -2273,4 +2273,29 @@ fn a_shape_is_moved_under_another_node() {
         "{}",
         refused(&done)
     );
+}
+
+#[test]
+fn transparency_is_made_on_a_shape_without_it_and_said() {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "in\\a.nif", &scenes::lsp_shape(0, &[]));
+    let out = d.path().join("out");
+    let mut req = asked(&p, &out, &["alpha.threshold=100"]);
+    let (done, rows) = run_set(&req);
+    assert_eq!(done.exit_code, 0, "{rows:?}");
+    let b = std::fs::read(out.join("a.nif")).unwrap();
+    assert_eq!(value(&b, 0, "alpha.flags").as_deref(), Some("4844"));
+    assert_eq!(value(&b, 0, "alpha.threshold").as_deref(), Some("100"));
+    assert!(
+        notes(&rows[0]).iter().any(|n| n.contains("had no alpha")),
+        "{rows:?}"
+    );
+    // Both at once make one property.
+    req.out = d.path().join("o2");
+    req.assignments = vec!["alpha.flags=4333".into(), "alpha.threshold=7".into()];
+    let (_, rows) = run_set(&req);
+    let b = std::fs::read(req.out.join("a.nif")).unwrap();
+    let h = nif::header::Header::parse(&b).unwrap();
+    assert_eq!((h.sizes.len(), notes(&rows[0]).len()), (3, 1), "{rows:?}");
+    assert_eq!(value(&b, 0, "alpha.flags").as_deref(), Some("4333"));
 }
