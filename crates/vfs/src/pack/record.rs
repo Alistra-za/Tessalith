@@ -109,6 +109,9 @@ pub(super) struct OtherClaims {
     lookup: Lookup,
     pub unreadable: Vec<String>,
     pub complete: bool,
+    /// Every entry of the readable peers, and whether `_sdc` could be listed in full.
+    entries: Vec<FileEntry>,
+    listed: bool,
 }
 
 /// How a path's identity is looked up: on the file system, or in tests (`fault-inject`) as another path's.
@@ -151,6 +154,45 @@ impl OtherClaims {
         self.by_output
             .get(&name.to_ascii_lowercase())
             .map_or(&[], Vec::as_slice)
+    }
+
+    /// Who else than `Pack` may have written the archive `name`, as the peers tell it: `Create` when one records the
+    /// bytes on disk for Create, or could but cannot be read; else no writer when one records them without one.
+    /// `disk` is asked only when a peer lists the name (Note OX).
+    pub fn peer_writer(
+        &self,
+        name: &str,
+        disk: impl FnOnce() -> Option<Tuple>,
+    ) -> Option<Option<Writer>> {
+        let unknown = !self.listed
+            || self.unreadable.iter().any(|r| {
+                let base = r.to_ascii_lowercase();
+                base.strip_prefix("pack-")
+                    .and_then(|b| b.strip_suffix(".json"))
+                    .is_some_and(|base| owned(base, name))
+            });
+        if unknown {
+            return Some(Some(Writer::Create));
+        }
+        let mut listed = self
+            .entries
+            .iter()
+            .filter(|f| f.file.eq_ignore_ascii_case(name))
+            .peekable();
+        listed.peek()?;
+        let Some(disk) = disk() else {
+            return Some(Some(Writer::Create));
+        };
+        let writers: Vec<Option<Writer>> = listed
+            .filter(|f| f.accepted.contains(&disk))
+            .map(|f| {
+                f.writer
+                    .or_else(|| f.before.filter(|_| f.accepted.first() == Some(&disk)))
+            })
+            .collect();
+        [Some(Writer::Create), None]
+            .into_iter()
+            .find(|w| writers.contains(w))
     }
 
     /// `protect_at` for `name` at the destination path of that spelling.
@@ -214,14 +256,18 @@ pub(super) fn other_claims(
         lookup,
         unreadable: Vec::new(),
         complete: true,
+        entries: Vec::new(),
+        listed: true,
     };
     let Ok(entries) = entries else {
         claims.complete = false;
+        claims.listed = false;
         return claims;
     };
     for entry in entries {
         let Ok(path) = entry else {
             claims.complete = false;
+            claims.listed = false;
             continue;
         };
         let Some(file) = path.file_name() else {
@@ -262,6 +308,7 @@ pub(super) fn other_claims(
                     .entry(key)
                     .or_default()
                     .push(file.to_string());
+                claims.entries.push(f);
             }
         } else {
             claims.complete = false;
@@ -571,6 +618,8 @@ mod tests {
             lookup,
             unreadable: Vec::new(),
             complete: false,
+            entries: Vec::new(),
+            listed: true,
         };
         let named = |c: &OtherClaims| c.protect("X.bsa").map(|k| k.reason());
         assert_eq!(
