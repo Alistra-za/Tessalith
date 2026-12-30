@@ -367,6 +367,37 @@ fn info_says_the_parent_the_collision_and_the_counts_of_le_shapes() {
     assert!(nodes.iter().skip(1).all(|n| n["parent"].is_u64()), "{r}");
 }
 
+#[test]
+fn an_npz_that_fits_no_shape_is_a_failure() {
+    let d = tempfile::tempdir().unwrap();
+    let file = put(d.path(), "a.nif", &mesh(&[Quad::default()]));
+    let npz_of = |name: &str, b: &[u8]| {
+        let nif = put(d.path(), name, b);
+        let to = WriteTo {
+            out: d.path().join("npz"),
+            ..WriteTo::default()
+        };
+        let c = CancelToken::default();
+        nif_cmd::export(&[nif], false, &Lookup::default(), &to, &c, &mut |_| ()).unwrap();
+        d.path().join("npz").join(name.replace(".nif", ".npz"))
+    };
+    let run = |npz: PathBuf| {
+        let req = SetRequest {
+            inputs: vec![file.clone()],
+            npz: Some(npz),
+            out: d.path().join("out"),
+            ..SetRequest::default()
+        };
+        rows(|row| set(&req, &CancelToken::default(), row))
+    };
+    let (done, r) = run(npz_of("same.nif", &mesh(&[Quad::default()])));
+    assert_eq!((done.exit_code, &r[0]["state"]), (0, &json!("unchanged")));
+    let other = quad(|q| q.at[2][0] = 7.0);
+    let (done, r) = run(npz_of("other.nif", &other));
+    assert_eq!(done.exit_code, 1, "{r}");
+    assert!(r.to_string().contains("nothing applied"), "{r}");
+}
+
 /// Through `run`, as the program does it.
 #[test]
 fn check_textures_lists_those_that_are_not_found() {

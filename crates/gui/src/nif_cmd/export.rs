@@ -359,6 +359,13 @@ pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec
         let form = "<shape>_c is wanted, or <shape>_eye, beside <shape>_v";
         return Err(format!("the npz has nothing to take: {form}"));
     }
+    // Of another file, and nothing in it is of a shape here: that is no success.
+    if wanted.is_empty() && other && !fits(&h, b, m, &npz, &keys) {
+        return Err(
+            "nothing applied: the npz is of another file, and no shape of this one has its vertices"
+                .into(),
+        );
+    }
     if wanted.is_empty() {
         notes.push("the npz has no vertex colours and no eye data".into());
         return Ok((b.to_vec(), notes));
@@ -460,6 +467,23 @@ pub(super) fn import(b: &[u8], m: &NifModel, npz: &[u8]) -> Result<(Vec<u8>, Vec
         }
     }
     Ok((bytes, notes))
+}
+
+/// Whether the npz has the vertices of one of the shapes.
+fn fits(h: &Header, b: &[u8], m: &NifModel, npz: &Npz, keys: &[(u32, String)]) -> bool {
+    let g = read_graph(h, b);
+    keys.iter().any(|(block, key)| {
+        let name = format!("{key}_v");
+        let theirs = npz.get(&name, b.len()).ok().flatten().map(|a| a.data);
+        let Some(Data::F32(v)) = theirs else {
+            return false;
+        };
+        let own = shape_arrays(h, b, m, &g, *block, npz::MOST);
+        own.is_ok_and(|a| {
+            let own = a.positions.as_flattened().iter().map(|x| x.to_bits());
+            own.eq(v.iter().map(|x| x.to_bits()))
+        })
+    })
 }
 
 #[cfg(test)]
