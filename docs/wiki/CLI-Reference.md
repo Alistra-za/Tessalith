@@ -264,8 +264,8 @@ A known suffix such as `_n` or `_rmaos`, a known exporter term such as `_albedo`
 
 ```text
 Not converted (2):
-  textures/rock/rock.png: SUG-LOW-CONFIDENCE type 'diffuse' is a High-confidence suggestion (colour member, non-PBR set)
-  textures/rock/rock_n.png: SUG-LOW-CONFIDENCE type 'normal' is a High-confidence suggestion (_n, non-PBR set)
+  textures/rock/rock.png: SUG-LOW-CONFIDENCE type 'diffuse' is only suggested (colour member, non-PBR set). Accept it with --accept-suggestions high
+  textures/rock/rock_n.png: SUG-LOW-CONFIDENCE type 'normal' is only suggested (_n, non-PBR set). Accept it with --accept-suggestions high
 ```
 
 A lone file with an unknown suffix (`rock_bump.png`) has no suggestion, so the flag doesn't help: `sdc convert` exits 1 with `unknown suffix: assign a type with --set file:<path>.subtype=<type> or a [files] entry` ([why it waits](Texture-Types.md#how-files-form-a-set)). `--allow SUG-LOW-CONFIDENCE` doesn't convert it either. <!-- D:GY5 --> Give it a type with its path under the input folder:
@@ -1425,8 +1425,8 @@ An existing marker of any colour is replaced. Any other file there is kept and l
 
 ```text
 Not converted (2):
-  textures/rock/rock.png: SUG-LOW-CONFIDENCE type 'diffuse' is a High-confidence suggestion (colour member, non-PBR set)
-  textures/rock/rock_n.png: SUG-LOW-CONFIDENCE type 'normal' is a High-confidence suggestion (_n, non-PBR set)
+  textures/rock/rock.png: SUG-LOW-CONFIDENCE type 'diffuse' is only suggested (colour member, non-PBR set). Accept it with --accept-suggestions high
+  textures/rock/rock_n.png: SUG-LOW-CONFIDENCE type 'normal' is only suggested (_n, non-PBR set). Accept it with --accept-suggestions high
 ```
 
 `sdc` doesn't apply suggestions unless you ask. Add `--accept-suggestions high`, or record the types in `sdc.toml` ([why the flag matters](#why-you-usually-want---accept-suggestions-high)). A file that says `unknown suffix` is a different case: the flag doesn't help, and [Texture types](Texture-Types.md#how-files-form-a-set) says why.

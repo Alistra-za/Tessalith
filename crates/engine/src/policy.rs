@@ -3954,6 +3954,11 @@ fn resolve_unhinted(
             needs.push(Need::Subtype);
         }
         reasons.push(match d.suggestions.first() {
+            Some(s) if s.confidence == Confidence::High => format!(
+                "type '{}' is only suggested ({}). Accept it with --accept-suggestions high",
+                s.subtype.id(),
+                s.reason
+            ),
             Some(s) => format!(
                 "type '{}' is a {:?}-confidence suggestion ({})",
                 s.subtype.id(),

@@ -350,6 +350,7 @@ pub struct BatchArgs {
     /// coat_normal; for complex_material it is off, and `true` turns it on).
     #[arg(long = "set")]
     pub set: Vec<String>,
+    /// none leaves suggested types waiting. high accepts only High-confidence types.
     #[arg(long, value_enum, default_value = "none")]
     pub accept_suggestions: AcceptArg,
     /// Acknowledge a blocking warning code (repeatable).
