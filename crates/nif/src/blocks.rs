@@ -106,6 +106,9 @@ pub enum Refused {
     /// Why a block can't go under another node.
     #[error("{0}")]
     Move(String),
+    /// Why this shape can't be made or changed so.
+    #[error("{0}")]
+    Shape(String),
 }
 
 impl From<WriteError> for Refused {

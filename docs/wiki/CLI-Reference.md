@@ -1049,6 +1049,7 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 | `render` | [Pictures](#draw-a-mesh) of a mesh, as the 3D view shows it. |
 | `set` | [Changes values](#change-values), [vertex colours](#edit-vertex-colours-in-python) or [clips](#make-a-door-that-opens). |
 | `export` | The shapes as arrays in an `.npz`, for Python. |
+| `shape` | [Puts a static shape from an `.npz` into a mesh](#put-a-shape-into-a-mesh), in place of one or as a new one. |
 | `clips` | The animations of nodes as text (`.clips.json`). |
 | `move` | [Puts nodes and shapes under another node](#move-a-node-under-another), or the bones where the skeleton has them. |
 | `copy`, `remove` | Copy a shape, node or extra data into another mesh with all it uses, or delete one. |
@@ -1147,6 +1148,60 @@ Only colours (`_c`) and eye data (`_eye`) go back in, and only for a shape whose
 `export` leaves a triangle that names a vertex past the last out, and passes a position that is no number on; its row says so.
 
 The arrays of a shape: `_v` positions, `_uv`, `_n` normals, `_tan`, `_bit`, `_t` triangles, `_c` colours, `_eye`, `_tex` texture paths, `_world` its place (with the rotation of the top node, which the game leaves out), and for a skin `_W` weights, `_bones`, `_skin2bone`, `_root2skin`, `_part`. `names` lists the shapes and `blocks` their block numbers. `_tan` points along the V of the UVs and `_bit` along their U, as the file names them. `nodes`, `nodeparents` (an index into `nodes`, -1 for none) and `nodeworld` are the node tree. <!-- D:KR2 -->
+
+### Put a shape into a mesh
+
+```powershell
+sdc nif shape lantern.nif --from Frame.npz --replace Lantern:0 -o step1
+sdc nif shape step1\lantern.nif --from Glass.npz --like Lantern:0 -o step2
+```
+
+- **`--replace`** gives the shape new vertices and triangles, in any number. Its name, place, shader, textures, alpha, extra data and collision stay. <!-- D:QC1 -->
+- **`--like`** makes a new shape with a copy of that shape's shader, texture set and alpha, named as in the `.npz`, under the same node (`--under` for another). It has no place of its own: `_v` counts from the node. <!-- D:QC1 -->
+- **The arrays** are those `export` writes: `<name>_v` and `_t`, and `_uv`, `_n`, `_c`, `_tan`, `_bit` as far as there are any. `_v`, `_n` and `_tan` count from the shape, not from the root; `_world` is not applied. A note says where the shape stands when that isn't at the root, or when `_world` says otherwise. UVs have V downwards. A triangle's front is where its corners run counterclockwise. An `.npz` with several shapes needs `--name`. <!-- D:QC2 -->
+- **Sdc works out** the tangents when there are none (give `_tan` and `_bit` both or neither), the bounding sphere and the vertex layout. A normal that is no unit vector is made one. <!-- D:QC3 -->
+- **Refused:** a corner past the vertices, a value that is no finite number, more than 65,535 vertices or triangles, no UVs when the shader has textures, no normals unless the normal map is in model space, skinned shapes, eye data, and an output that is the `.npz` itself. A note names arrays it doesn't take. <!-- D:QC4 -->
+
+After it, `.tri` and BodySlide files made for the old vertices no longer fit, and the collision is as it was: `sdc nif collision --replace` makes it anew. <!-- D:QC5 -->
+
+From Blender, this script writes the active object as `<name>.npz` beside the `.blend` file (a `:` or another character a file name can't have becomes `_` in the file's name). Save the file first. The object needs a UV map. +Z is up and 1 game unit is 1.42875 cm.
+
+**Where it lands.** `_v` counts from the shape, so Blender's origin becomes the shape's zero point (with `--like`, the zero point of its node). Many shapes stand somewhere else than the mesh's zero point, and `sdc nif shape` says so in a note with the place. For such a one, model where the part is to be in the mesh, run `sdc nif export` on the mesh, put the `.npz` beside the `.blend` file and set `PLACE` to its name and the shape's (with `--like`, the node's). The script then counts `_v` from that place.
+
+```python
+import bpy, mathutils, re, numpy as np
+CM = 1.42875  # one game unit
+PLACE = None  # for a shape that has a place of its own: ("dagger.npz", "Scb")
+obj = bpy.context.active_object
+place = mathutils.Matrix()
+if PLACE:
+    z, at = np.load(bpy.path.abspath("//" + PLACE[0])), PLACE[1] + "_world"
+    of = z[at] if at in z else z["nodeworld"][list(z["nodes"]).index(PLACE[1])]
+    place = mathutils.Matrix(of.tolist())
+units = mathutils.Matrix.Scale(100 * bpy.context.scene.unit_settings.scale_length / CM, 4)
+into = place.inverted() @ units @ obj.matrix_world
+mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
+turn = into.to_3x3().inverted().transposed()  # for normals
+mirrored = into.determinant() < 0
+uv = mesh.uv_layers.active.data
+keys, verts, tris = {}, [], []
+for t in mesh.loop_triangles:
+    for i in (reversed(t.loops) if mirrored else t.loops):
+        v = mesh.loops[i].vertex_index
+        n = tuple((turn @ mesh.corner_normals[i].vector).normalized())  # sharp edges have two
+        key = (v, *uv[i].uv, *(round(x, 4) for x in n))  # and so do UV seams
+        if key not in keys:
+            keys[key] = len(verts)
+            verts.append((*(into @ mesh.vertices[v].co), uv[i].uv[0], 1 - uv[i].uv[1], *n))
+        tris.append(keys[key])
+a = np.array(verts, np.float32)
+out = {obj.name + "_v": a[:, :3], obj.name + "_uv": a[:, 3:5], obj.name + "_n": a[:, 5:],
+       obj.name + "_t": np.array(tris, np.int32).reshape(-1, 3)}
+if PLACE:
+    out[obj.name + "_world"] = np.array(place, np.float32)
+file = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", obj.name) + ".npz"
+np.savez(bpy.path.abspath("//" + file), **out)
+```
 
 ### Draw a mesh
 
@@ -1269,7 +1324,7 @@ Exit codes: 0 done; 1 a mesh failed, was refused or kept, or you cancelled befor
 
 ### What it can't do
 
-Import geometry or add vertices and triangles, make UVs or weights, write `.hkx` files, or change LE meshes other than converting them (single values of an LE block `set --block` still changes). I tried doors, collision and converted meshes in the game and they work there, but look at yours in the game too before you release it. <!-- D:OC1,OC2,OC3,OC5 -->
+Make or change skinned geometry, make UVs or weights, read .fbx, .obj or .blend files, write `.hkx` files, or change LE meshes other than converting them (single values of an LE block `set --block` still changes). I tried doors, collision and converted meshes in the game and they work there, but look at yours in the game too before you release it. <!-- D:OC1,OC2,OC3,OC5 -->
 
 ## Cubemaps from the command line
 

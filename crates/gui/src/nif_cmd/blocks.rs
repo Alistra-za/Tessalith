@@ -6,6 +6,7 @@ use super::out::{kept, no_clash, real_output, usage, write};
 use super::rows::{Done, Finding, MoveRequest, NodeRequest, Row, SetState, Usage, WriteTo};
 use super::sources::Sources;
 use super::{guarded, read, Lookup, Tally};
+use engine::publish::path_key;
 use nif::blocks::{Changed, Note, Refused};
 use nif::edit::validate::validate;
 use nif::header::Header;
@@ -207,6 +208,19 @@ pub(super) fn change(
     row: &mut dyn FnMut(Row),
     f: impl FnOnce(&[Vec<u8>]) -> Result<Changed, Refused>,
 ) -> Result<Done, Usage> {
+    change_sparing(inputs, None, block, lookup, to, row, f)
+}
+
+/// [`change`] with a file that is no mesh and must not be written over either, and the option that named it.
+pub(super) fn change_sparing(
+    inputs: &[&Path],
+    spared: Option<(&Path, &str)>,
+    block: Option<u32>,
+    lookup: &Lookup,
+    to: &WriteTo,
+    row: &mut dyn FnMut(Row),
+    f: impl FnOnce(&[Vec<u8>]) -> Result<Changed, Refused>,
+) -> Result<Done, Usage> {
     let sources = Sources::new(lookup)?;
     let files = inputs.iter().map(|p| one(p, &sources));
     let files = files.collect::<Result<Vec<_>, _>>()?;
@@ -226,6 +240,15 @@ pub(super) fn change(
         why,
     };
     let dest = out.join(&files[last].rel);
+    if let Some((file, option)) = spared {
+        let real = |p: &Path| std::fs::canonicalize(p).ok().map(|p| path_key(&p));
+        if real(&dest).is_some_and(|d| Some(d) == real(file)) {
+            return usage(format!(
+                "{}: the output is the {option} file; choose another output folder",
+                to.out.join(&files[last].rel).display()
+            ));
+        }
+    }
     // Looked at before the files are read, so that one that appears or changes meanwhile is kept.
     let kept = kept(&out, &dest, to.overwrite);
     let mut bytes = vec![];

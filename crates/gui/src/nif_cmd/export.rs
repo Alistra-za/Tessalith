@@ -152,11 +152,11 @@ fn matrices(name: String, v: &[Mat4]) -> Array {
     floats(name, &[v.len(), 4, 4], v.as_flattened().concat())
 }
 
-type Exported = (Vec<u8>, Vec<ExportShape>, Vec<String>, Vec<String>);
+pub(super) type Exported = (Vec<u8>, Vec<ExportShape>, Vec<String>, Vec<String>);
 
 /// The npz of a NIF, what is in it, and which shapes and nodes aren't and why. A shape that would bring the values of
 /// all over `room` is left out: a small file can name one skin many times.
-fn arrays(b: &[u8], mut room: usize) -> Result<Exported, String> {
+pub(super) fn arrays(b: &[u8], mut room: usize) -> Result<Exported, String> {
     let h = Header::parse(b).map_err(|e| e.to_string())?;
     let m = read_model(b).map_err(|e| e.to_string())?;
     let g = read_graph(&h, b);

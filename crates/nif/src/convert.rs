@@ -9,6 +9,7 @@ use crate::model::{read_model, NifModel};
 use crate::net::read_net;
 use crate::schema::{is_a, Links};
 use crate::text::{label, lossy};
+use crate::vertices::{self, across, half, numbers, particle_copy, Vertices};
 use crate::write::NifDoc;
 use std::collections::{BTreeSet, HashSet};
 
@@ -38,19 +39,6 @@ const DYNAMIC: u64 = 0x400;
 
 /// Many shapes can name one data block, and each gets its own copy. The game's largest file has 5.4 MB.
 const MOST_BYTES: usize = 256 << 20;
-
-fn half(v: f32) -> [u8; 2] {
-    half::f16::from_f32(v).to_le_bytes()
-}
-
-/// Cut off, not rounded, as the game's are.
-fn unit(v: f32) -> u8 {
-    ((v + 1.0) / 2.0 * 255.0) as u8
-}
-
-fn share(v: f32) -> u8 {
-    (v * 255.0) as u8
-}
 
 /// The numbers of an old data block, as stored.
 struct Data {
@@ -258,49 +246,6 @@ fn lost(data: &[[u16; 3]], parts: &[Part]) -> [usize; 2] {
     out
 }
 
-type Three = [f32; 3];
-
-/// Along V and along U of the texture, at right angles to the normal and to each other.
-fn tangents(d: &Data) -> (Vec<Three>, Vec<Three>) {
-    let dot = |a: Three, b: Three| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let mix = |a: Three, x: f32, b: Three, y: f32| [0, 1, 2].map(|i| a[i] * x + b[i] * y);
-    let unit = |v: Three| match dot(v, v).sqrt() {
-        l if l > 0.0 && l.is_finite() => Some(v.map(|x| x / l)),
-        _ => None,
-    };
-    let n = d.positions.len();
-    let (mut along_v, mut along_u) = (vec![[0.0; 3]; n], vec![[0.0; 3]; n]);
-    for t in &d.triangles {
-        let [a, b, c] = t.map(usize::from);
-        let side = |to: usize| mix(d.positions[to], 1.0, d.positions[a], -1.0);
-        let on = |to: usize| [0, 1].map(|i| d.uvs[to][i] - d.uvs[a][i]);
-        let (e, f, [eu, ev], [fu, fv]) = (side(b), side(c), on(b), on(c));
-        let way = if eu * fv - fu * ev < 0.0 { -1.0 } else { 1.0 };
-        for (sum, dir) in [
-            (&mut along_v, mix(f, eu * way, e, -fu * way)),
-            (&mut along_u, mix(e, fv * way, f, -ev * way)),
-        ] {
-            let Some(dir) = unit(dir) else { continue };
-            for i in [a, b, c] {
-                sum[i] = mix(sum[i], 1.0, dir, 1.0);
-            }
-        }
-    }
-    for i in 0..n {
-        let up = d.normals[i];
-        let flat = |v: Three, off: Three| mix(v, 1.0, off, -dot(v, off));
-        let v = unit(flat(along_v[i], up)).unwrap_or([up[1], up[2], up[0]]);
-        let u = unit(flat(flat(along_u[i], up), v));
-        let cross = [
-            up[1] * v[2] - up[2] * v[1],
-            up[2] * v[0] - up[0] * v[2],
-            up[0] * v[1] - up[1] * v[0],
-        ];
-        (along_v[i], along_u[i]) = (v, u.unwrap_or(cross));
-    }
-    (along_v, along_u)
-}
-
 /// What is known of the file while its blocks are changed.
 struct Work<'a> {
     h: &'a Header,
@@ -424,7 +369,8 @@ impl Work<'_> {
             ));
         }
         if lit.is_some() && !d.normals.is_empty() && !d.uvs.is_empty() && d.tangents.is_empty() {
-            (d.tangents, d.bitangents) = tangents(&d);
+            (d.tangents, d.bitangents) =
+                vertices::tangents(&d.positions, &d.normals, &d.uvs, &d.triangles);
             self.notes
                 .push(format!("{name} had no tangents; they are calculated"));
         }
@@ -505,44 +451,21 @@ impl Work<'_> {
         let size = size + self.h.sizes[block as usize] as usize;
         let room = self.room.checked_sub(size);
         self.room = room.ok_or("the shapes up to it take more room than a mesh may have here")?;
-        let across = |v: usize| d.bitangents.get(v).map_or(0.0, |b| b[0]).to_le_bytes();
-        let mut records = Vec::with_capacity(n * (desc as usize % 16 * 4));
-        for v in 0..n {
-            if !dynamic {
-                records.extend(d.positions[v].iter().flat_map(|x| x.to_le_bytes()));
-                records.extend(across(v));
-            }
-            if let Some(uv) = d.uvs.get(v) {
-                records.extend(uv.iter().flat_map(|x| half(*x)));
-            }
-            let side = d.bitangents.get(v).map(|b| b.map(unit));
-            if let Some(up) = d.normals.get(v) {
-                records.extend(up.map(unit));
-                records.push(side.map_or(0, |b| b[1]));
-            }
-            if let Some(along) = d.tangents.get(v) {
-                records.extend(along.map(unit));
-                records.push(side.map_or(0, |b| b[2]));
-            }
-            if let Some(c) = d.colors.get(v) {
-                records.extend(c.map(share));
-            }
-            if let Some((_, hung, _)) = &hung {
-                records.extend(hung[v]);
-            }
-            if eye {
-                let right = d.positions[v][0] > 0.0;
-                records.extend(if right { 1.0f32 } else { 0.0 }.to_le_bytes());
-            }
-        }
+        let lists = Vertices {
+            positions: &d.positions,
+            uvs: &d.uvs,
+            normals: &d.normals,
+            tangents: &d.tangents,
+            bitangents: &d.bitangents,
+            colors: &d.colors,
+            hung: hung.as_ref().map(|(_, hung, _)| &hung[..]),
+            dynamic,
+            eye,
+            add: 0.0,
+        };
+        let records = lists.records(desc as usize % 16 * 4);
 
         let (count, faces) = (n as u16, d.triangles.len() as u16);
-        let numbers = |t: &[[u16; 3]]| -> Vec<u8> {
-            t.as_flattened()
-                .iter()
-                .flat_map(|v| v.to_le_bytes())
-                .collect()
-        };
         let triangles = numbers(&d.triangles);
         match hung.is_some() && !dynamic {
             true => body.extend([0; 16]),
@@ -583,17 +506,7 @@ impl Work<'_> {
             body.extend(records);
             body.extend(&triangles);
             if self.emitters.contains(&i) {
-                // Not bytes: numbers of 16 bits, but for the normals.
-                body.extend((u32::from(count) * 6 + u32::from(faces) * 3).to_le_bytes());
-                let halves = |v: &[Three]| -> Vec<u8> {
-                    v.as_flattened().iter().flat_map(|x| half(*x)).collect()
-                };
-                body.extend(halves(&d.positions));
-                match bumps.is_empty() {
-                    true => body.extend(vec![0; 6 * n]),
-                    false => body.extend(halves(&bumps)),
-                }
-                body.extend(&triangles);
+                body.extend(particle_copy(&d.positions, &bumps, &d.triangles));
             } else {
                 body.extend([0; 4]);
             }
@@ -604,7 +517,7 @@ impl Work<'_> {
             body.extend((n as u32 * 16).to_le_bytes());
             for (v, at) in d.positions.iter().enumerate() {
                 body.extend(at.iter().flat_map(|x| x.to_le_bytes()));
-                body.extend(across(v));
+                body.extend(across(&d.bitangents, v));
             }
         }
         self.doc.set_block(i as u32, body);

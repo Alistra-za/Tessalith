@@ -3,7 +3,7 @@
 use clap::{Args, Subcommand, ValueEnum};
 use engine::nif_wire::{
     CollisionRequest, Inputs, Lookup, MoveRequest, NifCommand, NifRequest, NodeRequest,
-    RenderRequest, SetRequest, WriteTo,
+    RenderRequest, SetRequest, ShapeRequest, WriteTo,
 };
 use std::path::{Path, PathBuf};
 
@@ -227,6 +227,15 @@ pub enum NifCmd {
     ///
     /// SHAPE is a shape's name, # and its number, or `all` for one around each.
     Collision(CollisionArgs),
+    /// Put a static shape from a .npz into a mesh, in place of one or as a new one.
+    ///
+    /// The arrays are those of `sdc nif export`: <name>_v and _t, and _uv, _n, _c, _tan and _bit as far as there are
+    /// any. _v, _n and _tan count from the shape itself (with --like: from its node), not from the root: <name>_world
+    /// is not applied. UVs have V downwards, and a triangle's front is where its corners run counterclockwise.
+    ///
+    /// Tangents, bounding sphere and vertex layout are worked out. Collision stays. The manual's page on `sdc nif` has
+    /// a Blender script that writes the .npz.
+    Shape(ShapeArgs),
 }
 
 /// The meshes of a command that takes many.
@@ -485,6 +494,33 @@ pub struct CollisionArgs {
     pub common: Common,
 }
 
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("target").required(true).args(["replace", "like"])))]
+pub struct ShapeArgs {
+    /// A .nif file. It stays as it is.
+    pub file: PathBuf,
+    /// The .npz with the arrays.
+    #[arg(long, value_name = "FILE")]
+    pub from: PathBuf,
+    /// The shape of the .npz, when it has several.
+    #[arg(long)]
+    pub name: Option<String>,
+    /// The shape that gets the arrays, by name or # and its number: name, place, shader, alpha, extra data and
+    /// collision stay.
+    #[arg(long, value_name = "SHAPE")]
+    pub replace: Option<String>,
+    /// A new shape, with copies of this one's shader, texture set and alpha, and the name it has in the .npz.
+    #[arg(long, value_name = "SHAPE")]
+    pub like: Option<String>,
+    /// The node of the new shape, by name or # and its number (default: the node of --like).
+    #[arg(long, value_name = "NODE", conflicts_with = "replace")]
+    pub under: Option<String>,
+    #[command(flatten)]
+    pub to: To,
+    #[command(flatten)]
+    pub common: Common,
+}
+
 /// Without `nan` and `inf`, which a request can't hold.
 fn number(text: &str) -> Result<f32, String> {
     let n = text.trim().parse().ok().filter(|n: &f32| n.is_finite());
@@ -670,6 +706,20 @@ pub fn request(cmd: NifCmd, cwd: PathBuf) -> Result<(NifRequest, bool), String> 
             };
             let file = a.file;
             let command = NifCommand::Collision { file, collision };
+            (command, a.to.into(), a.common)
+        }
+        NifCmd::Shape(a) => {
+            let shape = ShapeRequest {
+                from: a.from,
+                name: a.name,
+                replace: a.replace,
+                like: a.like,
+                under: a.under.unwrap_or_default(),
+            };
+            let command = NifCommand::Shape {
+                file: a.file,
+                shape,
+            };
             (command, a.to.into(), a.common)
         }
     };

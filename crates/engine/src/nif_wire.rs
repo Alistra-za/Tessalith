@@ -86,6 +86,10 @@ pub enum NifCommand {
         file: PathBuf,
         moves: MoveRequest,
     },
+    Shape {
+        file: PathBuf,
+        shape: ShapeRequest,
+    },
 }
 
 /// The last word of a command. Its rows came before it.
@@ -189,6 +193,21 @@ pub struct CollisionRequest {
     pub from: Option<PathBuf>,
     /// Take the collision away that the node has.
     pub replace: bool,
+}
+
+/// Static geometry from an npz into a mesh (Note QC). `replace` or `like`, not both.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ShapeRequest {
+    /// The npz, as `export` writes it.
+    pub from: PathBuf,
+    /// The shape of the npz; none when it has one.
+    pub name: Option<String>,
+    /// The shape that gets the arrays, by name or `#` and its number.
+    pub replace: Option<String>,
+    /// The shape whose shader and alpha a new shape gets copies of.
+    pub like: Option<String>,
+    /// The node of a new shape; empty for that of `like`.
+    pub under: String,
 }
 
 /// Words are checked before anything is drawn.
