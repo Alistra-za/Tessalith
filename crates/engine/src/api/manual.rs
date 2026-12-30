@@ -3,15 +3,15 @@
 use super::plan::{FailedFile, Plan};
 use crate::command_wire::Manual;
 use crate::config::Subtype;
-use crate::discover::InputFile;
+use crate::discover::{InputFile, InputKind};
 use crate::events::{Reporter, Stage};
 use crate::group::{split_suffix_with, SuffixSplit, TextureSet};
-use crate::manifest::{planned_record, slash, Manifest};
+use crate::manifest::{planned_record, sha256_file, Manifest};
 use crate::overrides::{Scope, SetOverride};
 use crate::policy::{self, FileFacts, JobStatus, Need, ResolveCtx, ResolvedJob, SubtypeDecision};
 use crate::presets::{PresetRegistry, Provenance};
 use crate::suggest::Confidence;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 impl Manual {
     /// Check before opening any input, in the front end and again for a wire request.
@@ -21,6 +21,7 @@ impl Manual {
         save: bool,
         accept: bool,
         settings: &[SetOverride],
+        inputs: &[PathBuf],
     ) -> Result<(), String> {
         if out.is_none() {
             return Err("--manual needs an output folder with -o".into());
@@ -49,8 +50,63 @@ impl Manual {
         {
             return Err("--ignore-suffixes needs a type. Use --set subtype=diffuse or give each file a type such as diffuse, normal or generic_data.".into());
         }
+        if inputs.is_empty() {
+            return Err("Give a folder or an image to export".into());
+        }
+        for input in inputs {
+            if !input.exists() {
+                return Err(format!("input not found: {}", input.display()));
+            }
+            if !(input.is_dir()
+                || input.is_file()
+                    && input.extension().is_some_and(|ext| {
+                        crate::discover::is_input_ext(&ext.to_ascii_lowercase().to_string_lossy())
+                    }))
+            {
+                return Err(format!(
+                    "Give an image, DDS file or folder: {}",
+                    input.display()
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+/// A walk can meet a DDS from a previous run beside its source. Check the actual path
+/// before laying it out as a new input. An explicitly named DDS always stays an input.
+pub(super) fn omit_outputs(files: &mut Vec<InputFile>, req: &super::BatchRequest) {
+    if !files.iter().any(|f| f.kind == InputKind::Dds) || !req.inputs.iter().any(|p| p.is_dir()) {
+        return;
+    }
+    let Ok(root) = std::fs::canonicalize(&req.output_root) else {
+        return;
+    };
+    let records =
+        std::cell::LazyCell::new(|| Manifest::for_request(req).read().unwrap_or_default());
+    let named: std::collections::HashSet<_> = req
+        .inputs
+        .iter()
+        .filter(|p| p.is_file())
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .collect();
+    files.retain(|f| {
+        if f.kind != InputKind::Dds {
+            return true;
+        }
+        let Ok(path) = std::fs::canonicalize(&f.path) else {
+            return true;
+        };
+        let Ok(rel) = path.strip_prefix(&root) else {
+            return true;
+        };
+        if named.contains(&path) {
+            return true;
+        }
+        let hash = planned_record(&records, req, &req.output_root.join(rel))
+            .and_then(|entry| entry.output_sha256.as_deref());
+        !hash.is_some_and(|sha| sha256_file(&path).is_ok_and(|now| now == sha))
+    });
 }
 
 /// Keep the spelling on disk. The game path supplies the number of components to keep.
@@ -157,42 +213,49 @@ pub(super) fn resolve(mode: Manual, ctx: &ResolveCtx, f: &FileFacts) -> Resolved
         job.input.clone_from(&f.input.path);
         job.output.clone_from(&f.input.output);
         job
+    } else if decision.subtype == Subtype::Cubemap {
+        // Keep the name for settings, but never infer a six-file layout from a face tag.
+        let single = InputFile {
+            path: Default::default(),
+            ..f.input.clone()
+        };
+        let mut job = policy::resolve_decided(
+            ctx,
+            &FileFacts {
+                input: &single,
+                ..*f
+            },
+            decision,
+        );
+        job.input.clone_from(&f.input.path);
+        job
     } else {
         policy::resolve_decided(ctx, f, decision)
     };
-    if let JobStatus::Unresolved { needs, reasons } = &mut job.status {
-        let mut path = String::new();
-        for c in slash(&f.input.rel).chars() {
-            match c {
-                '[' | ']' | '{' | '}' | '*' | '?' | '=' => path.extend(['[', c, ']']),
-                _ => path.push(c),
-            }
-        }
-        let arg = |value: &str| {
-            let setting = format!("file:{path}.{value}");
-            if setting.contains(|c: char| !c.is_alphanumeric() && !"/:._=-".contains(c)) {
-                format!("--set \"{setting}\"")
-            } else {
-                format!("--set {setting}")
-            }
-        };
-        if needs.contains(&Need::Subtype) {
-            *reasons = vec![format!(
-                "Choose a type, for example {}",
-                arg("subtype=generic_data")
-            )];
-        } else if needs.contains(&Need::AlphaMeaning) {
-            *reasons = vec![format!(
-                "Choose what alpha means, for example {}",
-                arg("alpha.policy=blend")
-            )];
-        }
-    }
     if job.profile.subtype == Subtype::Cubemap {
         let a = f.analysis;
         let layout =
             policy::cube_layout_of(&job.profile, Path::new(""), a.dds_cube, (a.width, a.height));
         crate::cube::plan::plan_single(&mut job, layout, a.width, a.height);
+    }
+    if let JobStatus::Unresolved { needs, reasons } = &mut job.status {
+        let question = if needs.contains(&Need::CubeLayout) {
+            Some((
+                "Use one cross or strip, or choose another type",
+                "subtype",
+                "generic_data",
+            ))
+        } else if needs.contains(&Need::Subtype) {
+            Some(("Choose a type", "subtype", "generic_data"))
+        } else if needs.contains(&Need::AlphaMeaning) {
+            Some(("Choose what alpha means", "alpha.policy", "blend"))
+        } else {
+            None
+        };
+        if let Some((why, field, value)) = question {
+            let flag = crate::overrides::file_setting(&f.input.game_path, field, value);
+            *reasons = vec![format!("{why}, for example {flag}")];
+        }
     }
     job
 }
@@ -206,7 +269,7 @@ pub(super) fn finish(plan: &mut Plan, rep: &Reporter) {
         if job.status == JobStatus::Ready {
             let ours = |sha: &str| {
                 planned_record(&records, req, &job.output)
-                    .is_some_and(|e| e.wrote(&job.output, sha))
+                    .is_some_and(|e| e.output_sha256.as_deref() == Some(sha))
             };
             if let Some(error) = plan.sources.refuses(&job.output, ours) {
                 plan.failed.push(FailedFile {

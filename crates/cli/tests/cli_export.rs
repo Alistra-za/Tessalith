@@ -437,3 +437,20 @@ fn manual_refuses_options_that_need_a_project_or_another_file() {
         );
     }
 }
+
+#[test]
+fn manual_checks_inputs_before_starting_the_program() {
+    let b = Bench::new();
+    std::fs::write(b.at.join("work/note.txt"), "hello").unwrap();
+    for name in ["missing.dds", "missing", "note.txt"] {
+        for dry in [false, true] {
+            let mut args = vec!["export", "--manual", name, "-o", "out"];
+            if dry {
+                args.push("--dry-run");
+            }
+            let (code, _, err) = b.run(&args);
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains(name), "{err}");
+        }
+    }
+}

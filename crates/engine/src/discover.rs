@@ -367,6 +367,9 @@ pub(crate) fn skipped_sources(
                 let ext = ext_lower(&path);
                 let ext = ext.as_str();
                 if IMAGE_EXTS.contains(&ext) && !matches!(ext, "kra" | "ora") && !listed(&path) {
+                    if p.req.manual.is_some() {
+                        lines.push(format!("Skipped source: {}", path.display()));
+                    }
                     let n = counts.entry(out).or_insert(0);
                     *n += 1;
                     if !deep && *n == 5 {

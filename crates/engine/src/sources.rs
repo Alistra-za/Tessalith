@@ -8,6 +8,8 @@ use std::sync::{Mutex, PoisonError};
 #[derive(Debug, Default)]
 pub struct Sources {
     files: HashMap<String, Source>,
+    /// A manual export has no in-place exemption, even with permission to replace foreign files.
+    pub(crate) manual: bool,
     /// Each output folder as it resolves; `None` for one that isn't there. Asked once per run.
     folders: Mutex<HashMap<PathBuf, Option<PathBuf>>>,
 }
@@ -54,7 +56,7 @@ impl Sources {
         }
         Sources {
             files,
-            folders: Mutex::default(),
+            ..Self::default()
         }
     }
 
@@ -87,7 +89,7 @@ impl Sources {
             let in_place = path_key(output) == path_key(&source.path);
             let earlier =
                 || matches!(observe(output), Observation::Present { sha256 } if ours(&sha256));
-            if in_place || earlier() {
+            if (!self.manual && in_place) || earlier() {
                 return None;
             }
         }

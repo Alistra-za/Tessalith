@@ -96,6 +96,7 @@ pub fn inventory(
     refuse_plan_only(&req)?;
     req.dry_run = true;
     req.keep_lost = true;
+    let manual = req.manual.is_some();
     let checked = engine.check(req)?;
     let memory = cache.disk.is_some().then(|| cache.in_memory());
     let cache = memory.as_ref().unwrap_or(cache);
@@ -116,7 +117,9 @@ pub fn inventory(
         list.plan(engine, Phase::Pbr, &plan, cancel)?;
         plan.notices
     };
-    notices.retain(|line| line.starts_with("warning: --set "));
+    if !manual {
+        notices.retain(|line| line.starts_with("warning: --set "));
+    }
     if cancel.is_cancelled() {
         return Err(cancelled().into());
     }
@@ -138,7 +141,7 @@ pub struct Inventory {
     pub outputs: Vec<PlannedOutput>,
     /// Manual inputs discovery could not read. The project model has its own list.
     pub unread: Vec<String>,
-    /// Globs on the command line that missed every phase (Note PT).
+    /// Globs that missed every phase (Note PT), and sources omitted from a manual walk.
     pub notices: Vec<String>,
     /// The detail maps competing for one slot per set in this run, across all its folders (Note GW1).
     pub lost_details: BTreeMap<String, BTreeSet<PathBuf>>,

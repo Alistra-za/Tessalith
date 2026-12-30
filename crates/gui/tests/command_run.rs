@@ -3383,3 +3383,30 @@ fn save_baseline_leaves_named_types_to_the_engine() {
     };
     assert_eq!(plans(""), plans("[files.'steel.png']\nsubtype='diffuse'\n"));
 }
+
+#[test]
+fn manual_wire_rejects_bad_inputs_before_loading_any() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    support::colour(&root.join("good.png"), 95);
+    std::fs::write(root.join("note.txt"), "hello").unwrap();
+    let mut req = request(root);
+    req.out = Some(root.join("out"));
+    req.manual = Some(engine::command_wire::Manual {
+        ignore_suffixes: false,
+    });
+    for name in ["note.txt", "missing.dds", "missing"] {
+        req.files = vec![root.join("good.png"), root.join(name)];
+        for dry in [false, true] {
+            req.dry_run = dry;
+            let mut started = false;
+            let r = told(&req, &mut |m| started |= matches!(m, FromProgram::Event(_)));
+            assert_eq!(r.exit_code, 2, "{r:?}");
+            assert!(
+                !started
+                    && r.message.as_ref().unwrap().contains(name)
+                    && !root.join("out").exists()
+            );
+        }
+    }
+}

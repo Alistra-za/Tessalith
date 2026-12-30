@@ -184,7 +184,13 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         return Err(errors::explain(&bad.join("\n")));
     }
     if let Some(mode) = manual {
-        mode.check(a.output.as_deref(), a.save, a.accept_questions, &settings)?;
+        mode.check(
+            a.output.as_deref(),
+            a.save,
+            a.accept_questions,
+            &settings,
+            &files,
+        )?;
     }
     let preset = a
         .preset
@@ -686,7 +692,7 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
         String::new()
     };
     if planned {
-        plan(&mut t, a, r, hint);
+        plan(&mut t, a, r, hint, summary);
     }
     json_files(&mut t, a, r, hint);
 
@@ -946,10 +952,14 @@ fn json_files(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
 }
 
 /// What a dry run foretells: the files that need a look, and the count of all.
-fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
+fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str, summary: &Summary) {
     t.line(&format!(
         "{}: dry run, nothing was written\n",
-        r.project.display()
+        if a.manual {
+            summary.input()
+        } else {
+            r.project.display().to_string()
+        }
     ));
     let files = r
         .planned

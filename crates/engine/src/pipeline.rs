@@ -967,7 +967,11 @@ pub fn process_file(
     // Note PX53: the claim's record alone tells an earlier output; an overwrite answer does not.
     let own = Claim {
         recorded_sha256: claim.recorded_sha256,
-        legacy_stamp: claim.legacy_stamp,
+        legacy_stamp: if req.manual.is_none() {
+            claim.legacy_stamp
+        } else {
+            None
+        },
         ..Claim::default()
     };
     let ours = |sha: &str| crate::publish::judge(&job.output, sha, &own).is_ok();

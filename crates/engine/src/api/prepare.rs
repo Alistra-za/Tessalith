@@ -263,6 +263,7 @@ impl Engine {
         };
         // Task 26a: canonical output names before grouping, so alias/canonical collisions are IN-DUPLICATE.
         if req.manual.is_some() {
+            super::manual::omit_outputs(&mut files, req);
             super::manual::layout(&mut files, &req.output_root);
         } else {
             canonicalise_outputs(&mut files, registry.alias_table());

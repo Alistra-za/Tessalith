@@ -384,7 +384,8 @@ impl Engine {
         // Note PX53. A plan that is only looked at asks the disk nothing for it.
         let dds = files.iter().filter(|f| f.kind == InputKind::Dds);
         let dds = dds.filter(|_| !req.plan_only);
-        let sources = Sources::new(dds.map(|f| (f.path.as_path(), reencodes(&ctx, f))));
+        let mut sources = Sources::new(dds.map(|f| (f.path.as_path(), reencodes(&ctx, f))));
+        sources.manual = req.manual.is_some();
         let mut failed = vec![];
         failed.extend(self_overwrite);
         let mut cancelled = vec![];
@@ -440,6 +441,21 @@ impl Engine {
             plan.cancelled = cancelled;
             plan.sources = Arc::new(sources);
             plan.peak_admitted_bytes = budget.peak.load(Ordering::Relaxed);
+            let scopes = crate::overrides::FileScopes {
+                globs: crate::overrides::GlobHits::of(&req.overrides),
+                ..crate::overrides::FileScopes::NONE
+            };
+            // Use the real inputs, including skipped DDS files, never a neutral name from resolution.
+            if scopes.globs.is_some() && !cancel.is_cancelled() {
+                for f in files.iter() {
+                    scopes.note_globs(f);
+                }
+                plan.notices = scopes.glob_warnings();
+            }
+            if !p.outputs.is_empty() {
+                plan.notices
+                    .extend(crate::discover::skipped_sources(p, &mut vec![], cancel));
+            }
             super::manual::finish(&mut plan, rep);
             return Ok((plan, BTreeSet::new(), BTreeSet::new()));
         }
@@ -1794,16 +1810,10 @@ impl Engine {
             unmatched_keys.clear();
         }
         // Lines for stderr, never events, so the event stream stays as it is.
-        let mut notices: Vec<String> = match &file_scopes.globs {
-            Some(globs) if scope.is_none() && !unsure => globs
-                .unmatched()
-                .map(|g| {
-                    format!(
-                        "warning: --set \"file:{g}\" matches no input file. A glob is compared with the path below the input folder and the path from textures/; without a / it is compared with the file name."
-                    )
-                })
-                .collect(),
-            _ => vec![],
+        let mut notices = if scope.is_none() && !unsure {
+            file_scopes.glob_warnings()
+        } else {
+            vec![]
         };
         notices.extend((unmatched_keys.iter()).filter(|k| k.contains(['*', '?', '[', '{'])).map(|k| {
             format!(

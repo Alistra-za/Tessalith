@@ -2476,11 +2476,11 @@ fn answer(at: &Path, field: &str) {
     let arg = said
         .lines()
         .filter_map(|line| line.split_once("--set "))
-        .map(|(_, s)| s.split_whitespace().next().unwrap().trim_matches('"'))
+        .map(|(_, s)| s)
         .find(|s| s.contains(field))
         .unwrap_or_else(|| panic!("{said}"));
-    let r = manual(at, &["src"], "out", &["--set", arg]);
-    assert_eq!(r.exit_code, 0, "{arg} {r:?}");
+    assert!(!said.contains("six faces"), "{said}");
+    paste(at, "src", arg, 0);
 }
 
 #[test]
@@ -2545,6 +2545,22 @@ fn files_named_alone_dont_meet() {
     ];
     for (i, name) in inputs.iter().enumerate() {
         support::colour(&at.join(name), 80 + i as u8);
+    }
+    let faces = manual(
+        &at,
+        &inputs[5..],
+        "faces",
+        &["--set", "subtype=cubemap", "--dry-run"],
+    );
+    assert_eq!(faces.planned.len(), 6, "{faces:?}");
+    for name in &inputs[5..] {
+        assert!(
+            faces.planned.iter().any(
+                |f| f.output.ends_with(Path::new(name).with_extension("dds"))
+                    && matches!(f.state, OutputState::NotMade { .. })
+            ),
+            "{faces:?}"
+        );
     }
     // Give the faces a type of their own. There is no six-image layout here.
     let flags = ["--set", "file:sky_*.png.subtype=generic_data"];
@@ -2670,7 +2686,7 @@ fn names_mean_nothing_with_ignore_suffixes() {
     let presets = at.join("app/roaming/sdc/presets");
     std::fs::create_dir_all(&presets).unwrap();
     std::fs::write(presets.join("ultra.toml"),
-        "schema_version=1\nid='ultra'\nversion='1.0.0'\nbase='cs-quality'\n[suffix_aliases]\nrmaosultrahigh='rmaos'\n[defaults]\nmips.levels='none'\n").unwrap();
+        "schema_version=1\nid='ultra'\nversion='1.0.0'\nbase='cs-quality'\n[suffix_aliases]\nrmaosultrahigh='rmaos'\n[defaults]\nmips.levels='none'\n[[rules]]\nmatch={suffix='n'}\noverrides={mips={levels=3}}\n[[rules]]\nmatch={set_has='n'}\noverrides={mips={levels=2}}\n").unwrap();
     let names = [
         "a",
         "textures/clutter/x_height_generated",
@@ -2696,8 +2712,11 @@ fn names_mean_nothing_with_ignore_suffixes() {
         ("two", "generic_data", "bc7"),
         ("three", "normal", "bc7"),
         ("four", "pbr_normal", "bc5"),
+        ("five", "pbr_albedo", "bc7"),
     ] {
         let flags = [
+            "--preset",
+            "ultra",
             "--ignore-suffixes",
             "--set",
             &format!("subtype={ty}"),
@@ -2709,6 +2728,28 @@ fn names_mean_nothing_with_ignore_suffixes() {
         let r = manual(&at, &["src"], out, &flags);
         assert_eq!(r.exit_code, 0, "{r:?}");
         let expected = std::fs::read(at.join(out).join("a.dds")).unwrap();
+        let records = std::fs::read_to_string(at.join(out).join("_sdc/manual.jsonl")).unwrap();
+        let first: Value = serde_json::from_str(records.lines().next().unwrap()).unwrap();
+        assert_eq!(first["preset"]["id"], "ultra");
+        if ty == "pbr_albedo" {
+            let (_, out, err) = ended(
+                sdc(
+                    &at,
+                    &at.join("app"),
+                    &[
+                        &["export", "--manual", "src", "-o", "check", "--verbose"][..],
+                        &flags,
+                    ]
+                    .concat(),
+                )
+                .output()
+                .unwrap(),
+            );
+            assert!(
+                !format!("{out}{err}").contains("TAG-SRGB-LOD"),
+                "{out}{err}"
+            );
+        }
         for name in names {
             let file = at.join(out).join(format!("{name}.dds"));
             assert!(
@@ -2908,6 +2949,12 @@ fn manual_accepts_a_single_strip_as_a_cube() {
         &["--ignore-suffixes", "--set", "subtype=cubemap"],
     );
     assert_eq!(r.exit_code, 0, "{r:?}");
+    let plain = manual(&at, &["sky_px.png"], "plain", &["--set", "subtype=cubemap"]);
+    assert_eq!(plain.exit_code, 0, "{plain:?}");
+    assert!(
+        std::fs::read(at.join("plain/sky_px.dds")).unwrap()
+            == std::fs::read(at.join("out/sky_px.dds")).unwrap()
+    );
     let bytes = std::fs::read(at.join("out/sky_px.dds")).unwrap();
     let caps = u32::from_le_bytes(bytes[112..116].try_into().unwrap());
     assert_eq!(caps & 0xfe00, 0xfe00);
@@ -3258,4 +3305,260 @@ fn save_names_the_missing_shader_set() {
 #[test]
 fn save_reports_the_plan_before_selecting() {
     plan_refusal(STEEL_PNG, &["--set", "set:missing.shader=pbr"]);
+}
+
+/// Paste the printed flag, including its quotes, into Windows PowerShell.
+fn paste(at: &Path, inputs: &str, arg: &str, want: i32) {
+    let script = format!(
+        "& $env:SDC_TEST_EXE export --manual {inputs} -o out --set {arg}\nexit $LASTEXITCODE"
+    );
+    let (code, out, err) = ended(
+        command(
+            Path::new("powershell.exe"),
+            at,
+            &at.join("app"),
+            &["-NoProfile", "-NonInteractive", "-Command", &script],
+        )
+        .env("SDC_TEST_EXE", support::exes::stage_exes().join("sdc.exe"))
+        .output()
+        .unwrap(),
+    );
+    assert_eq!(code, want, "{script}\n{out} {err}");
+}
+
+#[test]
+fn manual_answer_survives_powershell() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let name = "a$b`c [x]=test_zzz";
+    support::colour(&at.join(format!("src/{name}.png")), 96);
+    answer(&at, "subtype=");
+    assert!(at.join(format!("out/{name}.dds")).is_file());
+}
+
+#[test]
+fn manual_cube_question_gives_the_flag() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("src/sky_e_px.png"), 96);
+    answer(&at, "subtype=");
+    assert!(at.join("out/sky_e_px.dds").is_file());
+}
+
+#[test]
+fn manual_answers_distinguish_identical_short_paths() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let folders = ["A/textures/armor", "B/textures/weapons"];
+    for dir in folders {
+        support::colour(&at.join(dir).join("odd_zzz.png"), 96);
+    }
+    let (_, out, err) = ended(
+        sdc(
+            &at,
+            &at.join("app"),
+            &["export", "--manual", folders[0], folders[1], "-o", "out"],
+        )
+        .output()
+        .unwrap(),
+    );
+    let said = format!("{out}\n{err}");
+    for (here, other) in [("armor", "weapons"), ("weapons", "armor")] {
+        let arg = said
+            .lines()
+            .filter_map(|line| line.split_once("--set "))
+            .map(|(_, s)| s)
+            .find(|s| s.contains(here))
+            .unwrap_or_else(|| panic!("{said}"));
+        paste(&at, &folders.join(" "), arg, 1);
+        let output = |dir: &str| at.join(format!("out/textures/{dir}/odd_zzz.dds"));
+        assert!(output(here).is_file() && !output(other).exists());
+        std::fs::remove_file(output(here)).unwrap();
+    }
+}
+
+#[test]
+fn manual_spares_an_input_even_with_overwrite_foreign() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("dir1/a.png"), 96);
+    support::colour(&at.join("old/a.png"), 60);
+    assert_eq!(manual(&at, &["old"], "seed", &[]).exit_code, 0);
+    let old = std::fs::read(at.join("seed/a.dds")).unwrap();
+    std::fs::create_dir(at.join("dir2")).unwrap();
+    crate::command_check::dir_link(&at.join("link"), &at.join("dir2"));
+    let file = at.join("dir2/a.dds");
+    std::fs::write(&file, &old).unwrap();
+    for out in ["link", "dir2"] {
+        for flags in [
+            &["--overwrite-foreign", "--dry-run"][..],
+            &["--overwrite-foreign"],
+        ] {
+            let r = manual(&at, &["dir1/a.png", "dir2/a.dds"], out, flags);
+            assert!(
+                std::fs::read(&file).unwrap() == old,
+                "{out} changed a source"
+            );
+            assert_eq!(r.exit_code, 1, "{out} {r:?}");
+        }
+    }
+}
+
+#[test]
+fn manual_walk_skips_only_its_own_unchanged_outputs() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for (dir, out) in [
+        ("src", "src"),
+        ("mod/textures/a", "mod"),
+        ("nested/textures/b", "nested/textures/b"),
+    ] {
+        support::colour(&at.join(dir).join("wall.png"), 96);
+        let run = || manual(&at, &[dir], out, &["--set", "reencode=true"]);
+        assert_eq!(run().exit_code, 0);
+        let again = run();
+        assert_eq!(again.exit_code, 0, "{again:?}");
+        assert_eq!(again.files.len(), 1);
+        assert_eq!(again.files[0].state, FileState::Current);
+    }
+    let flags = ["--set", "reencode=true", "--overwrite-foreign"];
+    let named = manual(&at, &["src", "src/wall.dds"], "src", &flags);
+    assert_eq!(named.exit_code, 1, "{named:?}");
+    let dds = at.join("src/wall.dds");
+    std::fs::write(&dds, "mine").unwrap();
+    let changed = manual(&at, &["src"], "src", &["--overwrite-foreign"]);
+    assert_eq!(changed.exit_code, 1, "{changed:?}");
+    assert_eq!(std::fs::read(dds).unwrap(), b"mine");
+}
+
+fn manual_text(at: &Path, args: &[&str]) -> String {
+    let (code, out, err) = ended(
+        sdc(
+            at,
+            &at.join("app"),
+            &[&["export", "--manual"][..], args].concat(),
+        )
+        .output()
+        .unwrap(),
+    );
+    assert_eq!(code, 0, "{out} {err}");
+    format!("{out}\n{err}")
+}
+
+#[test]
+fn manual_names_sources_left_in_the_output() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("src/a.png"), 95);
+    support::colour(&at.join("src/out/b.png"), 92);
+    for flags in [&["--dry-run"][..], &[]] {
+        let text = manual_text(&at, &[&["src", "-o", "src/out"][..], flags].concat());
+        assert!(text.contains("b.png") && text.contains("Skipped"), "{text}");
+    }
+}
+
+#[test]
+fn manual_warns_about_missed_file_flags() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("src/steel.png"), 95);
+    for extra in [&[][..], &["--ignore-suffixes", "--set", "subtype=diffuse"]] {
+        for flags in [&["--dry-run"][..], &[]] {
+            let text = manual_text(
+                &at,
+                &[
+                    &[
+                        "src",
+                        "-o",
+                        "out",
+                        "--set",
+                        "file:steel.png.format=bc1",
+                        "--set",
+                        "file:stel.png.format=bc1",
+                    ][..],
+                    extra,
+                    flags,
+                ]
+                .concat(),
+            );
+            assert!(
+                text.contains("file:stel.png\" matches no input")
+                    && !text.contains("file:steel.png\" matches no input"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn manual_filter_notice_never_names_a_stand_in() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::flat(&at.join("steel_n.png"));
+    let text = manual_text(
+        &at,
+        &[
+            "steel_n.png",
+            "-o",
+            "out",
+            "--ignore-suffixes",
+            "--set",
+            "subtype=normal",
+            "--set",
+            "mips.filter=kaiser",
+            "--verbose",
+        ],
+    );
+    assert!(
+        text.contains("CFG-FILTER-IGNORED") && !text.contains("a.png uses box"),
+        "{text}"
+    );
+}
+
+#[test]
+fn manual_summary_counts_files_and_names_the_input() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("other/steel.png"), 95);
+    let dry = manual_text(&at, &["other/steel.png", "-o", "out", "--dry-run"]);
+    let text = manual_text(&at, &["other/steel.png", "-o", "out"]);
+    assert!(
+        text.contains("steel.png: 1 file")
+            && !text.contains("0 sets")
+            && dry.contains("steel.png: dry run"),
+        "{text}{dry}"
+    );
+}
+
+#[test]
+fn manual_single_cross_checks_the_size_of_one_face() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for size in [2, 64] {
+        image::RgbImage::from_fn(4 * size, 3 * size, |x, y| {
+            if x / size == 1 || y / size == 1 {
+                image::Rgb([x as u8, y as u8, 180])
+            } else {
+                image::Rgb([0, 0, 0])
+            }
+        })
+        .save(at.join("sky_px.png"))
+        .unwrap();
+        let args = [
+            "sky_px.png",
+            "-o",
+            "out",
+            "--set",
+            "subtype=cubemap",
+            "--verbose",
+        ];
+        if size == 2 {
+            let r = manual(&at, &["sky_px.png"], "out", &args[3..5]);
+            assert_eq!(r.exit_code, 1, "{r:?}");
+            assert!(!at.join("out/sky_px.dds").exists());
+        } else {
+            let text = manual_text(&at, &args);
+            assert!(!text.contains("DIM-RESIZED"), "{text}");
+        }
+    }
 }

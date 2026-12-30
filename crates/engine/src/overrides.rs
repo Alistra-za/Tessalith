@@ -252,6 +252,20 @@ impl FileScopes {
                     .contains(&crate::publish::path_key(&input.path)))
     }
 
+    pub(crate) fn glob_warnings(&self) -> Vec<String> {
+        match &self.globs {
+            Some(globs) => globs
+                .unmatched()
+                .map(|g| {
+                    format!(
+                        "warning: --set \"file:{g}\" matches no input file. A glob is compared with the path below the input folder and the path from textures/; without a / it is compared with the file name."
+                    )
+                })
+                .collect(),
+            _ => vec![],
+        }
+    }
+
     /// Records which `--set file:` globs match `input`'s name. It runs for every file and every settings resolution,
     /// so a glob that has matched once is not tried again.
     pub(crate) fn note_globs(&self, input: &InputFile) {
@@ -740,6 +754,21 @@ pub fn to_patch(field: &str, value: &Value) -> Value {
         v = Value::Object(m);
     }
     v
+}
+
+/// A literal file glob and a PowerShell-safe argument for a suggested setting.
+pub fn file_setting(path: &str, field: &str, value: &str) -> String {
+    use std::fmt::Write;
+    let mut line = String::from("--set file:'");
+    for c in path.chars() {
+        match c {
+            '\'' => line.push_str("'\"'\"'"),
+            '=' | '*' | '?' | '[' | ']' | '{' | '}' => line.extend(['[', c, ']']),
+            _ => line.push(c),
+        }
+    }
+    let _ = write!(line, "'.{field}={value}");
+    line
 }
 
 #[cfg(test)]

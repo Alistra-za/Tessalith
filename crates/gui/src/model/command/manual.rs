@@ -18,7 +18,13 @@ use std::sync::{mpsc, Arc};
 
 fn request(req: &ExportRequest, mode: Manual) -> Result<BatchRequest, String> {
     let s = ExportSettings::try_from(&req.settings)?;
-    mode.check(req.out.as_deref(), req.save, req.accept_questions, &s.set)?;
+    mode.check(
+        req.out.as_deref(),
+        req.save,
+        req.accept_questions,
+        &s.set,
+        &req.files,
+    )?;
     let out = req.out.clone().ok_or("--manual needs -o")?;
     // No common input root. In particular, don't take the first folder's textures prefix.
     let mut batch = BatchRequest::new(vec![], out, engine::config::Target::Cs);

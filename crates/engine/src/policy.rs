@@ -1740,12 +1740,15 @@ fn filter_ignored_notice(
 ) -> Warning {
     let id = serde_json::to_value(dropped).unwrap_or_default();
     let id = id.as_str().unwrap_or("?");
-    let file = f
-        .input
-        .rel
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
+    let file = if f.input.game_path.is_empty() && f.input.path.as_os_str().is_empty() {
+        "this texture".into()
+    } else {
+        f.input
+            .rel
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+    };
     let mut msg = format!("{key} = {id} only affects colour maps; {file} uses box");
     // A cutout, linear or HDR colour map is a colour map: say what bars the filter there.
     if matches!(p.category, Category::Color | Category::Hdr) {
