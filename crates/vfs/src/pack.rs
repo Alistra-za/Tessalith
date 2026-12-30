@@ -1549,6 +1549,14 @@ fn pack_impl(
                 }
             }
         }
+        refuse_read_only_ahead(&dirs.dest, &base, r, || {
+            record::other_claims(
+                hooks.entries(&dirs.sdc),
+                own_record,
+                &dirs.dest,
+                hooks.lookup.clone(),
+            )
+        })?;
     }
 
     refuse_links(&dirs.sdc)?;
@@ -1907,7 +1915,7 @@ fn pack_impl(
             &mut carried,
             &mut notes,
         )?;
-        refuse_read_only_files(&dirs.dest, &targets, &stale)?;
+        refuse_unmovable(&dirs.dest, &targets, &stale)?;
         let recorded: Vec<String> = names
             .iter()
             .chain(&plugins)
@@ -1948,7 +1956,7 @@ fn pack_impl(
             &mut carried,
             &mut notes,
         )?;
-        refuse_read_only_files(&dirs.dest, &targets, &stale)?;
+        refuse_unmovable(&dirs.dest, &targets, &stale)?;
         record_file.carried = carried;
         // shortcut: Pack can omit unrecorded names without scanning for warnings. Upgrade its report
         // if Pack needs to tell users about unrecorded archives it left live.
@@ -2067,20 +2075,54 @@ fn textures_only(path: &Path) -> bool {
     })
 }
 
-/// A read-only file can be moved aside but not deleted, which would stop publishing part way, a stale one in every
-/// later run too. Looks at what the run will replace or remove; nothing has changed yet.
-fn refuse_read_only_files(
+/// Refuses, before anything is compressed or asked, a read-only archive Pack is sure to replace or remove: the first
+/// textures archive, which every run writes, and any that Pack wrote and no other record keeps.
+fn refuse_read_only_ahead<C: std::borrow::Borrow<record::OtherClaims>>(
     dest: &Path,
-    targets: &[Target],
-    stale: &[Stale],
+    base: &str,
+    record: &Record,
+    claims: impl FnOnce() -> C,
 ) -> Result<(), PackError> {
+    let locked: Vec<&FileEntry> = record
+        .files
+        .iter()
+        .filter(|f| is_archive(&f.file))
+        .filter(|f| refuse_read_only(&dest.join(&f.file)).is_err())
+        .collect();
+    if locked.is_empty() {
+        return Ok(());
+    }
+    let claims = claims();
+    let first = slot_names(base, PACK_FIRST_SLOT).0;
+    for f in locked {
+        if f.file.eq_ignore_ascii_case(&first)
+            || (f.writer == Some(Writer::Pack) && claims.borrow().protect(&f.file).is_none())
+        {
+            refuse_read_only(&dest.join(&f.file))?;
+        }
+    }
+    Ok(())
+}
+
+/// A read-only file can be moved aside but not deleted, and one another program holds can't be moved or checked: either
+/// would stop publishing part way. Looks at what the run will replace or remove; nothing has changed yet.
+fn refuse_unmovable(dest: &Path, targets: &[Target], stale: &[Stale]) -> Result<(), PackError> {
     let replaced = targets
         .iter()
         .filter(|t| t.matched.is_some())
         .map(|t| &t.name);
     let removed = stale.iter().filter(|s| s.present).map(|s| &s.name);
     for name in replaced.chain(removed) {
-        refuse_read_only(&dest.join(name))?;
+        let path = dest.join(name);
+        refuse_read_only(&path)?;
+        // Opened as publishing will, and let go at once.
+        if let publish::Hold::InUse = publish::hold(&path).map_err(io_at(&path))? {
+            let e = io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "the file is open in another program",
+            );
+            return Err(io_at(&path)(e));
+        }
     }
     Ok(())
 }
@@ -3840,6 +3882,7 @@ pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<Recorded>>, 
         dest,
         record::Lookup::default(),
     );
+    refuse_read_only_ahead(dest, &record.name, &record, || &claims)?;
     let files = record.files.into_iter().map(|f| {
         let mut by = match f.writer {
             Some(Writer::Pack) => WrittenBy::Pack,

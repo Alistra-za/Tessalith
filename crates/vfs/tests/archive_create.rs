@@ -6091,3 +6091,68 @@ fn an_archive_the_run_writes_under_other_capitals_keeps_no_loader() {
     let r = do_pack(&po).unwrap();
     assert_eq!(r.removed, ["X.esp"], "{:?}", r.warnings);
 }
+
+/// bug-194: nothing is compressed, or asked about, before the refusal.
+#[test]
+fn a_read_only_archive_is_refused_before_anything_is_compressed() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    do_pack(&po).unwrap();
+    let bsa = fx.dest.join("X - Textures.bsa");
+    let writable = set_read_only(&bsa);
+    let mut read = 0;
+    let e = pack(&po, &|| false, &mut |_| read += 1).unwrap_err();
+    let ahead = vfs::pack::recorded_files(&fx.dest, "X").unwrap_err();
+    std::fs::set_permissions(&bsa, writable).unwrap();
+    assert!(e.to_string().contains("is read-only"), "{e}");
+    assert_eq!(read, 0, "refused after compressing");
+    assert!(ahead.to_string().contains("is read-only"), "{ahead}");
+}
+
+/// Another record keeps a stale archive, so its attribute stops nothing.
+#[test]
+fn a_read_only_archive_another_record_keeps_does_not_stop_the_run() {
+    let fx = Fx::new();
+    let mut po = overlapping(&fx);
+    std::fs::remove_file(po.input.join(r"textures\p\b.dds")).unwrap();
+    po.max_size = DEFAULT_MAX_SIZE;
+    let kept = fx.dest.join("X1 - Textures.bsa");
+    let writable = set_read_only(&kept);
+    let files = vfs::pack::recorded_files(&fx.dest, "X");
+    let r = do_pack(&po);
+    std::fs::set_permissions(&kept, writable).unwrap();
+    files.unwrap();
+    r.unwrap();
+}
+
+/// bug-195: a loader plugin another program holds stops the run before the first move.
+#[test]
+#[cfg(windows)]
+fn a_held_loader_stops_the_run_before_anything_moves() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fx = Fx::new();
+    let mut co = fx.opts();
+    co.loader_plugin = true;
+    mixed_folder(&fx);
+    run(&co).unwrap();
+    let mut po = both(&fx);
+    po.name = "Y".into();
+    po.loader_plugin = true;
+    do_pack(&po).unwrap();
+    for (esp, create) in [("X.esp", true), ("Y.esp", false)] {
+        let before = listing(&fx.dest);
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(fx.dest.join(esp))
+            .unwrap();
+        let e = if create {
+            run(&co).unwrap_err().to_string()
+        } else {
+            do_pack(&po).unwrap_err().to_string()
+        };
+        drop(held);
+        assert!(e.contains("open in another program"), "{esp}: {e}");
+        assert_eq!(listing(&fx.dest), before, "{esp}: {e}");
+    }
+}
