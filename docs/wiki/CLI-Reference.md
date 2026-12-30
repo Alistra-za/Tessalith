@@ -914,14 +914,14 @@ Packs the `.dds` files under `textures\` of a folder (normally your export folde
 
 Files go into the archives in the byte order of their lowercase path <!-- D:IK3 -->, and a new archive starts when the next file would push the current one past `--max-size`. <!-- D:IK4 --> The first archive is `<Name> - Textures.bsa`, then `<Name>.bsa`; more archives come in pairs, `<Name>1 - Textures.bsa` and `<Name>1.bsa` with `<Name>1.esp` to load them, then `<Name>2`, and so on. A small mod is one archive. The archives named after `<Name>` load only beside a plugin named `<Name>.esp`, `.esm` or `.esl`; if there is none in the folder or in `--out`, `sdc pack` warns you, and `--loader-plugin` writes one. <!-- D:IK2 --> A texture over 256 KiB is stored in independent blocks, so the [Faster Archives](https://github.com/1001Bits/Faster-Archives) mod can unpack large textures in parallel; the game reads them with or without it. The measured texture archives were about 3% larger. <!-- D:IK10 -->
 
-Pack records what it wrote in `<out>\_sdc`. It replaces only files that record lists and that still match it, and removes only those it wrote itself: what `sdc bsa create` wrote under the same name stays, with a warning. If Pack would write an archive that Create wrote, it stops with exit 2; move or delete that file, or use another `--name`. An archive recorded by Tessalith 3.7.0 or older names no writer: it is never removed, and Pack replaces it only when it holds nothing but `.dds` files under `textures\`, saying so. <!-- D:OX --> A record that is damaged stops the run; before you move or delete it, move the archives to another folder, because without it Tessalith no longer knows which are Create's and a Pack under a name that overlaps can replace them. <!-- D:OX --> If a file at one of the names it is about to write or remove is there and Pack didn't write it, or you changed it since, `sdc pack` stops with exit 2 before publishing anything: move or delete that file, then pack again. An unrecorded `<Name>.esp` of your own is left alone unless `--loader-plugin` would write that name. A byte-identical copy at a recorded path counts as Pack's and can be removed on a later run. <!-- D:IK5 --> A pack run again on the same folder rewrites the archives and removes the ones an earlier, larger run of Pack left over. Because files fill the archives in path order, adding or changing one texture can change every archive after it. An `--out` inside the `textures` folder being packed is refused. Two runs into one `--out` at once are refused.
+Pack records what it wrote in `<out>\_sdc`. It replaces only files that record lists and that still match it, and removes only those it wrote itself: what `sdc bsa create` wrote under the same name stays, with a warning. If Pack would write an archive that Create wrote, it stops with exit 2; move or delete that file, or use another `--name`. An archive recorded by Tessalith 3.7.0 or older names no writer: it is never removed, and Pack replaces it only when it holds nothing but `.dds` files under `textures\`, saying so. <!-- D:OX --> A record that is damaged stops the run; before you move or delete it, move the archives to another folder, because without it Tessalith no longer knows which are Create's and a Pack under a name that overlaps can replace them. <!-- D:OX --> If a file at one of the names it is about to write or remove is there and Pack didn't write it, or you changed it since, `sdc pack` stops with exit 2 before publishing anything: move or delete that file, then pack again. An unrecorded `<Name>.esp` of your own is left alone unless `--loader-plugin` would write that name. A byte-identical copy at a recorded path counts as Pack's and can be removed on a later run. <!-- D:IK5 --> A read-only archive Pack would replace or remove, or one of its files that another program has open, stops the run before anything changes. <!-- D:QE --> A pack run again on the same folder rewrites the archives and removes the ones an earlier, larger run of Pack left over. Because files fill the archives in path order, adding or changing one texture can change every archive after it. An `--out` inside the `textures` folder being packed is refused. Two runs into one `--out` at once are refused.
 
 ```powershell
 sdc pack export\MyMod --out release --max-size 1900M
 sdc pack export\MyMod --out release --keep-main-bsa-free --loader-plugin
 ```
 
-Exit codes: 0 written (even with a texture left loose that Pack could not store, which warns on stderr); 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit during publishing (the message lists what was already replaced, installed or removed, which may be nothing; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, another Pack running); 3 a read, write or compress error before publishing started, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file. <!-- D:IK8 -->
+Exit codes: 0 written (even with a texture left loose that Pack could not store, which warns on stderr); 1 cancelled (no archive or plugin was published), or publishing stopped part way, either because a file at an output name changed or was in use, or because an I/O error hit during publishing (the message lists what was already replaced, installed or removed, which may be nothing; pack again to finish); 2 a usage error or a refusal before any output was published (nothing to pack, a size over the limit, a file Pack didn't write, a read-only archive or a link at a name it would replace, another Pack running); 3 a read, write or compress error before publishing started, or a file to replace or remove that another program has open, and a second Ctrl+C. Any run may leave `<out>\_sdc\pack.lock` behind; it is Pack's own file. <!-- D:IK8 -->
 
 ## sdc bsa
 
@@ -1011,7 +1011,7 @@ Create lists the archives it asks to replace or remove and requires `--overwrite
 
 If an existing entry at a planned loader `.esp` name fails the record check, Create keeps it and prints a warning. Create replaces a matching recorded loader it still needs and may remove one that Create wrote when it becomes stale. A loader also stays while an archive of its name stays that the run does not write (`sdc pack` does the same). A stale loader stays, with a warning that says why, when it has changed, when another pack's record also lists it (by its name or by another name for the same file, such as a Windows short name), or when its ownership can't be checked. Other unrecorded plugins stay as they are. Give the `--exclude` and `--except` rules on each run.
 
-Create packs any files, starts with `<Name>.bsa` and requires `--overwrite` to replace archives. Pack packs only `.dds` files under `textures\`, starts with `<Name> - Textures.bsa` and replaces without a flag the matching recorded archives it wrote itself, and those of Tessalith 3.7.0 or older that hold only `.dds` files under `textures\`; it stops at one that Create wrote. The two commands share one record per base name in `<out>\_sdc`, which names the writer of each file; neither removes or replaces what the other wrote without your consent (`--overwrite` for Create, **Replace** in the window). <!-- D:OX --> Two names can share an archive file name (`X1 - Textures.bsa` is `X1`'s and also the second textures archive of `X`). Once Create has written, or started to write, such a file under one name, Pack under the other stops every time a file is there, even one Pack wrote after you deleted Create's. The window offers **Replace** only when the archive still matches Pack's own record; otherwise it refuses too: move the file away, or use another folder or name. <!-- D:OX -->
+Create packs any files, starts with `<Name>.bsa` and requires `--overwrite` to replace archives. Pack packs only `.dds` files under `textures\`, starts with `<Name> - Textures.bsa` and replaces without a flag the matching recorded archives it wrote itself, and those of Tessalith 3.7.0 or older that hold only `.dds` files under `textures\`; it stops at one that Create wrote. The two commands share one record per base name in `<out>\_sdc`, which names the writer of each file; neither removes or replaces what the other wrote without your consent (`--overwrite` for Create, **Replace** in the window). <!-- D:OX --> Two names can share an archive file name (`X1 - Textures.bsa` is `X1`'s and also the second textures archive of `X`). Once Create has written, or started to write, such a file under one name, Pack under the other stops every time a file is there, even one Pack wrote after you deleted Create's, unless it would write the very bytes its own record lists there. <!-- D:QE --> The window offers **Replace** only when the archive still matches Pack's own record; otherwise it refuses too: move the file away, or use another folder or name. <!-- D:OX -->
 
 Choose either example.
 
@@ -1170,7 +1170,7 @@ sdc nif shape cuirass_1.nif --from Torso.npz --replace Torso -o new
 
 After it, `.tri` and BodySlide files made for the old vertices no longer fit, and the collision is as it was: `sdc nif collision --replace` makes it anew. <!-- D:QC5 -->
 
-From Blender, this script writes the active object as `<name>.npz` beside the `.blend` file (a `:` or another character a file name can't have becomes `_` in the file's name). Save the file first. The object needs a UV map. +Z is up and 1 game unit is 1.42875 cm.
+From Blender, this script writes the active object as `<name>.npz` beside the `.blend` file (a `:` or another character a file name can't have becomes `_` in the file's name). Save the file first. The object needs a UV map; its active colour attribute, if it has one, becomes the vertex colours. +Z is up and 1 game unit is 1.42875 cm.
 
 **Skin weights** are the object's vertex groups, one for each bone and named as the bone; an object without groups is written as a static shape. Delete groups that are no bones. The script leaves an armature modifier out, so a pose does not count; an armature that acts another way (as the parent) must be in its rest pose. Leave `PLACE` at `None`: build the object so that its coordinates are the export's `_v` times 0.0142875.
 
@@ -1197,20 +1197,27 @@ for m in posed:
 turn = into.to_3x3().inverted().transposed()  # for normals
 mirrored = into.determinant() < 0
 uv = mesh.uv_layers.active.data
+colour = mesh.color_attributes.active_color  # vertex colours, if it has some
 keys, verts, tris, of = {}, [], [], []
 for t in mesh.loop_triangles:
     for i in (reversed(t.loops) if mirrored else t.loops):
         v = mesh.loops[i].vertex_index
         n = tuple((turn @ mesh.corner_normals[i].vector).normalized())  # sharp edges have two
         key = (v, *uv[i].uv, *(round(x, 2) for x in n))  # and so do UV seams
+        rgba = ()
+        if colour:
+            rgba = tuple(colour.data[i if colour.domain == "CORNER" else v].color_srgb)
+            key += tuple(round(x, 3) for x in rgba)
         if key not in keys:
             keys[key] = len(verts)
-            verts.append((*(into @ mesh.vertices[v].co), uv[i].uv[0], 1 - uv[i].uv[1], *n))
+            verts.append((*(into @ mesh.vertices[v].co), uv[i].uv[0], 1 - uv[i].uv[1], *n, *rgba))
             of.append(v)
         tris.append(keys[key])
 a = np.array(verts, np.float32)
-out = {obj.name + "_v": a[:, :3], obj.name + "_uv": a[:, 3:5], obj.name + "_n": a[:, 5:],
+out = {obj.name + "_v": a[:, :3], obj.name + "_uv": a[:, 3:5], obj.name + "_n": a[:, 5:8],
        obj.name + "_t": np.array(tris, np.int32).reshape(-1, 3)}
+if colour:
+    out[obj.name + "_c"] = a[:, 8:]
 if PLACE:
     out[obj.name + "_world"] = np.array(place, np.float32)
 if obj.vertex_groups:  # the skin

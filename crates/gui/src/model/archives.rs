@@ -1876,10 +1876,17 @@ impl Default for PageLooks {
 #[derive(Default)]
 pub struct ArchivesModel {
     looks: PageLooks,
-    /// The `input_seq` of the Mod folder choice (Choose…, a drop, the link) that waits for a look; Create is off.
-    input_look: Option<u64>,
-    /// Moves on every drop, so an older drop's archive is not opened after a newer one.
+    /// The `input_seq` of each Mod folder choice (Choose…, a drop, the link) that waits for a look, oldest first;
+    /// Create is off. A drop that turns out to hold no folder takes away only its own.
+    input_looks: Vec<u64>,
+    /// Moves on every drop.
     drop_seq: u64,
+    /// The newest drop that did something: an older one's archive is not opened after it.
+    drop_done: u64,
+    /// `generation` as the last dropped archive's open left it, so an older drop's open doesn't count as the user's.
+    drop_opened: Option<u64>,
+    /// A dropped archive brought the Browse tab up: a folder dropped before it is still the Mod folder.
+    drop_switched: bool,
     /// When the Open folder look that has not answered was started.
     open_look: Option<Instant>,
     /// A Create or Pack found no thread to check with, for `take_check_failed`.
@@ -1897,8 +1904,9 @@ pub struct ArchivesModel {
     tickets: u64,
     /// Threads joining replaced open workers that have not answered.
     joining: u32,
-    /// The Open folder request's answer, for `SdcApp::ui`: the path, and whether it is a folder.
-    open_folder_answer: Option<(PathBuf, bool)>,
+    /// The Open folder request's answer, for `SdcApp::ui`: the path, and whether it is a folder (`None`: no thread
+    /// could be started to look).
+    open_folder_answer: Option<(PathBuf, Option<bool>)>,
     /// The UI thread's shared picker (`Picker::default`), so one open file dialog blocks every picker button.
     pub picker: super::picker::Picker,
     pub tab: PageTab,
@@ -1996,8 +2004,8 @@ pub struct ArchivesModel {
     project_export_there: bool,
     /// The looks at `project_export` (Note ST1).
     pub export_looks: super::looks::FolderLooks,
-    /// The link click that waits for a look: the folder, its choice's `input_seq` and the draft it was made in.
-    use_export: Option<(PathBuf, u64, u64)>,
+    /// The link click that waits for a look: the folder and its choice's `input_seq`.
+    use_export: Option<(PathBuf, u64)>,
     /// Moves on every choice of the Mod folder.
     input_seq: u64,
     /// The window a look wakes, set by `SdcApp::ui` and the page.
@@ -2598,6 +2606,7 @@ impl ArchivesModel {
     pub fn set_tab(&mut self, tab: PageTab) {
         if self.tab != tab {
             self.tab = tab;
+            self.drop_switched = false;
             self.pick_generation += 1;
             self.cancel_survey();
             if tab == PageTab::Create {
@@ -2631,29 +2640,35 @@ impl ArchivesModel {
             return;
         }
         if let Some(p) = self.project_export.clone() {
-            self.use_export = Some((p, self.new_choice(), self.draft_id));
+            // An earlier click's choice goes with it, or nothing would ever end its wait.
+            self.end_link();
+            self.use_export = Some((p, self.new_choice()));
         }
         self.recheck_project_export();
     }
 
-    /// A choice of the Mod folder is made: it replaces any that still waits.
+    /// A choice of the Mod folder starts to wait.
     fn new_choice(&mut self) -> u64 {
         self.input_seq += 1;
-        self.input_look = Some(self.input_seq);
+        self.input_looks.push(self.input_seq);
         self.input_seq
     }
 
+    /// Ends `ticket`'s wait; whether it was still waiting.
     fn end_choice(&mut self, ticket: u64) -> bool {
-        let current = self.input_look == Some(ticket);
-        if current {
-            self.input_look = None;
-        }
-        current
+        let before = self.input_looks.len();
+        self.input_looks.retain(|&t| t != ticket);
+        self.input_looks.len() < before
+    }
+
+    /// `ticket`'s choice is made: those made before it no longer wait.
+    fn supersede(&mut self, ticket: u64) {
+        self.input_looks.retain(|&t| t > ticket);
     }
 
     /// The link click is over with no folder chosen.
     fn end_link(&mut self) {
-        if let Some((_, ticket, _)) = self.use_export.take() {
+        if let Some((_, ticket)) = self.use_export.take() {
             self.end_choice(ticket);
         }
     }
@@ -2666,7 +2681,7 @@ impl ArchivesModel {
         // Whether it holds a folder is not known yet: on Create the drop counts as a choice from now on.
         let claimed = self.tab == PageTab::Create && self.claim_input_choice();
         let ticket = claimed.then(|| self.new_choice());
-        let (drop, generation, draft) = (self.drop_seq, self.generation, self.draft_id);
+        let (seq, generation) = (self.drop_seq, self.generation);
         let started = self.look(move || {
             let archive = dropped_archive(&paths).cloned();
             let folder = match archive {
@@ -2676,14 +2691,20 @@ impl ArchivesModel {
             Box::new(move |m: &mut ArchivesModel| {
                 let current = ticket.is_some_and(|t| m.end_choice(t));
                 if let Some(p) = archive {
-                    if drop == m.drop_seq && generation == m.generation {
+                    if seq > m.drop_done
+                        && (generation == m.generation || m.drop_opened == Some(m.generation))
+                    {
+                        let switched = m.drop_switched || m.tab == PageTab::Create;
                         m.set_tab(PageTab::Browse);
+                        m.drop_switched = switched;
                         m.open(p);
+                        (m.drop_done, m.drop_opened) = (seq, Some(m.generation));
                     }
-                } else if let Some(folder) = folder {
-                    let fits = current && draft == m.draft_id && m.tab == PageTab::Create;
-                    if fits {
-                        m.set_create_input(folder);
+                } else if let (Some(folder), Some(t), true) = (folder, ticket, current) {
+                    if m.tab == PageTab::Create || m.drop_switched {
+                        m.drop_done = m.drop_done.max(seq);
+                        m.supersede(t);
+                        m.apply_input(folder, t);
                     }
                 }
             })
@@ -2696,13 +2717,18 @@ impl ArchivesModel {
     /// The Open folder request: a thread asks whether `path` is (still) a folder, `take_open_folder` has the answer.
     pub fn look_open_folder(&mut self, path: PathBuf) {
         self.open_look = Some(Instant::now());
-        self.look(move || {
+        let asked = path.clone();
+        let started = self.look(move || {
             let folder = path.is_dir();
             Box::new(move |m: &mut ArchivesModel| {
                 m.open_look = None;
-                m.open_folder_answer = Some((path, folder));
+                m.open_folder_answer = Some((path, Some(folder)));
             })
         });
+        if !started {
+            self.open_look = None;
+            self.open_folder_answer = Some((asked, None));
+        }
     }
 
     /// Whether a close should still wait to serve **Open folder** (Note IQ4): at most half a second for its look.
@@ -2723,7 +2749,7 @@ impl ArchivesModel {
         std::mem::take(&mut self.check_failed)
     }
 
-    pub fn take_open_folder(&mut self) -> Option<(PathBuf, bool)> {
+    pub fn take_open_folder(&mut self) -> Option<(PathBuf, Option<bool>)> {
         self.open_folder_answer.take()
     }
 
@@ -2787,11 +2813,12 @@ impl ArchivesModel {
             }
             return;
         }
-        let Some((folder, ticket, draft)) = self.use_export.take() else {
+        let Some((folder, ticket)) = self.use_export.take() else {
             return;
         };
-        if self.end_choice(ticket) && self.project_export_there && draft == self.draft_id {
-            self.set_create_input(folder);
+        if self.end_choice(ticket) && self.project_export_there {
+            self.supersede(ticket);
+            self.apply_input(folder, ticket);
         }
     }
     /// Tests: how many times the rows were built.
@@ -3202,7 +3229,7 @@ impl ArchivesModel {
 
     /// A choice for the draft whose look has not answered: Create would run the draft without it.
     fn draft_checking(&self) -> bool {
-        self.input_look.is_some() || self.exclude_looks.contains(&self.draft_id)
+        !self.input_looks.is_empty() || self.exclude_looks.contains(&self.draft_id)
     }
 
     /// Why Create is off (the first reason), or `None`. Text only: no file is read.
@@ -3415,7 +3442,15 @@ impl ArchivesModel {
             return;
         }
         self.input_seq += 1;
-        self.input_look = None;
+        self.input_looks.clear();
+        self.apply_input(folder, self.input_seq);
+    }
+
+    /// The choice `ticket` is made: `folder` becomes the Mod folder, at once or once it has been looked at.
+    fn apply_input(&mut self, folder: PathBuf, ticket: u64) {
+        if !self.no_job_runs() {
+            return;
+        }
         let old = match &self.create.input {
             Some(old) if *old != folder => old.clone(),
             old => {
@@ -3424,12 +3459,13 @@ impl ArchivesModel {
             }
         };
         // Which folder it is decides what becomes of the picked files, so nothing changes until the answer.
-        let (ticket, draft) = (self.input_seq, self.draft_id);
-        self.input_look = Some(ticket);
+        // Older than every choice still waiting.
+        self.input_looks.insert(0, ticket);
         let started = self.look(move || {
             let same = same_folder(&old, &folder) == Some(true);
             Box::new(move |m: &mut ArchivesModel| {
-                if m.end_choice(ticket) && draft == m.draft_id && m.no_job_runs() {
+                if m.end_choice(ticket) && m.no_job_runs() {
+                    m.supersede(ticket);
                     m.choose_input(folder, same);
                 }
             })
@@ -3816,6 +3852,8 @@ impl ArchivesModel {
         self.create.exclude_files.clear();
         self.exclude_note = None;
         self.kept = None;
+        // A choice made while this run waited to start is not for the form it leaves.
+        self.input_looks.clear();
         self.draft_id += 1;
         self.pick_generation += 1;
         self.exclude_pending = None;

@@ -1832,9 +1832,14 @@ fn a_kept_stale_archive_is_judged_at_the_spelling_that_is_there() {
         .collect();
     assert_eq!(
         about_x1,
-        ["X1.bsa is no longer written and was kept (also listed by pack-y.json)"]
+        [
+            "X1.bsa is no longer written and was kept (also listed by pack-y.json)",
+            // bug-231: the loader of the archive that stays, stays with it.
+            "X1.esp is no longer written and was kept (x1.bsa needs it)",
+        ]
     );
-    assert_eq!(fx.record_files(), ["X.bsa"]);
+    assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN);
+    assert_eq!(fx.record_files(), ["X.bsa", "X1.esp"]);
 }
 
 #[test]
@@ -6023,4 +6028,261 @@ fn an_approval_does_not_cover_an_archive_written_since() {
     let e = vfs::pack::pack_approved(&po, &approved, &|| false, &mut |_| {}).unwrap_err();
     assert!(matches!(e, PackError::OtherRecipe(_)), "{e}");
     assert_eq!(fx.read("X - Textures.bsa"), second);
+}
+
+fn case_sensitive(dir: &Path) -> bool {
+    std::fs::create_dir_all(dir).unwrap();
+    let _ = std::process::Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(dir)
+        .arg("enable")
+        .output();
+    std::fs::write(dir.join("probe"), b"").unwrap();
+    let apart = !dir.join("PROBE").exists();
+    std::fs::remove_file(dir.join("probe")).unwrap();
+    apart
+}
+
+/// bug-231: the archive the loader plugin loads stays under other capitals.
+#[test]
+#[cfg(windows)]
+fn a_loader_stays_for_an_archive_under_other_capitals() {
+    let fx = Fx::new();
+    if !case_sensitive(&fx.dest) {
+        eprintln!("skipped: this system refused a case-sensitive folder");
+        return;
+    }
+    let mut po = two_textures(&fx);
+    po.keep_main_free = true;
+    do_pack(&po).unwrap();
+    assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN);
+    std::fs::rename(
+        fx.dest.join("X1 - Textures.bsa"),
+        fx.dest.join("x1 - textures.bsa"),
+    )
+    .unwrap();
+    po.max_size = DEFAULT_MAX_SIZE;
+    let r = do_pack(&po).unwrap();
+    assert!(!r.removed.contains(&"X1.esp".into()), "{:?}", r.removed);
+    assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN);
+    assert!(
+        warned(
+            &r.warnings,
+            "X1.esp is no longer written and was kept (x1 - textures.bsa"
+        ),
+        "{:?}",
+        r.warnings
+    );
+}
+
+/// In a folder that doesn't tell case apart, the other capitals are the file the run writes.
+#[test]
+fn an_archive_the_run_writes_under_other_capitals_keeps_no_loader() {
+    let fx = Fx::new();
+    let mut po = both(&fx);
+    po.loader_plugin = true;
+    do_pack(&po).unwrap();
+    std::fs::rename(
+        fx.dest.join("X - Textures.bsa"),
+        fx.dest.join("x - textures.bsa"),
+    )
+    .unwrap();
+    po.loader_plugin = false;
+    let r = do_pack(&po).unwrap();
+    assert_eq!(r.removed, ["X.esp"], "{:?}", r.warnings);
+}
+
+/// bug-194: nothing is compressed, or asked about, before the refusal.
+#[test]
+fn a_read_only_archive_is_refused_before_anything_is_compressed() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    do_pack(&po).unwrap();
+    let bsa = fx.dest.join("X - Textures.bsa");
+    let writable = set_read_only(&bsa);
+    let mut read = 0;
+    let e = pack(&po, &|| false, &mut |_| read += 1).unwrap_err();
+    let ahead = vfs::pack::recorded_files(&fx.dest, "X").unwrap_err();
+    std::fs::set_permissions(&bsa, writable).unwrap();
+    assert!(e.to_string().contains("is read-only"), "{e}");
+    assert_eq!(read, 0, "refused after compressing");
+    assert!(ahead.to_string().contains("is read-only"), "{ahead}");
+}
+
+/// Another record keeps a stale archive, so its attribute stops nothing.
+#[test]
+fn a_read_only_archive_another_record_keeps_does_not_stop_the_run() {
+    let fx = Fx::new();
+    let mut po = overlapping(&fx);
+    std::fs::remove_file(po.input.join(r"textures\p\b.dds")).unwrap();
+    po.max_size = DEFAULT_MAX_SIZE;
+    let kept = fx.dest.join("X1 - Textures.bsa");
+    let writable = set_read_only(&kept);
+    let files = vfs::pack::recorded_files(&fx.dest, "X");
+    let r = do_pack(&po);
+    std::fs::set_permissions(&kept, writable).unwrap();
+    files.unwrap();
+    r.unwrap();
+}
+
+/// bug-195: a loader plugin another program holds stops the run before the first move.
+#[test]
+#[cfg(windows)]
+fn a_held_loader_stops_the_run_before_anything_moves() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let fx = Fx::new();
+    let mut co = fx.opts();
+    co.loader_plugin = true;
+    mixed_folder(&fx);
+    run(&co).unwrap();
+    let mut po = both(&fx);
+    po.name = "Y".into();
+    po.loader_plugin = true;
+    do_pack(&po).unwrap();
+    for (esp, create) in [("X.esp", true), ("Y.esp", false)] {
+        let before = listing(&fx.dest);
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(fx.dest.join(esp))
+            .unwrap();
+        let e = if create {
+            run(&co).unwrap_err().to_string()
+        } else {
+            do_pack(&po).unwrap_err().to_string()
+        };
+        drop(held);
+        assert!(e.contains("open in another program"), "{esp}: {e}");
+        assert_eq!(listing(&fx.dest), before, "{esp}: {e}");
+    }
+}
+
+/// bug-228: the bytes Pack is about to write are there by its own record, so no one can lose a file.
+#[test]
+fn pack_writes_the_same_bytes_again_without_a_refusal() {
+    let fx = Fx::new();
+    let mut po = overlapping(&fx);
+    let b = po.input.join(r"textures\p\b.dds");
+    std::fs::write(&b, noise(3000, 9)).unwrap();
+    let creates = fx.read("X1 - Textures.bsa");
+    do_pack(&po).unwrap();
+    do_pack(&po).unwrap();
+    assert_eq!(fx.read("X1 - Textures.bsa"), creates);
+    // Create's claim holds: a change is refused, and a shrinking run keeps the file.
+    std::fs::write(&b, noise(3000, 10)).unwrap();
+    assert_pack_refuses_x1_textures(&fx, &po);
+    std::fs::remove_file(&b).unwrap();
+    po.max_size = DEFAULT_MAX_SIZE;
+    do_pack(&po).unwrap();
+    assert_eq!(fx.read("X1 - Textures.bsa"), creates);
+}
+
+/// NB-23 review 3: an archive Pack would refuse for its writer is refused for that, not for its attribute.
+#[test]
+fn a_read_only_archive_of_creates_is_refused_as_creates() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    run(&split(&fx)).unwrap();
+    let bsa = fx.dest.join("X - Textures.bsa");
+    let writable = set_read_only(&bsa);
+    let approved = [shown(&fx, "X - Textures.bsa")];
+    let unasked = do_pack(&po).unwrap_err();
+    let mut read = 0;
+    let agreed = vfs::pack::pack_approved(&po, &approved, &|| false, &mut |_| read += 1);
+    std::fs::set_permissions(&bsa, writable).unwrap();
+    assert!(matches!(unasked, PackError::OtherRecipe(_)), "{unasked}");
+    let agreed = agreed.unwrap_err().to_string();
+    assert!(agreed.contains("is read-only"), "{agreed}");
+    assert_eq!(read, 0, "refused after compressing");
+}
+
+/// NB-23 review 4: a destination that can't be listed matters only when a loader plugin is stale.
+#[test]
+#[cfg(windows)]
+fn an_unlistable_destination_stops_only_a_run_with_a_stale_loader() {
+    let fx = Fx::new();
+    let mut po = both(&fx);
+    do_pack(&po).unwrap();
+    let user = std::env::var("USERNAME").unwrap();
+    let icacls = |args: &[&str]| {
+        let out = std::process::Command::new("icacls")
+            .arg(&fx.dest)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    let deny = format!("{user}:(RD)");
+    icacls(&["/deny", &deny]);
+    let unlistable = std::fs::read_dir(&fx.dest).is_err();
+    let plain = do_pack(&po);
+    icacls(&["/remove:d", &user]);
+    if !unlistable {
+        eprintln!("skipped: this system listed the folder anyway");
+        return;
+    }
+    plain.unwrap();
+
+    po.loader_plugin = true;
+    do_pack(&po).unwrap();
+    po.loader_plugin = false;
+    icacls(&["/deny", &deny]);
+    let stale = do_pack(&po);
+    icacls(&["/remove:d", &user]);
+    assert!(matches!(stale, Err(PackError::Io { .. })), "{stale:?}");
+    assert_eq!(fx.read("X.esp"), BLANK_PLUGIN);
+}
+
+fn listed(fx: &Fx, name: &str) -> vfs::pack::Recorded {
+    let files = vfs::pack::recorded_files(&fx.dest, "X").unwrap().unwrap();
+    files.into_iter().find(|f| f.file == name).unwrap()
+}
+
+/// bug-232: a record that can't be read says nothing about who wrote the file.
+#[test]
+fn an_unreadable_peer_record_is_not_told_as_creates() {
+    let fx = Fx::new();
+    overlapping(&fx);
+    std::fs::write(peer_record(&fx), b"not a record").unwrap();
+    let x1 = listed(&fx, "X1 - Textures.bsa");
+    assert!(
+        x1.by == vfs::pack::WrittenBy::Unchecked && x1.asks,
+        "{x1:?}"
+    );
+}
+
+/// bug-225: a replacement of Create's archive stopped before the swap leaves it Create's, and one stopped after it
+/// leaves a file without a writer, which the next Pack replaces only because it holds textures alone.
+#[test]
+fn a_stopped_approved_replacement_is_told_as_it_is() {
+    for (step, by) in [
+        (Step::A, vfs::pack::WrittenBy::Create),
+        (
+            Step::AfterInstallTarget(0),
+            vfs::pack::WrittenBy::Unrecorded,
+        ),
+    ] {
+        let fx = Fx::new();
+        let po = both(&fx);
+        run(&split(&fx)).unwrap();
+        let mut hooks = die(step);
+        hooks.approved = vec![shown(&fx, "X - Textures.bsa")];
+        interrupt(|| {
+            vfs::pack::pack_with_hooks(&po, &|| false, &mut |_| {}, hooks)
+                .map(|_| ())
+                .unwrap()
+        });
+        assert_eq!(listed(&fx, "X - Textures.bsa").by, by, "{step:?}");
+        if step == Step::A {
+            let e = do_pack(&po).unwrap_err();
+            assert!(matches!(e, PackError::OtherRecipe(_)), "{e}");
+        } else {
+            let r = do_pack(&po).unwrap();
+            assert!(
+                warned(&r.warnings, "X - Textures.bsa was replaced"),
+                "{:?}",
+                r.warnings
+            );
+        }
+    }
 }

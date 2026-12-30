@@ -2212,17 +2212,13 @@ fn a_symlink_at_a_target_is_kept_with_what_it_points_to() {
     }
     let bytes = std::fs::read(&outside).unwrap();
     fx.add(r"textures\a\b.dds", &noise(1000, 2));
-    let kept_at = match run(&fx.opts(CAP3)) {
-        Err(PackError::PublishStopped { path, kept_at, .. }) => {
-            assert_eq!(path, t);
-            kept_at
-        }
-        other => panic!("want PublishStopped, got {other:?}"),
-    };
+    let e = run(&fx.opts(CAP3)).unwrap_err();
+    assert!(matches!(e, PackError::Usage(_)), "{e:?}");
+    let e = e.to_string();
+    assert!(e.contains(T0) && e.contains("is a link"), "{e}");
     assert_eq!(std::fs::read(&outside).unwrap(), bytes, "the referent");
-    let link_at = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink());
-    let k = kept_at.expect("the moved link is named");
-    assert!(link_at(&k) || link_at(&t), "the link survives");
+    let link = std::fs::symlink_metadata(&t).unwrap();
+    assert!(link.file_type().is_symlink(), "the link stays in place");
 }
 
 #[test]

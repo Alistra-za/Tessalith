@@ -40,7 +40,7 @@ cc674d7d9c32	CLI-Reference: the --max-size row of each command's own option tabl
 8e64463da4ee	CLI-Reference: the --loader-plugin row of each command's own option table (sdc pack, sdc bsa create)
 9f58ac7b97e3	CLI-Reference: what sdc pack leaves loose; sdc bsa create's list differs
 95620197a050	CLI-Reference: what sdc bsa create leaves loose; sdc pack's list differs
-d15752092ab1	CLI-Reference: exit code 3 in sdc pack's own exit-code list
-7babb84c2ae0	CLI-Reference: exit code 3 in sdc bsa create's own exit-code list
+17edb3f27255	CLI-Reference: exit code 0 in sdc pack's own exit-code list
+97f70faa27c0	CLI-Reference: exit code 0 in sdc bsa create's own exit-code list
 544731309858	CLI-Reference: sdc bsa extract's own progress line
 08dcb63f4970	CLI-Reference: sdc bsa create's own progress line
