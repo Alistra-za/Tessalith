@@ -4804,3 +4804,6 @@ ARCHIVED (wording before the edit, superseded in part by Note VP, 2026-12-29)
 
 ARCHIVED (wording before the edit, superseded in part by Note OZ, 2026-12-29)
 - **KZ3 A node of the mesh goes with the bone of its name,** without regard to case, whatever is above it in the mesh. A bone that the skeleton lacks goes with the nearest known one above it, or stays where the file has it; each kind is told by name, the second as not the game's. A mesh with none of the bones fails, or stays as it is as a part of one model.
+
+ARCHIVED (wording before the edit, superseded in part by Note OZ, 2026-12-29)
+  - Told: a clip that names another skeleton than the one it is put on. It may be another creature or only another name (`NPC Root [Root] Male`), and the 54 skeletons of actors share one, so a fit isn't proven either; the row gives the numbers of tracks and bones.

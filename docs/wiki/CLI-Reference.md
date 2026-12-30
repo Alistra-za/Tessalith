@@ -1132,7 +1132,7 @@ To see clipping, put a skinned mesh in the pose of an animation: <!-- D:KZ1 -->
 sdc nif render cuirass.nif --mo2 C:\MO2 --pose meshes\actors\character\animations\sneakmtidle.hkx --skeleton "meshes\actors\character\character assets\skeleton.hkx" --at 0,1 -o pictures
 ```
 
-Take the skeleton of the creature the animation was made for: an animation holds numbers of bones, not their names. A note tells when the two name different skeletons. <!-- D:KZ2,KZ4 -->
+Take the skeleton of the creature the animation was made for: an animation holds numbers of bones, not their names. A note tells when the two name different skeletons and the animation has another number of tracks than the skeleton has bones. <!-- D:KZ2,KZ4 -->
 
 A mesh with an animation of its own (a bow, a door) hangs as its own nodes have it, as in the game: a bow with a bone under the wrong node folds up. Armour and other worn parts hang as the skeleton has them. <!-- D:OZ1 -->
 

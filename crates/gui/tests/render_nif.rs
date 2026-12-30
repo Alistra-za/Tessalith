@@ -1383,6 +1383,11 @@ fn a_pose_tells_what_may_be_wrong() {
     for words in [&other[..], &long, &ground, &["no place"], &["was made for"]] {
         assert_eq!(has(&quiet, words), 0, "{quiet:?}");
     }
+    // Another name, but a track for each bone, as a vanilla bow's clips have on their own skeleton: it fits.
+    let whole = one_track("exp_Root", |p| p.plain(2.0, 2, &[at_x(0.0), at_x(10.0)]));
+    put(d.path(), "open.hkx", &whole);
+    let all = notes();
+    assert_eq!(has(&all, &["was made for"]), 0, "{all:?}");
     let spline = |of: &str, held: f32, moves: bool| {
         one_track(of, move |p| {
             let mut b = hkx::Block::default();

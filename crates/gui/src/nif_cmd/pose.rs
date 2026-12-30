@@ -134,7 +134,9 @@ impl Posed {
         }
         p.notes.push(told);
         let (made, own) = (&p.clip.skeleton, &tree.name);
-        if !made.is_empty() && !made.eq_ignore_ascii_case(own) {
+        // A clip of this skeleton under another name has a track for each bone: a vanilla bow's say `exp_`.
+        // shortcut: another creature with as many bones passes without a word; compare the bones' lengths when one does.
+        if !made.is_empty() && !made.eq_ignore_ascii_case(own) && tracks != bones {
             p.notes.push(format!(
                 "the clip was made for a skeleton named {}, and this one is {}: if they are two creatures, the picture is \
                  wrong",
