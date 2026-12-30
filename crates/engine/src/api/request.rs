@@ -96,6 +96,8 @@ pub struct SharedRoughness {
 /// `output {path, on_existing}` batch settings.
 #[derive(Debug, Clone)]
 pub struct BatchRequest {
+    /// Independent images without project or set operations.
+    pub manual: Option<crate::command_wire::Manual>,
     pub inputs: Vec<PathBuf>,
     pub output_root: PathBuf,
     /// `--target`. `None` lets the project config, then the user config, then the selected preset decide, and
@@ -284,6 +286,7 @@ impl BatchRequest {
     /// `export` is the export folder; the request plans under `set_export`'s output root inside it (Note HQ1).
     pub fn new(inputs: Vec<PathBuf>, export: PathBuf, target: Target) -> Self {
         let mut r = BatchRequest {
+            manual: None,
             inputs,
             output_root: PathBuf::new(),
             target: Some(target),
@@ -362,7 +365,8 @@ impl BatchRequest {
     // A conversion has one output root. Inspection can still list unrelated folders (Note TI1).
     pub(super) fn check_prefixes(&self) -> Result<(), EngineError> {
         // `prepare` names an input that doesn't exist; its prefix would only hide that.
-        if self.inputs.len() < 2 || self.inputs.iter().any(|i| !i.exists()) {
+        if self.manual.is_some() || self.inputs.len() < 2 || self.inputs.iter().any(|i| !i.exists())
+        {
             return Ok(());
         }
         let export = self.export_root.as_ref().unwrap_or(&self.output_root);
@@ -436,6 +440,7 @@ impl BatchRequest {
         let mut h = Sink(Default::default());
         // Destructured, so a new field fails to compile until it is hashed or left out on purpose.
         let BatchRequest {
+            manual,
             inputs,
             output_root,
             target,
@@ -494,6 +499,9 @@ impl BatchRequest {
             folder_guard: _,
             shown: _,
         } = self;
+        if let Some(mode) = manual {
+            let _ = write!(h, "{mode:?};");
+        }
         let fields: [&dyn std::fmt::Debug; 43] = [
             inputs,
             output_root,

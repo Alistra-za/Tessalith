@@ -39,6 +39,7 @@ pub(crate) fn request(root: &Path) -> ExportRequest {
         overwrite_foreign: false,
         ev: false,
         files: vec![],
+        manual: None,
         save: false,
         flags: Default::default(),
         settings: Default::default(),
@@ -3240,4 +3241,37 @@ fn save_cancellation_knows_what_was_written() {
     assert!(std::fs::read_to_string(root.join("sdc.toml"))
         .unwrap()
         .contains("vanilla"));
+}
+
+#[test]
+fn manual_wire_asks_for_no_project_or_set() {
+    let d = tempfile::tempdir().unwrap();
+    let missing = d.path().join("no-project");
+    let input = d.path().join("a.png");
+    support::colour(&input, 97);
+    let mut req = request(&missing);
+    req.files.push(input);
+    req.out = Some(d.path().join("out"));
+    req.settings.set.push("subtype=diffuse".into());
+    req.flags.validate = true;
+    let mut json = serde_json::to_value(&req).unwrap();
+    json["manual"] = serde_json::json!({"ignore_suffixes":true});
+    let req = serde_json::from_value(json).unwrap();
+    let mut planned = 0;
+    let r = told(&req, &mut |m| {
+        if let FromProgram::Event(e) = m {
+            match &e.kind {
+                engine::events::EventKind::SetResolved { .. } => panic!("a set was made"),
+                engine::events::EventKind::FilePlanned { job } => {
+                    planned += 1;
+                    assert!(job.suggestions.is_empty());
+                }
+                _ => {}
+            }
+        }
+    });
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(planned, 1);
+    assert!(r.validated && matches!(r.run, engine::command_wire::RunTotals::Plain { .. }));
+    assert!(d.path().join("out/a.dds").exists());
 }

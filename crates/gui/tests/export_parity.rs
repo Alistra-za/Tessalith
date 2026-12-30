@@ -2418,3 +2418,463 @@ fn save_shader_keeps_old_keys_and_separate_records() {
         before.replace("\"pbr\"", "\"default\"")
     );
 }
+
+fn manual(at: &Path, inputs: &[&str], out: &str, flags: &[&str]) -> ExportResult {
+    selected_run(at, inputs, out, &[&["--manual"][..], flags].concat())
+}
+
+fn answer(at: &Path, field: &str) {
+    let (code, out, err) = ended(
+        sdc(
+            at,
+            &at.join("app"),
+            &["export", "--manual", "src", "-o", "out"],
+        )
+        .output()
+        .unwrap(),
+    );
+    assert_eq!(code, 1, "{out} {err}");
+    let said = format!("{out}\n{err}");
+    assert!(
+        !said.contains("Mesh scan:") && !said.contains("in sdc.toml") && !said.contains("[files]"),
+        "{said}"
+    );
+    let arg = said
+        .lines()
+        .filter_map(|line| line.split_once("--set "))
+        .map(|(_, s)| s.split_whitespace().next().unwrap().trim_matches('"'))
+        .find(|s| s.contains(field))
+        .unwrap_or_else(|| panic!("{said}"));
+    let r = manual(at, &["src"], "out", &["--set", arg]);
+    assert_eq!(r.exit_code, 0, "{arg} {r:?}");
+}
+
+#[test]
+fn manual_writes_one_dds_per_image() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for name in [
+        "steel",
+        "steel_ao",
+        "steel_roughness",
+        "steel_metallic",
+        "odd_zzz",
+    ] {
+        support::colour(&at.join(format!("src/{name}.png")), 95);
+    }
+    support::flat(&at.join("src/steel_n.png"));
+    let r = manual(&at, &["src"], "out", &[]);
+    assert_eq!(r.exit_code, 1, "{r:?}");
+    let root = at.join("out");
+    for name in [
+        "steel",
+        "steel_ao",
+        "steel_roughness",
+        "steel_metallic",
+        "steel_n",
+    ] {
+        assert!(root.join(format!("{name}.dds")).is_file(), "{r:?}");
+    }
+    assert!(!root.join("steel_rmaos.dds").exists() && !root.join("odd_zzz.dds").exists());
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 6);
+    assert!(root.join("_sdc/manual.jsonl").is_file());
+    assert!(!root.join("_sdc/manifest.jsonl").exists());
+    answer(&at, "subtype=");
+    assert!(root.join("odd_zzz.dds").is_file());
+}
+
+#[test]
+fn an_open_alpha_question_is_listed_with_its_flag() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::half_alpha(&at.join("src/odd.png"));
+    answer(&at, "alpha.policy=");
+    assert!(at.join("out/odd.dds").is_file());
+}
+
+#[test]
+fn files_named_alone_dont_meet() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let inputs = [
+        "x_n.png",
+        "x_rmaos.png",
+        "x_height.png",
+        "x_opacity.png",
+        "x.png",
+        "sky_e_px.png",
+        "sky_e_nx.png",
+        "sky_e_py.png",
+        "sky_e_ny.png",
+        "sky_e_pz.png",
+        "sky_e_nz.png",
+    ];
+    for (i, name) in inputs.iter().enumerate() {
+        support::colour(&at.join(name), 80 + i as u8);
+    }
+    // Give the faces a type of their own. There is no six-image layout here.
+    let flags = ["--set", "file:sky_*.png.subtype=generic_data"];
+    let r = manual(&at, &inputs, "all", &flags);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    for name in inputs {
+        let alone = manual(&at, &[name], "alone", &flags);
+        assert_eq!(alone.exit_code, 0, "{alone:?}");
+        let file = Path::new(name).with_extension("dds");
+        assert!(
+            std::fs::read(at.join("all").join(&file)).unwrap()
+                == std::fs::read(at.join("alone").join(&file)).unwrap(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn manual_ignores_the_project() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    set_out(&at.join("Mod"), &at.join("other"), &at.join("also"));
+    let doc = at.join("Mod/sdc.toml");
+    let config = at.join("app/roaming/sdc/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "target='vanilla'\n").unwrap();
+    for (out, text) in [
+        (
+            "one",
+            "target='cs'\n[files.'textures/a/steel.png']\nsubtype='normal'\n",
+        ),
+        ("two", "[broken"),
+    ] {
+        std::fs::write(&doc, text).unwrap();
+        let r = manual(&at, &["Mod"], out, &[]);
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        let raw = std::fs::read_to_string(at.join(out).join("_sdc/manual.jsonl")).unwrap();
+        let mut rows = raw
+            .lines()
+            .map(|s| serde_json::from_str::<Value>(s).unwrap());
+        assert!(
+            rows.any(
+                |v| v["profile"]["subtype"] == "diffuse" && v["profile"]["target"] == "vanilla"
+            ),
+            "{raw}"
+        );
+        assert_eq!(std::fs::read_to_string(&doc).unwrap(), text);
+    }
+    assert!(
+        !at.join("other").exists() && !at.join("also").exists() && !at.join("Mod/_sdc").exists()
+    );
+}
+
+#[test]
+fn manual_gives_converts_bytes_for_a_lone_file() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("a.png"), 91);
+    support::flat(&at.join("b_n.png"));
+    image::Rgb32FImage::from_pixel(64, 64, image::Rgb([0.4, 0.5, 0.6]))
+        .save(at.join("c.exr"))
+        .unwrap();
+    for (name, ty) in [
+        ("a.png", "diffuse"),
+        ("b_n.png", "normal"),
+        ("c.exr", "diffuse"),
+    ] {
+        let flags = [
+            "--set",
+            &format!("subtype={ty}"),
+            "--set",
+            "alpha.policy=remove",
+        ];
+        let r = manual(&at, &[name], "one", &flags);
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        let o = sdc(&at, &at.join("app"), &["convert", name, "-o", "two"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{o:?}");
+        let file = Path::new(name).with_extension("dds");
+        assert!(
+            std::fs::read(at.join("one").join(&file)).unwrap()
+                == std::fs::read(at.join("two").join(&file)).unwrap(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn two_game_folders_in_both_orders() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let mut inputs = ["A/textures/armor", "B/textures/weapons", "a.png"];
+    for path in [
+        "A/textures/armor/b/x.png",
+        "B/textures/weapons/y.png",
+        "a.png",
+    ] {
+        support::colour(&at.join(path), 90);
+    }
+    for out in ["one", "two"] {
+        let r = manual(&at, &inputs, out, &[]);
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        for path in [
+            "textures/armor/b/x.dds",
+            "textures/weapons/y.dds",
+            "a.dds",
+            "_sdc/manual.jsonl",
+        ] {
+            assert!(at.join(out).join(path).is_file(), "{path} {r:?}");
+        }
+        inputs.reverse();
+    }
+}
+
+#[test]
+fn names_mean_nothing_with_ignore_suffixes() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let src = at.join("src");
+    let presets = at.join("app/roaming/sdc/presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    std::fs::write(presets.join("ultra.toml"),
+        "schema_version=1\nid='ultra'\nversion='1.0.0'\nbase='cs-quality'\n[suffix_aliases]\nrmaosultrahigh='rmaos'\n[defaults]\nmips.levels='none'\n").unwrap();
+    let names = [
+        "a",
+        "textures/clutter/x_height_generated",
+        "textures/landscape/x_normalgl",
+        "textures/terrain/x_normaldx",
+        "textures/pbr/hair/x_rmaosultrahigh",
+        "textures/sky/x_n",
+        "textures/interface/x_basecolor",
+        "textures/cubemaps/sky_e_px",
+        "textures/lod/hair_opacity",
+        "textures/hair/x_n",
+    ];
+    let pixels = image::RgbImage::from_fn(64, 64, |x, y| {
+        image::Rgb([(88 + x) as u8, (91 + y * 2) as u8, 240])
+    });
+    for name in names {
+        let path = src.join(format!("{name}.png"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        pixels.save(path).unwrap();
+    }
+    for (out, ty, fmt) in [
+        ("one", "diffuse", "bc7"),
+        ("two", "generic_data", "bc7"),
+        ("three", "normal", "bc7"),
+        ("four", "pbr_normal", "bc5"),
+    ] {
+        let flags = [
+            "--ignore-suffixes",
+            "--set",
+            &format!("subtype={ty}"),
+            "--set",
+            &format!("format={fmt}"),
+            "--set",
+            "alpha.policy=remove",
+        ];
+        let r = manual(&at, &["src"], out, &flags);
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        let expected = std::fs::read(at.join(out).join("a.dds")).unwrap();
+        for name in names {
+            let file = at.join(out).join(format!("{name}.dds"));
+            assert!(
+                std::fs::read(&file).unwrap() == expected,
+                "{file:?} {ty} {fmt}"
+            );
+        }
+        let dry = manual(&at, &["src"], out, &[&flags[..], &["--dry-run"]].concat());
+        assert_eq!(dry.planned.len(), names.len());
+        assert!(
+            dry.planned.iter().all(|f| f.state == OutputState::Current),
+            "{dry:?}"
+        );
+    }
+}
+
+#[test]
+fn ignore_suffixes_takes_types_per_file() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let config = at.join("app/roaming/sdc/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config,"[defaults]\nalpha.threshold=71\n[[rules]]\nmatch={glob='**/*.png'}\noverrides={mips={levels='none'}}\n").unwrap();
+    let r = manual(
+        &at,
+        &["Mod"],
+        "out",
+        &[
+            "--ignore-suffixes",
+            "--set",
+            "file:**/steel.png.subtype=normal",
+            "--set",
+            "file:iron_n.png.subtype=diffuse",
+        ],
+    );
+    assert_eq!(r.exit_code, 1, "{r:?}");
+    let text = std::fs::read_to_string(at.join("out/_sdc/manual.jsonl")).unwrap();
+    let rows: Vec<Value> = text
+        .lines()
+        .map(|s| serde_json::from_str(s).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for row in &rows {
+        assert_eq!(row["profile"]["alpha"]["threshold"], 71);
+        assert_ne!(row["profile"]["mips"]["levels"], "none");
+    }
+    for (file, ty) in [("steel.dds", "normal"), ("iron_n.dds", "diffuse")] {
+        assert!(
+            rows.iter()
+                .any(|v| v["output"].as_str().unwrap().ends_with(file)
+                    && v["profile"]["subtype"] == ty),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn manual_and_a_normal_export_keep_each_others_files() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    support::colour(&at.join("loose/textures/a/steel.png"), 35);
+    for (out, first, second) in [("one", true, false), ("two", false, true)] {
+        let run = |loose: bool, flags: &[&str]| {
+            if loose {
+                manual(&at, &["loose"], out, flags)
+            } else {
+                selected_run(&at, &["Mod"], out, flags)
+            }
+        };
+        let start = run(first, &[]);
+        assert_eq!(start.exit_code, 0, "{start:?}");
+        let read = || std::fs::read(at.join(out).join("textures/a/steel.dds")).unwrap();
+        let before = read();
+        let kept = run(second, &[]);
+        assert_eq!(kept.exit_code, 1, "{kept:?}");
+        assert!(read() == before);
+        let changed = run(second, &["--overwrite-foreign"]);
+        assert_eq!(changed.exit_code, 0, "{changed:?}");
+        assert!(read() != before);
+        assert_eq!(run(first, &[]).exit_code, 1);
+    }
+}
+
+#[test]
+fn one_output_for_two_inputs_writes_neither() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("A/a.png"), 80);
+    support::colour(&at.join("B/a.png"), 90);
+    let inputs = ["A/a.png", "B"];
+    let dry = manual(&at, &inputs, "out", &["--dry-run"]);
+    assert_eq!(dry.exit_code, 1, "{dry:?}");
+    assert_eq!(dry.planned.len(), 2);
+    assert!(dry
+        .planned
+        .iter()
+        .all(|f| matches!(f.state, OutputState::Duplicate(_))));
+    assert_eq!(manual(&at, &inputs, "out", &[]).exit_code, 1);
+    assert!(!at.join("out/a.dds").exists());
+}
+
+#[test]
+fn a_dry_run_of_manual_is_what_the_run_does() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for name in ["a", "b", "c"] {
+        support::colour(&at.join(format!("src/{name}.png")), 80);
+    }
+    let r = manual(&at, &["src"], "out", &[]);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    std::fs::write(at.join("out/b.dds"), "mine").unwrap();
+    support::colour(&at.join("src/odd_zzz.png"), 96);
+    let flags = ["--set", "file:c.png.mips.levels=none"];
+    let before = disk(&at);
+    let dry = manual(&at, &["src"], "out", &[flags[0], flags[1], "--dry-run"]);
+    assert_eq!(dry.exit_code, 1, "{dry:?}");
+    assert_eq!(before, disk(&at));
+    let state = |name: &str| {
+        &dry.planned
+            .iter()
+            .find(|f| f.output.ends_with(name))
+            .unwrap()
+            .state
+    };
+    assert_eq!(state("a.dds"), &OutputState::Current);
+    assert!(matches!(state("b.dds"), OutputState::Kept(_)));
+    assert_eq!(state("c.dds"), &OutputState::WillWrite { exists: true });
+    assert!(matches!(state("odd_zzz.dds"), OutputState::NotMade { .. }));
+    let r = manual(&at, &["src"], "out", &flags);
+    assert_eq!(r.exit_code, 1, "{r:?}");
+    for (name, want) in [
+        ("a.dds", FileState::Current),
+        ("b.dds", FileState::Kept),
+        ("c.dds", FileState::Written),
+    ] {
+        assert!(
+            r.files
+                .iter()
+                .any(|f| f.path.ends_with(name) && f.state == want),
+            "{r:?}"
+        );
+    }
+    assert!(!at.join("out/odd_zzz.dds").exists());
+}
+
+#[test]
+fn manual_keeps_sources_and_unreadable_records() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("a.png"), 91);
+    let r = manual(&at, &["a.png"], "src", &[]);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    let image = at.join("src/a.dds");
+    let old = std::fs::read(&image).unwrap();
+    let copy = manual(&at, &["src/a.dds"], "skip", &[]);
+    assert_eq!(copy.exit_code, 0, "{copy:?}");
+    assert!(!at.join("skip/a.dds").exists());
+    let flags = [
+        "--overwrite-foreign",
+        "--set",
+        "reencode=true",
+        "--set",
+        "mips.levels=none",
+    ];
+    assert_eq!(manual(&at, &["src/a.dds"], "src", &flags).exit_code, 1);
+    assert!(std::fs::read(&image).unwrap() == old);
+    std::fs::create_dir_all(at.join("other/_sdc/manual.jsonl")).unwrap();
+    let dry = manual(
+        &at,
+        &["src/a.dds"],
+        "other",
+        &[&flags[..], &["--dry-run"]].concat(),
+    );
+    assert_eq!(dry.exit_code, 1, "{dry:?}");
+    assert!(matches!(dry.planned[0].state, OutputState::Failed(_)));
+    let run = manual(&at, &["src/a.dds"], "other", &flags);
+    assert_eq!(run.exit_code, 3, "{run:?}");
+    assert!(!at.join("other/a.dds").exists());
+    assert!(at.join("other/_sdc/manual.jsonl").is_dir());
+}
+
+#[test]
+fn manual_accepts_a_single_strip_as_a_cube() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    image::RgbImage::from_fn(384, 64, |x, y| {
+        image::Rgb([x as u8, y as u8, (x / 2) as u8])
+    })
+    .save(at.join("sky_px.png"))
+    .unwrap();
+    let r = manual(
+        &at,
+        &["sky_px.png"],
+        "out",
+        &["--ignore-suffixes", "--set", "subtype=cubemap"],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    let bytes = std::fs::read(at.join("out/sky_px.dds")).unwrap();
+    let caps = u32::from_le_bytes(bytes[112..116].try_into().unwrap());
+    assert_eq!(caps & 0xfe00, 0xfe00);
+}

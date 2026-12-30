@@ -47,6 +47,9 @@ pub fn export(
     cancel: CancelToken,
     send: &mut dyn FnMut(FromProgram),
 ) -> ExportResult {
+    if let Some(mode) = req.manual {
+        return super::manual(req, mode, &cancel, send);
+    }
     let r = result(m, req, cancel.clone(), send);
     cancelled_dry_run(req, &cancel).unwrap_or(r)
 }
@@ -59,6 +62,22 @@ pub fn cancelled_dry_run(req: &ExportRequest, cancel: &CancelToken) -> Option<Ex
         message: Some(CANCELLED.into()),
         ..nothing_yet(req)
     })
+}
+
+pub(super) fn ev_scope(req: &ExportRequest) -> Result<EvScope, String> {
+    if !req.ev {
+        return Ok(EvScope::Off);
+    }
+    if req.flags.property.is_empty() {
+        return Ok(EvScope::All);
+    }
+    let groups = req
+        .flags
+        .property
+        .iter()
+        .map(|s| s.parse())
+        .collect::<Result<_, _>>()?;
+    EvScope::matching(groups)
 }
 
 fn result(
@@ -79,24 +98,12 @@ fn result(
         (r.exit_code, r.message) = (code, Some(why));
         return r;
     }
-    let ev = if !req.ev {
-        EvScope::Off
-    } else if req.flags.property.is_empty() {
-        EvScope::All
-    } else {
-        let groups = req
-            .flags
-            .property
-            .iter()
-            .map(|s| s.parse())
-            .collect::<Result<_, _>>();
-        match groups.and_then(EvScope::matching) {
-            Ok(scope) => scope,
-            Err(why) => {
-                r.exit_code = 2;
-                r.message = Some(why);
-                return r;
-            }
+    let ev = match ev_scope(req) {
+        Ok(ev) => ev,
+        Err(why) => {
+            r.exit_code = 2;
+            r.message = Some(why);
+            return r;
         }
     };
     let (to, events) = channel();

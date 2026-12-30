@@ -1122,6 +1122,7 @@ pub mod tests {
             overwrite_foreign: false,
             ev: false,
             files: vec![],
+            manual: None,
             save: false,
             flags: Default::default(),
             settings: Default::default(),

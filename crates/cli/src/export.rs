@@ -121,7 +121,10 @@ fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
 
 /// The request, with whole paths: the program has a working folder of its own.
 fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
-    if a.save {
+    if a.ignore_suffixes && !a.manual {
+        return Err("--ignore-suffixes needs --manual".into());
+    }
+    if a.save && !a.manual {
         if a.set.is_empty() && a.target.is_none() && a.preset.is_none() {
             return Err("--save needs --set, --target or --preset".into());
         }
@@ -132,11 +135,26 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
             return Err("With --save give --preset a preset id, not a file".into());
         }
     }
-    let (folder, files) = inputs(&a.inputs)?;
+    let manual = a.manual.then_some(engine::command_wire::Manual {
+        ignore_suffixes: a.ignore_suffixes,
+    });
+    let (folder, files) = if a.manual {
+        let files = a
+            .inputs
+            .iter()
+            .map(|p| whole("input", p))
+            .collect::<Result<_, _>>()?;
+        (std::env::current_dir().map_err(|e| e.to_string())?, files)
+    } else {
+        inputs(&a.inputs)?
+    };
     let mut bad = vec![];
-    crate::args::overrides(&a.set, &mut bad);
+    let settings = crate::args::overrides(&a.set, &mut bad);
     if !bad.is_empty() {
         return Err(errors::explain(&bad.join("\n")));
+    }
+    if let Some(mode) = manual {
+        mode.check(a.output.as_deref(), a.save, a.accept_questions, &settings)?;
     }
     let preset = a
         .preset
@@ -146,6 +164,7 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         .map_err(|why| errors::explain(&why))?;
     let out = a.output.as_deref();
     Ok(ExportRequest {
+        manual,
         save: a.save,
         folder,
         files,
@@ -223,8 +242,18 @@ fn report<W: Write + Send>(
     ask: impl FnOnce(Command, &mut dyn FnMut(FromProgram)) -> Result<CommandResult, HiddenError>,
 ) -> Result<i32, EngineError> {
     let lines = a.json.then(|| JsonLinesSink::new(out()));
-    let summary = Arc::new(summary_of(&request.folder));
-    let each = a.verbose.then(each_line);
+    let summary = Arc::new(if a.manual {
+        Summary::new(&request.files, true).for_export(manual_words)
+    } else {
+        summary_of(&request.folder)
+    });
+    let each = a.verbose.then(|| {
+        if a.manual {
+            HumanSink::new().wording(manual_words)
+        } else {
+            each_line()
+        }
+    });
     let progress = (!a.verbose).then(|| Progress::watch(&summary));
     let got = ask(Command::Export(Box::new(request)), &mut |said| match said {
         FromProgram::Event(e) => {
@@ -264,6 +293,12 @@ fn report<W: Write + Send>(
         Err(e) => return fatal(e.to_string()),
     };
     // Only the caller still has the relative preset name and the units of the memory limit.
+    if a.manual {
+        r.settings.push("--manual".into());
+        if a.ignore_suffixes {
+            r.settings.push("--ignore-suffixes".into());
+        }
+    }
     if a.save {
         r.settings.push("--save".into());
     }
@@ -378,6 +413,24 @@ fn words(code: Option<Code>, text: &str) -> Cow<'_, str> {
     said
 }
 
+/// A manual command reads no project and has no acknowledgements.
+fn manual_words(code: Option<Code>, text: &str) -> Cow<'_, str> {
+    match code {
+        Some(c @ Code::SugLowConfidence) if text == crate::summary::fix_sentence(c) => {
+            Cow::Borrowed("Choose a type or alpha policy with --set")
+        }
+        Some(c @ Code::CfgInvalid) if text == crate::summary::fix_sentence(c) => {
+            Cow::Borrowed("Check the value given with --set")
+        }
+        Some(Code::CfgUnavailable) if text.ends_with(" with --allow CFG-UNAVAILABLE") => {
+            let (why, _) = text.split_once("accept the fallback").unwrap_or((text, ""));
+            Cow::Owned(format!("{why}change the type or the target"))
+        }
+        _ if text.contains(ALLOW) => Cow::Owned(text.replace(&format!("{ALLOW} or "), "")),
+        _ => words(code, text),
+    }
+}
+
 /// The lines of `--verbose`. An event offers `allow` for every blocked file, and only the list after the run knows where it
 /// helps.
 fn each_line() -> HumanSink {
@@ -432,7 +485,7 @@ fn state_name(state: FileState) -> &'static str {
 }
 
 /// The word for a planned file, and why it is not simply written.
-fn plan_state(state: &OutputState) -> (&'static str, String) {
+fn plan_state(state: &OutputState, manual: bool) -> (&'static str, String) {
     match state {
         OutputState::WillWrite { exists: false } => (TO_CREATE, String::new()),
         OutputState::WillWrite { exists: true } => (TO_REPLACE, String::new()),
@@ -440,12 +493,17 @@ fn plan_state(state: &OutputState) -> (&'static str, String) {
         OutputState::DecidedByRun(why) => (BY_RUN, why.clone()),
         OutputState::Kept(why) => (KEPT, why.clone()),
         OutputState::NotMade { code, reason, .. } => {
+            let words: crate::human::Words = if manual { manual_words } else { words };
             (NOT_MADE, skip_line(*code, &words(*code, reason)))
         }
         OutputState::Duplicate(owners) => {
-            let owners = owners
-                .iter()
-                .map(|o| format!("{} ({})", o.source.display(), o.set));
+            let owners = owners.iter().map(|o| {
+                if manual {
+                    o.source.display().to_string()
+                } else {
+                    format!("{} ({})", o.source.display(), o.set)
+                }
+            });
             let owners = Vec::from_iter(owners).join(" and ");
             (NOT_MADE, format!("the same path as {owners}"))
         }
@@ -644,7 +702,7 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
     t.list("Mesh edits that are not exported", paths(&r.nif_drafts), "");
     t.list("Notes", notes(a, r), "");
     // Without a look at the project nothing is known of its scan.
-    if ran || planned || !r.blocks.is_empty() || !r.questions.is_empty() {
+    if !a.manual && (ran || planned || !r.blocks.is_empty() || !r.questions.is_empty()) {
         t.line(&match &r.scan {
             ScanState::From { modified } => format!("Mesh scan: database from {modified}"),
             ScanState::None => format!("Mesh scan: none{WITHOUT_SCAN}"),
@@ -688,7 +746,7 @@ fn why(r: &ExportResult) -> Option<String> {
         }
     };
     if r.dry_run {
-        let states = Vec::from_iter(r.planned.iter().map(|f| plan_state(&f.state).0));
+        let states = Vec::from_iter(r.planned.iter().map(|f| plan_state(&f.state, false).0));
         for state in [KEPT, NOT_MADE, FAILING] {
             let n = states.iter().filter(|s| **s == state).count();
             count(n, "file", &format!(" {state}"));
@@ -772,14 +830,20 @@ fn engine_part(a: &ExportArgs, summary: &Summary, r: &ExportResult, hint: &str) 
     let also = also.map(|s| AlsoSummary::from(s.clone()));
     let all = also.as_ref().map(also_totals);
     let roots = r.roots.iter();
-    let roots = roots.map(|out| effective_output_root(&r.project, out, &r.roots));
+    let roots = roots.map(|out| {
+        if a.manual {
+            out.clone()
+        } else {
+            effective_output_root(&r.project, out, &r.roots)
+        }
+    });
     let roots: Vec<PathBuf> = roots.collect();
     let plain = Outcome {
         sum: sum.as_ref(),
         unmade: sum.as_ref().map_or(unmade, |s| &s.unmade),
         out: out_folder(r),
         roots: &roots,
-        project: Some(&r.project),
+        project: (!a.manual).then_some(&r.project),
         dry_run: false,
         validated: r.validated,
         sets: &[],
@@ -840,7 +904,10 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str) {
         "{}: dry run, nothing was written\n",
         r.project.display()
     ));
-    let files = r.planned.iter().map(|f| (f, plan_state(&f.state)));
+    let files = r
+        .planned
+        .iter()
+        .map(|f| (f, plan_state(&f.state, a.manual)));
     let files: Vec<(&PlannedFile, (&str, String))> = files.collect();
     let of = |state: &'static str| {
         let files = files.iter().filter(move |(_, (s, _))| *s == state);
@@ -1851,7 +1918,7 @@ mod tests {
         // Nothing is wrong and nothing hangs on the run, so only the counts are left.
         let mut r = dry();
         r.planned
-            .retain(|f| matches!(plan_state(&f.state).0, "to create" | "to replace"));
+            .retain(|f| matches!(plan_state(&f.state, false).0, "to create" | "to replace"));
         r.entries.truncate(1);
         assert_eq!(
             said(&["--dry-run"], &[], &r),

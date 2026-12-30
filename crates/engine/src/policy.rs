@@ -261,6 +261,13 @@ pub fn rule_matches(
     st: Option<Subtype>,
     alpha: Option<AlphaContent>,
 ) -> bool {
+    // --ignore-suffixes supplies no physical or game path. Even a catch-all glob can't match.
+    if f.input.game_path.is_empty()
+        && f.input.path.as_os_str().is_empty()
+        && (m.glob.is_some() || m.suffix.is_some() || m.set_has.is_some())
+    {
+        return false;
+    }
     m.glob
         .as_deref()
         .is_none_or(|g| glob_match_paths(g, f.input, m.game_path_only))
@@ -482,15 +489,7 @@ pub fn decide_subtype(ctx: &ResolveCtx, f: &FileFacts) -> SubtypeDecision {
     decide_subtype_with(ctx, f, false)
 }
 
-/// [`decide_subtype`] for a file the plugin scanner may name as a GRAS model's diffuse (`resolve_file_with`).
-fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> SubtypeDecision {
-    // An invalid chain is reported by `layered_profile`; here it only contributes no rules.
-    let chain = preset_chain(ctx, f).unwrap_or_default();
-    // Note GY6: a scanned mesh that uses the file in slot 0, or a GRAS model, says it is a diffuse, as a path does.
-    let mesh_diffuse = gras_diffuse
-        || crate::shader::colour_mesh_key(&f.input.game_path, &f.input.output, None)
-            .is_some_and(|k| ctx.mesh_alpha.contains_key(&k));
-    let may_wait = f.set.members.len() == 1 && !mesh_diffuse;
+pub(crate) fn name_suggestions(ctx: &ResolveCtx, f: &FileFacts, may_wait: bool) -> Vec<Suggestion> {
     let mut suggestions = suggest(&SuggestContext {
         target: ctx.target,
         suffix: f.suffix,
@@ -518,6 +517,19 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
     if let Some(v) = vocab_for(f) {
         apply_vocabulary(&mut suggestions, v);
     }
+    suggestions
+}
+
+/// [`decide_subtype`] for a file the plugin scanner may name as a GRAS model's diffuse (`resolve_file_with`).
+fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> SubtypeDecision {
+    // An invalid chain is reported by `layered_profile`; here it only contributes no rules.
+    let chain = preset_chain(ctx, f).unwrap_or_default();
+    // Note GY6: a scanned mesh that uses the file in slot 0, or a GRAS model, says it is a diffuse, as a path does.
+    let mesh_diffuse = gras_diffuse
+        || crate::shader::colour_mesh_key(&f.input.game_path, &f.input.output, None)
+            .is_some_and(|k| ctx.mesh_alpha.contains_key(&k));
+    let may_wait = f.set.members.len() == 1 && !mesh_diffuse;
+    let mut suggestions = name_suggestions(ctx, f, may_wait);
     // Note DV: a set whose chosen shader is Advanced Skin (cs only: elsewhere the pick falls back) reads its diffuse
     // member (no suffix, or `_d`) as `skin_albedo` when plain `diffuse`, written or inferred. A written choice keeps
     // its provenance, so it stays protected from packing; other members and other written sub-types stay. Not while

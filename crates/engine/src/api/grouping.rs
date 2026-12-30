@@ -29,6 +29,7 @@ pub(crate) struct GroupInputs<'a> {
 }
 
 /// The sets of a plan's files, and what making them worked out.
+#[derive(Default)]
 pub(crate) struct Grouping {
     pub(crate) file_scopes: FileScopes,
     pub(crate) hand: Vec<Option<crate::helper::HelperRole>>,

@@ -38,12 +38,20 @@ pub enum Command {
     Nif(Box<NifRequest>),
 }
 
+/// Compress each image on its own, without a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manual {
+    pub ignore_suffixes: bool,
+}
+
 /// Its paths are absolute. One that is not valid Unicode can't be sent: a stand-in would name another folder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportRequest {
-    /// The project folder.
+    /// The project folder, or the working directory for a manual run.
     pub folder: PathBuf,
-    /// Named inputs, or empty for the whole project.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual: Option<Manual>,
+    /// Named inputs, or empty for the whole project. All inputs for a manual run.
     pub files: Vec<PathBuf>,
     pub save: bool,
     /// `-o`; `None` for the project's own export folder.

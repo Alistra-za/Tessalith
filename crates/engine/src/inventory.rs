@@ -103,11 +103,15 @@ pub fn inventory(
         pbr_writes: also.map(|_| HashSet::new()),
         ..Default::default()
     };
+    let mut unread = vec![];
     let mut notices = if let Some(spec) = also {
         crate::also::list_phases(engine, cache, checked, spec, &mut list, cancel)?
     } else {
         let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
         let plan = engine.plan_checked(checked, &rep, cancel, cache)?;
+        if plan.request.manual.is_some() {
+            unread.extend(plan.unread.iter().map(|(_, s)| s.clone()));
+        }
         list.note_claims(Phase::Pbr, &plan);
         list.plan(engine, Phase::Pbr, &plan, cancel)?;
         plan.notices
@@ -123,6 +127,7 @@ pub fn inventory(
     });
     Ok(Inventory {
         outputs: rows,
+        unread,
         notices,
         lost_details: list.lost_details,
     })
@@ -131,6 +136,8 @@ pub fn inventory(
 #[derive(Debug, PartialEq, Eq)]
 pub struct Inventory {
     pub outputs: Vec<PlannedOutput>,
+    /// Manual inputs discovery could not read. The project model has its own list.
+    pub unread: Vec<String>,
     /// Globs on the command line that missed every phase (Note PT).
     pub notices: Vec<String>,
     /// The detail maps competing for one slot per set in this run, across all its folders (Note GW1).
@@ -380,7 +387,7 @@ impl Listing {
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
-        let manifest = Manifest::at(&plan.request.output_root);
+        let manifest = Manifest::for_request(&plan.request);
         match manifest.read() {
             Ok(existing) => self.judge(engine, phase, plan, &existing, cancel),
             Err(e) => {
@@ -419,7 +426,7 @@ impl Listing {
         };
         let copies = std::mem::take(&mut self.copy_records);
         if !copies.is_empty() || judged.iter().any(needs_record) {
-            let manifest = Manifest::at(root);
+            let manifest = Manifest::for_request(req);
             if let Err(e) = manifest.check_appendable() {
                 let text = format!("manifest {}: {e}", manifest.path().display());
                 for &index in &copies {

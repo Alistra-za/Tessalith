@@ -69,6 +69,9 @@ pub enum Command {
     /// applies to the named files, and a shader applies to a set in this export. With files and
     /// no --save, --target and --preset leave the shared PGPatcher JSON untouched.
     ///
+    /// With --manual, each file stands alone. Give files or folders and -o. No project is read.
+    /// Use --set subtype=diffuse or --set file:<path>.subtype=normal to choose a type.
+    ///
     /// It leaves sdc.toml and sdc-project.toml unchanged unless you pass --save. It needs the
     /// tessalith.exe of the same release beside sdc.exe, and opens no window.
     Export(ExportArgs),
@@ -413,8 +416,15 @@ fn checked_property(s: &str) -> Result<String, String> {
 #[derive(Args)]
 pub struct ExportArgs {
     /// One project folder, or files in the same project. Files select whole sets and their lenders.
+    /// With --manual, any mix of files and folders, including their subfolders.
     #[arg(required = true, value_name = "INPUT")]
     pub inputs: Vec<PathBuf>,
+    /// Compress files and folders one image at a time. Requires -o. Ignores projects and sets.
+    #[arg(long)]
+    pub manual: bool,
+    /// With --manual, ignore types and conventions from names and folders. Give a type with --set.
+    #[arg(long)]
+    pub ignore_suffixes: bool,
     /// Save --set, --target and --preset (id only) in the project before exporting.
     /// They stay saved even if a question or block stops export. --dry-run only previews the edit.
     #[arg(long)]

@@ -771,6 +771,17 @@ pub struct Manifest {
 }
 
 impl Manifest {
+    /// A manual run has no authority over a project export (and vice versa).
+    pub(crate) fn for_request(req: &BatchRequest) -> Self {
+        if req.manual.is_some() {
+            Self {
+                path: req.output_root.join("_sdc/manual.jsonl"),
+            }
+        } else {
+            Self::at(&req.output_root)
+        }
+    }
+
     pub fn at(output_root: &Path) -> Self {
         Manifest {
             path: output_root.join("_sdc").join("manifest.jsonl"),
@@ -864,9 +875,10 @@ impl Manifest {
             Some(stamp) if crate::publish::replace_if_unchanged(&self.path, &bytes, stamp)? => {
                 Ok(())
             }
-            _ => Err(io::Error::other(
-                "manifest.jsonl is shared with another folder, and no copy of it could be put here",
-            )),
+            _ => Err(io::Error::other(format!(
+                "{} is shared with another folder, and no copy of it could be put here",
+                self.path.file_name().unwrap_or_default().to_string_lossy()
+            ))),
         }
     }
 

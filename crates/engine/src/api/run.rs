@@ -738,7 +738,7 @@ impl Engine {
         // Carry 8: the encoders' tables (bc7e, the BC6H profiles) are global state; set them once before any encode.
         encoders_sys::init();
         plan.sources.look_again();
-        let manifest = Manifest::at(&req.output_root);
+        let manifest = Manifest::for_request(req);
         let start = || {
             req.guard_folders(plan.ready_jobs().map(|j| j.output.as_path()))?;
             std::fs::create_dir_all(&req.output_root).map_err(|e| {

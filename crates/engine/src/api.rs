@@ -10,6 +10,7 @@ mod budget;
 mod current;
 mod error;
 mod grouping;
+mod manual;
 mod plan;
 mod plan_sets;
 mod planning;

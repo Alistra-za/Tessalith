@@ -71,6 +71,48 @@ fn merge<'a>(all: impl IntoIterator<Item = &'a JobStatus>) -> JobStatus {
     }
 }
 
+pub(crate) fn plan_single(j: &mut ResolvedJob, layout: Option<CubeLayout>, w: u32, h: u32) {
+    let verdict = match layout {
+        None => JobStatus::Unresolved {
+            reasons: vec![format!(
+                "not a cube source: {w}x{h} is not {CUBE_SOURCES}. Change this file's type.{}",
+                if w == 2 * h {
+                    " 3.0 no longer reads panoramas: convert it to six faces, a cross or a strip first."
+                } else {
+                    ""
+                }
+            )],
+            needs: vec![crate::policy::Need::CubeLayout],
+        },
+        Some(l) if !super::layout::fits(l, w, h) => {
+            let msg = if l == CubeLayout::Faces {
+                "cubemap.layout faces is six separate files, not one image".to_string()
+            } else {
+                format!(
+                    "{} layout does not fit {w}x{h}",
+                    format!("{l:?}").to_lowercase()
+                )
+            };
+            j.warnings.push(Warning::new(Code::CubeFaces, msg));
+            JobStatus::Error {
+                codes: vec![Code::CubeFaces],
+            }
+        }
+        Some(l) => {
+            j.cube = Some(CubeJob {
+                layout: l,
+                sources: vec![CubeSource {
+                    path: j.input.clone(),
+                    stamp: j.source,
+                    face: None,
+                }],
+            });
+            JobStatus::Ready
+        }
+    };
+    j.status = merge([&j.status, &verdict]);
+}
+
 /// The '/'-separated game path `p` with the face tag cut from its file stem (the extension kept).
 fn untagged(p: &str) -> String {
     let (dir, name) = p.split_at(p.rfind('/').map_or(0, |i| i + 1));
@@ -116,45 +158,7 @@ pub fn plan_cubes(
     for (i, layout) in singles {
         let j = &mut jobs[i];
         let (w, h, _) = size(j);
-        let verdict = match layout {
-            None => JobStatus::Unresolved {
-                reasons: vec![format!(
-                    "not a cube source: {w}x{h} is not {CUBE_SOURCES}. Change this file's type.{}",
-                    if w == 2 * h {
-                        " 3.0 no longer reads panoramas: convert it to six faces, a cross or a strip first."
-                    } else {
-                        ""
-                    }
-                )],
-                needs: vec![crate::policy::Need::CubeLayout],
-            },
-            Some(l) if !super::layout::fits(l, w, h) => {
-                let msg = if l == CubeLayout::Faces {
-                    "cubemap.layout faces is six separate files, not one image".to_string()
-                } else {
-                    format!(
-                        "{} layout does not fit {w}x{h}",
-                        format!("{l:?}").to_lowercase()
-                    )
-                };
-                j.warnings.push(Warning::new(Code::CubeFaces, msg));
-                JobStatus::Error {
-                    codes: vec![Code::CubeFaces],
-                }
-            }
-            Some(l) => {
-                j.cube = Some(CubeJob {
-                    layout: l,
-                    sources: vec![CubeSource {
-                        path: j.input.clone(),
-                        stamp: j.source,
-                        face: None,
-                    }],
-                });
-                JobStatus::Ready
-            }
-        };
-        j.status = merge([&j.status, &verdict]);
+        plan_single(j, layout, w, h);
     }
 
     // One merged job per face group, at the place of its first member; the group's inputs, for a skip.

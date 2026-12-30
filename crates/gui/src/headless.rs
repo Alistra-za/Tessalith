@@ -164,6 +164,16 @@ fn run_export(out: &Sender<Vec<u8>>, req: &ExportRequest) -> ExportResult {
     let token = cancel.clone();
     let done = catch_unwind(AssertUnwindSafe(|| {
         listen(token.clone())?;
+        if let Some(mode) = req.manual {
+            return Ok(sdc_gui::model::command::manual(
+                req,
+                mode,
+                &token,
+                &mut |said| {
+                    unsent += usize::from(!send(out, &said));
+                },
+            ));
+        }
         let mut m = model(&mut notes)?;
         #[cfg(feature = "test-hooks")]
         hold(&mut m);

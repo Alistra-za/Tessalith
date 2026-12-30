@@ -273,10 +273,11 @@ impl Plan {
     /// DDS inputs; one whose manifest record still matches the file on disk is left out. The manifest is read leniently:
     /// the run reads it again and fails there if it is unreadable.
     pub(crate) fn reported_skips(&self) -> Vec<&SkippedFile> {
-        let root = &self.request.output_root;
         let dds = |s: &SkippedFile| s.code == Some(Code::InDdsSkipped);
         let recorded = if self.skipped.iter().any(dds) {
-            Manifest::at(root).read().unwrap_or_default()
+            Manifest::for_request(&self.request)
+                .read()
+                .unwrap_or_default()
         } else {
             Default::default()
         };

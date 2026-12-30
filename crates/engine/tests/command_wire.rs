@@ -189,11 +189,20 @@ fn every_message_makes_the_round_trip() {
             overwrite_foreign: true,
             ev: true,
             files: vec![],
+            manual: None,
             save: false,
             flags: Default::default(),
             settings: Default::default(),
         })),
     };
+    let mut json = serde_json::to_value(request(Some("o"))).unwrap();
+    let mode = serde_json::json!({"ignore_suffixes":true});
+    json["request"]["command"]["export"]["manual"] = mode.clone();
+    let manual: ToProgram = serde_json::from_value(json).unwrap();
+    assert_eq!(
+        serde_json::to_value(back(&manual)).unwrap()["request"]["command"]["export"]["manual"],
+        mode
+    );
     assert_eq!(
         line(&request(Some("o"))),
         concat!(
@@ -330,6 +339,7 @@ fn a_cut_or_oversized_line_is_refused() {
             overwrite_foreign: false,
             ev: false,
             files: vec![],
+            manual: None,
             save: false,
             flags: Default::default(),
             settings: Default::default(),
@@ -571,6 +581,7 @@ fn a_path_that_is_not_unicode_can_be_sent() {
             overwrite_foreign: false,
             ev: false,
             files: vec![],
+            manual: None,
             save: false,
             flags: Default::default(),
             settings: Default::default(),

@@ -370,3 +370,70 @@ fn a_request_too_long_is_refused() {
         "{err}"
     );
 }
+
+#[test]
+fn ignore_suffixes_without_a_type_exits_2() {
+    let b = Bench::new();
+    for flags in [&[][..], &["--set", "subtype:normal.format=bc7"]] {
+        let (code, _, err) = b.run(
+            &[
+                &[
+                    "export",
+                    "missing",
+                    "-o",
+                    "out",
+                    "--manual",
+                    "--ignore-suffixes",
+                ][..],
+                flags,
+            ]
+            .concat(),
+        );
+        assert_eq!(code, 2);
+        for word in ["--set subtype=diffuse", "normal", "generic_data"] {
+            assert!(err.contains(word), "{err}");
+        }
+    }
+}
+
+#[test]
+fn manual_refuses_options_that_need_a_project_or_another_file() {
+    let b = Bench::new();
+    for (flags, why) in [
+        (&["--ignore-suffixes"][..], "--manual"),
+        (&["--manual"], "-o"),
+        (
+            &["--manual", "-o", "out", "--save", "--target", "cs"],
+            "--save",
+        ),
+        (
+            &["--manual", "-o", "out", "--accept-questions"],
+            "--accept-questions",
+        ),
+        (
+            &["--manual", "-o", "out", "--set", "set:x.shader=pbr"],
+            "shader",
+        ),
+        (
+            &[
+                "--manual",
+                "-o",
+                "out",
+                "--set",
+                "file:x.png.helper.role=ao",
+            ],
+            "helper.role",
+        ),
+        (
+            &["--manual", "-o", "out", "--set", "resize_relative_to=slot1"],
+            "resize_relative_to",
+        ),
+    ] {
+        let (code, _, err) = b.run(&[&["export", "missing"][..], flags].concat());
+        assert_eq!(code, 2);
+        assert!(
+            err.contains(why) && !err.contains("unexpected argument"),
+            "{flags:?} {err}"
+        );
+    }
+}
