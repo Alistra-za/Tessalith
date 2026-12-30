@@ -25,7 +25,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - GUI Meshes view: BA, BT, IW, CV, CZ, FC, FI, GC, GD, GH, GJ, GK, GN, GO, GP, FO, GQ, GR, HS, IU, JL, JT, JU, JY, LD, LM, IG, LY, IV, PB, IX, PN, IY, KB, KC, KD, PV, RB, KE, KF, KG, KH, KM, KN, KO, KU, OE, OS, TS, TZ, VD, VK
 - GUI Preview and 3D: N, IW, AG, AQ, AU, BS, CE, CJ, CL, CM, DT, FA, GD, GG, GH, GJ, GK, GL, GM, FM, FO, GQ, FS, FT, FY, FZ, GR, GT, GU, GX, GZ, IB, HS, HX, IH, JH, JI, JJ, JL, JO, JR, JT, JV, JY, LQ, NC, NL, IO, NW, NX, PA, PB, PC, IX, PP, PQ, PR, RJ, KH, RH, RG, KK, KL, KM, KN, KP, RA, KU, KW, RV, SO, ON, TG, TH, TM, TT, TU, OT, TZ, VP, VW, OZ
 - GUI Dialogs and Export: AG, BH, BO, BR, BV, BY, CA, CD, CE, CF, CN, CV, DT, FB, FC, FI, FM, FN, FO, FP, FS, FW, FU, GU, HB, HC, HE, GV, GY, HL, HF, HQ, HH, HI, HJ, HR, HS, JA, JF, JI, JK, JL, JN, JO, JQ, JR, JT, JU, JS, JW, JY, LB, LC, LD, LG, LJ, LW, IK, IL, LY, NH, NK, NM, IM, IN, IO, NP, IQ, NQ, NS, NW, NX, IV, PB, PJ, PN, PP, PX, PV, PW, RB, RC, RD, PZ, RE, RJ, RH, RF, RG, KI, RL, RP, RT, RQ, RY, KW, RS, RN, RZ, SJ, SK, SO, SI, SH, SL, SQ, SU, ST, SY, TH, TI, TK, TM, TL, OR, OS, TQ, TR, TS, TW, TX, TY, VA, VB, VE, VD, VG, VJ, VH, VP, VQ, VT
-- GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY, RD, KF, KH, KI, OL, ST, OP, TS
+- GUI Archives: IL, IM, IN, IQ, IS, IW, NS, NW, PB, PH, IY, RD, KF, KH, KI, OL, ST, OP, TS, VY
 - modscan: BE, IW, BQ, BT, BU, BW, BY, CK, CM, CN, CV, CW, DA, GA, GB, GC, GD, GJ, GO, GP, GQ, HK, IB, IG, IT, IU, LY, NR, IX, IY, KA, OF, OI, ON, OR, OT
 - vfs: AV, BP, BU, CV, IG, II, IJ, IK, IL, IM, IN, LP, IQ, IW, PH, IX, IY, PO, OF, ST, OX
 - lz4f: IJ, LP, PO
@@ -5305,3 +5305,7 @@ The owner approved the plan (shapes into a mesh) on 2026-12-29. The rules are ag
 - **QC6 Not made:** skins, eye, landscape and second UV data.
 - **QC7 The particle copy has the normals also under model space,** as the converter's. An output that is the `--from` file is refused. Arrays of the shape that aren't taken are named, and a new shape under a switch node is told.
 - Tests: `nif` test `put_shape`; `nif_shape`; `nif_cmd::shape::tests::real_static_shapes_go_back_as_they_were` (ignored, `SDC_MESHES`).
+
+## Note VY — Archive and cubemap tests, scan status and hair JSON in Review (main team, 2026-12-30)
+
+- **VY1 Archive reader test.** A permit to send sizes does not prove that Browse received them. Wait for every size before starting Create over that folder, then hold the reader’s final message until Create has signalled stop and is waiting for the reader.
