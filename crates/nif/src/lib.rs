@@ -33,6 +33,7 @@ pub mod schema;
 pub mod shape_head;
 pub mod stored;
 pub mod text;
+mod vertices;
 pub mod write;
 
 #[derive(Debug, thiserror::Error, PartialEq)]
