@@ -44,7 +44,12 @@ pub fn stored(h: &Header, b: &[u8], block: u32, kind: ShapeKind) -> Result<Optio
             let m = read_shape_whole(h, b, at).map_err(|e| e.to_string())?;
             new_shape(h, b, block, m)?
         }
-        NiTriShape | NiTriStrips | BSLODTriShape | BSSegmentedTriShape => old_shape(h, b, block)?,
+        NiTriShape | NiTriStrips | BSLODTriShape | BSSegmentedTriShape => {
+            match old_shape(h, b, block)? {
+                Some(s) => s,
+                None => return Ok(None),
+            }
+        }
         _ => return Ok(None),
     };
     if let Some(skin) = out.skin {
@@ -77,10 +82,13 @@ fn new_shape(h: &Header, b: &[u8], block: u32, m: Mesh) -> Result<Stored, String
     })
 }
 
-fn old_shape(h: &Header, b: &[u8], block: u32) -> Result<Stored, String> {
+/// `None` for a shape without a data block.
+fn old_shape(h: &Header, b: &[u8], block: u32) -> Result<Option<Stored>, String> {
     let s = Block::read(h, b, block.into(), 0)?;
     let data = int(&s.fields, "Data").and_then(|d| u32::try_from(d).ok());
-    let data = data.ok_or("it has no data")?;
+    let Some(data) = data else {
+        return Ok(None);
+    };
     if data as usize >= h.sizes.len() {
         return Err("its data isn't in the file".into());
     }
@@ -114,7 +122,7 @@ fn old_shape(h: &Header, b: &[u8], block: u32) -> Result<Stored, String> {
         out
     };
     let sphere = d.floats::<4>("Bounding Sphere");
-    Ok(Stored {
+    Ok(Some(Stored {
         block: data,
         normals: d.floats("Normals"),
         tangents: d.floats("Tangents"),
@@ -126,7 +134,7 @@ fn old_shape(h: &Header, b: &[u8], block: u32) -> Result<Stored, String> {
         sphere: sphere.first().copied().unwrap_or_default(),
         skin: int(&s.fields, "Skin Instance").and_then(|i| u32::try_from(i).ok()),
         ..Stored::default()
-    })
+    }))
 }
 
 /// What the skin partitions say: corners that point nowhere, and in an LE file the weights.

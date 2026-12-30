@@ -30,7 +30,7 @@ pub enum NifCommand {
         #[serde(flatten)]
         inputs: Inputs,
         /// Also list the textures that aren't found.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         textures: bool,
     },
     Diff {

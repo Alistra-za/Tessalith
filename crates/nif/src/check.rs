@@ -203,8 +203,12 @@ fn shape(
     let drawn = matches!(row.shader, Shader::Lighting(..) | Shader::Effect(_));
     if drawn && out.len() == errors && h.bsver == 100 && row.head.vertex_desc.is_some() {
         if let Ok(Err(e)) = read_shape(h, b, block as usize).map(|m| validate(&m)) {
+            // A shape that says of itself that it is empty breaks nothing: 13 of the game's meshes have one.
+            let empty = !row.head.skinned
+                && (row.head.num_vertices == Some(0) || row.head.num_triangles == Some(0));
+            let level = if empty { Level::Warn } else { Level::Error };
             let t = format!("Nothing of it is drawn: {e}");
-            push(out, Level::Error, block, t, None);
+            push(out, level, block, t, None);
         }
     }
 
@@ -221,7 +225,7 @@ fn shape(
     }
     let of = s.weights.iter().copied().enumerate();
     let of: Vec<(usize, f32)> = of.filter(|w| used[w.0]).collect();
-    let off = |w: &(usize, f32)| w.1 != 0.0 && !((w.1 - 1.0).abs() <= 0.02);
+    let off = |w: &(usize, f32)| w.1 != 0.0 && ((w.1 - 1.0).abs() > 0.02 || w.1.is_nan());
     if let Some((first, count)) = first_and_count(&of, off) {
         let (first, sum) = of[first];
         let t = format!("{count} vertices have bone weights that don't add up to 1, the first vertex {first} with {sum}");
@@ -333,9 +337,9 @@ fn sphere(h: &Header, block: u32, s: &Stored, out: &mut Vec<Found>) {
         s.positions.iter().map(d).fold(0.0, f32::max).sqrt()
     };
     let reach = far([x, y, z]);
-    let text = if !(radius > 0.0) && reach > 0.0 {
+    let text = if (radius <= 0.0 || radius.is_nan()) && reach > 0.0 {
         "The bounding sphere has radius 0: the game may not draw it".to_string()
-    } else if !(reach <= radius * 1.01 + 0.01) {
+    } else if reach > radius * 1.01 + 0.01 || radius.is_nan() {
         format!("The bounding sphere doesn't hold the vertices: they reach {reach} from its centre, its radius is {radius}")
     } else {
         return;

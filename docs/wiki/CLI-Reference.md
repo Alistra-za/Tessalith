@@ -1074,7 +1074,7 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 
 `check` reads the shader values, the geometry and the node tree. <!-- D:OY -->
 
-- **Errors** (exit 4): a triangle corner past the vertices, also in a skin partition; a vertex position, or a place, rotation or scale, that is no number; a node that is its own ancestor, or a block that is a child twice; a shape that `render` could not draw; and the shader faults the editor shows.
+- **Errors** (exit 4): a triangle corner past the vertices, also in a skin partition; a vertex position, or a place, rotation or scale, that is no number; a node that is its own ancestor, or a block that is a child twice; a shape that `render` could not draw (one that counts no vertices or triangles of its own is only a warning); and the shader faults the editor shows.
 - **Warnings**, among them: scale 0; a bounding sphere that is empty or doesn't hold the vertices (the fix gives the values for `set --block`); normals without length, UVs that are no number or all in one point; triangles that face against their normals; an alpha test with threshold 255 that no controller moves; collision while the BSXFlags lack the Havok bit; Parallax without a height map; bone weights that add up to something else than 1 (a vertex with no weight at all is not listed: the game's own meshes have such); a shape very far from all others.
 - **`--textures`** also lists the textures that `--mo2`, `--data` or the mesh's own folder can't give, with shape and slot.
 

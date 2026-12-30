@@ -5234,6 +5234,6 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 The owner said yes to the list of the trial (agents with `sdc` and Blender only). The rules are agent rulings.
 
 - **OY1 `nif::check` is for the commands, not the editor window.** `check` shows it, and `set`, `copy`, `remove`, `node`, `order` and `convert` refuse a change that adds one of its errors, as with the editor's own (KB4). An error the source has is not new unless its count grows.
-- **OY2 Errors are what crashes, draws nothing or `render` refuses**, by render's own reader and rule. Everything else is a warning.
+- **OY2 Errors are what crashes, draws nothing or `render` refuses**, by render's own reader and rule. An unskinned shape that counts no vertices or triangles of its own is a warning: the game ships such, and `copy` must take them. Everything else is a warning.
 - **OY3 Every rule is measured on the game's 22,091 meshes first.** One that fires on more than about 0.5 % of them is wrong or needs a narrower condition. So: a vertex without any bone weight is not listed, nor a threshold of 255 that a controller moves. A new rule gets the same run.
 - **OY4 `diff` pairs blocks by name and place, then type and order.** A number that alone changed is no difference. Between LE and SE, what the conversion rounds is none.

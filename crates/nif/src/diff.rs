@@ -120,7 +120,11 @@ pub fn diff(old: &[u8], new: &[u8]) -> Result<NifDiff, NifError> {
             }
             for s in links.strings {
                 if let Some(v) = at4(&own, s).filter(|&v| v < ho.strings.len()) {
-                    let v = at.get(&ho.strings[v][..]).copied().unwrap_or(strings + v);
+                    // A text can be twice in a table: its own number first.
+                    let v = match hn.strings.get(v) == Some(&ho.strings[v]) {
+                        true => v,
+                        false => at.get(&ho.strings[v][..]).copied().unwrap_or(strings + v),
+                    };
                     put(&mut own, s, v);
                 }
             }
