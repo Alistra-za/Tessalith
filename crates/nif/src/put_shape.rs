@@ -450,7 +450,7 @@ fn stands(place: &[[f32; 4]; 3]) -> String {
         out += ", turned";
     }
     if (scale - 1.0).abs() > 1e-3 {
-        out += &format!(", scaled {}", short(scale));
+        out = format!("{out}, scaled {}", short(scale));
     }
     out
 }
