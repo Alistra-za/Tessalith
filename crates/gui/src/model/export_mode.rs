@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 /// Set before `open_folder` and left as it is until the model is dropped: no cached view is keyed by it.
+#[derive(Default)]
 pub struct ExportMode {
     /// `-o`, absolute: the export folder and the Also export location in one, whatever the project saved.
     pub out: Option<PathBuf>,

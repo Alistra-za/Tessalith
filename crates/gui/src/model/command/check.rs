@@ -42,12 +42,21 @@ pub struct Checked {
 
 /// Of a settled model with Review open; `seen` is what `inspect` said of it. A cancelled command gets a part of the lists.
 pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
-    let usage = usage(m).or_else(|| seen.usage.clone());
+    checked(m, seen, true)
+}
+
+/// Without a destination status still reports project problems and decisions.
+pub(super) fn checked(m: &AppModel, seen: &Inspected, destination: bool) -> Checked {
+    let usage = if destination {
+        usage(m).or_else(|| seen.usage.clone())
+    } else {
+        documents(m)
+    };
     let (blocks, questions) = match usage {
         Some(_) => (vec![], vec![]),
         // The model still holds the plan before it.
         None if m.plan_failed => (vec![plan_failure(m)], vec![]),
-        None => (blocks(m, seen), questions(m)),
+        None => (blocks(m, seen, destination), questions(m)),
     };
     let mut notes = slot_paths::unchecked(m);
     if !m.plan_failed && !blocks.iter().any(|b| b.text == REVIEW_NOTHING) {
@@ -71,6 +80,14 @@ pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
     }
 }
 
+pub(super) fn skipped_settings(m: &AppModel) -> Vec<String> {
+    // One that waits for a choice stops the export, and `usage` says it.
+    let other = m.skipped_settings();
+    let other = other.iter().filter(|s| s.ask().is_none());
+    let skipped = m.project_cleaned.skipped.iter().chain(other);
+    skipped.map(|s| s.text()).collect()
+}
+
 /// Where an export's folder is named.
 const WHERE: &str =
     "-o, or export_folder (with Also export also_location) in [project] of sdc-project.toml";
@@ -80,6 +97,10 @@ pub(super) fn usage(m: &AppModel) -> Option<String> {
     let Some(root) = m.root.as_deref() else {
         return Some("no project folder is open".into());
     };
+    documents(m).or_else(|| folders(m, root).err().map(stops_for))
+}
+
+fn documents(m: &AppModel) -> Option<String> {
     let unusable = [
         ("sdc.toml", m.project.as_ref().and_then(|p| p.error())),
         (
@@ -103,10 +124,7 @@ pub(super) fn usage(m: &AppModel) -> Option<String> {
     let open = skipped.iter().filter_map(|s| s.ask());
     let open = open.map(|ask| format!("The export stops: {ask}"));
     let all: Vec<String> = unusable.chain(stops).chain(open).collect();
-    if !all.is_empty() {
-        return Some(all.join("\n"));
-    }
-    folders(m, root).err().map(stops_for)
+    (!all.is_empty()).then(|| all.join("\n"))
 }
 
 /// `usage` for a folder.
@@ -359,7 +377,7 @@ fn plan_failure(m: &AppModel) -> Issue {
     general(said.unwrap_or("Planning failed"), fix)
 }
 
-fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
+fn blocks(m: &AppModel, seen: &Inspected, destination: bool) -> Vec<Issue> {
     let mut out: Vec<Issue> = export_blocks(m).iter().map(of_model).collect();
     let views = views(m);
     let in_run = views.iter().filter(|v| m.view_in_run(v));
@@ -375,11 +393,13 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
     out.extend(blocked_files(seen));
     out.extend(records(m, seen));
     out.extend(slot_clashes(m, &seen.lost_details));
-    out.extend(shared_paths(m, seen));
+    if destination {
+        out.extend(shared_paths(m, seen));
+    }
     out.extend(cs_pbr_clashes(m));
     out.extend(seen.refused.iter().cloned());
     if out.is_empty() {
-        if let Err(why) = m.review_gate() {
+        if let Err(why) = m.review_checks(destination) {
             let fix = match why.as_str() {
                 REVIEW_NOTHING => m
                     .skipped_sources
@@ -392,7 +412,7 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
         }
     }
     // Last, for the plan it asks needs a look that nothing blocks.
-    if out.is_empty() {
+    if destination && out.is_empty() {
         out.extend(unrecordable(m, seen));
     }
     out

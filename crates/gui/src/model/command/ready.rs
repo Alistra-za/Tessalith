@@ -51,7 +51,7 @@ struct Foretold<'a> {
 }
 
 /// One row per output, JSON file and copy of the next export, and what becomes of each set's entry in the PGPatcher JSON.
-/// `seen` is the look at its files that `check` found no block in, so every folder was read. A file the finishers were to
+/// Status lists the inspected outputs even with blocks. A file the finishers were to
 /// look at only, and are not to write, has no row. The entries are those the JSON gets, in its order, then the sets without
 /// one; an entry with a `why` too is one the run decides about. Delete sections belong to no set and are not there. `None`
 /// when `stopped` says so, which is asked before each writer's preparation and each texture that is read.

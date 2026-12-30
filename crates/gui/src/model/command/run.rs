@@ -539,6 +539,36 @@ struct Export<'a> {
     said: Option<(RunPhase, usize, usize)>,
 }
 
+/// Open exactly as for a whole-project dry run, without any run options or progress stream.
+pub(super) fn open_for_status(
+    m: &mut AppModel,
+    folder: &Path,
+    cancel: &CancelToken,
+) -> Result<(), (i32, String)> {
+    m.export_mode = Some(ExportMode {
+        cancel: cancel.clone(),
+        ..Default::default()
+    });
+    let req = ExportRequest {
+        folder: folder.into(),
+        dry_run: true,
+        ..Default::default()
+    };
+    let mut c = Export {
+        m,
+        req: &req,
+        cancel,
+        events: channel().1,
+        send: &mut |_| {},
+        said: None,
+    };
+    c.review(None).map_err(|stop| match stop {
+        Stop::Refused(code, why) => (code, why),
+        Stop::Cancelled => (1, "Status cancelled".into()),
+        Stop::Changed => unreachable!("opening has no write guard"),
+    })
+}
+
 impl Export<'_> {
     /// Only this pair of fresh documents may be written. The model remains in export mode,
     /// including its normal ban on saving automatic decisions, recovery and preferences.
@@ -633,15 +663,7 @@ impl Export<'_> {
         Ok((edits, None))
     }
 
-    /// One export from the opened folder on. `Ok`: its run started and ended, and whether it left undecided textures out;
-    /// or the plan of a dry run is in `r`, with its exit code.
-    /// `unchanged`: the two toml files are still as they were before this call.
-    fn attempt(
-        &mut self,
-        r: &mut ExportResult,
-        unchanged: &dyn Fn() -> Result<bool, Stop>,
-        preview: Option<Documents>,
-    ) -> Result<bool, Stop> {
+    fn review(&mut self, preview: Option<Documents>) -> Result<(), Stop> {
         self.go_on()?;
         self.m
             .open_with_documents(self.req.folder.clone(), true, preview);
@@ -654,7 +676,19 @@ impl Export<'_> {
                 .map_err(|why| Stop::Refused(2, why))?;
         }
         self.m.open_review();
-        self.settle(RunPhase::Checking)?;
+        self.settle(RunPhase::Checking)
+    }
+
+    /// One export from the opened folder on. `Ok`: its run started and ended, and whether it left undecided textures out;
+    /// or the plan of a dry run is in `r`, with its exit code.
+    /// `unchanged`: the two toml files are still as they were before this call.
+    fn attempt(
+        &mut self,
+        r: &mut ExportResult,
+        unchanged: &dyn Fn() -> Result<bool, Stop>,
+        preview: Option<Documents>,
+    ) -> Result<bool, Stop> {
+        self.review(preview)?;
         let seen = inspect(self.m, self.cancel).map_err(|_| Stop::Cancelled)?;
         self.check(r, &seen)?;
         if self.req.dry_run {
@@ -739,11 +773,7 @@ impl Export<'_> {
             r.choices
                 .retain(|choice| m.item(&choice.key).is_some_and(|i| m.item_in_run(i)));
         }
-        // One that waits for a choice stops the export, and `usage` says it.
-        let other = m.skipped_settings();
-        let other = other.iter().filter(|s| s.ask().is_none());
-        let skipped = m.project_cleaned.skipped.iter().chain(other);
-        r.skipped_settings = skipped.map(|s| s.text()).collect();
+        r.skipped_settings = super::check::skipped_settings(m);
         r.blocks = checked.blocks;
         r.questions = checked.questions;
         r.recovery = checked.recovery;

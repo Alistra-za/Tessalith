@@ -237,7 +237,7 @@ fn checked_preset(p: &str) -> Result<String, String> {
     }
 }
 
-fn whole(what: &str, p: &Path) -> Result<PathBuf, String> {
+pub(super) fn whole(what: &str, p: &Path) -> Result<PathBuf, String> {
     // Windows reads a path of spaces as the current folder.
     if p.to_string_lossy().trim().is_empty() {
         return Err(format!("{what} is blank. Give a folder"));
@@ -577,20 +577,20 @@ fn tally(files: &[(FileKind, &str)], states: &[&str]) -> String {
     Vec::from_iter(kinds.map(|(name, counts)| format!("{name} {counts}"))).join("; ")
 }
 
-struct Text {
-    t: String,
+pub(super) struct Text {
+    pub(super) t: String,
     /// The most rows of one list.
-    max: usize,
+    pub(super) max: usize,
 }
 
 impl Text {
-    fn line(&mut self, line: &str) {
+    pub(super) fn line(&mut self, line: &str) {
         self.t += line;
         self.t.push('\n');
     }
 
     /// Nothing without rows, else `title (N):`, the rows, what to do about them, and an empty line.
-    fn list(&mut self, title: &str, rows: impl IntoIterator<Item = String>, hint: &str) {
+    pub(super) fn list(&mut self, title: &str, rows: impl IntoIterator<Item = String>, hint: &str) {
         self.list_to(self.max, "", title, rows, hint);
     }
 
@@ -632,6 +632,19 @@ impl Text {
     }
 }
 
+pub(super) fn issue(i: &Issue, fix: bool) -> String {
+    let named = i.sets.iter().all(|s| i.text.contains(s));
+    let sets = match named {
+        true => String::new(),
+        false => format!("{}: ", i.sets.join(", ")),
+    };
+    let fix = match fix {
+        true => format!("\nFix: {}", i.fix),
+        false => String::new(),
+    };
+    format!("{sets}{}{fix}", quoted(&i.text))
+}
+
 fn count_sets(rows: &[(String, String)]) -> usize {
     BTreeSet::from_iter(rows.iter().map(|(set, _)| set)).len()
 }
@@ -652,18 +665,6 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
     let hint = match a.overwrite_foreign {
         true => STILL_KEPT_HINT,
         false => KEPT_HINT,
-    };
-    let issue = |i: &Issue, fix: bool| {
-        let named = i.sets.iter().all(|s| i.text.contains(s));
-        let sets = match named {
-            true => String::new(),
-            false => format!("{}: ", i.sets.join(", ")),
-        };
-        let fix = match fix {
-            true => format!("\nFix: {}", i.fix),
-            false => String::new(),
-        };
-        format!("{sets}{}{fix}", quoted(&i.text))
     };
     t.list("Blocks", r.blocks.iter().map(|i| issue(i, true)), "");
     let (title, fix) = match a.accept_questions {

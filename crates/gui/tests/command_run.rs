@@ -249,6 +249,7 @@ fn phase_of(path: &Path) -> Phase {
 #[track_caller]
 fn foretold(dir: &Path, req: &ExportRequest) -> (BTreeMap<PathBuf, OutputState>, i32) {
     let before = disk(dir);
+    crate::command_status::agree(&req.folder);
     let said = dry(req);
     assert_eq!(disk(dir), before, "the dry run changed the disk");
     assert_eq!((&said.run, said.files.len()), (&RunTotals::None, 0));
@@ -1065,7 +1066,7 @@ fn without_borrowed_copies_nothing_is_built_for_them() {
 
 /// `n` PBR sets, each with a normal its entry needs and a slot path that has no file: what a dry run of the whole command
 /// folds and compares, ids and job keys, and the rows it goes past.
-fn work(n: usize) -> u64 {
+pub(crate) fn work(n: usize, status: bool) -> u64 {
     use std::fmt::Write;
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("textures");
@@ -1093,6 +1094,24 @@ fn work(n: usize) -> u64 {
     };
     let done = || engine::sets::id_folds() + sdc_gui::model::pbr_export::key_looks();
     let before = done();
+    if status {
+        let out = crate::command_check::project("export_folder", &d.path().join("out"), "");
+        let file = root.join("sdc-project.toml");
+        std::fs::write(&file, out + &std::fs::read_to_string(&file).unwrap()).unwrap();
+        let mut m = model();
+        m.scan_db = Some(d.path().join("scan.db"));
+        let r = crate::command_status::read(&mut m, &root, CancelToken::default());
+        assert_eq!(r.sets.len(), n);
+        assert_eq!(
+            r.questions
+                .iter()
+                .filter(|q| q.text.contains("no file at"))
+                .count(),
+            n
+        );
+        assert!(r.outputs.unwrap().len() >= 2 * n);
+        return done() - before;
+    }
     let r = scanned(d.path(), &req);
     let done = done() - before;
     assert_eq!(r.blocks, [], "guard");
@@ -1109,7 +1128,7 @@ fn work(n: usize) -> u64 {
 /// Catches a search through every row for every texture an entry needs, and one through every set for every answer.
 #[test]
 fn a_dry_run_of_many_sets_is_linear() {
-    let (few, many) = (work(100), work(1_000));
+    let (few, many) = (work(100, false), work(1_000, false));
     eprintln!("{few} at 100 sets, {many} at 1,000");
     assert!(many <= few * 11, "{few} at 100, {many} at 1,000");
 }

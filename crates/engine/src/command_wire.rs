@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 /// Moves with any change that `sdc` or the program can't read from the other.
 pub const PROTOCOL: u32 = 2;
-/// `ExportResult::schema`.
+/// The result schema for export and status.
 pub const RESULT_SCHEMA: u32 = 1;
 /// The longest line the program reads, in bytes with its newline.
 pub const MAX_REQUEST: usize = 65_536;
@@ -34,8 +34,68 @@ pub enum ToProgram {
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Export(Box<ExportRequest>),
+    Status(StatusRequest),
     /// Note OA.
     Nif(Box<NifRequest>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatusRequest {
+    pub folder: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatusResult {
+    pub schema: u32,
+    pub command: String,
+    pub exit_code: i32,
+    pub message: Option<String>,
+    #[serde(serialize_with = "unicode")]
+    pub project: PathBuf,
+    pub target: crate::config::Target,
+    pub preset: String,
+    pub sets: Vec<SetStatus>,
+    /// Textures without a set card, including files waiting for a type.
+    pub loose: Vec<TextureStatus>,
+    pub blocks: Vec<Issue>,
+    pub questions: Vec<Issue>,
+    pub problems: Vec<ProblemRow>,
+    /// No comparison when the project has no export folder.
+    pub outputs: Option<Vec<PlannedFile>>,
+    pub choices: Vec<Choice>,
+    pub skipped_settings: Vec<String>,
+    #[serde(serialize_with = "unicode")]
+    pub recovery: Vec<PathBuf>,
+    #[serde(serialize_with = "unicode")]
+    pub nif_drafts: Vec<PathBuf>,
+    pub scan: ScanState,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetStatus {
+    pub id: String,
+    pub shader: String,
+    pub excluded: bool,
+    pub textures: Vec<TextureStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextureStatus {
+    pub key: String,
+    pub subtype: Option<String>,
+    pub format: Option<String>,
+    pub waits: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProblemRow {
+    pub level: String,
+    pub set: Option<String>,
+    pub file: Option<String>,
+    pub text: String,
+    pub codes: Vec<String>,
+    pub intended: bool,
 }
 
 /// Compress each image on its own, without a project.
@@ -45,7 +105,7 @@ pub struct Manual {
 }
 
 /// Its paths are absolute. One that is not valid Unicode can't be sent: a stand-in would name another folder.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExportRequest {
     /// The project folder, or the working directory for a manual run.
     pub folder: PathBuf,
@@ -122,6 +182,7 @@ pub enum RunPhase {
 #[serde(rename_all = "snake_case")]
 pub enum CommandResult {
     Export(Box<ExportResult>),
+    Status(Box<StatusResult>),
     Nif(Box<NifResult>),
     /// There is no command to have a result of, and why: the request can't be read or isn't one. Exit 3.
     NoCommand(String),
@@ -132,6 +193,7 @@ impl CommandResult {
     pub fn exit_code(&self) -> i32 {
         match self {
             CommandResult::Export(r) => r.exit_code,
+            CommandResult::Status(r) => r.exit_code,
             CommandResult::Nif(r) => r.exit_code,
             CommandResult::NoCommand(_) => 3,
         }
@@ -140,6 +202,7 @@ impl CommandResult {
     pub fn message(&self) -> Option<&str> {
         match self {
             CommandResult::Export(r) => r.message.as_deref(),
+            CommandResult::Status(r) => r.message.as_deref(),
             CommandResult::Nif(r) => r.error.as_ref().map(|e| e.text.as_str()),
             CommandResult::NoCommand(why) => Some(why),
         }

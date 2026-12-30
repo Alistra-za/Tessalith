@@ -705,7 +705,7 @@ fn each_block_names_its_key() {
 }
 
 /// `ROCK` with its slot 7 at `path`, following the texture `file`.
-fn linked(d: &Path, path: &str, file: &str) -> AppModel {
+pub(crate) fn linked(d: &Path, path: &str, file: &str) -> AppModel {
     let mut m = support::pbr_ready(d);
     let source = SlotSource::File(file.into());
     m.edit_docs("link", None, true, |_, s| {

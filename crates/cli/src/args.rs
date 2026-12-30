@@ -75,6 +75,8 @@ pub enum Command {
     /// It leaves sdc.toml and sdc-project.toml unchanged unless you pass --save. It needs the
     /// tessalith.exe of the same release beside sdc.exe, and opens no window.
     Export(ExportArgs),
+    /// Show the project's sets, problems, questions and planned outputs without writing anything.
+    Status(StatusArgs),
     /// Summarise what convert would do, and list the DDS files with a problem; writes nothing.
     ///
     /// A DDS file named on the command line gets its header and mip statistics. --verbose prints those for every DDS file,
@@ -412,6 +414,17 @@ pub struct ConvertArgs {
 fn checked_property(s: &str) -> Result<String, String> {
     s.parse::<PropertyGroup>()?;
     Ok(s.to_owned())
+}
+
+#[derive(Args)]
+pub struct StatusArgs {
+    pub folder: PathBuf,
+    /// List every problem and show the full lists.
+    #[arg(long, conflicts_with = "json")]
+    pub verbose: bool,
+    /// Print one JSON object.
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Args)]

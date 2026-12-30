@@ -48,6 +48,7 @@ mod nif_args;
 mod not_written;
 mod pack;
 mod png;
+mod status;
 mod summary;
 mod uv;
 mod verbs;
@@ -362,6 +363,7 @@ fn run(cli: Cli) -> Result<i32, EngineError> {
     match cli.cmd {
         Command::Convert(a) => convert(a),
         Command::Export(a) => export::run(&a),
+        Command::Status(a) => status::run(a),
         Command::Nif(a) => nif::run(a),
         Command::Inspect(a) => verbs::inspect(a),
         Command::Validate(a) => verbs::validate_files(a),
