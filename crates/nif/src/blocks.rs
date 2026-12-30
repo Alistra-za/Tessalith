@@ -103,6 +103,9 @@ pub enum Refused {
     Collision(String),
     #[error("{0}")]
     Limit(String),
+    /// Why this shape can't be made or changed so.
+    #[error("{0}")]
+    Shape(String),
 }
 
 impl From<WriteError> for Refused {

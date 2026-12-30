@@ -27,6 +27,7 @@ pub mod net;
 pub mod nodes;
 pub mod path;
 pub mod props;
+pub mod put_shape;
 pub mod rename;
 pub mod scan;
 pub mod schema;
