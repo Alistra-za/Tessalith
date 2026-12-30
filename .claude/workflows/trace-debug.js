@@ -16,9 +16,16 @@ export const meta = {
 // re-checks coverage. A `single` section is one file over the budget that cannot be split. quality-audit.js carries
 // the same table: change both together.
 const SECTIONS = [
-  { id: 'E1', name: 'Engine: batch API (api.rs, one file)', lines: 9500, single: true,
-    paths: ['crates/engine/src/api.rs'],
-    entry: 'plan/convert entry points in api.rs: BatchRequest -> plan -> jobs -> run, if-changed, cancellation, the event stream; batch preflight, the memory budget and admission (admit_all)' },
+  { id: 'E1', name: 'Engine: batch API and planning', lines: 7200,
+    paths: ['crates/engine/src/api.rs', 'crates/engine/src/api/request.rs', 'crates/engine/src/api/plan.rs',
+      'crates/engine/src/api/error.rs', 'crates/engine/src/api/settings.rs', 'crates/engine/src/api/budget.rs',
+      'crates/engine/src/api/grouping.rs', 'crates/engine/src/api/prepare.rs', 'crates/engine/src/api/plan_sets.rs',
+      'crates/engine/src/api/planning.rs'],
+    entry: 'BatchRequest -> preflight -> batch preparation -> per-set planning; cancellation, memory budget and admission (admit_all)' },
+  { id: 'E9', name: 'Engine: batch execution, output ownership and currency', lines: 6000,
+    paths: ['crates/engine/src/api/run.rs', 'crates/engine/src/api/current.rs', 'crates/engine/src/api/run/',
+      'crates/engine/src/api/current/'],
+    entry: 'plan -> run -> events; overwrite claims, if-changed, preview verdicts, encode age, quality ranks and cleanup' },
   { id: 'E2', name: 'Engine: discovery, grouping, manifest, events, artist checks, codes, schemas, migration', lines: 7600,
     paths: ['crates/engine/src/lib.rs', 'discover.rs', 'group.rs', 'sets.rs', 'manifest.rs', 'events.rs', 'reports.rs', 'checks.rs', 'ev_scope.rs', 'profile.rs',
       'codes.rs', 'schemas.rs', 'migrate.rs'],

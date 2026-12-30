@@ -70,7 +70,7 @@ fn hash_loaded(h: &mut Sha256, hints: &[AnalyseHints]) {
         let (im, info, meta) = load_image_meta(&p(name)).unwrap();
         h.update(format!("{info:?}{meta:?}"));
         for &hi in hints {
-            // As planning fills it (api.rs): the stored maxima are part of a cached entry.
+            // As planning fills it (`api/plan_sets.rs`): the stored maxima are part of a cached entry.
             let mut a = analyse_with(&im, &info, hi);
             a.exr_stored = meta.exr_stored.map(Into::into);
             h.update(serde_json::to_vec(&a).unwrap());
