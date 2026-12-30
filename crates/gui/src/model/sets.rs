@@ -591,7 +591,7 @@ pub enum BorrowOccupant {
 }
 
 impl BorrowOccupant {
-    fn from_shown(shown: SlotShown<'_>) -> Option<Self> {
+    pub(super) fn from_shown(shown: SlotShown<'_>) -> Option<Self> {
         match shown {
             SlotShown::Own { item } => Some(Self::Own { item: item.into() }),
             SlotShown::Borrowed { item, from } => Some(Self::Borrowed {
@@ -2159,7 +2159,10 @@ fn drop_unreadable_maps(m: &AppModel, v: &mut SetView) {
 }
 
 /// The own file a numbered borrow reads, including the first kind when two kinds share a number.
-fn own_in_slot(slots: &BTreeMap<SlotKind, SlotFill>, n: u8) -> Option<(SlotKind, String)> {
+pub(super) fn own_in_slot(
+    slots: &BTreeMap<SlotKind, SlotFill>,
+    n: u8,
+) -> Option<(SlotKind, String)> {
     slots.iter().find_map(|(k, f)| match f {
         SlotFill::Own { item } if k.slot_number() == Some(n) => Some((*k, item.clone())),
         _ => None,
@@ -2173,10 +2176,9 @@ type LentFile = Result<(SlotKind, String, String), bool>;
 /// as a line does too) and slot.
 type Lent = HashMap<(String, u8), LentFile>;
 
-/// Note NS15: the file set `lender` exports for slot `n`, as (kind, item, the set that owns it): what its own entry
-/// has there. The set follows its own `borrow.slot<n>` line first, and keeps its own file when that line leads to
-/// none (a loop, a gone set, or sets with no file there). So a borrower gets the file its lender's PGPatcher entry
-/// names. `own` gives a set's own file in a slot, `None` for no such set. `Err(empty)`: `lender` is gone (`!empty`), or
+/// Notes NS15, VQ1: the finished file as (kind, item, owner), independent of PGPatcher commands.
+/// A lender's own file wins only when its share leads to none (a loop, a gone set or an empty slot).
+/// `own` gives a set's own file in a slot, `None` for no such set. `Err(empty)`: `lender` is gone (`!empty`), or
 /// exports no file. `shared_alpha::shared_into_regular` walks the same chain and must give the same answer.
 fn lent_file(
     borrower: &str,

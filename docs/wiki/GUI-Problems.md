@@ -54,6 +54,7 @@ A row you must act on has its fix as a button.
 | *{file} is shared with a regular set, which reads its alpha as specular; its alpha is not kept* (a note) | **Keep alpha** writes `alpha.policy = "data"` for this normal. [When the button is available](#keep-alpha). |
 | *The file name and the contents point to different types* | **Set type…**, the type picker. <!-- D:JO15 --> |
 | *Slot {n} is linked to a texture that is not written…* | **Unlink**, or [link another file](GUI-Set-Editor.md#slot-menus). <!-- D:RG2 --> |
+| *Shares the normal of {set}…* | **Share {file} instead** switches to the other file if its set can lend it for this map. Otherwise **Go to set** opens the lending set. **Mark as intended** covers this slot and both choices. Export continues either way. <!-- D:VQ1 --> |
 | *Slot {n}: no file at {path}…*, or *Slot {n} names {path}, which wasn't checked against the other mods…* (with no [scan](Mod-Scanning.md) of the whole mod list, or a folder that can't be read) | **Use {path}** links the slot to your file of that name. The export waits for the first one until you do that or click **Mark as intended**. <!-- D:RG6,RL5,RL6 --> |
 | *Parallax is on but the source has no alpha* | **Turn parallax off**, which writes `alpha.parallax = false`. <!-- D:JO15 --> |
 | A PGPatcher feature clash | **Turn off {feature}** for each of the two; neither is the default. <!-- D:FN5 --> |

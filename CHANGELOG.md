@@ -143,6 +143,7 @@
 - Fixed: Old names stops checking JSON files and replacement textures when a newer check is waiting.
 - Fixed: The 3D preview filters BC5 and RG8 normals before rebuilding blue on TruePBR shapes (including built-ins) and Advanced Skin faces and bodies, even on shared maps.
 - Fixed: Screen readers name each reset button after its setting, both for one texture and for a selection.
+- Fixed: Problems warns when a shared map differs from the lending set’s PGPatcher entry and offers to share the other file when possible.
 
 ## 3.7.0
 

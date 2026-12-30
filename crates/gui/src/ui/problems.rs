@@ -822,7 +822,14 @@ pub(super) fn fix_click(
             )
         }
         // Drawn by `fix_button`.
-        Fix::ChangeShader(_) | Fix::SetType(_) => false,
+        Fix::ChangeShader(_) | Fix::SetType(_) | Fix::GoToLender(_) => false,
+        Fix::ShareInstead { label, .. } => click_only_button(
+            ui,
+            egui::Button::new(label),
+            None,
+            "Replace this share with the file the other set uses.",
+            off.or(sets_off),
+        ),
         // Owner A1-8: it writes sdc.toml, so a read-only one disables it with its reason; a pointer click only (FC5).
         Fix::ClearRecipe(k) => {
             let out = format!("{}.dds", k.rsplit('/').next().unwrap_or(k));
@@ -1091,8 +1098,14 @@ fn row_ui(ui: &mut egui::Ui, c: &RowsIn, i: usize, out: &mut RowsOut) {
                     // layout is right to left, so Go to set is drawn first.
                     let mut a = None;
                     if let At::Set { key, id } = &p.at {
-                        if ui.button("Go to set").clicked() {
-                            a = Some(Act::Set(SetTarget::of(key, id), p.target.clone()));
+                        if !matches!(p.fix, Some(Fix::ShareInstead { .. }))
+                            && ui.button("Go to set").clicked()
+                        {
+                            let target = match &p.fix {
+                                Some(Fix::GoToLender(to)) => to.clone(),
+                                _ => SetTarget::of(key, id),
+                            };
+                            a = Some(Act::Set(target, p.target.clone()));
                         }
                     }
                     // Review E4: the widgets from here to the fix are Mark, the second fix and the fix; the last one
@@ -1536,7 +1549,20 @@ fn apply_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
             }
         }
         // Their buttons ask for `Act::Shader` and `Act::Pick` (`fix_button`).
-        Fix::ChangeShader(_) | Fix::SetType(_) => {}
+        Fix::ChangeShader(_) | Fix::SetType(_) | Fix::GoToLender(_) => {}
+        Fix::ShareInstead {
+            item,
+            from,
+            kind,
+            existing,
+            ..
+        } => {
+            if let At::Set { id, .. } = at {
+                if let Err(why) = model.replace_borrow(&item, &from, &id, kind, &existing) {
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("share-refused"), why));
+                }
+            }
+        }
         Fix::ClearRecipe(k) => model.clear_packing_recipe(&k),
         Fix::KeepAlpha { table, .. } => {
             if let (At::Texture(key), Ok(table)) = (at, table) {

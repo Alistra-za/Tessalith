@@ -282,13 +282,14 @@ pub mod kind {
     pub const SLOT_LINK_GONE: &str = "SLOT-LINK-GONE";
     /// Notes RG6, RL5: a slot path that may have no file, while the project writes one of that name.
     pub const SLOT_PATH_MISSING: &str = "SLOT-PATH-MISSING";
+    pub const SHARE_DRIFT: &str = "SHARE-DRIFT";
     pub const READ_ONLY_FLAG: &str = "READ-ONLY-FLAG";
     /// A skipped user preset's rows; the same string as the engine's `Code::CfgPresetSkipped`.
     pub const CFG_PRESET_SKIPPED: &str = "CFG-PRESET-SKIPPED";
     /// A skipped setting's row (Note PV); the same string as the engine's `Code::CfgSkipped`.
     pub const CFG_SKIPPED: &str = "CFG-SKIPPED";
     /// Every kind above.
-    pub const ALL: [&str; 11] = [
+    pub const ALL: [&str; 12] = [
         NIF_WARNING,
         PGP_PITFALL,
         SET_MISSING_ENTRY,
@@ -300,6 +301,7 @@ pub mod kind {
         CFG_SKIPPED,
         SLOT_LINK_GONE,
         SLOT_PATH_MISSING,
+        SHARE_DRIFT,
     ];
 }
 
@@ -534,6 +536,14 @@ pub enum Fix {
     Unlink(String, u8, bool),
     /// Note RG6: **Use {path}** on a slot of the set (by id), with `Unlink`'s last field.
     UsePath(String, u8, super::slot_paths::PathHint, bool),
+    GoToLender(super::SetTarget),
+    ShareInstead {
+        item: String,
+        from: String,
+        kind: sets::SlotKind,
+        existing: sets::BorrowOccupant,
+        label: String,
+    },
     /// Note HG: copy the winning record's current paths into the set's (by id) mapping.
     UseRecordPaths(String),
     /// Note JI6: remove these unmatched `[files]` entries, one undo step. The row carries every entry; its
@@ -542,7 +552,10 @@ pub enum Fix {
     /// Review E10 (ALPHA-PARALLAX-NO-ALPHA): write `alpha.parallax = false` for this item.
     ParallaxOff(String),
     /// Review E10 (SHADER-EXTRA-MAP): take the member `item` (an item key) out of the set `set_id`.
-    RemoveMember { set_id: String, item: String },
+    RemoveMember {
+        set_id: String,
+        item: String,
+    },
     /// Note PW (SHADER-EXTRA-MAP): give `item` the type the set's shader reads in its slot. The button's text and its
     /// accessible name, and why this item can't take the type, are read once for the list.
     ChangeType {
@@ -1252,6 +1265,145 @@ pub(super) fn pitfall_row(a: pbr_export::ExportIssue) -> Problem {
     kinded(p, kind::PGP_PITFALL)
 }
 
+fn share_drift(m: &AppModel, views: &[sets::SetView]) -> Vec<Problem> {
+    use super::slot_paths::file_name;
+    use super::txst_map::{first_by_id, slot_path_key};
+    use crate::pgp::prefix::pgp_locked;
+    use engine::policy::JobStatus;
+    use engine::sets::{fold_id, same_id};
+    use sets::{SlotFill::Borrowed, SlotKind};
+
+    let mut out = Vec::new();
+    let Some(doc) = &m.sets_doc else { return out };
+    let lines = doc.entries();
+    if !lines.iter().any(|e| !e.borrow.is_empty())
+        || !views.iter().any(|v| {
+            v.json
+                && (!v.linked.is_empty()
+                    || sets::has_slot_clear(&v.settings)
+                    || (1..=sets::LAST_GAME_SLOT).any(|n| pgp_locked(&v.settings, n)))
+        })
+    {
+        return out;
+    }
+    let entries = pbr_export::entries_by_set(m);
+    let held = pbr_export::held_entries(m);
+    let participates = |v: &sets::SetView| m.view_in_run(v) && !held(v);
+    let by_id = first_by_id(views.iter().map(|v| (m.doc_id(&v.id), v)));
+    let lines = first_by_id(lines.iter().map(|e| (e.id.as_str(), &e.borrow)));
+    let next = |v: &sets::SetView, n| {
+        let id = lines.get(&fold_id(m.doc_id(&v.id)))?.get(&n)?;
+        by_id.get(&fold_id(id)).copied()
+    };
+    let mut nearest = HashMap::new();
+    let mut walk = Vec::new();
+    for a in views {
+        let Some(entry) = entries.get(scope_key(a)) else {
+            continue;
+        };
+        for (&n, &kind) in &entry.winners {
+            let Some(Borrowed { from, .. }) = a.slots.get(&kind) else {
+                continue;
+            };
+            if a.filled.contains_key(&n)
+                || sets::slot_string(&a.settings, n).is_some()
+                || !participates(a)
+            {
+                continue;
+            }
+            let Some(path) = entry.input.written_slot(n) else {
+                continue;
+            };
+
+            // NS15 already chose the file. Stop at its owner even on a loop or a failed onward share.
+            let mut lender = next(a, n);
+            let mut found = None;
+            while let Some(b) = lender {
+                let key = (&b.id, n, from, path);
+                if let Some(&known) = nearest.get(&key) {
+                    found = known;
+                    break;
+                }
+                walk.push(key);
+                if let Some(other) = entries.get(scope_key(b)).filter(|_| participates(b)) {
+                    let answer = other.input.written_slot(n);
+                    if sets::slot_string(&b.settings, n)
+                        .is_some_and(|p| slot_path_key(p) != slot_path_key(path))
+                        || (answer.is_none() && pgp_locked(&b.settings, n))
+                    {
+                        found = Some((b, answer));
+                        break;
+                    }
+                }
+                if same_id(m.doc_id(&b.id), from) || walk.len() >= views.len() {
+                    break;
+                }
+                lender = next(b, n);
+            }
+            nearest.extend(walk.drain(..).map(|key| (key, found)));
+            let Some((b, answer)) = found else { continue };
+            let name = &b.id;
+            let short = answer.is_none_or(|p| !file_name(path).eq_ignore_ascii_case(file_name(p)));
+            let display = |p| if short { file_name(p) } else { p };
+            let uses = match answer {
+                None => "keeps the mesh's original texture".into(),
+                Some("") => "uses no texture".into(),
+                Some(file) => format!("now uses {}", display(file)),
+            };
+            let map = a.slot_text(kind);
+            let map = match kind {
+                SlotKind::Rmaos => map.to_owned(),
+                _ => map.to_ascii_lowercase(),
+            };
+            let text = format!(
+                "Shares the {map} of {name} ({}), but {name} {uses}.",
+                display(path)
+            );
+            let mark = IntendedKey {
+                code: kind::SHARE_DRIFT.into(),
+                subject: format!("set:{}", a.id),
+                sentence: format!(
+                    "slot {n}: {:?} {:?} {:?}",
+                    fold_id(name),
+                    slot_path_key(path),
+                    answer.map(slot_path_key)
+                ),
+            };
+            let share = b.linked.get(&n).and_then(|l| {
+                let source = l.item.as_deref()?;
+                let owner = by_id.get(&fold_id(l.from.as_deref()?))?;
+                if l.kind != Some(kind)
+                    || same_id(&owner.id, &a.id)
+                    || !m.view_in_run(owner)
+                    || owner.borrows_slot(n)
+                    || sets::own_in_slot(&owner.slots, n)?.1 != source
+                    || !matches!(m.item(source)?.job.as_ref()?.status, JobStatus::Ready)
+                {
+                    return None;
+                }
+                Some(Fix::ShareInstead {
+                    item: source.into(),
+                    from: owner.id.clone(),
+                    kind,
+                    existing: sets::BorrowOccupant::from_shown(sets::slot_shown(a, kind))?,
+                    label: format!("Share {} instead", file_name(&l.path)),
+                })
+            });
+            let at = At::Set {
+                key: a.key.clone(),
+                id: a.id.clone(),
+            };
+            out.push(Problem {
+                mark: Some(mark),
+                fix: Some(share.unwrap_or_else(|| Fix::GoToLender(super::SetTarget::view(b)))),
+                target: Some(SlotTarget::Slot(kind)),
+                ..row(Level::Warning, at, text, None)
+            });
+        }
+    }
+    out
+}
+
 fn build_problems(m: &AppModel) -> Vec<Problem> {
     let views = sets::views(m);
     let set_at = |key: &str, id: &str| At::Set {
@@ -1612,6 +1764,18 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             out.push(kinded(p, kind::SLOT_LINK_GONE));
         }
     }
+    let drift = super::cached(
+        m,
+        |c| {
+            c.share_drift
+                .as_ref()
+                .filter(|(r, _)| *r == m.evidence_rev)
+                .map(|(_, p)| p.clone())
+        },
+        |c, p| c.share_drift = Some((m.evidence_rev, p)),
+        || Arc::new(share_drift(m, &views)),
+    );
+    out.extend(drift.iter().cloned());
     let hints = super::slot_paths::path_hints(m);
     // A set the export leaves out keeps these rows: they say what the game will miss, and only their question goes.
     for v in views.iter() {
