@@ -245,6 +245,27 @@ pub fn hidden(g: &NodeGraph, h: &Header, b: &[u8], block: u32) -> bool {
         || above.take(MAX_DEPTH + 1).any(|n| g.hidden.contains(&n))
 }
 
+/// Whether a switch node above the block shows another of its children, as the file has it.
+pub fn switched_off(g: &NodeGraph, h: &Header, b: &[u8], block: u32) -> bool {
+    let shown = |switch: u32| -> Result<Option<i32>, NifError> {
+        let (_, kids) = children(h, b, switch as usize)?;
+        let mut c = block_cursor(h, b, switch as usize)?;
+        read_av_head(&mut c)?;
+        for _ in 0..2 {
+            let n = c.u32()? as usize; // children, then effects
+            c.skip(n.saturating_mul(4))?;
+        }
+        c.skip(2)?; // switch flags
+        Ok(kids.get(c.u32()? as usize).copied())
+    };
+    let up = std::iter::successors(Some(block), |at| g.parent.get(at).copied());
+    up.take(MAX_DEPTH + 1).any(|at| {
+        g.parent.get(&at).is_some_and(|&p| {
+            h.kind(p as usize) == b"NiSwitchNode" && shown(p).is_ok_and(|s| s != Some(at as i32))
+        })
+    })
+}
+
 /// A block that takes PGPatcher's next 3D index: every [`ShapeKind`] (nifly's NiShape family plus the two particle
 /// systems sdc scans) and `NiMeshParticleSystem` (a nif.xml NiParticleSystem sdc does not scan; PGPatcher counts it).
 pub(crate) fn takes_index(kind: &[u8]) -> bool {

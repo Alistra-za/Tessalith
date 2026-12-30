@@ -34,6 +34,8 @@ pub const AUTO_YAW: f32 = std::f32::consts::PI;
 pub const AUTO_PITCH: f32 = 0.244_978_66;
 /// Distance of [`Camera::Auto`] in bounding radii.
 pub const AUTO_DISTANCE: f32 = 2.5;
+/// The vertical field of view, degrees.
+pub const FOV_Y: f32 = 50.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DirLight {
@@ -376,8 +378,10 @@ impl View {
             target[2] + d[2] * distance,
         ];
         let f = norm(sub(target, eye));
-        let up = if f[2].abs() > 0.999 {
-            [0.0, 1.0, 0.0]
+        // Straight down or up, +Z says nothing about which way up the picture is: the yaw does.
+        let up = if f[2].abs() > 0.999_999 {
+            let s = -f[2].signum();
+            [-s * yaw.sin(), s * yaw.cos(), 0.0]
         } else {
             [0.0, 0.0, 1.0]
         };
@@ -393,7 +397,7 @@ impl View {
         let dist = dot(sub(eye, centre), sub(eye, centre)).sqrt();
         let (near, far) = depth_range(dist, radius);
         // Left-handed D3D projection, depth 0 at near, 1 at far (captured CameraProj rows 2–3).
-        let ys = 1.0 / (50f32.to_radians() / 2.0).tan();
+        let ys = 1.0 / (FOV_Y.to_radians() / 2.0).tan();
         let xs = ys * height.max(1) as f32 / width.max(1) as f32;
         let q = far / (far - near);
         let proj = [
@@ -853,6 +857,25 @@ pub fn write_static(w: &mut CbWriter, feature_values: &[(String, Vec<f64>)]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// At and beside the poles too, the picture turns with the yaw.
+    #[test]
+    fn the_yaw_holds_at_every_pitch() {
+        for pitch in [-90.0f32, -89.0, -88.0, 0.0, 88.0, 89.0, 90.0] {
+            for yaw in [0.0f32, 90.0, 180.0] {
+                let (s, c) = yaw.to_radians().sin_cos();
+                let camera = Camera::Orbit {
+                    target: [0.0; 3],
+                    yaw: yaw.to_radians(),
+                    pitch: pitch.to_radians(),
+                    distance: 10.0,
+                };
+                let right = View::new(&camera, None, 8, 8).view[0];
+                let off = (right[0] - c).abs() + (right[1] - s).abs() + right[2].abs();
+                assert!(off < 1e-3, "pitch {pitch}, yaw {yaw}: {right:?}");
+            }
+        }
+    }
 
     #[test]
     fn many_effects_around_the_eye_keep_the_depth_range() {

@@ -42,6 +42,7 @@ fn commands() -> Vec<NifCommand> {
     let render = RenderRequest {
         views: vec!["front".into()],
         look_at: Some("S".into()),
+        hide: vec!["T".into()],
         clip: Some("Open".into()),
         pose: Some("a.hkx".into()),
         skeleton: Some("s.hkx".into()),
@@ -236,6 +237,11 @@ fn rows() -> Vec<Row> {
     let picture = PictureRow {
         paths: vec![path.clone()],
         view: "front".into(),
+        camera: Some(PictureCamera {
+            position: [0.1, 1.0 / 3.0, -2.5],
+            direction: [0.0, -1.0, 0.0],
+            fov_y: 50.0,
+        }),
         at: Some(0.1),
         out: "a.png".into(),
         state: SetState::Written,
@@ -246,6 +252,7 @@ fn rows() -> Vec<Row> {
         notes: vec!["n".into()],
     };
     let still = PictureRow {
+        camera: None,
         at: None,
         ..picture.clone()
     };

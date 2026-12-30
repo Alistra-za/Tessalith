@@ -5,12 +5,15 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-234
+- Next number: bug-237
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-236 | 2026-12-30 | NB-19 review 2 | N3 to N5 | `nif render`: some notes about a hidden shape stay; `--look-at` a part that a switch doesn't show answers "no shape"; the `--hide` name check over many files can't be cancelled. | Minor, edge case | gui/src/nif_cmd/render.rs | open |
+| bug-235 | 2026-12-30 | NB-19 review 2 | N2 | `nif render --hide` over several files: one unreadable file hides a mistyped name, and nothing says so; Note OZ5 has it, the help and the wiki don't; no test. | Minor, edge case | gui/src/nif_cmd/render.rs | open |
+| bug-234 | 2026-12-30 | NB-19 review 2 | N1 | `nif render --collision`: the collision of a part that a switch node doesn't show is still drawn (10 installed files). | Minor, edge case | gui/src/nif_cmd/render.rs | open |
 | bug-233 | 2026-12-30 | bug-212, outside review 2 | R2-7 | The Pack question can list an archive that a later check keeps (an unreadable, unrelated peer record); the wiki doesn't say so. | Minor, edge case | docs/wiki/GUI-Review-and-Export.md | open |
 | bug-232 | 2026-12-30 | bug-212, outside review 2 | R2-6 | The Pack question says "recorded as Create's" when a peer record can't be read, and "writer not recorded" after a stopped replacement. | Minor, edge case | vfs/src/pack.rs recorded_files, gui/src/model/pack.rs | open |
 | bug-231 | 2026-12-30 | bug-212, outside review 2 | R2-4 | Pack removes a loader plugin although an archive that needs it stays under other capitals (case-sensitive folder only). | Important, edge case | vfs/src/pack.rs keep_needed_plugins | open |

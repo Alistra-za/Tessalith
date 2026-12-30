@@ -4802,6 +4802,15 @@ ARCHIVED (wording before the edit, superseded in part by Note VP, 2026-12-29)
 ARCHIVED (wording before the edit, superseded in part by Note VP, 2026-12-29)
 - **PJ2 Shared JSON lines.** The Review JSON cache holds its lines in an `Arc<Vec<JsonLine>>`; `review_json_shared` is what Review draws, `review_json` still returns an owned Vec. The 1 s TTL, the evidence revision and approval invalidation are unchanged, and the JSON rows stay before the Also line. The cache is also dropped when the currency check is invalidated (an overwrite was dropped) and is keyed by the project revision, since the lines carry the overwrite approvals (I2).
 
+ARCHIVED (wording before the edit, superseded in part by Note OZ, 2026-12-29)
+- **KZ3 A node of the mesh goes with the bone of its name,** without regard to case, whatever is above it in the mesh. A bone that the skeleton lacks goes with the nearest known one above it, or stays where the file has it; each kind is told by name, the second as not the game's. A mesh with none of the bones fails, or stays as it is as a part of one model.
+
+ARCHIVED (wording before the edit, superseded in part by Note OZ, 2026-12-29)
+  - Told: a clip that names another skeleton than the one it is put on. It may be another creature or only another name (`NPC Root [Root] Male`), and the 54 skeletons of actors share one, so a fit isn't proven either; the row gives the numbers of tracks and bones.
+
+ARCHIVED (wording before the edit, superseded in part by Note OZ, 2026-12-29)
+- **GQ8** `esp::mato_data` takes the last EDID and the last DATA of a record, as the scan (`records::read`) does, so a name the scan stored finds its record (a good DATA followed by a short one gives None in both). The orbit pitch clamps to +-1.52 rad, below asin(0.999) where the view's up vector switches; the pan basis is unchanged.
+
 ARCHIVED (wording before the edit, superseded in part by Note VW, 2026-12-29)
 - **RK1 The values are the inspection decoder's (FM17), as stored.** `decode_level` for LDR and BC6H, `decode_level_rgba` for RGBA16F and RGBA32F: no curve, no renormalising, no rebuilt Z, no gamma or profile chunk, and colour under alpha 0 stays. L16 has its high byte.
 

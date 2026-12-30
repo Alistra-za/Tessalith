@@ -182,6 +182,8 @@ pub struct RenderRequest {
     pub views: Vec<String>,
     /// The shapes of this name fill the picture.
     pub look_at: Option<String>,
+    /// Shapes that are left out, by name or `#` and the number.
+    pub hide: Vec<String>,
     /// The mesh as this clip of its own has it: an opening door.
     pub clip: Option<String>,
     /// The mesh as this animation file has the bones of `skeleton`, both .hkx. On disk, in an archive, or by game path.
@@ -361,6 +363,9 @@ pub struct PictureRow {
     /// More than one when the files are drawn as one model.
     pub paths: Vec<String>,
     pub view: String,
+    /// Where the picture was taken from; none when the picture there was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<PictureCamera>,
     /// The time in the clip, seconds; none without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<f32>,
@@ -374,6 +379,16 @@ pub struct PictureRow {
     /// Why the picture is not what the game shows. Any of them makes the file count as failed.
     pub problems: Vec<String>,
     pub notes: Vec<String>,
+}
+
+/// In the model's own space: Z up, an actor faces +Y.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PictureCamera {
+    pub position: [f32; 3],
+    /// A unit vector towards what is looked at.
+    pub direction: [f32; 3],
+    /// Degrees, over the picture's height.
+    pub fov_y: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

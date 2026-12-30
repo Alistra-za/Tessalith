@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- New: with `--json`, each picture of `sdc nif render` says where its camera stood.
+- Improved: `sdc nif render --help` says which side yaw 0 looks at, what the numbers of a view mean, what `--show` draws and what isn't drawn as in the game.
+- New: `sdc nif render --hide <SHAPE>` leaves a shape out of the picture.
+- Fixed: `sdc nif render` leaves out what a switch node doesn't show, with a note, so those parts and their textures no longer fail the mesh. A part there that can't be read is a warning in the 3D view too.
+- Fixed: in `sdc nif render --view`, the yaw turns the picture at a pitch of 88 or 89 (or -88, -89) too. A view at those pitches can come out turned by half against before: in `top=0,89,1` the mesh's -Y is now up.
+- Fixed: `sdc nif render --pose` no longer says that the picture may be wrong for a vanilla bow clip on its own skeleton.
+- Fixed: `sdc nif render --pose` shows a bow or a door with the parents its own nodes have, as the game does, when the skeleton isn't an actor's. A bow whose bones hang under the wrong node now folds up in the picture; before, it looked right.
 - Fixed: CLI help explains `--recursive`, `--dry-run` and OpenGL normals. `--config` identifies a folder and `dilate` reports a missing mask once.
 - Fixed: Verbose `inspect`, `convert` and `export` show which channels fill a normal map, including coat normals and hair flow, and mark flipped green and rebuilt blue.
 - Fixed: `sdc convert --dry-run --json` includes `dry_run` and the number of files ready in `batch_done`.

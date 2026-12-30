@@ -2,7 +2,7 @@
 use super::files::{collect, Input};
 use super::out::{kept, no_clash, real_output, usage, write, Looked};
 use super::pose::Posed;
-use super::rows::{Done, PictureRow, RenderRequest, Row, SetState, Usage, WriteTo};
+use super::rows::{Done, PictureCamera, PictureRow, RenderRequest, Row, SetState, Usage, WriteTo};
 use super::sources::Sources;
 use super::{guarded, Tally};
 use crate::model::code_text::counted;
@@ -19,7 +19,8 @@ use render3d::collision::{both, colour as colour_of, points as corners};
 use render3d::effect::{around, points};
 use render3d::hdri::{self, Environment};
 use render3d::places::Rig;
-use render3d::scene::{srgb_to_linear, Background, Camera, Scene, AUTO_DISTANCE, AUTO_YAW};
+use render3d::scene::View as View3d;
+use render3d::scene::{srgb_to_linear, Background, Camera, Scene, AUTO_DISTANCE, AUTO_YAW, FOV_Y};
 use render3d::{DebugOutput, ParsedBody, ParsedNif, Place, Renderer, ShapeId, ShapeStatus};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -335,8 +336,8 @@ fn in_reach(mut points: impl Iterator<Item = [f32; 3]>) -> bool {
 enum By {
     /// A clip of its own.
     Clip(Motion),
-    /// An animation file, and which node goes with which of its bones.
-    Pose(Rc<Posed>, Vec<(u32, usize)>),
+    /// An animation file, which node goes with which of its bones, and whether they hang as the mesh has them.
+    Pose(Rc<Posed>, Vec<(u32, usize)>, bool),
 }
 
 /// What the asked clip does to one of the files.
@@ -353,7 +354,7 @@ impl Moves {
     fn places(&self, t: f32) -> Vec<Place> {
         let pose = match &self.by {
             By::Clip(m) => m.pose(&self.rig.graph, t),
-            By::Pose(p, nodes) => p.pose(&self.rig.graph, nodes, t),
+            By::Pose(p, nodes, own_tree) => p.pose(&self.rig.graph, nodes, *own_tree, t),
         };
         let mut places = self.rig.places(&pose);
         for p in &mut places {
@@ -366,7 +367,7 @@ impl Moves {
     fn range(&self) -> [f32; 2] {
         match &self.by {
             By::Clip(m) => [m.start, m.stop],
-            By::Pose(p, _) => [0.0, p.stop()],
+            By::Pose(p, ..) => [0.0, p.stop()],
         }
     }
 }
@@ -427,6 +428,9 @@ fn read(
     collision: Option<&str>,
     clip: Option<&str>,
     posed: Option<&Rc<Posed>>,
+    hide: &[String],
+    // Whether every name of `hide` must be in these files; over several models `no_file_has` asks.
+    all_hidden_here: bool,
 ) -> Result<Model, String> {
     let only = collision == Some("only");
     let mut model = ParsedNif {
@@ -437,6 +441,9 @@ fn read(
     let mut blocks = HashMap::new();
     let mut clips: Vec<String> = vec![];
     let mut next = 0;
+    // Which of `hide` a file had, and the names that can be asked for.
+    let mut found = vec![false; hide.len()];
+    let mut names: Vec<String> = vec![];
     for f in files {
         let why = |e: String| match files.len() {
             1 => e,
@@ -449,6 +456,10 @@ fn read(
                 "a Skyrim LE mesh, which the 3D view doesn't draw".into()
             ));
         }
+        // First, so that a name counts whether or not its shape would be drawn.
+        let hidden = !hide.is_empty() && leave_out(&mut p, hide, &mut found, &mut names);
+        let h = Header::parse(&bytes).ok();
+        let switched = h.is_some_and(|h| not_switched_on(&mut p, &h, &bytes));
         for s in p
             .shapes
             .extract_if(.., |s| !in_reach(points(&s.mesh, &s.world, None)))
@@ -478,7 +489,9 @@ fn read(
                 "collision {n}: its transform puts it too far away to draw"
             ));
         }
-        if p.shapes.is_empty() && p.effects.is_empty() && p.collision.is_empty() && !only {
+        let empty = p.shapes.is_empty() && p.effects.is_empty() && p.collision.is_empty();
+        // One file of many may lose all it has: `load` fails a model without anything.
+        if empty && !only && !((hidden || switched) && files.len() > 1) {
             let first = p.errors.into_iter().chain(p.warnings).next();
             return Err(why(first.unwrap_or("no shape to draw".into())));
         }
@@ -517,19 +530,27 @@ fn read(
                 ids: ids.clone(),
             });
         } else if let Some(posed) = posed {
-            let rig = whole.as_ref().map(|(h, _)| (h, Rig::new(h, &bytes, &p)));
-            let on = rig.map(|(h, rig)| {
-                let on = posed.follow(h, &bytes, &rig.graph, rig.bones());
-                (on, rig)
+            let rig = whole.as_ref().map(|(h, m)| (h, m, Rig::new(h, &bytes, &p)));
+            let on = rig.map(|(h, m, rig)| {
+                let own_tree =
+                    posed.leaves_own_trees() && super::bones::project(h, &bytes, m).is_some();
+                let on = posed.follow(h, &bytes, &rig.graph, rig.bones(), own_tree);
+                (on, own_tree, rig)
             });
-            match on.filter(|((nodes, _), _)| !nodes.is_empty()) {
-                Some(((nodes, notes), rig)) => {
+            match on.filter(|((nodes, _), ..)| !nodes.is_empty()) {
+                Some(((nodes, notes), own_tree, rig)) => {
                     p.warnings.extend(notes);
                     p.warnings.extend(rig.notes.iter().cloned());
+                    if own_tree {
+                        p.warnings.push(
+                            "it has an animation of its own, so its bones hang as the mesh has them, as in the game"
+                                .into(),
+                        );
+                    }
                     moves.push(Moves {
                         looks: vec![],
                         rig,
-                        by: By::Pose(posed.clone(), nodes),
+                        by: By::Pose(posed.clone(), nodes, own_tree),
                         ids: ids.clone(),
                     });
                 }
@@ -565,6 +586,11 @@ fn read(
         model.warnings.extend(p.warnings.into_iter().map(&why));
         model.errors.extend(p.errors.into_iter().map(&why));
     }
+    let lost = hide.iter().zip(&found).find(|x| !x.1);
+    if let Some((asked, _)) = lost.filter(|_| all_hidden_here) {
+        let first = names[..names.len().min(10)].join(", ");
+        return Err(format!("no shape {asked} to hide; there are {first}"));
+    }
     if only && model.collision.is_empty() {
         let why = model.errors.first().cloned();
         return Err(why.unwrap_or("no collision to draw".into()));
@@ -586,6 +612,91 @@ fn read(
         moves,
         blocks,
     })
+}
+
+/// Takes the shapes of `hide` out of `p`, and what was told of one that couldn't be read; true when it had any.
+/// `found` gets the names of `hide` it had, `names` what it has.
+fn leave_out(
+    p: &mut ParsedNif,
+    hide: &[String],
+    found: &mut [bool],
+    names: &mut Vec<String>,
+) -> bool {
+    let mut any = false;
+    let mut asked = |name: &str, id: ShapeId| {
+        let short = nif::text::label(name).into_owned();
+        if !names.contains(&short) {
+            names.push(short);
+        }
+        let mut out = false;
+        for (h, found) in hide.iter().zip(found.iter_mut()) {
+            if super::means(h, Some(name), id.0) {
+                (*found, out) = (true, true);
+            }
+        }
+        any |= out;
+        out
+    };
+    p.shapes.retain(|s| !asked(&s.name, s.id));
+    p.effects.retain(|e| !asked(&e.name, e.id));
+    let mut gone = vec![];
+    p.skipped.retain(|(id, why)| {
+        // Its text begins with the shape's name.
+        let name = why.split(": ").next().unwrap_or_default();
+        let out = asked(name, *id);
+        if out {
+            gone.push(why.clone());
+        }
+        !out
+    });
+    // A warning may say more behind it.
+    let told = |w: &String| gone.iter().any(|why| w.starts_with(why.as_str()));
+    p.errors.retain(|w| !told(w));
+    p.warnings.retain(|w| !told(w));
+    any
+}
+
+/// Takes out what a switch node doesn't show: the game doesn't either. `parse` keeps it, for the 3D view. True when
+/// there was some.
+fn not_switched_on(p: &mut ParsedNif, h: &Header, b: &[u8]) -> bool {
+    let g = nif::graph::read_graph(h, b);
+    let mut gone = vec![];
+    let mut off = |name: &str, id: ShapeId| {
+        let off = nif::graph::switched_off(&g, h, b, id.0);
+        if off {
+            gone.push(name.to_string());
+        }
+        off
+    };
+    p.shapes.retain(|s| !off(&s.name, s.id));
+    p.effects.retain(|e| !off(&e.name, e.id));
+    if !gone.is_empty() {
+        let names = super::pose::listed(&gone);
+        p.warnings.push(format!(
+            "not drawn, a switch node above them shows other parts: {names}"
+        ));
+    }
+    !gone.is_empty()
+}
+
+/// The first of `hide` that none of `files` has. None too when one of them can't be read: it may have it.
+fn no_file_has<'a>(files: &[Input], hide: &'a [String]) -> Option<&'a String> {
+    let mut left: Vec<&String> = hide.iter().collect();
+    for f in files {
+        if left.is_empty() {
+            break;
+        }
+        let scan = f
+            .read()
+            .and_then(|b| guarded(|| nif::scan::scan(&b).map_err(|e| e.to_string())));
+        let Ok(scan) = scan else { return None };
+        for row in &scan.shapes {
+            let name = row.head.name.clone();
+            let name = name.unwrap_or_else(|| format!("block {}", row.block).into());
+            left.retain(|h| !super::means(h, Some(&name), row.block));
+        }
+    }
+    left.first().copied()
 }
 
 /// How many moments of a clip the camera is set up for.
@@ -704,9 +815,20 @@ fn load(
     req: &RenderRequest,
     plan: &Plan,
     posed: Option<&Rc<Posed>>,
+    all_hidden_here: bool,
 ) -> Result<Loaded, String> {
     let clip = req.clip.as_deref();
-    let whole = read(files, !req.no_effects, plan.collision, clip, posed)?;
+    let effects = !req.no_effects;
+    let hide = &req.hide;
+    let whole = read(
+        files,
+        effects,
+        plan.collision,
+        clip,
+        posed,
+        hide,
+        all_hidden_here,
+    )?;
     let unread = RefCell::new(vec![]);
     let rep = stage
         .r
@@ -847,6 +969,12 @@ pub fn render(
         })
         .collect();
     no_clash(&to.out, &out, &pictures, &files, &textures)?;
+    let one_model = jobs.len() <= 1;
+    // A folder that can't be read may have a file with the name.
+    let ask_all = !one_model && unread.is_empty();
+    if let Some(asked) = no_file_has(&files, &req.hide).filter(|_| ask_all) {
+        return usage(format!("no file has a shape {asked} to hide"));
+    }
 
     let mut tally = Tally::default();
     for r in unread {
@@ -865,6 +993,7 @@ pub fn render(
             plan: &plan,
             textures: &textures,
             posed: posed.as_ref(),
+            one_model,
             req,
             to,
             out: &out,
@@ -897,6 +1026,8 @@ struct Job<'a> {
     plan: &'a Plan,
     textures: &'a Sources,
     posed: Option<&'a Rc<Posed>>,
+    /// The run draws nothing else.
+    one_model: bool,
     req: &'a RenderRequest,
     to: &'a WriteTo,
     out: &'a Path,
@@ -926,6 +1057,7 @@ impl Job<'_> {
                     .map(|f| f.path.display().to_string())
                     .collect(),
                 view: v.name.clone(),
+                camera: None,
                 at,
                 out: self.to.out.join(&picture.rel).display().to_string(),
                 state: SetState::Unchanged,
@@ -946,7 +1078,8 @@ impl Job<'_> {
                     Some(l) => l,
                     None => {
                         let (req, plan) = (self.req, self.plan);
-                        let new = load(stage, self.files, self.textures, req, plan, self.posed)?;
+                        let (posed, one) = (self.posed, self.one_model);
+                        let new = load(stage, self.files, self.textures, req, plan, posed, one)?;
                         loaded.insert(new)
                     }
                 };
@@ -956,9 +1089,15 @@ impl Job<'_> {
                 let of = self.textures.of(self.files, &told);
                 r.at = l.pose(&mut stage.r, at, &of, &mut r.problems)?;
                 let (w, h) = self.plan.size;
-                let px = stage
-                    .r
-                    .render(&self.plan.scene(v, l.model, l.framed), w, h)?;
+                let scene = self.plan.scene(v, l.model, l.framed);
+                let seen = View3d::new(&scene.camera, None, w, h);
+                let [x, y, z, _] = seen.view[2];
+                r.camera = Some(PictureCamera {
+                    position: seen.eye,
+                    direction: [x, y, z],
+                    fov_y: FOV_Y,
+                });
+                let px = stage.r.render(&scene, w, h)?;
                 r.state = write(self.to, &dest, looked, &png(&px, (w, h))?, false)?;
                 r.adapter = Some(stage.r.gpu().adapter.clone());
                 r.missing_textures.clone_from(&l.missing);

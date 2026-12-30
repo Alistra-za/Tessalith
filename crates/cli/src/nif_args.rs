@@ -87,6 +87,18 @@ pub enum NifCmd {
     /// nodeparents (index into nodes, -1 for none) and nodeworld. The manual's page on `sdc nif` has the rest.
     Export(Many),
     /// Draw a mesh as Tessalith's 3D view does, lit by a studio: <name>_<view>.png.
+    ///
+    /// Views are in the mesh's own space: Z is up, and an actor faces +Y. At yaw 0, which is front, the camera stands on
+    /// +Y and looks towards -Y; for furniture and other things that may be the back. A positive yaw moves the camera
+    /// towards -X, the mesh's own left, and a positive pitch lifts it. Zoom 1 holds the whole model and 2 stands half as
+    /// far away. The field of view is 50 degrees over the picture's height. The named views as yaw,pitch,zoom:
+    /// three-quarter 35,15,1; front 0,5,1; back 180,5,1; left 90,5,1; right -90,5,1.
+    ///
+    /// --show draws the values that Community Shaders' shader works with: colours aren't the texture's bytes, and hair
+    /// shows its strand direction as the normal and a darker colour. A normal's x, y and z in the mesh's space are red,
+    /// green and blue.
+    ///
+    /// A Skyrim LE mesh isn't drawn: convert it first with `sdc nif convert`. A billboard doesn't turn to the camera.
     Render(Box<RenderArgs>),
     /// Make Skyrim SE meshes from Skyrim LE ones. SE meshes are left out.
     Convert {
@@ -341,13 +353,18 @@ pub struct RenderArgs {
     /// The shape that fills the picture, by name or # and its number.
     #[arg(long, value_name = "SHAPE")]
     pub look_at: Option<String>,
+    /// A shape that is left out, by its whole name (case counts) or # and its number; may be given more than once. A
+    /// name that no file has fails; a file without it is drawn. With --together a number means that block of every file.
+    #[arg(long, value_name = "SHAPE")]
+    pub hide: Vec<String>,
     /// All files are one model, for example a body and its armour.
     #[arg(long)]
     pub together: bool,
     /// The mesh as this clip of its own has it: an open door.
     #[arg(long, value_name = "NAME", conflicts_with = "pose")]
     pub clip: Option<String>,
-    /// The mesh as an animation file (.hkx) has the bones of --skeleton.
+    /// The mesh as an animation file (.hkx) has the bones of --skeleton. A mesh with an animation of its own (a bow, a
+    /// door) keeps its own tree of nodes, as in the game, unless the skeleton is an actor's.
     #[arg(long, value_name = "FILE", requires = "skeleton")]
     pub pose: Option<PathBuf>,
     /// The skeleton.hkx of the creature. A .nif of its name beside it adds the bones of mods.
@@ -480,6 +497,7 @@ pub fn request(cmd: NifCmd, cwd: PathBuf) -> Result<(NifRequest, bool), String> 
             let asked = RenderRequest {
                 views: a.view,
                 look_at: a.look_at,
+                hide: a.hide,
                 clip: a.clip,
                 pose: a.pose,
                 skeleton: a.skeleton,
