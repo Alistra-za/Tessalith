@@ -2,7 +2,7 @@
 use super::files::{collect, Input};
 use super::out::{kept, no_clash, real_output, usage, write, Looked};
 use super::pose::Posed;
-use super::rows::{Done, PictureRow, RenderRequest, Row, SetState, Usage, WriteTo};
+use super::rows::{Done, PictureCamera, PictureRow, RenderRequest, Row, SetState, Usage, WriteTo};
 use super::sources::Sources;
 use super::{guarded, Tally};
 use crate::model::code_text::counted;
@@ -19,7 +19,8 @@ use render3d::collision::{both, colour as colour_of, points as corners};
 use render3d::effect::{around, points};
 use render3d::hdri::{self, Environment};
 use render3d::places::Rig;
-use render3d::scene::{srgb_to_linear, Background, Camera, Scene, AUTO_DISTANCE, AUTO_YAW};
+use render3d::scene::View as View3d;
+use render3d::scene::{srgb_to_linear, Background, Camera, Scene, AUTO_DISTANCE, AUTO_YAW, FOV_Y};
 use render3d::{DebugOutput, ParsedBody, ParsedNif, Place, Renderer, ShapeId, ShapeStatus};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -979,6 +980,7 @@ impl Job<'_> {
                     .map(|f| f.path.display().to_string())
                     .collect(),
                 view: v.name.clone(),
+                camera: None,
                 at,
                 out: self.to.out.join(&picture.rel).display().to_string(),
                 state: SetState::Unchanged,
@@ -1009,9 +1011,15 @@ impl Job<'_> {
                 let of = self.textures.of(self.files, &told);
                 r.at = l.pose(&mut stage.r, at, &of, &mut r.problems)?;
                 let (w, h) = self.plan.size;
-                let px = stage
-                    .r
-                    .render(&self.plan.scene(v, l.model, l.framed), w, h)?;
+                let scene = self.plan.scene(v, l.model, l.framed);
+                let seen = View3d::new(&scene.camera, None, w, h);
+                let [x, y, z, _] = seen.view[2];
+                r.camera = Some(PictureCamera {
+                    position: seen.eye,
+                    direction: [x, y, z],
+                    fov_y: FOV_Y,
+                });
+                let px = stage.r.render(&scene, w, h)?;
                 r.state = write(self.to, &dest, looked, &png(&px, (w, h))?, false)?;
                 r.adapter = Some(stage.r.gpu().adapter.clone());
                 r.missing_textures.clone_from(&l.missing);

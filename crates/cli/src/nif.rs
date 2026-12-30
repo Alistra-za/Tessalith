@@ -1048,6 +1048,7 @@ mod tests {
         let row = PictureRow {
             paths: vec!["body.nif".into(), "armour.nif".into()],
             view: "front".into(),
+            camera: None,
             at: None,
             out: "a_front.png".into(),
             state: SetState::Refused("no texture".into()),

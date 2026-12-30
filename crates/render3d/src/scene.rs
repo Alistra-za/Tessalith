@@ -34,6 +34,8 @@ pub const AUTO_YAW: f32 = std::f32::consts::PI;
 pub const AUTO_PITCH: f32 = 0.244_978_66;
 /// Distance of [`Camera::Auto`] in bounding radii.
 pub const AUTO_DISTANCE: f32 = 2.5;
+/// The vertical field of view, degrees.
+pub const FOV_Y: f32 = 50.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DirLight {
@@ -395,7 +397,7 @@ impl View {
         let dist = dot(sub(eye, centre), sub(eye, centre)).sqrt();
         let (near, far) = depth_range(dist, radius);
         // Left-handed D3D projection, depth 0 at near, 1 at far (captured CameraProj rows 2–3).
-        let ys = 1.0 / (50f32.to_radians() / 2.0).tan();
+        let ys = 1.0 / (FOV_Y.to_radians() / 2.0).tan();
         let xs = ys * height.max(1) as f32 / width.max(1) as f32;
         let q = far / (far - near);
         let proj = [

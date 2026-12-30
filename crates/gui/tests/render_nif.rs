@@ -1750,3 +1750,18 @@ fn a_hidden_shape_is_not_drawn() {
     std::fs::write(&file, broken_leaf()).unwrap();
     assert_eq!(colours(&["Leaf"]), [false, true]);
 }
+
+#[test]
+fn a_picture_tells_where_it_was_taken_from() {
+    let (_d, file) = doors(&[], false);
+    let req = RenderRequest {
+        views: vec!["level=90,0,1".into()],
+        ..small()
+    };
+    let (_out, rows) = pictures(&file, &req);
+    let c = rows[0].camera.expect("a camera");
+    // Yaw 90: on -X of the model, looking towards +X.
+    let off = c.direction.iter().zip([1.0, 0.0, 0.0]);
+    assert!(off.map(|(a, b)| (a - b).abs()).sum::<f32>() < 1e-3, "{c:?}");
+    assert!(c.position[0] < -10.0 && c.fov_y == 50.0, "{c:?}");
+}

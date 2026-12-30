@@ -1221,6 +1221,7 @@ With `--json` each mesh or picture is one line on stdout, and the last line is t
 {"cancelled":false,"exit_code":0,"failed":0,"files":1,"kept":0,"kind":"result","schema":1}
 ```
 
+- **A `picture` row** has `camera`: its `position`, `direction` and `fov_y` in degrees, in the mesh's space. <!-- D:OZ7 -->
 - **`row`** is the command that made it (`info`, `check`, `diff`, `set`, `export`, `clips`, `convert`), `block` for `dump`, `blocks` for the ones that change the blocks of one mesh and for `set --clips`, `picture` for `render`, or `failed`, which has a `path` and a `why`.
 - **`state`** is `"written"`, `"would_write"` or `"unchanged"`. For a file that was kept or refused it is an object with the reason: `{"kept":"..."}` or `{"refused":"..."}`.
 - **Without `--json`** the same rows are text on stdout, and the count of files is on stderr.

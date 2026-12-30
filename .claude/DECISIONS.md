@@ -5253,3 +5253,4 @@ The owner: Subsurface should be like the other features (a tick for on/off, hidd
 - **OZ4 A part that a NiSwitchNode doesn't show** and that can't be decoded is a warning, not an error: it is not missing from the picture. A part there that can be decoded is still drawn, as before.
 - **OZ5 `--hide <SHAPE>`** leaves shapes and effects out, by name or `#` and number, with what would be told of one that can't be read. A name that no file of the model has fails it, as `--look-at` does. Collision stays.
 - **OZ6 The help of `render`** gives the views' numbers and signs, the zoom, what `--show` shows, and that LE meshes aren't drawn and billboards don't turn.
+- **OZ7 A picture's row has its camera** (`--json`): position, direction and vertical field of view. A picture that was kept has none.

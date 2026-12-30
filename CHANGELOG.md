@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: with `--json`, each picture of `sdc nif render` says where its camera stood.
 - Improved: `sdc nif render --help` says which side yaw 0 looks at, what the numbers of a view mean, what `--show` draws and what isn't drawn as in the game.
 - New: `sdc nif render --hide <SHAPE>` leaves a shape out of the picture.
 - Fixed: a part that a switch node doesn't show and that can't be read no longer makes `sdc nif render` fail the mesh; it is a note.
