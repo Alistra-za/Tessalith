@@ -10825,6 +10825,15 @@ fn the_archives_jobs_are_readable_in_both_themes() {
     }
 }
 
+fn poll_for(m: &mut ArchivesModel, what: &str, done: impl Fn(&ArchivesModel) -> bool) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while !done(m) {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        m.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 /// NB-17 (bug-212): the window's Create keeps the archive Pack wrote beside its own.
 #[test]
 fn a_create_keeps_the_archive_pack_wrote_under_its_name() {

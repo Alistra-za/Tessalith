@@ -16,7 +16,7 @@ use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime};
 use vfs::pack::{
     check_pack_name, default_name, pack_approved, parse_size, Loose, PackError, PackOptions,
-    PackReport, Progress, DEFAULT_MAX_SIZE,
+    PackReport, Progress, Recorded, WrittenBy, DEFAULT_MAX_SIZE,
 };
 
 /// What the dialog edits.
@@ -84,13 +84,22 @@ pub struct Packed {
     pub modified: Option<SystemTime>,
 }
 
-/// The archives `vfs::pack` replaces or removes without a question: those its record of `name` lists (Note IK5). It
-/// stops at any other file in its way.
-/// shortcut: `pack` reads the record again, so archives another window packs between the two looks are not asked
-/// about; upgrade when `vfs::pack` takes a question, as Create does.
-fn packed_before(dest: &Path, name: &str) -> Result<Vec<Packed>, String> {
+/// The question's rows. With `listed` (a Name or a Destination that is not the default): the archives the record of
+/// `name` lists that `pack` replaces or removes without being told to (Notes IK5, OX). Always: each archive of
+/// `approved` as it is now, so one that changed since it was shown is asked about again (Note RQ2).
+/// shortcut: an archive with no recorded writer is listed although a shrinking run keeps it, and `pack` reads the
+/// record again, so archives another window packs between the two looks are not asked about; upgrade when
+/// `vfs::pack` takes a question, as Create does.
+fn question_rows(
+    opts: &PackOptions,
+    listed: bool,
+    approved: &HashSet<Packed>,
+) -> Result<Vec<Packed>, String> {
     let failed = |p: &Path, e: std::io::Error| Err(format!("{}: {e}", p.display()));
-    let sdc = dest.join("_sdc");
+    if !listed && approved.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sdc = opts.dest.join("_sdc");
     // Nothing is read through a link (Note IK5): `pack` refuses one here with its reason.
     match engine::publish::link_at(&sdc) {
         Ok(false) => {}
@@ -98,19 +107,24 @@ fn packed_before(dest: &Path, name: &str) -> Result<Vec<Packed>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return failed(&sdc, e),
     }
-    // A record `pack` will refuse is no missing record: there is nothing to approve, and nothing to pack.
-    let listed = match vfs::pack::recorded_files(dest, name) {
-        Ok(Some(files)) => files,
-        Ok(None) => return Ok(Vec::new()),
-        Err(e) => return Err(format!("Pack will refuse: {e}")),
-    };
+    let main = format!("{}.bsa", opts.name);
     let mut found = Vec::new();
-    for file in listed {
-        if !file.to_ascii_lowercase().ends_with(".bsa") {
+    for r in recorded(&opts.dest, &opts.name)? {
+        let replaced = listed
+            && !r.asks
+            && r.file.to_ascii_lowercase().ends_with(".bsa")
+            && !(opts.keep_main_free
+                && r.by == WrittenBy::Unrecorded
+                && r.file.eq_ignore_ascii_case(&main));
+        if !replaced
+            && !approved
+                .iter()
+                .any(|a| a.file.eq_ignore_ascii_case(&r.file))
+        {
             continue;
         }
-        let path = dest.join(&file);
-        match packed_row(&path) {
+        let path = opts.dest.join(&r.file);
+        match packed_row(&path, r.by) {
             Ok(row) => found.push(row),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return failed(&path, e),
@@ -119,14 +133,46 @@ fn packed_before(dest: &Path, name: &str) -> Result<Vec<Packed>, String> {
     Ok(found)
 }
 
-fn packed_row(path: &Path) -> std::io::Result<Packed> {
+/// A record `pack` will refuse is no missing record: there is nothing to approve, and nothing to pack.
+fn recorded(dest: &Path, name: &str) -> Result<Vec<Recorded>, String> {
+    match vfs::pack::recorded_files(dest, name) {
+        Ok(files) => Ok(files.unwrap_or_default()),
+        Err(e) => Err(format!("Pack will refuse: {e}")),
+    }
+}
+
+/// `found` with a row for each archive `pack` refused to replace unasked.
+fn with_refused(
+    mut found: Vec<Packed>,
+    opts: &PackOptions,
+    paths: &[PathBuf],
+) -> Option<Vec<Packed>> {
+    let files = recorded(&opts.dest, &opts.name).ok()?;
+    for path in paths {
+        let name = path.file_name()?.to_string_lossy();
+        let by = files
+            .iter()
+            .find(|r| r.file.eq_ignore_ascii_case(&name))
+            .map_or(WrittenBy::Unrecorded, |r| r.by);
+        found.retain(|f| !f.file.eq_ignore_ascii_case(&name));
+        found.push(packed_row(path, by).ok()?);
+    }
+    Some(found)
+}
+
+fn packed_row(path: &Path, by: WrittenBy) -> std::io::Result<Packed> {
     let m = std::fs::symlink_metadata(path)?;
     let (bytes, modified) = (m.len(), m.modified().ok());
     let when = modified.and_then(vfs::local_date_time);
     let when = when.as_deref().unwrap_or("no date");
     let file = path.file_name().unwrap_or_default().to_string_lossy();
+    let by = match by {
+        WrittenBy::Pack => "recorded as Pack's",
+        WrittenBy::Create => "recorded as Create's",
+        WrittenBy::Unrecorded => "writer not recorded",
+    };
     Ok(Packed {
-        row: format!("{file}  {}  {when}", vfs::human(bytes)),
+        row: format!("{file}  {}  {when}  {by}", vfs::human(bytes)),
         file: file.into_owned(),
         bytes,
         modified,
@@ -389,18 +435,13 @@ impl AppModel {
         let (tx, rx) = channel();
         let work = move || {
             let mut hold = hold;
-            let found = if own {
-                Ok(Vec::new())
-            } else {
-                packed_before(&opts.dest, &opts.name)
-            };
-            let r = match found {
+            let r = match question_rows(&opts, !own, &approved) {
                 Ok(found) if found.iter().any(|f| !approved.contains(f)) => {
                     let _ = tx.send(Msg::Exists(found));
                     return;
                 }
-                Ok(_) => {
-                    let names: Vec<String> = approved.iter().map(|a| a.file.clone()).collect();
+                Ok(found) => {
+                    let names: Vec<String> = found.iter().map(|a| a.file.clone()).collect();
                     let cancelled = || cancel.load(Ordering::Relaxed);
                     let r = pack_approved(&opts, &names, &cancelled, &mut |p| {
                         // Never blocks (unbounded channel); an error only means the dialog's model is gone.
@@ -411,7 +452,7 @@ impl AppModel {
                     });
                     // Create's archive at a name Pack writes: ask, as for any archive Replace can take.
                     if let Err(PackError::OtherRecipe(paths)) = &r {
-                        if let Ok(rows) = paths.iter().map(|p| packed_row(p)).collect() {
+                        if let Some(rows) = with_refused(found, &opts, paths) {
                             let _ = tx.send(Msg::Exists(rows));
                             return;
                         }

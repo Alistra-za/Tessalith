@@ -5306,3 +5306,78 @@ fn an_interrupted_replacement_of_creates_archive_is_still_not_packs() {
     assert_eq!(writers, [serde_json::Value::Null]);
     assert_eq!(fx.read("X - Textures.bsa"), textures);
 }
+
+/// A file under `textures\` that is no `.dds` is Create's: Pack never stores one.
+#[test]
+fn a_released_textures_archive_with_a_json_beside_the_dds_is_refused() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    // Too big to share `X.bsa` with the mesh, small enough to share the textures archive.
+    fx.add(r"textures\a\t.csskin.json", &noise(2500, 4));
+    fx.add(r"textures\a\t.dds", &noise(500, 5));
+    run(&split(&fx)).unwrap();
+    assert_eq!(
+        members(&fx.dest.join("X - Textures.bsa")),
+        [r"textures\a\t.csskin.json", r"textures\a\t.dds"]
+    );
+    as_released(&fx);
+    let before = listing(&fx.dest);
+    let e = do_pack(&po).unwrap_err();
+    assert!(matches!(e, PackError::OtherRecipe(_)), "{e}");
+    assert_eq!(listing(&fx.dest), before);
+}
+
+/// A pin: Create asks about a released record's textures archive once it will write it.
+#[test]
+fn create_asks_about_a_released_textures_archive_it_will_write() {
+    let fx = Fx::new();
+    both(&fx);
+    run(&split(&fx)).unwrap();
+    as_released(&fx);
+    let before = listing(&fx.dest);
+    let mut asked = Vec::new();
+    let e = ask_with(&split(&fx), TestHooks::default(), &mut |f| {
+        asked.extend(f.iter().map(|f| f.name.clone()));
+        !f.iter().any(|f| f.name == "X - Textures.bsa")
+    })
+    .unwrap_err();
+    assert!(matches!(e, CreateError::Declined(_)), "{e}");
+    assert_eq!(asked, ["X.bsa", "X - Textures.bsa"]);
+    assert_eq!(listing(&fx.dest), before);
+}
+
+#[test]
+fn a_kept_file_that_changed_is_not_said_to_be_creates_work() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    run(&fx.opts()).unwrap();
+    std::fs::write(fx.dest.join("X.bsa"), b"another tool's").unwrap();
+    let r = do_pack(&po).unwrap();
+    assert!(warned(&r.warnings, "X.bsa was kept"), "{:?}", r.warnings);
+    assert!(
+        !r.warnings.iter().any(|w| w.contains("Create wrote it")),
+        "{:?}",
+        r.warnings
+    );
+}
+
+/// Pack stopped before the swap of an approved replacement: the file is still Create's.
+#[test]
+fn a_stopped_approved_replacement_still_knows_creates_archive() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    run(&split(&fx)).unwrap();
+    let textures = fx.read("X - Textures.bsa");
+    let hooks = TestHooks {
+        approved: vec!["X - Textures.bsa".into()],
+        ..die(Step::A)
+    };
+    interrupt(|| vfs::pack::pack_with_hooks(&po, &|| false, &mut |_| {}, hooks));
+    // A Create in between keeps what the record knows.
+    let mut co = fx.opts();
+    co.exclude = vec!["textures\\".into()];
+    run(&co).unwrap();
+    let e = do_pack(&po).unwrap_err();
+    assert!(matches!(e, PackError::OtherRecipe(_)), "{e}");
+    assert_eq!(fx.read("X - Textures.bsa"), textures);
+}

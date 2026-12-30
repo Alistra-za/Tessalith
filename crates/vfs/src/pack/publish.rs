@@ -189,6 +189,8 @@ pub(super) struct Target {
     pub matched: Option<Tuple>,
     /// The file at `matched` is not recorded as this recipe's.
     pub shared: bool,
+    /// Who wrote that file, when `shared` and the record says.
+    pub was: Option<Writer>,
 }
 
 /// A recorded file this run does not write: the tuple its file matched at the final check, or every recorded tuple when
@@ -262,6 +264,7 @@ pub(super) fn publish(
         .map(|t| FileEntry {
             file: t.name.clone(),
             writer: Some(record.by),
+            before: None,
             accepted: vec![t.new.clone()],
             pending_removal: false,
         })
