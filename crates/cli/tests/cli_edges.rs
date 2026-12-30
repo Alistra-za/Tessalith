@@ -571,3 +571,51 @@ fn trial_inspect_names_normal_alpha() {
         assert_eq!(text.matches("  pack ").count(), 1);
     }
 }
+
+#[test]
+fn trial_convert_help() {
+    let o = sdc().args(["convert", "--help"]).output().unwrap();
+    let text = String::from_utf8(o.stdout).unwrap();
+    for hint in [
+        "channels.green_convention=opengl",
+        "Include subfolders",
+        "Plan the conversion",
+    ] {
+        assert!(text.contains(hint), "{hint}: {text}");
+    }
+}
+
+#[test]
+fn trial_config_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("wall.png");
+    img(&src);
+    let o = sdc()
+        .args(["convert", "--config"])
+        .arg(d.path())
+        .arg(src)
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 2);
+    let text = stderr(&o);
+    assert!(
+        text.contains("--config") && text.contains("folder") && !text.contains("preset parse"),
+        "{text}"
+    );
+}
+
+#[test]
+fn trial_missing_mask() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("wall.png");
+    img(&src);
+    let o = sdc()
+        .args(["dilate", "--mask"])
+        .arg(d.path().join("missing.png"))
+        .arg(src)
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 1);
+    let text = stderr(&o);
+    assert_eq!(text.matches("missing.png").count(), 1, "{text}");
+}
