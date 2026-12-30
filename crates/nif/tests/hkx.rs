@@ -1,7 +1,7 @@
 //! Havok's skeletons and clips (Note KZ).
 mod builder;
 use builder::hkx::{curve, five, floats, six, Block, Pack, REST};
-use nif::hkx::{clip, skeleton, Bone, Clip, HkxError, Local};
+use nif::hkx::{character, clip, rig, skeleton, Bone, Clip, HkxError, Local};
 
 fn near(a: &[f32], b: &[f32], by: f32) {
     let ok = a.len() == b.len() && a.iter().zip(b).all(|(a, b)| (a - b).abs() <= by);
@@ -632,4 +632,30 @@ fn real_clips_are_as_havok_has_them() {
         );
         assert!(keys > 400 && worst.iter().all(|w| w.0 < 1e-4), "{from}");
     }
+}
+
+#[test]
+fn a_project_leads_to_its_skeleton_s_name() {
+    let mut p = Pack::default();
+    p.project(&["Characters\\A.hkx", "Characters\\B.hkx"]);
+    let project = p.bytes();
+    assert_eq!(character(&project).as_deref(), Ok("Characters\\A.hkx"));
+    let mut p = Pack::default();
+    p.character("Character Assets\\skeleton.hkx");
+    let of = p.bytes();
+    assert_eq!(rig(&of).as_deref(), Ok("Character Assets\\skeleton.hkx"));
+    // One is not the other, and neither is a skeleton.
+    assert_eq!(rig(&project), Err(HkxError::Nothing("character")));
+    assert_eq!(character(&of), Err(HkxError::Nothing("project")));
+    let mut p = Pack::default();
+    p.project(&[]);
+    assert_eq!(character(&p.bytes()), Err(HkxError::Nothing("character")));
+    // A class of another layout, and a count that reaches past the file.
+    let mut p = Pack::default();
+    p.object("hkbCharacterStringData", 1, 192);
+    assert!(matches!(rig(&p.bytes()), Err(HkxError::Version(_))));
+    let mut p = Pack::default();
+    let at = p.project(&["A.hkx"]);
+    p.put(at + 56, &u32::MAX.to_le_bytes());
+    assert!(matches!(character(&p.bytes()), Err(HkxError::Bad { .. })));
 }

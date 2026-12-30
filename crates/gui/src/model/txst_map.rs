@@ -96,7 +96,7 @@ pub fn record_entries(m: &AppModel, views: &[SetView]) -> Vec<(String, OutputKey
         .collect()
 }
 
-fn first_by_id<'a, T>(rows: impl Iterator<Item = (&'a str, T)>) -> HashMap<String, T> {
+pub(super) fn first_by_id<'a, T>(rows: impl Iterator<Item = (&'a str, T)>) -> HashMap<String, T> {
     let mut first = HashMap::with_capacity(rows.size_hint().0);
     for (id, row) in rows {
         first.entry(fold_id(id)).or_insert(row);

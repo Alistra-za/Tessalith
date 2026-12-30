@@ -194,7 +194,7 @@ pub(super) fn still_offered(m: &AppModel, set: &str, n: u8, offer: &PathHint) ->
     })
 }
 
-fn file_name(path: &str) -> &str {
+pub(super) fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)
 }
 

@@ -54,6 +54,7 @@ A row you must act on has its fix as a button.
 | *{file} is shared with a regular set, which reads its alpha as specular; its alpha is not kept* (a note) | **Keep alpha** writes `alpha.policy = "data"` for this normal. [When the button is available](#keep-alpha). |
 | *The file name and the contents point to different types* | **Set type…**, the type picker. <!-- D:JO15 --> |
 | *Slot {n} is linked to a texture that is not written…* | **Unlink**, or [link another file](GUI-Set-Editor.md#slot-menus). <!-- D:RG2 --> |
+| *Shares the normal of {set}…* | **Share {file} instead** switches to the other file if its set can lend it for this map. Otherwise **Go to set** opens the lending set. **Mark as intended** covers this slot and both choices. Export continues either way. <!-- D:VQ1 --> |
 | *Slot {n}: no file at {path}…*, or *Slot {n} names {path}, which wasn't checked against the other mods…* (with no [scan](Mod-Scanning.md) of the whole mod list, or a folder that can't be read) | **Use {path}** links the slot to your file of that name. The export waits for the first one until you do that or click **Mark as intended**. <!-- D:RG6,RL5,RL6 --> |
 | *Parallax is on but the source has no alpha* | **Turn parallax off**, which writes `alpha.parallax = false`. <!-- D:JO15 --> |
 | A PGPatcher feature clash | **Turn off {feature}** for each of the two; neither is the default. <!-- D:FN5 --> |
@@ -71,7 +72,7 @@ A row you must act on has its fix as a button.
 | *sdc.toml: skipped "{setting}": …* (or *User config*, *Preset {id}*) | Tessalith left this setting out and exports without it. Fix it in the file (hover for its path), or [mark the row](#mark-as-intended). |
 | *{n} saved settings name no file in this mode ({mode})* (grey, on Project; hover lists them) | **Entries ▾** lists each `[files]` entry with its own **Remove**; **Remove all** deletes every one as one undo step. [Before you remove one](#unmatched-files-entries). <!-- D:JI6 --> |
 
-**Remove from set**, **Delete set**, **Remove match**, **Turn off {feature}**, **Turn parallax off**, **Clear read-only flag**, **Clear recipe**, **Use the default** and **Remove aliases from {id}** run on a mouse click only. Enter and Space do nothing on them, so a key press never takes a file out of a set or switches a feature off. <!-- D:JO16 -->
+**Remove from set**, **Delete set**, **Remove match**, **Turn off {feature}**, **Turn parallax off**, **Clear read-only flag**, **Clear recipe**, **Use the default**, **Remove aliases from {id}** and **Share {file} instead** run on a mouse click only. Enter and Space do nothing on them, so a key press never takes a file out of a set or switches a feature off. <!-- D:JO16 -->
 
 ### Clear recipe
 

@@ -1176,6 +1176,7 @@ pub(crate) struct ViewCache {
     pub hair_json: Option<Arc<Vec<hair_json::HairRow>>>,
     written_entries: Option<(u64, Arc<BTreeMap<String, pbr_export::WrittenEntry>>)>,
     borrowed_unused: Option<(u64, Arc<sets::WarningsBySet>)>,
+    share_drift: Option<(u64, Arc<Vec<bottom::Problem>>)>,
 }
 
 /// The replies `poll` drops as stale, counted for tests (backlog L54).
@@ -1556,6 +1557,7 @@ pub struct AppModel {
     /// Note FC3 (Y4): the last plan's IN-UNREADABLE warnings, one Problems row each.
     pub unreadable: Vec<engine::codes::Warning>,
     pub layout_warning: Option<engine::codes::Warning>,
+    pub skipped_sources: Option<String>,
     /// Note FC10 (item 27): the project files with the read-only flag, as of the last open, reload or save.
     pub read_only_flags: Vec<PathBuf>,
     /// Note FC3: the NIF edit's problems, handed over by `app.rs` each frame (`set_nif_problems`).
@@ -2263,6 +2265,7 @@ impl AppModel {
             skipped_user_presets: vec![],
             unreadable: vec![],
             layout_warning: None,
+            skipped_sources: None,
             read_only_flags: vec![],
             nif_problems: Default::default(),
             scan_db: None,
@@ -2736,6 +2739,7 @@ impl AppModel {
         self.plan_skipped = Default::default();
         self.unreadable.clear();
         self.layout_warning = None;
+        self.skipped_sources = None;
         self.batch_preset.clear();
         self.inherited_preset = None;
         self.refresh_game_paths();
@@ -6622,6 +6626,7 @@ impl AppModel {
         }
         self.unreadable = view.unreadable;
         self.layout_warning = view.layout_warning;
+        self.skipped_sources = view.skipped_sources;
         // Final fix I2: only the sets whose views changed are built again (the frame after a full plan must not
         // rebuild 3k views). The export blocks and asks are built again: they are checked on each full plan (FL7).
         if let Some(scope) = self.full_plan_changes(&old_items, &old_sets, old_root.as_deref()) {

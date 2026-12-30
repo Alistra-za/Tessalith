@@ -522,7 +522,7 @@ fn emissive_notice_attributes_the_format_request_to_its_own_layer() {
 fn complex_grass_and_gray_keep_their_format_errors() {
     for (subtype, error) in [
         ("complex_grass", "complex_grass is written as BC7 UNORM"),
-        ("gray", "gray is written as BC4 or R8"),
+        ("gray", "gray is written as BC4, R8 or L16"),
     ] {
         let dir = tempfile::tempdir().unwrap();
         rgb(dir.path());

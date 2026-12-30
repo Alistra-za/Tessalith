@@ -476,7 +476,7 @@ fn add_rmaos(t: &Path, m: &mut AppModel) {
 }
 
 /// An `_n` like `normal`, with a specular alpha that changes per texel.
-fn bumpy_n(path: &Path) {
+pub(crate) fn bumpy_n(path: &Path) {
     ImageBuffer::from_fn(64, 64, |x, y| {
         Rgba([
             if x % 2 == 0 { 204u8 } else { 51 },

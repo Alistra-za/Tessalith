@@ -271,6 +271,12 @@ pub fn read_model(b: &[u8]) -> Result<NifModel, NifError> {
     if let Some(l) = listed {
         m.sequences.retain(|s| l.contains(&(s.block as i32)));
     }
+    for s in &m.sequences {
+        if let Some(e) = &s.bad_text_keys {
+            let block = s.block;
+            p.push(format!("block {block}: its text keys can't be read: {e}"));
+        }
+    }
 
     // Shape refs and users. `shape_refs` is pushed with `m.shapes`, so they pair by index (trace 2026-10-28 #43).
     for (s, (block, shader, alpha)) in m.shapes.iter_mut().zip(shape_refs) {

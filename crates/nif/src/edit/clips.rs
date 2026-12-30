@@ -1234,7 +1234,9 @@ pub fn check(h: &Header, b: &[u8], m: &NifModel) -> Vec<Warning> {
         let of = |s: &&crate::ctrl::Sequence| man.sequences.contains(&(s.block as i32));
         for s in m.sequences.iter().filter(of) {
             let clip = label(s.name.as_deref().unwrap_or_default());
-            for word in ["start", "end"] {
+            // Keys that don't read may well hold both; the model's problem tells of them.
+            let words = ["start", "end"].into_iter();
+            for word in words.filter(|_| s.bad_text_keys.is_none()) {
                 let is = |t: &[u8]| t.eq_ignore_ascii_case(word.as_bytes());
                 if !s.text_keys.iter().any(|t| t.1.as_deref().is_some_and(is)) {
                     push(

@@ -2398,8 +2398,8 @@ fn text(ev: &[EngineEvent], dir: &Path) -> (Vec<String>, Vec<String>) {
 }
 
 /// `convert --dry-run` judges no output for the list: it hashes a source only to judge a PBR file's record against it,
-/// and reads no output. Its text is whole in `inventory/dry_run.txt`, but for what the plan says, which is compared with
-/// a real run's. The numbers and the text are those of the code before the list existed.
+/// and reads no output. Compare the plan with a real run and the remaining events with the original
+/// `inventory/dry_run.txt` plus the two dry-run fields.
 #[test]
 fn converts_dry_run_does_no_new_reads() {
     let (d, m, loc) = project(|m| {
@@ -2457,7 +2457,21 @@ fn converts_dry_run_does_no_new_reads() {
     let (plan, rest) = text(&ev, d.path());
     assert!(!plan.is_empty() && plan == text(&real, d.path()).0);
     told.extend(rest);
-    let pinned: Vec<_> = include_str!("inventory/dry_run.txt").lines().collect();
+    // Plain, PBR, Vanilla (including the three copies), CM. Keep every original field pinned.
+    let mut ready = [11, 11, 8, 2].into_iter();
+    let pinned: Vec<_> = include_str!("inventory/dry_run.txt")
+        .lines()
+        .map(|line| {
+            let mut event: serde_json::Value = serde_json::from_str(line).unwrap();
+            if event["kind"] == "batch_done" {
+                event["dry_run"] = true.into();
+                event["ready"] = ready.next().unwrap().into();
+                return event.to_string();
+            }
+            line.to_owned()
+        })
+        .collect();
+    assert_eq!(ready.next(), None);
     assert_eq!(told, pinned);
 
     // The control: the list does read them. It takes each folder's records as the export reads them, and the PBR ones a
@@ -2618,4 +2632,190 @@ fn an_earlier_output_behind_a_link_stays_tessaliths() {
     png(&m.join("textures/clutter/cup.png"), 16, 16, [9, 9, 9, 255]);
     assert_eq!(run(), REPLACED);
     assert_eq!(run(), Current);
+}
+
+fn trial_plan(req: BatchRequest) -> Plan {
+    let rep = Reporter::new(Arc::new(VecSink::default()), new_batch_id());
+    Engine::new()
+        .unwrap()
+        .plan(req, &rep, &CancelToken::default())
+        .unwrap()
+}
+
+#[cfg(windows)]
+#[test]
+fn trial_output_case() {
+    let (_d, m, loc) = project(cup);
+    let p = trial_plan(request(&m, &loc.join("MOD/TEXTURES")));
+    assert!(p.jobs.is_empty());
+    assert!(p.skipped_sources.is_some());
+}
+
+#[cfg(windows)]
+fn trial_junction(link: &Path, target: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn trial_output_through_junction() {
+    let (_d, m, loc) = project(cup);
+    let out = loc.join("link");
+    trial_junction(&out, &m.join("textures"));
+    let p = trial_plan(request(&m, &out));
+    assert!(p.jobs.is_empty());
+    assert!(p.skipped_sources.is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn trial_output_links_back_to_input() {
+    let (_d, m, _) = project(|m| {
+        std::fs::write(m.join("a.png"), b"").unwrap();
+    });
+    let out = m.join("link");
+    trial_junction(&out, &m);
+    let p = trial_plan(request(&m, &out));
+    assert_eq!(p.skipped_sources, None);
+}
+
+#[test]
+fn trial_other_outputs() {
+    let (_d, m, loc) = project(cup);
+    let mut req = request(&m, &loc.join("out"));
+    req.own_exports.push(m.join("textures"));
+    let p = trial_plan(req);
+    assert!(p.jobs.is_empty());
+    assert!(p.skipped_sources.unwrap().contains("textures"));
+}
+
+#[test]
+fn trial_output_scan_cap() {
+    let (_d, m, _) = project(|_| {});
+    let out = m.join("out");
+    std::fs::create_dir_all(out.join("deep")).unwrap();
+    std::fs::write(out.join("deep/past.png"), b"").unwrap();
+    std::fs::write(out.join("here.png"), b"").unwrap();
+    for n in 0..1998 {
+        std::fs::write(out.join(format!("{n}.dds")), b"").unwrap();
+    }
+    let p = trial_plan(request(&m, &out));
+    let notice = p.skipped_sources.unwrap();
+    assert!(notice.contains("at least 1 source image "), "{notice}");
+}
+
+#[test]
+fn trial_output_inspection_images() {
+    let (_d, m, _) = project(|_| {});
+    let out = m.join("out");
+    for name in ["png/view.exr", "_sdc/hidden.png", "_sdc/manifest.jsonl"] {
+        let file = out.join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, b"").unwrap();
+    }
+    assert_eq!(trial_plan(request(&m, &out)).skipped_sources, None);
+}
+
+#[test]
+fn trial_inventory_keeps_rows_when_cm_root_is_a_file() {
+    let (_d, m, loc) = project(steel);
+    std::fs::write(loc.join("Mod CM"), b"x").unwrap();
+    let rows = look(&request(&m, &loc), Some(&spec(&loc, BOTH))).unwrap();
+    for phase in [Phase::Pbr, Phase::Vanilla, Phase::Cm] {
+        assert!(rows
+            .iter()
+            .any(|r| r.phase == phase && (phase != Phase::Cm || matches!(r.state, Failed(_)))));
+    }
+}
+
+#[test]
+fn trial_r2_output_stems() {
+    let (_d, m, _) = project(cup);
+    let out = m.join("out");
+    gradient(&out.join("deep/wall.png"));
+    std::fs::write(out.join("mask.dds"), b"").unwrap();
+    std::fs::write(
+        m.join("sdc.toml"),
+        "[files.'out/deep/wall']\nformat='bc7'\n[files.'out/mask']\nformat='bc7'\n",
+    )
+    .unwrap();
+    let p = trial_plan(request(&m, &out));
+    assert!(p.unmatched_keys.is_empty(), "{:?}", p.unmatched_keys);
+    let text = p.skipped_sources.unwrap();
+    for key in ["out/deep/wall", "out/mask"] {
+        assert!(
+            text.contains(&format!("'{key}' is in the output folder")),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn trial_r2_invalid_output_keys() {
+    let (_d, m, _) = project(cup);
+    let out = m.join("out");
+    gradient(&out.join("wall.png"));
+    gradient(&out.join("_sdc/hidden.png"));
+    std::fs::write(out.join("readme.txt"), b"").unwrap();
+    let absolute = out.join("wall.png").to_string_lossy().replace('\\', "/");
+    let keys = [
+        absolute.as_str(),
+        "out/../out/wall.png",
+        "out/./wall.png",
+        r"out\wall.png",
+        "out/_sdc/hidden.png",
+        "out/readme.txt",
+    ];
+    let config: String = keys
+        .iter()
+        .map(|k| format!("[files.'{k}']\nformat='bc7'\n"))
+        .collect();
+    std::fs::write(m.join("sdc.toml"), config).unwrap();
+    let p = trial_plan(request(&m, &out));
+    assert_eq!(
+        p.unmatched_keys.len(),
+        keys.len(),
+        "{:?}",
+        p.skipped_sources
+    );
+}
+
+#[test]
+fn trial_r2_overlapping_inputs() {
+    let (_d, m, _) = project(|m| gradient(&m.join("a.png")));
+    let out = m.join("out");
+    let file = out.join("b.png");
+    gradient(&file);
+    for extra in [&out, &file] {
+        let mut req = request(&m, &out);
+        req.inputs.push(extra.clone());
+        let p = trial_plan(req);
+        assert!(p.jobs.iter().any(|j| j.input == file));
+        assert_eq!(p.skipped_sources, None, "{extra:?}");
+    }
+    gradient(&out.join("c.png"));
+    let mut req = request(&m, &out);
+    req.inputs.push(file);
+    assert!(trial_plan(req)
+        .skipped_sources
+        .unwrap()
+        .contains("Skipped 1 source image "));
+}
+
+#[test]
+fn trial_r2_preview_folder_does_not_make_a_count_partial() {
+    let (_d, m, _) = project(cup);
+    let out = m.join("out");
+    gradient(&out.join("wall.png"));
+    gradient(&out.join("png/view.png"));
+    std::fs::create_dir(out.join("_sdc")).unwrap();
+    std::fs::write(out.join("_sdc/manifest.jsonl"), b"").unwrap();
+    let notice = trial_plan(request(&m, &out)).skipped_sources.unwrap();
+    assert!(notice.contains("Skipped 1 source image "), "{notice}");
 }

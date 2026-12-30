@@ -543,6 +543,7 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
         })
         .collect();
     let mut asked = HashSet::new();
+    let mut mask_errors = HashSet::new();
     for m in images.iter().filter_map(|(_, mask)| mask.as_ref()) {
         if !asked.insert(m) {
             continue;
@@ -552,7 +553,9 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
                 inputs.insert(real);
             }
             Err(e) => {
-                err!("{}: {e}", m.display());
+                let line = format!("{}: {e}", m.display());
+                err!("{line}");
+                mask_errors.insert(line);
                 missed = true;
                 unread.get_or_insert(m.clone());
             }
@@ -594,7 +597,9 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
                 code = code.max(1);
             }
             Err((c, m)) => {
-                err!("{m}");
+                if !mask_errors.contains(&m) {
+                    err!("{m}");
+                }
                 code = code.max(c);
             }
         }

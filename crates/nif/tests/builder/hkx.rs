@@ -62,6 +62,22 @@ impl Pack {
         self.array(at + 56, n, &places);
         at
     }
+    /// The names of a project's character files.
+    pub fn project(&mut self, characters: &[&str]) -> usize {
+        let at = self.object("hkbProjectStringData", 0x076a_d60a, 120);
+        let n = characters.len();
+        let names = self.array(at + 48, n, &vec![0; 8 * n]);
+        for (i, c) in characters.iter().enumerate() {
+            self.string(names + 8 * i, c);
+        }
+        at
+    }
+    /// The skeleton of a character.
+    pub fn character(&mut self, rig: &str) -> usize {
+        let at = self.object("hkbCharacterStringData", 0x655b_42bc, 192);
+        self.string(at + 168, rig);
+        at
+    }
     pub fn binding(&mut self, clip: usize, bones: &[i16], hint: u8) -> usize {
         let at = self.object("hkaAnimationBinding", 0x66ea_c971, 72);
         self.global.push([at as u32 + 24, 2, clip as u32]);

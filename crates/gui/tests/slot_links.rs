@@ -21,6 +21,344 @@ const LEAF: &str = "arch/leaf";
 pub(crate) const E: &str = "textures/e/cape";
 pub(crate) const B: &str = "textures/b/cape";
 
+fn drift_rows(m: &AppModel, set: &str) -> Vec<sdc_gui::model::bottom::Problem> {
+    use sdc_gui::model::bottom::{problems, At};
+    problems(m)
+        .iter()
+        .filter(|p| {
+            matches!(&p.at, At::Set { id, .. } if id == set) && p.text.starts_with("Shares the ")
+        })
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn share_drift_warns_without_changing_the_written_share() {
+    use sdc_gui::model::bottom::Level;
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        dir.path(),
+        &[
+            (B, &["", "_n"], ""),
+            (E, &[""], "[sets.borrow]\nslot2 = \"textures/b/cape\""),
+        ],
+    );
+    let other = r"textures\pbr\b\brick_n.dds";
+    let before = fresh_document(&mut m, "before");
+    let path = r"textures\pbr\b\cape_n.dds";
+    let output = m.export_root().join(path);
+    let bytes = std::fs::read(&output).unwrap();
+    m.set_json_value(B, "slot2", Some(json!(other)));
+    settle(&mut m);
+    let after = fresh_document(&mut m, "after");
+    assert_eq!(disk_set(&after, r"b\cape.dds")["slot2"], other);
+    let borrower = disk_set(&after, r"e\cape.dds");
+    assert_eq!(borrower, disk_set(&before, r"e\cape.dds"));
+    assert_eq!(borrower["slot2"], path);
+    assert_eq!(borrowed_normal(&m)[E], B);
+    assert_eq!(
+        m.item("textures/b/cape_n.png")
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .output,
+        output
+    );
+    assert_eq!(std::fs::read(output).unwrap(), bytes);
+    let rows = drift_rows(&m, E);
+    assert_eq!(rows.len(), 1, "a different normal in the lender's entry");
+    let p = &rows[0];
+    assert_eq!(p.level, Level::Warning);
+    assert!(!p.question && p.mark.is_some());
+    assert!(
+        p.text.contains("normal")
+            && p.text.contains(B)
+            && p.text.contains("cape_n.dds")
+            && p.text.contains("brick_n.dds"),
+        "{}",
+        p.text
+    );
+    m.mark_intended(p.mark.clone().unwrap(), true, "share");
+    assert!(drift_rows(&m, E)[0].intended);
+    m.set_json_value(B, "slot2", Some(json!(r"textures\pbr\c\brick_n.dds")));
+    settle(&mut m);
+    assert!(!drift_rows(&m, E)[0].intended);
+}
+
+const FROM_B: &str = "[sets.borrow]\nslot2 = \"textures/b/cape\"";
+
+#[test]
+fn share_drift_checks_only_the_nearest_different_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        dir.path(),
+        &[
+            (B, &["", "_n"], "lock_normal = true"),
+            (MOSS, &[""], FROM_B),
+            (E, &[""], "[sets.borrow]\nslot2 = 'ARCH/MOSS'"),
+        ],
+    );
+    let one = |m: &AppModel, id: &str, answer: &str| {
+        let rows = drift_rows(m, E);
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0].text.contains(id) && rows[0].text.contains(answer),
+            "{}",
+            rows[0].text
+        );
+        assert!(!rows[0].question);
+    };
+    one(&m, B, "keeps the mesh's original texture");
+    m.set_json_value(MOSS, "slot2", Some(json!("")));
+    settle(&mut m);
+    one(&m, MOSS, "no texture");
+    assert!(drift_rows(&m, MOSS).is_empty());
+    let same = entry(&m, E)["slot2"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("textures\\")
+        .unwrap()
+        .to_ascii_uppercase();
+    // A typed path follows its source and loses its spelling. Keep the literal from a hand-edited project.
+    m.edit_docs("Same path", None, false, |_, s| {
+        s.set_slot(MOSS, 2, Some(&same), None)
+    });
+    settle(&mut m);
+    assert_eq!(entry(&m, MOSS)["slot2"], same);
+    one(&m, B, "keeps the mesh's original texture");
+    m.edit_docs("Same path under lock", None, false, |_, s| {
+        s.set_slot(B, 2, Some(&same), None)
+    });
+    settle(&mut m);
+    assert_eq!(entry(&m, B)["slot2"], same);
+    assert!(
+        drift_rows(&m, E).is_empty(),
+        "an explicit equal path wins over the lock"
+    );
+}
+
+#[test]
+fn share_drift_needs_two_entries_in_the_run_and_no_borrower_command() {
+    use sdc_gui::model::cs_pbr::{Kind, Statics};
+    use sdc_gui::model::set_groups::GroupTarget;
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        dir.path(),
+        &[(B, &["", "_n"], "slot2 = ''"), (E, &[""], FROM_B)],
+    );
+    let check = |m: &mut AppModel, count| {
+        settle(m);
+        assert_eq!(drift_rows(m, E).len(), count);
+    };
+    check(&mut m, 1);
+    for value in ["", r"textures\other.dds"] {
+        m.set_json_value(E, "slot2", Some(json!(value)));
+        check(&mut m, 0);
+    }
+    m.set_json_value(E, "slot2", None);
+    m.set_pgp_lock(E, 2, true).unwrap();
+    check(&mut m, 0);
+    m.set_pgp_lock(E, 2, false).unwrap();
+    for (id, group) in [(B, "Lender"), (E, "Borrower")] {
+        m.add_cs_block(id, Kind::Txst);
+        m.set_cs_statics(id, Statics::Never);
+        check(&mut m, 0);
+        m.set_cs_statics(id, Statics::Always);
+        check(&mut m, 1);
+        m.move_to_group(&[id.into()], GroupTarget::New(group.into()))
+            .unwrap();
+        m.set_group_excluded(group, true).unwrap();
+        check(&mut m, 0);
+        m.set_group_excluded(group, false).unwrap();
+        check(&mut m, 1);
+    }
+    m.set_target(engine::config::Target::Vanilla);
+    check(&mut m, 0);
+}
+
+#[test]
+fn share_drift_skips_a_missing_share_or_broken_link() {
+    let broken = "slot2 = 'gone.dds'\n[sets.slot_links]\n\
+                  slot2 = { file = 'gone.png', path = 'gone.dds' }";
+    for (tails, settings) in [(&[""][..], "slot2 = 'gone.dds'"), (&["", "_n"][..], broken)] {
+        let dir = tempfile::tempdir().unwrap();
+        let m = cape_project(dir.path(), &[(B, tails, settings), (E, &[""], FROM_B)]);
+        if tails.len() == 1 {
+            assert!(!borrowed_normal(&m).contains_key(E));
+        } else {
+            assert!(cape_view(&m, B).linked[&2].broken.is_some());
+            assert_eq!(borrowed_normal(&m)[E], B);
+        }
+        assert!(drift_rows(&m, E).is_empty());
+    }
+}
+
+#[test]
+fn share_drift_excludes_a_record_fill() {
+    let dir = tempfile::tempdir().unwrap();
+    let lender = "slot2 = ''\n[sets.txst]\nplugin = 'a.esp'\nformid = '1'\nedid = 'B'\n\
+                  slot2 = 'textures/b/cape_n.dds'";
+    let borrower = "[sets.txst]\nplugin = 'a.esp'\nformid = '2'\nedid = 'E'\n\
+                    slot2 = 'textures/b/cape_n.dds'";
+    let m = cape_project(dir.path(), &[(B, &["_n"], lender), (E, &["_p"], borrower)]);
+    assert_eq!(cape_view(&m, E).filled[&2], B);
+    assert_eq!(entry(&m, B)["slot2"], "");
+    assert!(entry(&m, E)["slot2"].is_string());
+    assert!(drift_rows(&m, E).is_empty());
+}
+
+#[test]
+fn share_drift_go_to_set_opens_the_lender() {
+    use sdc_gui::model::bottom::ProblemsFilter;
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        dir.path(),
+        &[(B, &["", "_n"], "slot2 = ''"), (E, &["", "_rmaos"], FROM_B)],
+    );
+    let borrower = cape_view(&m, E);
+    m.select_set(&borrower.key);
+    m.open_problems(Some(ProblemsFilter::Set(borrower.key)));
+    let mut h = harness(m);
+    h.run_steps(4);
+    h.get_by_label(&format!("Go to {B}")).click();
+    h.run_steps(6);
+    assert_eq!(h.state().resolved_selection().view().unwrap().id, B);
+}
+
+#[test]
+fn share_drift_does_not_ask_or_stop_sdc_export() {
+    let pair = crate::export_parity::Pair::new(|dir| {
+        let m = cape_project(dir, &[(B, &["", "_n"], "slot2 = ''"), (E, &[""], FROM_B)]);
+        assert_eq!(drift_rows(&m, E).len(), 1);
+        m
+    });
+    let result = pair.export(&["-o", "out"]);
+    assert!(result.questions.is_empty(), "{:?}", result.questions);
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    assert!(pair.out("h").join("textures/pbr/b/cape_n.dds").is_file());
+}
+
+#[test]
+fn share_drift_only_offers_the_map_the_owner_can_lend() {
+    use sdc_gui::model::bottom::Fix;
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = cape_project(
+        dir.path(),
+        &[
+            (A, &["", "_f", "_cnr", "_sk", "_g"], ""),
+            (B, &["", "_cnr", "_sk"], ""),
+            (
+                E,
+                &[""],
+                "[sets.borrow]\nslot7 = 'textures/b/cape'\nslot3 = 'textures/b/cape'",
+            ),
+        ],
+    );
+    for (key, tail, st) in [
+        (A, "g", Subtype::PbrEmissive),
+        (B, "sk", Subtype::SkinSk),
+        (A, "sk", Subtype::SkinSk),
+    ] {
+        m.decide(&format!("{key}_{tail}.png"), Answer::Subtype(st));
+    }
+    settle(&mut m);
+    for (tail, offer) in [("f", false), ("cnr", true)] {
+        let path = member_game_path(&m, &format!("{A}_{tail}.png")).unwrap();
+        m.set_slot_command(B, 7, SlotCommand::Path(path)).unwrap();
+        settle(&mut m);
+        let rows = drift_rows(&m, E);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(matches!(rows[0].fix, Some(Fix::ShareInstead { .. })), offer);
+    }
+    let skin = member_game_path(&m, &format!("{A}_sk.png")).unwrap();
+    m.set_slot_command(B, 3, SlotCommand::Path(skin)).unwrap();
+    settle(&mut m);
+    let rows = drift_rows(&m, E);
+    assert_eq!(rows.len(), 2);
+    let row = rows.iter().find(|r| r.text.contains("_sk.dds")).unwrap();
+    assert!(
+        matches!(row.fix, Some(Fix::GoToLender(..))),
+        "slot 3 lends the emissive first"
+    );
+}
+
+#[test]
+fn share_drift_button_changes_the_bake_and_alpha_in_one_step_or_explains_a_refusal() {
+    use sdc_gui::model::bottom::ProblemsFilter;
+    let dir = tempfile::tempdir().unwrap();
+    let pbr = dir.path().join("textures/pbr");
+    std::fs::create_dir_all(&pbr).unwrap();
+    for name in ["brick", "wall"] {
+        for suffix in ["", "_rmaos"] {
+            image::RgbImage::from_pixel(64, 64, image::Rgb([64, 128, 192]))
+                .save(pbr.join(format!("{name}{suffix}.png")))
+                .unwrap();
+        }
+    }
+    crate::normal_alpha::bumpy_n(&pbr.join("brick_n.png"));
+    let mut m = crate::normal_alpha::two_sets(dir.path());
+    let (wall, iron, brick, steel) = ("pbr/wall", "pbr/iron", "pbr/brick", "armor/steel");
+    let (old, new) = ("pbr/iron_n.png", "pbr/brick_n.png");
+    m.edit_docs("Share", None, true, |_, s| {
+        s.set_borrow(wall, 2, Some(iron));
+        s.set_borrow(steel, 2, Some(wall));
+    });
+    settle(&mut m);
+    let path = member_game_path(&m, new).unwrap();
+    m.set_slot_command(iron, 2, SlotCommand::Path(path.clone()))
+        .unwrap();
+    settle(&mut m);
+    let docs = |m: &AppModel| {
+        (
+            m.project.as_ref().unwrap().text(),
+            m.sets_doc.as_ref().unwrap().text(),
+        )
+    };
+    let before = docs(&m);
+    assert_eq!(m.sets_doc.as_ref().unwrap().auto_data(), [old]);
+    let steps = m.history.undo.len();
+    m.open_problems(Some(ProblemsFilter::Set(cape_view(&m, wall).key)));
+    let mut h = harness(m);
+    let button = "Share brick_n.dds instead for slot 2 of pbr/wall";
+    h.run_steps(4);
+    h.get_by_label(button).click();
+    h.step();
+    let m = h.state_mut();
+    settle(m);
+    assert_eq!(m.history.undo.len(), steps + 1);
+    assert_eq!(entry(m, wall)["slot2"], path);
+    for id in [wall, steel] {
+        assert_eq!(m.request().unwrap().borrowed_normal[id], brick);
+    }
+    assert_eq!(m.sets_doc.as_ref().unwrap().auto_data(), [new]);
+    assert_eq!(
+        m.project.as_ref().unwrap().file_value(new, "alpha.policy"),
+        Some(json!("data"))
+    );
+    assert_eq!(
+        m.project.as_ref().unwrap().file_value(old, "alpha.policy"),
+        None
+    );
+    assert!(drift_rows(m, wall).is_empty());
+    m.undo();
+    settle(m);
+    assert_eq!(docs(m), before);
+    m.set_slot_lock(wall, 2, true).unwrap();
+    settle(m);
+    let pinned = docs(m);
+    h.run_steps(4);
+    h.get_by_label(button).click();
+    h.run_steps(3);
+    h.get_by_label("Can't do that");
+    assert!(
+        h.state().status_line.contains("locked"),
+        "{}",
+        h.state().status_line
+    );
+    assert_eq!(docs(h.state()), pinned);
+}
+
 #[test]
 fn shared_roughness_shows_why_it_skipped_the_bake() {
     let dir = tempfile::tempdir().unwrap();

@@ -1,6 +1,7 @@
 //! The NIF commands (`sdc nif`, Note KB): each walks its inputs, hands out one row per file and ends with a [`Done`].
 //! No egui and no `AppModel`: the hidden program runs them without a project.
 mod blocks;
+mod bones;
 mod clips;
 mod collision;
 mod convert;
@@ -109,14 +110,14 @@ pub fn info(
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
-    each(inputs, recursive, lookup, cancel, row, |file, b| {
-        let path = file.path.display().to_string();
+    let sources = Sources::new(lookup)?;
+    each(inputs, recursive, &sources, cancel, row, |_, path, b| {
         Ok(Row::Info(Box::new(read::info(path, b)?)))
     })
 }
 
-/// One [`Row::Check`] per file: the editor's warnings, what the geometry and the tree have wrong, and the parts of the
-/// file that don't read.
+/// One [`Row::Check`] per file: the editor's warnings, what the geometry and the tree have wrong, the parts of the
+/// file that don't read, and the bones that the skeleton has elsewhere (Note OW).
 pub fn check(
     inputs: &[PathBuf],
     recursive: bool,
@@ -137,10 +138,10 @@ fn check_with(
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
     let mut errors = false;
-    // Read once for the inputs and the textures: an MO2 instance takes a while.
+    // Read once for the inputs, the textures and the skeletons: an MO2 instance takes a while.
     let sources = Sources::new(lookup)?;
-    let mut done = each_of(inputs, recursive, &sources, cancel, row, |file, b| {
-        let path = file.path.display().to_string();
+    let mut bones = bones::Bones::default();
+    let mut done = each(inputs, recursive, &sources, cancel, row, |file, path, b| {
         let m = read_model(b).map_err(|e| e.to_string())?;
         let mut said = validate(&m, None);
         let h = Header::parse(b).map_err(|e| e.to_string())?;
@@ -151,7 +152,16 @@ fn check_with(
             findings.extend(textures::missing(file, b, &sources));
         }
         errors |= findings.iter().any(|f| f.error);
-        Ok(Row::Check { path, findings })
+        let (bones, note) = bones.check(file, b, &m, &sources, lookup)?;
+        findings.extend(bones);
+        let unfound = note.as_ref().is_some_and(|n| n.1);
+        let notes = note.into_iter().map(|n| n.0).collect();
+        Ok(Row::Check {
+            path,
+            findings,
+            notes,
+            unfound,
+        })
     })?;
     if errors && done.exit_code == 0 {
         done.exit_code = 4;
@@ -281,23 +291,10 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 fn each(
     inputs: &[PathBuf],
     recursive: bool,
-    lookup: &Lookup,
-    cancel: &CancelToken,
-    row: &mut dyn FnMut(Row),
-    f: impl FnMut(&Input, &[u8]) -> Result<Row, String>,
-) -> Result<Done, Usage> {
-    let sources = Sources::new(lookup)?;
-    each_of(inputs, recursive, &sources, cancel, row, f)
-}
-
-/// [`each`] for a caller that has read `sources` itself.
-fn each_of(
-    inputs: &[PathBuf],
-    recursive: bool,
     sources: &Sources,
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
-    mut f: impl FnMut(&Input, &[u8]) -> Result<Row, String>,
+    mut f: impl FnMut(&Input, String, &[u8]) -> Result<Row, String>,
 ) -> Result<Done, Usage> {
     let (files, failed) = collect(inputs, recursive, sources)?;
     let mut tally = Tally::default();
@@ -311,7 +308,8 @@ fn each_of(
             break;
         }
         let path = file.path.display().to_string();
-        let r = guarded(|| f(&file, &file.read()?)).unwrap_or_else(|why| Row::Failed { path, why });
+        let r = guarded(|| f(&file, path.clone(), &file.read()?))
+            .unwrap_or_else(|why| Row::Failed { path, why });
         tally.0.files += 1;
         tally.count(&r);
         row(r);

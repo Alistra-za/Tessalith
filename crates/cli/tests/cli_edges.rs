@@ -459,3 +459,344 @@ fn a_cancel_while_planning_exits_1_and_lists_the_pending_files() {
         assert!(!out.join("a.dds").exists() && !out.join("b.dds").exists());
     }
 }
+
+fn destination_conflict(path: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("in");
+    img(&input.join(if path == "out/textures" {
+        "textures/a.png"
+    } else {
+        "a.png"
+    }));
+    let at = d.path().join(path);
+    if path.ends_with(".dds") {
+        std::fs::create_dir_all(at).unwrap();
+    } else {
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, b"x").unwrap();
+    }
+    let out = d.path().join(if path == "parent" {
+        "parent/out"
+    } else {
+        "out"
+    });
+    let before = tree(d.path());
+    let dry = convert(&input, &out, &["--dry-run"]).output().unwrap();
+    assert_eq!(tree(d.path()), before);
+    let real = convert(&input, &out, &[]).output().unwrap();
+    assert_ne!(code(&real), 0, "{path}: {}", stderr(&real));
+    assert_eq!(
+        code(&dry),
+        code(&real),
+        "{path}: {} vs {}",
+        stderr(&dry),
+        stderr(&real)
+    );
+    assert_eq!(failures(&dry), failures(&real), "{path}");
+    if code(&real) == 3 {
+        assert_eq!(events(&dry).last(), events(&real).last());
+    } else {
+        assert!(!stderr(&dry).contains("1 ready"));
+    }
+}
+
+#[test]
+fn trial_convert_root_file() {
+    destination_conflict("out");
+}
+
+#[test]
+fn trial_convert_root_below_file() {
+    destination_conflict("parent");
+}
+
+#[test]
+fn trial_convert_folder_at_dds() {
+    destination_conflict("out/a.dds");
+}
+
+#[test]
+fn trial_convert_file_in_output_tree() {
+    destination_conflict("out/textures");
+}
+
+#[test]
+fn trial_dry_run_ends_with_ready_count() {
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("in");
+    img(&input.join("a.png"));
+    img(&input.join("b.png"));
+    let out = d.path().join("out");
+    let dry = batch_done(&convert(&input, &out, &["--dry-run"]).output().unwrap());
+    assert_eq!(dry["dry_run"], true, "{dry}");
+    assert_eq!(dry["ready"], 2);
+    let real = batch_done(&convert(&input, &out, &[]).output().unwrap());
+    assert!(
+        real.get("dry_run").is_none() && real.get("ready").is_none(),
+        "{real}"
+    );
+}
+
+#[test]
+fn trial_inspect_names_normal_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    img(&d.path().join("bronze_n.png"));
+    img(&d.path().join("bronze_specular.png"));
+    for verb in ["inspect", "convert"] {
+        let mut cmd = sdc();
+        cmd.args([
+            verb,
+            "--verbose",
+            "--accept-suggestions",
+            "high",
+            "--set",
+            "set:bronze.shader=glow",
+        ])
+        .arg(d.path());
+        if verb == "convert" {
+            cmd.arg("-o").arg(d.path().join("out"));
+        }
+        let o = cmd.output().unwrap();
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        let text = if verb == "inspect" {
+            String::from_utf8(o.stdout).unwrap()
+        } else {
+            stderr(&o)
+        };
+        assert!(
+            text.contains("bronze_n.dds (normal) run")
+                && text.contains("A source:bronze_specular.png:R"),
+            "{text}"
+        );
+        assert_eq!(text.matches("  pack ").count(), 1);
+    }
+}
+
+#[test]
+fn trial_convert_help() {
+    let o = sdc().args(["convert", "--help"]).output().unwrap();
+    let text = String::from_utf8(o.stdout).unwrap();
+    for hint in [
+        "channels.green_convention=opengl",
+        "Include subfolders",
+        "Plan the conversion",
+    ] {
+        assert!(text.contains(hint), "{hint}: {text}");
+    }
+}
+
+#[test]
+fn trial_config_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("wall.png");
+    img(&src);
+    let o = sdc()
+        .args(["convert", "--config"])
+        .arg(d.path())
+        .arg(src)
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 2);
+    let text = stderr(&o);
+    assert!(
+        text.contains("--config") && text.contains("folder") && !text.contains("preset parse"),
+        "{text}"
+    );
+}
+
+#[test]
+fn trial_missing_mask() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("wall.png");
+    img(&src);
+    let o = sdc()
+        .args(["dilate", "--mask"])
+        .arg(d.path().join("missing.png"))
+        .arg(src)
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 1);
+    let text = stderr(&o);
+    assert_eq!(text.matches("missing.png").count(), 1, "{text}");
+}
+
+#[test]
+fn trial_also_keeps_output_notice() {
+    for phase in ["vanilla", "cm"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("in");
+        for file in ["iron", "iron_n", "iron_rmaos"] {
+            img(&root.join(format!("textures/pbr/a/{file}.png")));
+        }
+        let out = root.join("out");
+        img(&out.join("hidden.png"));
+        std::fs::write(
+            root.join("sdc.toml"),
+            format!("[export]\nalso = [\"{phase}\"]\n"),
+        )
+        .unwrap();
+        let o = sdc()
+            .args(["convert", "--recursive", "--accept-suggestions", "high"])
+            .arg(&root)
+            .arg("-o")
+            .arg(&out)
+            .output()
+            .unwrap();
+        let text = stderr(&o);
+        assert_eq!(code(&o), 0, "{text}");
+        let folder = if phase == "cm" { "in CM" } else { "in Vanilla" };
+        assert!(out.join(folder).is_dir(), "{text}");
+        assert_eq!(
+            text.matches("choose an output folder").count(),
+            1,
+            "{phase}: {text}"
+        );
+    }
+}
+
+#[test]
+fn trial_output_keys_start_at_the_config() {
+    let d = tempfile::tempdir().unwrap();
+    let input = d.path().join("sub");
+    let out = input.join("out");
+    img(&input.join("other.png"));
+    img(&out.join("deep/wall.png"));
+    let cfg = d.path().join("sdc.toml");
+    std::fs::write(&cfg, "[files.'out/deep/wall.png']\nformat='bc7'\n[files.'sub/out/deep/wall.png']\nformat='bc7'\n").unwrap();
+    let o = convert(&input, &out, &["--dry-run"])
+        .arg("--config")
+        .arg(cfg)
+        .output()
+        .unwrap();
+    let text = stderr(&o);
+    assert_eq!(code(&o), 0, "{text}");
+    assert!(
+        text.contains("'out/deep/wall.png' matches no file"),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|l| l.contains("sub/out/deep/wall.png") && l.contains("output folder")),
+        "{text}"
+    );
+    assert!(
+        !text.contains("Skipped 1 source"),
+        "no deep walk for a key: {text}"
+    );
+    let keys: Vec<_> = events(&o)
+        .into_iter()
+        .filter(|e| e["code"] == "CFG-FILE-UNMATCHED")
+        .map(|e| e["data"]["key"].clone())
+        .collect();
+    assert_eq!(keys, ["out/deep/wall.png"]);
+}
+
+fn inspect_fill(normal: &str, source: &str, settings: &[&str]) -> String {
+    let d = tempfile::tempdir().unwrap();
+    for file in [normal, source] {
+        img(&d.path().join("textures/a").join(file));
+    }
+    let mut cmd = sdc();
+    cmd.args([
+        "inspect",
+        "--recursive",
+        "--verbose",
+        "--accept-suggestions",
+        "high",
+    ])
+    .arg(d.path());
+    for s in settings {
+        cmd.args(["--set", s]);
+    }
+    let o = cmd.output().unwrap();
+    assert_eq!(code(&o), 0, "{}", stderr(&o));
+    String::from_utf8(o.stdout).unwrap()
+}
+
+#[test]
+fn trial_hair_flow_pack() {
+    let line = inspect_fill(
+        "x_n.png",
+        "x_flow.png",
+        &["file:**/x_flow.png.helper.role=hairflow"],
+    );
+    assert!(
+        line.contains("x_n.dds (hair_normal_flow) run")
+            && line.contains("B source:x_flow.png:R  A source:x_flow.png:G"),
+        "{line}"
+    );
+}
+
+#[test]
+fn trial_coat_pack() {
+    let line = inspect_fill(
+        "x_cnr.png",
+        "x_glossiness.png",
+        &[
+            "file:**/x_cnr.png.subtype=coat_normal",
+            "file:**/x_glossiness.png.helper.fills=[\"cnr.a\"]",
+        ],
+    );
+    assert!(
+        line.contains("x_cnr.dds (coat_normal) run")
+            && line.contains("A source:x_glossiness.png:R"),
+        "{line}"
+    );
+}
+
+#[test]
+fn trial_flipped_normal_pack() {
+    let line = inspect_fill(
+        "x_n.png",
+        "x_specular.png",
+        &[
+            "file:**/x_n.png.channels.green_convention=opengl",
+            "file:**/x_n.png.channels.reconstruct_z=true",
+        ],
+    );
+    assert!(
+        line.contains("G source:1-x_n.png:G")
+            && line.contains("B rebuilt")
+            && line.contains("A source:x_specular.png:R"),
+        "{line}"
+    );
+}
+
+#[test]
+fn trial_r2_drop_or_swizzle_filled_alpha() {
+    let d = tempfile::tempdir().unwrap();
+    img(&d.path().join("x_cnr.png"));
+    image::RgbImage::from_pixel(16, 16, Rgb([255, 255, 255]))
+        .save(d.path().join("x_glossiness.png"))
+        .unwrap();
+    let inspect = |setting: &str| {
+        let o = sdc()
+            .args([
+                "inspect",
+                "--verbose",
+                "--accept-suggestions",
+                "high",
+                "--set",
+                "file:x_cnr.png.subtype=coat_normal",
+                "--set",
+                "file:x_glossiness.png.helper.fills=[\"cnr.a\"]",
+                "--set",
+                setting,
+            ])
+            .arg(d.path())
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), 0, "{}", stderr(&o));
+        let text = String::from_utf8(o.stdout).unwrap();
+        assert!(text.contains("status ready"), "{text}");
+        text.contains("x_cnr.dds (coat_normal) run")
+    };
+    assert_eq!(
+        [
+            inspect("file:x_cnr.png.channels.swizzle=rgba"),
+            inspect("file:x_cnr.png.alpha.policy=remove"),
+            inspect("file:x_cnr.png.channels.swizzle=bgra")
+        ],
+        [true, false, false]
+    );
+}

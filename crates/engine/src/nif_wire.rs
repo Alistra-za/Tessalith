@@ -242,6 +242,10 @@ pub enum Row {
     Check {
         path: String,
         findings: Vec<Finding>,
+        /// What wasn't checked, and why.
+        notes: Vec<String>,
+        /// The note says that a file the bones are checked with wasn't found.
+        unfound: bool,
     },
     Diff {
         old: String,
@@ -309,6 +313,8 @@ pub enum Row {
         /// `Unchanged` for a file without clips: nothing is written.
         state: SetState,
         clips: Vec<ClipRow>,
+        /// What the text lacks.
+        notes: Vec<String>,
     },
     /// An LE mesh as one for SE.
     Convert {

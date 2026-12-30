@@ -49,6 +49,10 @@ pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
         None if m.plan_failed => (vec![plan_failure(m)], vec![]),
         None => (blocks(m, seen), questions(m)),
     };
+    let mut notes = slot_paths::unchecked(m);
+    if !m.plan_failed && !blocks.iter().any(|b| b.text == REVIEW_NOTHING) {
+        notes.extend(m.skipped_sources.iter().cloned());
+    }
     let (recovery, recovery_unread) = recoveries(m);
     let mut nif_drafts = vec![];
     if let Some(root) = &m.root {
@@ -63,7 +67,7 @@ pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
         recovery_unread,
         nif_drafts,
         scan: scan(m),
-        notes: slot_paths::unchecked(m),
+        notes,
     }
 }
 
@@ -375,7 +379,10 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
     if out.is_empty() {
         if let Err(why) = m.review_gate() {
             let fix = match why.as_str() {
-                REVIEW_NOTHING => "Put the source textures in the project folder",
+                REVIEW_NOTHING => m
+                    .skipped_sources
+                    .as_deref()
+                    .unwrap_or("Put the source textures in the project folder"),
                 REVIEW_PLANNING => "Run sdc export again",
                 _ => "Correct the setting of sdc.toml or sdc-project.toml it names",
             };

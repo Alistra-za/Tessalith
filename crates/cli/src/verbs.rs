@@ -216,7 +216,34 @@ fn print_dds_info(info: &DdsInfo) {
     }
 }
 
+pub(crate) fn normal_pack(job: &ResolvedJob) -> Option<String> {
+    let p = &job.profile;
+    if p.category != Category::Normal
+        || job.status != JobStatus::Ready
+        || p.alpha.policy == AlphaPolicy::Remove
+        || p.channels.swizzle.as_deref().unwrap_or("rgba") != "rgba"
+    {
+        return None;
+    }
+    let alpha = job.provenance.get("fill.a")?;
+    let output = job.output.to_string_lossy().replace('\\', "/");
+    let normal = job.input.file_name()?.to_string_lossy();
+    let subtype = p.subtype.id();
+    let flip = if p.channels.flip_green { "1-" } else { "" };
+    let blue = match job.provenance.get("fill.b") {
+        Some(source) => source.to_string(),
+        None if p.channels.reconstruct_z => "rebuilt".into(),
+        None => format!("source:{normal}:B"),
+    };
+    Some(format!(
+        "  pack {output} ({subtype}) run\n    R source:{normal}:R  G source:{flip}{normal}:G  B {blue}  A {alpha}"
+    ))
+}
+
 fn print_planned(job: &ResolvedJob) {
+    if let Some(line) = normal_pack(job) {
+        out!("{line}");
+    }
     out!("{}", job.input.display());
     match job.suggestions.first() {
         Some(g) => out!(

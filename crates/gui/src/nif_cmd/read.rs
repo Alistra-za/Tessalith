@@ -147,7 +147,7 @@ fn collision_of(h: &Header, b: &[u8], block: u32) -> Option<String> {
 }
 
 /// The project file that a BSBehaviorGraphExtraData names.
-fn behaviour(h: &Header, b: &[u8], e: &Extra) -> Option<String> {
+pub(super) fn behaviour(h: &Header, b: &[u8], e: &Extra) -> Option<String> {
     if &*e.kind != "BSBehaviorGraphExtraData" || e.size < 8 {
         return None;
     }

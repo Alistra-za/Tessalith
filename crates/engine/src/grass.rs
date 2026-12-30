@@ -350,7 +350,7 @@ mod tests {
         let bc = build_chain(&bw, &bp);
         let ldr = |e: EncoderInput| match e {
             EncoderInput::Ldr(v) => v,
-            EncoderInput::Hdr(_) => panic!("LDR expected"),
+            _ => panic!("8-bit RGBA expected"),
         };
         for (l, level) in chain.iter().enumerate() {
             let n = (level.width * level.width) as usize;
@@ -402,7 +402,7 @@ mod tests {
         fit_coverage(&mut tc, &tp, None);
         let ldr = |e: EncoderInput| match e {
             EncoderInput::Ldr(v) => v,
-            EncoderInput::Hdr(_) => panic!("LDR expected"),
+            _ => panic!("8-bit RGBA expected"),
         };
         assert_eq!(plain.len(), ranked.len());
         let mut moved = 0;

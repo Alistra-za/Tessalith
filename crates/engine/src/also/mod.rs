@@ -1186,8 +1186,11 @@ fn do_copies(
         let emit =
             |kind: EventKind| rep.emit_job(Some(&key), Some(&job.set_key), Some(&job.input), kind);
         if req.dry_run {
-            copied += 1;
-            sum.ready += 1;
+            if !cancel.is_cancelled() && crate::api::write_conflict(req, &job.output).is_none() {
+                copied += 1;
+            }
+            // Let the batch check the path and count the copy in its dry-run total.
+            plan.jobs.push(c.job);
             continue;
         }
         if cancel.is_cancelled() {
@@ -1678,6 +1681,9 @@ fn run_phases(
     pbr_plan.check_shown(cancel)?;
     let mut skipped = crate::helper::report::SkippedTargets::default();
     s.helper_lines = skipped.add(&pbr_plan.helpers);
+    if pbr_req.project_config_inline.is_none() {
+        s.notes.extend(pbr_plan.skipped_sources.iter().cloned());
+    }
     let mut unmatched = Unmatched {
         keys: pbr_plan.unmatched_keys.clone(),
         notices: pbr_plan.notices.clone(),
@@ -2085,6 +2091,7 @@ fn run_phases(
     });
     if let Some(list) = list {
         list.plan(engine, Phase::Cm, &cplan, cancel)?;
+        return Ok(s);
     }
     go_on()?;
     match engine.run_listed(cplan, &crep, cancel) {

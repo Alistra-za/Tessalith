@@ -312,6 +312,37 @@ fn sequence_text_keys_are_read() {
     assert!(b_.text_keys.is_empty());
 }
 
+/// Text keys that don't read are a problem of the model; the sequence still reads.
+#[test]
+fn text_keys_that_dont_read_are_a_problem() {
+    let good = scenes::managed_pair();
+    let h = Header::parse(&good).unwrap();
+    // A key count that the block has no room for, and a link outside the file.
+    let mut short = good.clone();
+    let count = h.offsets()[17] + 4;
+    short[count..count + 4].copy_from_slice(&3u32.to_le_bytes());
+    let mut nowhere = good.clone();
+    let seq = h.offsets()[1]..h.offsets()[1] + h.sizes[1] as usize;
+    let link = good[seq.clone()]
+        .windows(4)
+        .position(|w| w == 17i32.to_le_bytes())
+        .unwrap();
+    let link = seq.start + link;
+    nowhere[link..link + 4].copy_from_slice(&(-2i32).to_le_bytes());
+    for b in [short, nowhere] {
+        let m = nif::model::read_model(&b).unwrap();
+        let a = m.sequences.iter().find(|s| s.block == 1).unwrap();
+        assert!(a.text_keys.is_empty());
+        let [problem] = m.problems.as_slice() else {
+            panic!("{:?}", m.problems);
+        };
+        assert!(
+            problem.starts_with("block 1: its text keys can't be read: "),
+            "{problem}"
+        );
+    }
+}
+
 /// B7 fix round 1 (B-P36), Note GA1: one 64 KiB string named by 256 keys would copy 16 MiB from a ~70 KiB file. The
 /// keys now share one copy (they used to read as none past a byte budget).
 #[test]
