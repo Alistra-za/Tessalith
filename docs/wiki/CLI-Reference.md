@@ -1170,7 +1170,7 @@ sdc nif shape cuirass_1.nif --from Torso.npz --replace Torso -o new
 
 After it, `.tri` and BodySlide files made for the old vertices no longer fit, and the collision is as it was: `sdc nif collision --replace` makes it anew. <!-- D:QC5 -->
 
-From Blender, this script writes the active object as `<name>.npz` beside the `.blend` file (a `:` or another character a file name can't have becomes `_` in the file's name). Save the file first. The object needs a UV map. +Z is up and 1 game unit is 1.42875 cm.
+From Blender, this script writes the active object as `<name>.npz` beside the `.blend` file (a `:` or another character a file name can't have becomes `_` in the file's name). Save the file first. The object needs a UV map; its active colour attribute, if it has one, becomes the vertex colours. +Z is up and 1 game unit is 1.42875 cm.
 
 **Skin weights** are the object's vertex groups, one for each bone and named as the bone; an object without groups is written as a static shape. Delete groups that are no bones. The script leaves an armature modifier out, so a pose does not count; an armature that acts another way (as the parent) must be in its rest pose. Leave `PLACE` at `None`: build the object so that its coordinates are the export's `_v` times 0.0142875.
 
@@ -1197,20 +1197,27 @@ for m in posed:
 turn = into.to_3x3().inverted().transposed()  # for normals
 mirrored = into.determinant() < 0
 uv = mesh.uv_layers.active.data
+colour = mesh.color_attributes.active_color  # vertex colours, if it has some
 keys, verts, tris, of = {}, [], [], []
 for t in mesh.loop_triangles:
     for i in (reversed(t.loops) if mirrored else t.loops):
         v = mesh.loops[i].vertex_index
         n = tuple((turn @ mesh.corner_normals[i].vector).normalized())  # sharp edges have two
         key = (v, *uv[i].uv, *(round(x, 2) for x in n))  # and so do UV seams
+        rgba = ()
+        if colour:
+            rgba = tuple(colour.data[i if colour.domain == "CORNER" else v].color_srgb)
+            key += tuple(round(x, 3) for x in rgba)
         if key not in keys:
             keys[key] = len(verts)
-            verts.append((*(into @ mesh.vertices[v].co), uv[i].uv[0], 1 - uv[i].uv[1], *n))
+            verts.append((*(into @ mesh.vertices[v].co), uv[i].uv[0], 1 - uv[i].uv[1], *n, *rgba))
             of.append(v)
         tris.append(keys[key])
 a = np.array(verts, np.float32)
-out = {obj.name + "_v": a[:, :3], obj.name + "_uv": a[:, 3:5], obj.name + "_n": a[:, 5:],
+out = {obj.name + "_v": a[:, :3], obj.name + "_uv": a[:, 3:5], obj.name + "_n": a[:, 5:8],
        obj.name + "_t": np.array(tris, np.int32).reshape(-1, 3)}
+if colour:
+    out[obj.name + "_c"] = a[:, 8:]
 if PLACE:
     out[obj.name + "_world"] = np.array(place, np.float32)
 if obj.vertex_groups:  # the skin
