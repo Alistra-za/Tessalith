@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Fixed, data loss since 3.3.0 (when `sdc bsa create` and **Archives > Create** arrived): packing and creating under one name into one folder could delete or silently replace each other's archives. `sdc pack` or **Pack…** removed the `<Name>.bsa` that Create had written (meshes, scripts and the rest, with no copy kept, also with `--keep-main-bsa-free`) and replaced Create's textures archive; Create with `--overwrite` or **Replace** could remove Pack's textures archives. If you used both under one name, check that your archives are all there and rebuild what is missing.
+  - Each now removes only what it wrote. Pack stops at an archive of Create's under a name it wants to write (**Pack…** asks first), and a loader plugin stays while an archive needs it.
+  - Archives that an earlier version packed or created are never removed, and a warning names them. Pack still replaces one that holds only `.dds` files under `textures\`, and says so. A rebuild records who wrote it.
+  - Older versions of Tessalith refuse the new pack record in `_sdc`.
 - New: `sdc nif check` warns about a bone of an animated mesh (a bow, a trap, a mill) that is below another bone than in its skeleton, so that its part doesn't follow the bone above it in game. It looks for the skeleton in `--mo2` or `--data`, then in the mesh's own data folder or archive, and a note says when it wasn't found.
 - Fixed: `sdc nif info`, `check` and `clips` tell you when the text keys of a clip can't be read. Such a clip used to look like one without text keys.
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
@@ -145,6 +149,7 @@
 - Fixed: Old names stops checking JSON files and replacement textures when a newer check is waiting.
 - Fixed: The 3D preview filters BC5 and RG8 normals before rebuilding blue on TruePBR shapes (including built-ins) and Advanced Skin faces and bodies, even on shared maps.
 - Fixed: Screen readers name each reset button after its setting, both for one texture and for a selection.
+- Fixed: Problems warns when a shared map differs from the lending set’s PGPatcher entry and offers to share the other file when possible.
 
 ## 3.7.0
 

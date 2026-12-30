@@ -1176,6 +1176,7 @@ pub(crate) struct ViewCache {
     pub hair_json: Option<Arc<Vec<hair_json::HairRow>>>,
     written_entries: Option<(u64, Arc<BTreeMap<String, pbr_export::WrittenEntry>>)>,
     borrowed_unused: Option<(u64, Arc<sets::WarningsBySet>)>,
+    share_drift: Option<(u64, Arc<Vec<bottom::Problem>>)>,
 }
 
 /// The replies `poll` drops as stale, counted for tests (backlog L54).

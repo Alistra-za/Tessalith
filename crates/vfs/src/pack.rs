@@ -15,7 +15,9 @@ use crate::bsa_write::{
 pub(crate) use publish::{file_form, new_temp};
 use publish::{Dirs, RecordFile, Run, Stale, Target};
 use rayon::prelude::*;
-use record::{hash_file, look_and_hash, open_input, tuple_of, Look, Record, Tuple};
+use record::{
+    hash_file, look_and_hash, open_input, tuple_of, FileEntry, Look, Record, Tuple, Writer,
+};
 pub(crate) use record::{open_entry, Opened};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
@@ -149,6 +151,9 @@ pub enum PackError {
     TooBig { name: String, packed: u64, cap: u64 },
     #[error("{} is not a file Pack wrote (or was changed since); move or delete it, then pack again", .0.display())]
     Foreign(PathBuf),
+    /// Recorded files at Pack's names that Create wrote, or may have (Note OX).
+    #[error("{}: Create wrote it, or the pack record does not say that Pack did, so Pack did not replace it; move or delete it, or use another name, then pack again", paths_text(.0))]
+    OtherRecipe(Vec<PathBuf>),
     #[error("{}: the pack record is not valid ({why}); move or delete it, then pack again", .0.display(), why = .1)]
     BadRecord(PathBuf, String),
     #[error("another Pack is writing to {}", .0.display())]
@@ -189,6 +194,11 @@ pub enum PackError {
     },
     #[error("cancelled")]
     Cancelled,
+}
+
+fn paths_text(paths: &[PathBuf]) -> String {
+    let list: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    list.join(", ")
 }
 
 /// What publishing had already done to a file when it stopped.
@@ -862,6 +872,15 @@ pub(crate) enum Recipe {
     Create(Mode),
 }
 
+impl Recipe {
+    fn writer(self) -> Writer {
+        match self {
+            Recipe::Pack => Writer::Pack,
+            Recipe::Create(_) => Writer::Create,
+        }
+    }
+}
+
 /// Create's exclude rules, exceptions and picked files, each already checked and keyed (`archive::exclude_key`), and
 /// the rules as given, for the run's warnings. Empty for Pack.
 #[derive(Default)]
@@ -883,6 +902,8 @@ pub(crate) struct Job {
     loader_plugin: bool,
     recipe: Recipe,
     excludes: Excludes,
+    /// Pack: names the caller agreed to replace although Create may have written them.
+    approved: Vec<String>,
 }
 
 impl Job {
@@ -896,6 +917,7 @@ impl Job {
             loader_plugin: o.loader_plugin,
             recipe: Recipe::Pack,
             excludes: Excludes::default(),
+            approved: Vec::new(),
         }
     }
 
@@ -922,6 +944,7 @@ impl Job {
             keep_main_free: false,
             loader_plugin: o.loader_plugin,
             recipe: Recipe::Create(o.mode),
+            approved: Vec::new(),
             excludes: Excludes {
                 rules: rules(&o.exclude)?,
                 except: rules(&o.exclude_except)?,
@@ -1035,6 +1058,8 @@ pub struct TestHooks {
     pub after_move: Option<Box<AfterArchiveMove>>,
     pub after_publish: Option<Box<dyn FnMut() + Send>>,
     pub fail_delete: bool,
+    /// `pack_approved`'s names, for a `pack_with_hooks` run.
+    pub approved: Vec<String>,
 }
 
 #[cfg(feature = "fault-inject")]
@@ -1054,6 +1079,7 @@ impl Default for TestHooks {
             after_move: None,
             after_publish: None,
             fail_delete: false,
+            approved: Vec::new(),
         }
     }
 }
@@ -1267,8 +1293,21 @@ pub fn pack(
     cancelled: &(dyn Fn() -> bool + Sync),
     progress: &mut dyn FnMut(Progress),
 ) -> Result<PackReport, PackError> {
+    pack_approved(opts, &[], cancelled, progress)
+}
+
+/// `pack` that may replace the recorded archives named in `approved` although Create may have written them: the
+/// names a person agreed to replace.
+pub fn pack_approved(
+    opts: &PackOptions,
+    approved: &[String],
+    cancelled: &(dyn Fn() -> bool + Sync),
+    progress: &mut dyn FnMut(Progress),
+) -> Result<PackReport, PackError> {
+    let mut job = Job::pack(opts);
+    job.approved = approved.to_vec();
     pack_result(pack_impl(
-        &Job::pack(opts),
+        &job,
         cancelled,
         progress,
         None,
@@ -1285,8 +1324,10 @@ pub fn pack_with_hooks(
     progress: &mut dyn FnMut(Progress),
     hooks: TestHooks,
 ) -> Result<PackReport, PackError> {
+    let mut job = Job::pack(opts);
+    job.approved.clone_from(&hooks.approved);
     pack_result(pack_impl(
-        &Job::pack(opts),
+        &job,
         cancelled,
         progress,
         None,
@@ -1499,7 +1540,7 @@ fn pack_impl(
 
     // Pack can preflight every recorded file because it needs no consent for an accepted file.
     if let (Recipe::Pack, Some(r)) = (job.recipe, &record) {
-        for f in &r.files {
+        for f in r.files.iter().filter(|f| f.writer == Some(Writer::Pack)) {
             let path = dirs.dest.join(&f.file);
             if let Some(t) = hash_file(&path).map_err(io_at(&path))? {
                 if !f.accepted.contains(&t) {
@@ -1670,6 +1711,8 @@ fn pack_impl(
     }
     let mut looked = looked.into_iter();
     let mut targets = Vec::with_capacity(staged.len());
+    let me = job.recipe.writer();
+    let mut others = Vec::new();
     for (name, temp, new) in staged {
         let path = dirs.dest.join(&name);
         let matched = match job.recipe {
@@ -1681,18 +1724,69 @@ fn pack_impl(
             Recipe::Create(_) if is_archive(&name) => None,
             Recipe::Create(_) => looked.next().flatten(),
         };
+        // A stopped replacement leaves the old file still its first writer's.
+        let writer = recorded(&name).and_then(|f| {
+            f.writer
+                .or_else(|| f.before.filter(|_| matched.as_ref() == f.accepted.first()))
+        });
+        let shared = matched.is_some() && writer != Some(me);
+        // Create asks about every archive it replaces; Pack has no question, so it refuses (Note OX).
+        if shared
+            && job.recipe == Recipe::Pack
+            && is_archive(&name)
+            && !job.approved.iter().any(|a| a.eq_ignore_ascii_case(&name))
+        {
+            if writer.is_none() && textures_only(&path) {
+                notes.push(format!(
+                    "{name} was replaced; the pack record does not say whether Pack or Create wrote it"
+                ));
+            } else {
+                others.push(path);
+            }
+        }
         targets.push(Target {
             name,
             temp,
             new,
             matched,
+            shared,
+            was: writer.filter(|_| shared),
         });
+    }
+    if !others.is_empty() {
+        return Err(PackError::OtherRecipe(others).into());
+    }
+    // Recorded files that this run neither writes nor may remove stay recorded while they are there (Note OX).
+    let mut carried: Vec<FileEntry> = Vec::new();
+    for f in record.iter().flat_map(|r| &r.files) {
+        if f.writer == Some(me)
+            || targets.iter().any(|t| t.name.eq_ignore_ascii_case(&f.file))
+            || kept.iter().any(|k| k.eq_ignore_ascii_case(&f.file))
+            || is_gone(&dirs.dest.join(&f.file))
+        {
+            continue;
+        }
+        notes.push(match f.writer {
+            None => format!(
+                "{} was kept: the pack record does not say whether Pack or Create wrote it",
+                f.file
+            ),
+            // Not "wrote it": the file is not read here, and may have changed since.
+            Some(Writer::Pack) => {
+                format!("{} was kept: the pack record lists it as Pack's", f.file)
+            }
+            Some(Writer::Create) => {
+                format!("{} was kept: the pack record lists it as Create's", f.file)
+            }
+        });
+        carried.push(f.clone());
     }
     // Create moves the approved archives before publish can remove stale plugins, so an interruption
     // can leave a stale loader live after its archives have moved aside.
     let mut stale_files: Vec<&record::FileEntry> = record
         .iter()
         .flat_map(|r| &r.files)
+        .filter(|f| f.writer == Some(me))
         .filter(|f| !targets.iter().any(|t| t.name.eq_ignore_ascii_case(&f.file)))
         .filter(|f| !kept.iter().any(|k| k.eq_ignore_ascii_case(&f.file)))
         .filter(|f| archive_check.is_none() || !is_archive(&f.file))
@@ -1764,13 +1858,36 @@ fn pack_impl(
     for name in replaced.chain(removed) {
         refuse_read_only(&dirs.dest.join(name))?;
     }
-    let record_file = RecordFile {
+    let mut record_file = RecordFile {
         path: record_path,
         found,
+        by: me,
+        carried: Vec::new(),
     };
     let published = if let (Some(check), Some(ask)) = (&archive_check, ask) {
         let names: Vec<_> = summary.iter().map(|a| a.file_name.clone()).collect();
         let held = check.check(&names, ask, cancelled, hooks, &mut notes)?;
+        let going: Vec<&str> = held
+            .iter()
+            .filter(|h| !h.written)
+            .map(|h| h.row.name.as_str())
+            .collect();
+        keep_needed_plugins(
+            &dirs.dest,
+            record.as_ref(),
+            &targets,
+            &going,
+            &mut stale,
+            &mut carried,
+            &mut notes,
+        );
+        let recorded: Vec<String> = names
+            .iter()
+            .chain(&plugins)
+            .chain(carried.iter().map(|f| &f.file))
+            .cloned()
+            .collect();
+        record_file.carried = carried;
         let published = CreatePublish {
             dirs: &dirs,
             run: &run,
@@ -1778,12 +1895,28 @@ fn pack_impl(
             record: record_file,
         }
         .replace(record.as_ref(), held, targets, stale, hooks, &mut notes)?;
-        check.warn_after_success(&names, &plugins, hooks, &mut notes);
+        check.warn_after_success(&recorded, hooks, &mut notes);
         published
     } else {
         if cancelled() {
             return Err(PackError::Cancelled.into());
         }
+        let going: Vec<String> = stale
+            .iter()
+            .filter(|s| s.present && is_archive(&s.name))
+            .map(|s| s.name.clone())
+            .collect();
+        let going: Vec<&str> = going.iter().map(String::as_str).collect();
+        keep_needed_plugins(
+            &dirs.dest,
+            record.as_ref(),
+            &targets,
+            &going,
+            &mut stale,
+            &mut carried,
+            &mut notes,
+        );
+        record_file.carried = carried;
         // shortcut: Pack can omit unrecorded names without scanning for warnings. Upgrade its report
         // if Pack needs to tell users about unrecorded archives it left live.
         Published {
@@ -1874,6 +2007,59 @@ fn nothing_to_pack(recipe: Recipe, input: PathBuf, walk: Walk) -> Stop {
         }
         .into(),
     }
+}
+
+fn is_gone(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Whether the archive at `path` can be read and holds nothing but `.dds` files under `textures\`, as Pack writes.
+fn textures_only(path: &Path) -> bool {
+    crate::bsa::Bsa::open(path).is_ok_and(|b| {
+        b.entries.iter().all(|e| {
+            let name = e.norm.replace('/', "\\").to_ascii_lowercase();
+            is_texture(&name) && name.ends_with(".dds")
+        })
+    })
+}
+
+/// A loader plugin stays while an archive it loads stays and this run does not write it, whoever wrote either.
+fn keep_needed_plugins(
+    dest: &Path,
+    record: Option<&Record>,
+    targets: &[Target],
+    going: &[&str],
+    stale: &mut Vec<Stale>,
+    carried: &mut Vec<FileEntry>,
+    notes: &mut Vec<String>,
+) {
+    stale.retain(|s| {
+        let Some(stem) = s
+            .name
+            .to_ascii_lowercase()
+            .strip_suffix(".esp")
+            .map(str::len)
+        else {
+            return true;
+        };
+        let stem = &s.name[..stem];
+        let needs = [format!("{stem}.bsa"), format!("{stem} - Textures.bsa")]
+            .into_iter()
+            .find(|a| {
+                !targets.iter().any(|t| t.name.eq_ignore_ascii_case(a))
+                    && !going.iter().any(|g| g.eq_ignore_ascii_case(a))
+                    && !is_gone(&dest.join(a))
+            });
+        let (true, Some(archive)) = (s.present, needs) else {
+            return true;
+        };
+        notes.push(format!(
+            "{} is no longer written and was kept ({archive} needs it)",
+            s.name
+        ));
+        carried.extend(record.and_then(|r| r.get(&s.name)).cloned());
+        false
+    });
 }
 
 type Ask<'a> = dyn FnMut(&[ForeignFile]) -> bool + 'a;
@@ -2028,7 +2214,7 @@ impl<'a> ArchiveCheck<'a> {
             .record
             .iter()
             .flat_map(|r| &r.files)
-            .filter(|f| is_archive(&f.file));
+            .filter(|f| f.writer == Some(Writer::Create) && is_archive(&f.file));
         let mut names: Vec<&str> = recorded.map(|f| f.file.as_str()).collect();
         if !names.iter().any(|n| n.eq_ignore_ascii_case(&main)) {
             names.push(&main);
@@ -2121,6 +2307,7 @@ impl<'a> ArchiveCheck<'a> {
             .record
             .iter()
             .flat_map(|r| &r.files)
+            .filter(|f| f.writer == Some(Writer::Create))
             .map(|f| &f.file)
             .filter(|name| is_archive(name) && !wrote.contains(&name.to_ascii_lowercase()))
             .map(|name| (name, self.kept(name, &[&self.inventory, &current])))
@@ -2315,14 +2502,8 @@ impl<'a> ArchiveCheck<'a> {
             .collect()
     }
 
-    /// `names` and `plugins` are what this run wrote and recorded.
-    fn warn_after_success(
-        &self,
-        names: &[String],
-        plugins: &[String],
-        hooks: &Hooks,
-        warnings: &mut Vec<String>,
-    ) {
+    /// `recorded` is what this run's record lists.
+    fn warn_after_success(&self, recorded: &[String], hooks: &Hooks, warnings: &mut Vec<String>) {
         for record in &self.claims.unreadable {
             warnings.push(format!("could not check ownership in {record}"));
         }
@@ -2341,13 +2522,13 @@ impl<'a> ArchiveCheck<'a> {
         for (path, regular) in entries {
             let name = archive_name(&path);
             if regular
-                && !names.iter().any(|n| n.eq_ignore_ascii_case(name))
+                && !recorded.iter().any(|n| n.eq_ignore_ascii_case(name))
                 && self
                     .claims
                     .protect_at(name, std::slice::from_ref(&path))
                     .is_none()
             {
-                let plugins = self.unrecorded_plugins_of(name, plugins);
+                let plugins = self.unrecorded_plugins_of(name, recorded);
                 let loads = match plugins.len() {
                     0 => "the game still loads it beside an active plugin of its name".to_owned(),
                     1 => format!(
@@ -2454,7 +2635,7 @@ impl CreatePublish<'_> {
             let plugins = record
                 .files
                 .iter()
-                .filter(|f| !is_archive(&f.file))
+                .filter(|f| !is_archive(&f.file) || self.record.carried.contains(f))
                 .cloned()
                 .collect();
             let trimmed = Record::new(&record.name, plugins).to_bytes();
@@ -2519,7 +2700,7 @@ impl CreatePublish<'_> {
         // copy of a new archive. Upgrade if the publisher can record claims only after installing files.
         // shortcut: stale loaders can be live while their old archives are aside. Upgrade if publishing
         // can coordinate their removal with the held archive moves without weakening recovery.
-        let provisional = create_provisional(self.base, &targets, &stale);
+        let provisional = create_provisional(self.base, &targets, &stale, &self.record);
         let removed = match publish::publish(
             self.dirs,
             self.run,
@@ -2714,7 +2895,12 @@ fn publish_written(error: &PackError) -> &[(String, Op)] {
 
 // The provisional record publish writes. Rule 10 permits repair only from bytes this run could have written, so
 // recovery builds it here too.
-fn create_provisional(base: &str, targets: &[Target], stale: &[Stale]) -> Record {
+fn create_provisional(
+    base: &str,
+    targets: &[Target],
+    stale: &[Stale],
+    record: &RecordFile,
+) -> Record {
     let entries = targets
         .iter()
         .map(|t| {
@@ -2722,17 +2908,23 @@ fn create_provisional(base: &str, targets: &[Target], stale: &[Stale]) -> Record
             if !accepted.contains(&t.new) {
                 accepted.push(t.new.clone());
             }
-            record::FileEntry {
+            FileEntry {
                 file: t.name.clone(),
+                // Until the swap, the file may still be the other recipe's.
+                writer: (!t.shared).then_some(record.by),
+                before: t.was,
                 accepted,
                 pending_removal: false,
             }
         })
-        .chain(stale.iter().map(|s| record::FileEntry {
+        .chain(stale.iter().map(|s| FileEntry {
             file: s.name.clone(),
+            writer: Some(record.by),
+            before: None,
             accepted: s.keep.clone(),
             pending_removal: true,
-        }));
+        }))
+        .chain(record.carried.iter().cloned());
     Record::new(base, entries.collect())
 }
 
@@ -3517,10 +3709,27 @@ fn refuse_links(sdc: &Path) -> Result<(), PackError> {
     Ok(())
 }
 
+/// Who a record says wrote a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WrittenBy {
+    Pack,
+    Create,
+    Unrecorded,
+}
+
+/// One file of a pack record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    pub file: String,
+    pub by: WrittenBy,
+    /// An archive `pack` replaces only when told to (Note OX).
+    pub asks: bool,
+}
+
 /// The files `<dest>\_sdc\pack-<name>.json` lists, read and checked as [`pack`] does it, for a question asked before
 /// packing: `None` without a record, and the error [`pack`] will end in for one that is a link, unreadable or not
 /// valid. A link at `_sdc` itself is the caller's to check.
-pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<String>>, PackError> {
+pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<Recorded>>, PackError> {
     let path = dest
         .join("_sdc")
         .join(format!("pack-{}.json", name.to_ascii_lowercase()));
@@ -3540,7 +3749,25 @@ pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<String>>, Pa
         }
     }
     let record = record::validate(&bytes, name).map_err(bad)?;
-    Ok(Some(record.files.into_iter().map(|f| f.file).collect()))
+    let files = record.files.into_iter().map(|f| {
+        let by = match f.writer {
+            Some(Writer::Pack) => WrittenBy::Pack,
+            Some(Writer::Create) => WrittenBy::Create,
+            None => WrittenBy::Unrecorded,
+        };
+        let asks = is_archive(&f.file)
+            && match by {
+                WrittenBy::Pack => false,
+                WrittenBy::Create => true,
+                WrittenBy::Unrecorded => !textures_only(&dest.join(&f.file)),
+            };
+        Recorded {
+            file: f.file,
+            by,
+            asks,
+        }
+    });
+    Ok(Some(files.collect()))
 }
 
 /// Why a record that is a link is refused (`BadRecord`).

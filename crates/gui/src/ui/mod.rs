@@ -394,6 +394,12 @@ pub fn draw_with_scan(
         });
     }
     // Here, not in the Sets column: a hidden column must still show a drop's Replace prompt (item 17).
+    if let Some(why) = ui
+        .ctx()
+        .data_mut(|d| d.remove_temp::<String>(egui::Id::unique("share-refused")))
+    {
+        state.drops.pending = Some(sets_column::Pending::Refused(why));
+    }
     sets_column::pending_modal(ui.ctx(), model, &mut state.drops);
     // Here, not in the set editor: a pill member's slot menu opens it while a texture is selected (F3a Task 8).
     slot_commands::draw(ui.ctx(), model, &mut state.slot_cmds);
