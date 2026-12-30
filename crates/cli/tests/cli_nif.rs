@@ -39,6 +39,7 @@ fn the_help_names_every_command() {
         "node",
         "order",
         "collision",
+        "shape",
     ];
     for name in all {
         assert!(out.contains(&format!("\n  {name} ")), "{name}: {out}");

@@ -14,6 +14,7 @@ mod pose;
 mod read;
 mod render;
 mod set;
+mod shape;
 mod sources;
 mod textures;
 
@@ -24,6 +25,7 @@ pub use convert::convert;
 pub use dump::dump;
 use engine::api::CancelToken;
 pub use engine::nif_wire as rows;
+pub use engine::nif_wire::ShapeRequest;
 pub use engine::nif_wire::{
     CollisionRequest, Lookup, NodeRequest, RenderRequest, SetRequest, WriteTo,
 };
@@ -35,6 +37,7 @@ use nif::model::read_model;
 pub use render::render;
 use rows::{Done, Row, SetState, Usage};
 pub use set::set;
+pub use shape::shape;
 use sources::Sources;
 use std::path::{Path, PathBuf};
 
@@ -99,6 +102,7 @@ pub fn run(
             file,
             collision: req,
         } => collision(&file, &req, at, to, row),
+        C::Shape { file, shape: req } => shape(&file, &req, at, to, row),
     }
 }
 
