@@ -176,14 +176,32 @@ fn diff_by(old: &[u8], new: &[u8], numbered: bool) -> Result<NifDiff, NifError> 
                 .0;
                 let vn = read(&hn, new, j, usize::MAX).ok()?;
                 let (so, sn) = (&merged[..], &hn.strings[..]);
-                let f = match changed((so, &vo), (sn, &vn), MANY) {
+                let mut f = match changed((so, &vo), (sn, &vn), MANY) {
                     Some(v) => v
                         .into_iter()
                         .map(|(p, a, b)| (p, Some(a), Some(b)))
                         .collect(),
                     None => field_changes(leaves(so, &vo), leaves(sn, &vn)),
                 };
-                (1..=MANY).contains(&f.len()).then_some(f)
+                if !(1..=MANY).contains(&f.len()) {
+                    return None;
+                }
+                // Compared with its refs as the new file numbers them, the old block is shown with its own.
+                let file = File {
+                    se: ho.bsver == 100,
+                    blocks: ho.sizes.len(),
+                    strings: ho.strings.len(),
+                };
+                let raw = walk_body(ho.kind(i), &file, Ok(a), Some(usize::MAX))
+                    .ok()?
+                    .0;
+                let raw: HashMap<_, _> = leaves(&ho.strings, &raw).into_iter().collect();
+                for (path, was, _) in &mut f {
+                    if let (Some(was), Some(own)) = (was, raw.get(path)) {
+                        was.clone_from(own);
+                    }
+                }
+                Some(f)
             };
             let named = (!fields.is_empty()).then_some(fields).or_else(any);
             let change = named.map_or(Change::Bytes { was, now: size }, Change::Fields);

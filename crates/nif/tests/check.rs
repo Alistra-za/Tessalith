@@ -270,3 +270,24 @@ fn shapes_that_cant_be_read_use_up_the_budget_of_diff_too() {
         .any(|b| matches!(b.change, Change::Geometry { .. }));
     assert!(!numbers && d.unchecked, "{d:?}");
 }
+
+#[test]
+fn a_reference_to_a_removed_block_is_shown_with_its_number_in_the_old_file() {
+    let of = |second: i32| {
+        let mut n = Nif::new(100);
+        let (root, a, b) = (n.string("Root"), n.string("A"), n.string("B"));
+        n.block("NiNode", scenes::node(root, &[], &[1, second]));
+        n.block("NiNode", scenes::node(a, &[], &[]));
+        if second == 2 {
+            n.block("NiNode", scenes::node(b, &[], &[]));
+        }
+        n.bytes()
+    };
+    let got = changed(&of(2), &of(-1));
+    let fields = vec![(
+        "Children[1]".to_string(),
+        Some("2".to_string()),
+        Some("-1".to_string()),
+    )];
+    assert_eq!(got[0], (0, Change::Fields(fields)), "{got:?}");
+}
