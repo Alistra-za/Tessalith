@@ -1011,7 +1011,7 @@ Create lists the archives it asks to replace or remove and requires `--overwrite
 
 If an existing entry at a planned loader `.esp` name fails the record check, Create keeps it and prints a warning. Create replaces a matching recorded loader it still needs and may remove one that Create wrote when it becomes stale. A loader also stays while an archive of its name stays that the run does not write (`sdc pack` does the same). A stale loader stays, with a warning that says why, when it has changed, when another pack's record also lists it (by its name or by another name for the same file, such as a Windows short name), or when its ownership can't be checked. Other unrecorded plugins stay as they are. Give the `--exclude` and `--except` rules on each run.
 
-Create packs any files, starts with `<Name>.bsa` and requires `--overwrite` to replace archives. Pack packs only `.dds` files under `textures\`, starts with `<Name> - Textures.bsa` and replaces matching recorded archives without a flag. The two commands share one record per base name in `<out>\_sdc`, which names the writer of each file; neither removes what the other wrote. <!-- D:OX -->
+Create packs any files, starts with `<Name>.bsa` and requires `--overwrite` to replace archives. Pack packs only `.dds` files under `textures\`, starts with `<Name> - Textures.bsa` and replaces without a flag the matching recorded archives it wrote itself, and those of Tessalith 3.7.0 or older that hold only `.dds` files under `textures\`; it stops at one that Create wrote. The two commands share one record per base name in `<out>\_sdc`, which names the writer of each file; neither removes what the other wrote. <!-- D:OX -->
 
 Choose either example.
 
