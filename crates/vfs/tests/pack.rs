@@ -725,7 +725,7 @@ fn invalid_record_is_refused_and_kept() {
     let t = |hash: &str, size: u64| format!(r#"{{"sha256": "{hash}", "size": {size}}}"#);
     let one = t(&h, 1);
     let cases = [
-        ("version 2", rec("2", "X", &file(T0, &one))),
+        ("version 3", rec("3", "X", &file(T0, &one))),
         ("other name", rec("1", "Y", &file(T0, &one))),
         ("not owned", rec("1", "X", &file(r"..\\other.txt", &one))),
         ("broken JSON", "{\"version\": 1, ".to_string()),

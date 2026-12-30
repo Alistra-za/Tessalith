@@ -1187,13 +1187,18 @@ fn create_and_pack_share_one_record() {
         &[(r"meshes\a\n.nif", &n), (r"textures\a\t0.dds", &t0)],
     );
     let r = run(&o).unwrap().pack;
-    assert_eq!(root_names(&fx.dest), ["X - Textures.bsa", "X.bsa"]);
+    // Pack's `X1` archive and its loader are not Create's to remove (Note OX).
+    let all = ["X - Textures.bsa", "X.bsa", "X1 - Textures.bsa", "X1.esp"];
+    assert_eq!(root_names(&fx.dest), all);
     assert_eq!(
         members(&fx.dest.join("X - Textures.bsa")),
         [r"textures\a\t1.dds"]
     );
-    assert_eq!(r.removed, ["X1.esp", "X1 - Textures.bsa"]);
-    assert_eq!(fx.record_files(), ["X.bsa", "X - Textures.bsa"]);
+    assert!(r.removed.is_empty(), "{:?}", r.removed);
+    assert_eq!(
+        fx.record_files(),
+        ["X.bsa", "X - Textures.bsa", "X1 - Textures.bsa", "X1.esp"]
+    );
     let records: Vec<_> = std::fs::read_dir(fx.dest.join("_sdc"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -1201,16 +1206,17 @@ fn create_and_pack_share_one_record() {
         .collect();
     assert_eq!(records, ["pack-x.json"]);
 
-    // Pack again: it replaces `X - Textures.bsa` and removes `X.bsa`.
+    // Pack again: told to, it replaces Create's `X - Textures.bsa`; it removes its own `X1` and keeps `X.bsa`.
     po.max_size = DEFAULT_MAX_SIZE;
     po.keep_main_free = false;
-    let r = pack(&po, &|| false, &mut |_| {}).unwrap();
-    assert_eq!(root_names(&fx.dest), ["X - Textures.bsa"]);
+    let approved = ["X - Textures.bsa".to_string()];
+    let r = vfs::pack::pack_approved(&po, &approved, &|| false, &mut |_| {}).unwrap();
+    assert_eq!(root_names(&fx.dest), ["X - Textures.bsa", "X.bsa"]);
     assert_eq!(
         members(&fx.dest.join("X - Textures.bsa")),
         [r"textures\p\a.dds", r"textures\p\b.dds"]
     );
-    assert_eq!(r.removed, ["X.bsa"]);
+    assert_eq!(r.removed, ["X1.esp", "X1 - Textures.bsa"]);
     // Pack's summary carries its one layout: every file LZ4, 0x107, file flags 0x2.
     let s = &r.archives[0];
     assert_eq!(
@@ -1729,7 +1735,8 @@ fn a_stale_archive_another_pack_records_under_another_name_is_kept() {
         [("X.bsa", ForeignWhy::Recorded)]
     );
     assert_eq!(fx.read("X1.bsa"), x1);
-    assert_eq!(fx.record_files(), ["X.bsa"]);
+    // `X1.esp` stays with the archive it loads (Note OX).
+    assert_eq!(fx.record_files(), ["X.bsa", "X1.esp"]);
     let about_x1: Vec<String> = report
         .pack
         .warnings
@@ -1739,7 +1746,10 @@ fn a_stale_archive_another_pack_records_under_another_name_is_kept() {
         .collect();
     assert_eq!(
         about_x1,
-        ["X1.bsa is no longer written and was kept (also listed by pack-y.json)"]
+        [
+            "X1.bsa is no longer written and was kept (also listed by pack-y.json)",
+            "X1.esp is no longer written and was kept (X1.bsa needs it)"
+        ]
     );
 }
 
@@ -3768,6 +3778,8 @@ fn a_shorter_pack_keeps_a_stale_archive_claimed_by_a_case_variant_record() {
     let opts = two_mains(&fx);
     run(&opts).unwrap();
     let old = fx.read("X1.bsa");
+    // Only Pack's own files can go stale for Pack (Note OX).
+    as_packs(&fx);
     let own = fx.record_path();
     let peer = fx.root.join("PACK-X.JSON");
     let peer_bytes = std::fs::read(&own).unwrap();
@@ -3984,12 +3996,13 @@ fn another_bases_archive_is_left_alone_until_the_run_writes_it() {
     .unwrap();
     assert_eq!(fx.read("X1.bsa"), replacement);
     assert!(!result.pack.removed.iter().any(|n| n == "X1.bsa"));
+    assert!(fx.dest.join("X1.esp").is_file());
     assert!(result
         .pack
         .warnings
         .iter()
         .any(|w| w.contains("pack-x1.json") && w.contains("X1.bsa")));
-    assert_eq!(fx.record_files(), ["X.bsa"]);
+    assert_eq!(fx.record_files(), ["X.bsa", "X1.esp"]);
     assert_eq!(std::fs::read(peer).unwrap(), peer_bytes);
 }
 
@@ -4695,8 +4708,9 @@ fn a_kill_after_the_yes() {
         old["X1.bsa"]
     );
     let pack = short_pack(&fx).unwrap();
-    assert_eq!(pack.removed, ["X1.esp", "X1.bsa"]);
-    assert!(!fx.dest.join("X1.bsa").exists());
+    // Create's record entries are not Pack's to remove (Note OX).
+    assert!(pack.removed.is_empty(), "{:?}", pack.removed);
+    assert_eq!(fx.read("X1.bsa"), planted);
 }
 
 #[test]
@@ -5151,4 +5165,314 @@ fn a_kept_foreign_archive_names_every_kind_of_plugin_beside_it() {
         }
         assert!(!warning.contains("such a plugin"), "{warning}");
     }
+}
+
+// NB-17 (bug-212): Pack and Create share a record; neither removes or silently replaces the other's files.
+
+/// A Create input (a mesh and a texture) in `fx.input` and Pack's (one texture) beside it, both into `fx.dest`.
+fn both(fx: &Fx) -> PackOptions {
+    fx.add(r"meshes\a\n.nif", &noise(2000, 1));
+    fx.add(r"textures\a\t.dds", &noise(3000, 2));
+    let input = fx.root.join("PackMod");
+    let p = input.join(r"textures\p\a.dds");
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, noise(3000, 3)).unwrap();
+    PackOptions {
+        input,
+        name: "X".into(),
+        dest: fx.dest.clone(),
+        max_size: DEFAULT_MAX_SIZE,
+        keep_main_free: false,
+        loader_plugin: false,
+    }
+}
+
+fn do_pack(o: &PackOptions) -> Result<vfs::pack::PackReport, PackError> {
+    pack(o, &|| false, &mut |_| {})
+}
+
+/// The options under which Create splits `both`'s input into `X.bsa` (mesh) and `X - Textures.bsa`.
+fn split(fx: &Fx) -> CreateOptions {
+    let mut o = fx.opts();
+    o.max_size = 4000;
+    o
+}
+
+/// Hands the record's entries to Pack.
+fn as_packs(fx: &Fx) {
+    let text = std::fs::read_to_string(fx.record_path()).unwrap();
+    let edited = text.replace("\"writer\": \"create\"", "\"writer\": \"pack\"");
+    assert_ne!(edited, text);
+    std::fs::write(fx.record_path(), edited).unwrap();
+}
+
+/// The record as a released version wrote it: version 1, no writers.
+fn as_released(fx: &Fx) {
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fx.record_path()).unwrap()).unwrap();
+    v["version"] = 1.into();
+    for f in v["files"].as_array_mut().unwrap() {
+        f.as_object_mut().unwrap().remove("writer");
+    }
+    std::fs::write(fx.record_path(), serde_json::to_vec(&v).unwrap()).unwrap();
+}
+
+fn warned(warnings: &[String], start: &str) -> bool {
+    warnings.iter().any(|w| w.starts_with(start))
+}
+
+#[test]
+fn pack_after_create_keeps_creates_archive() {
+    for keep_main_free in [false, true] {
+        let fx = Fx::new();
+        let mut po = both(&fx);
+        po.keep_main_free = keep_main_free;
+        run(&fx.opts()).unwrap();
+        let main = fx.read("X.bsa");
+        // Twice: the first Pack must leave the entry recorded as Create's for the second.
+        for _ in 0..2 {
+            let r = do_pack(&po).unwrap();
+            assert!(!r.removed.contains(&"X.bsa".to_string()), "{:?}", r.removed);
+            assert!(warned(&r.warnings, "X.bsa was kept"), "{:?}", r.warnings);
+        }
+        assert_eq!(fx.read("X.bsa"), main);
+        assert_eq!(fx.record_files(), ["X - Textures.bsa", "X.bsa"]);
+    }
+}
+
+#[test]
+fn pack_refuses_an_archive_create_wrote_at_its_name() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    run(&split(&fx)).unwrap();
+    let (before, record) = (listing(&fx.dest), std::fs::read(fx.record_path()).unwrap());
+    let e = do_pack(&po).unwrap_err();
+    assert!(
+        matches!(&e, PackError::OtherRecipe(p) if p == &[fx.dest.join("X - Textures.bsa")]),
+        "{e}"
+    );
+    assert_eq!(listing(&fx.dest), before);
+    assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
+
+    let approved = ["x - textures.bsa".to_string()];
+    vfs::pack::pack_approved(&po, &approved, &|| false, &mut |_| {}).unwrap();
+    assert_eq!(
+        members(&fx.dest.join("X - Textures.bsa")),
+        [r"textures\p\a.dds"]
+    );
+    assert_eq!(fx.read("X.bsa"), before["X.bsa"]);
+}
+
+#[test]
+fn create_after_pack_keeps_packs_archive() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    do_pack(&po).unwrap();
+    let textures = fx.read("X - Textures.bsa");
+    // Create needs `X.bsa` alone; its consent to replace never covers Pack's archive.
+    let r = run(&fx.opts()).unwrap();
+    assert!(r.pack.removed.is_empty(), "{:?}", r.pack.removed);
+    assert!(
+        warned(&r.pack.warnings, "X - Textures.bsa was kept"),
+        "{:?}",
+        r.pack.warnings
+    );
+    assert_eq!(fx.read("X - Textures.bsa"), textures);
+    assert_eq!(fx.record_files(), ["X.bsa", "X - Textures.bsa"]);
+    // Pack still knows its own, and refuses nothing of its own.
+    do_pack(&po).unwrap();
+}
+
+#[test]
+fn the_loader_plugin_stays_in_both_orders() {
+    let fx = Fx::new();
+    let mut po = both(&fx);
+    po.loader_plugin = true;
+    do_pack(&po).unwrap();
+    let r = run(&fx.opts()).unwrap();
+    assert!(r.pack.removed.is_empty(), "{:?}", r.pack.removed);
+    assert_eq!(fx.read("X.esp"), BLANK_PLUGIN);
+
+    // Pack's own plugin, without the switch this time: Create's `X.bsa` still needs it.
+    po.loader_plugin = false;
+    let r = do_pack(&po).unwrap();
+    assert!(r.removed.is_empty(), "{:?}", r.removed);
+    assert_eq!(fx.read("X.esp"), BLANK_PLUGIN);
+    assert!(
+        warned(&r.warnings, "X.esp is no longer written and was kept"),
+        "{:?}",
+        r.warnings
+    );
+
+    let fx = Fx::new();
+    let po = both(&fx);
+    let mut co = fx.opts();
+    co.loader_plugin = true;
+    run(&co).unwrap();
+    let r = do_pack(&po).unwrap();
+    assert!(r.removed.is_empty(), "{:?}", r.removed);
+    assert_eq!(fx.read("X.esp"), BLANK_PLUGIN);
+}
+
+#[test]
+fn a_released_record_removes_nothing_and_only_textures_are_replaced() {
+    // A stale file of a released record stays.
+    let fx = Fx::new();
+    let po = both(&fx);
+    run(&fx.opts()).unwrap();
+    as_released(&fx);
+    let main = fx.read("X.bsa");
+    let r = do_pack(&po).unwrap();
+    assert!(r.removed.is_empty(), "{:?}", r.removed);
+    assert!(
+        warned(&r.warnings, "X.bsa was kept: the pack record does not say"),
+        "{:?}",
+        r.warnings
+    );
+    assert_eq!(fx.read("X.bsa"), main);
+
+    // A target holding only textures is replaced, and one line names it.
+    as_released(&fx);
+    let r = do_pack(&po).unwrap();
+    assert!(
+        warned(&r.warnings, "X - Textures.bsa was replaced"),
+        "{:?}",
+        r.warnings
+    );
+    // The rebuild recorded the writer.
+    assert!(!warned(
+        &do_pack(&po).unwrap().warnings,
+        "X - Textures.bsa was"
+    ));
+}
+
+#[test]
+fn a_released_records_target_with_a_mesh_is_refused_but_create_asks() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    fx.remove(r"textures\a\t.dds");
+    fx.add(r"meshes\a\n.nif", &noise(2000, 1));
+    // `X - Textures.bsa` with a mesh in it: Create's archive under Pack's name.
+    run(&fx.opts()).unwrap();
+    std::fs::rename(fx.dest.join("X.bsa"), fx.dest.join("X - Textures.bsa")).unwrap();
+    let text = std::fs::read_to_string(fx.record_path()).unwrap();
+    std::fs::write(
+        fx.record_path(),
+        text.replace("\"X.bsa\"", "\"X - Textures.bsa\""),
+    )
+    .unwrap();
+    as_released(&fx);
+    let before = listing(&fx.dest);
+    let e = do_pack(&po).unwrap_err();
+    assert!(matches!(e, PackError::OtherRecipe(_)), "{e}");
+    assert_eq!(listing(&fx.dest), before);
+
+    let mut asked = Vec::new();
+    let fx = Fx::new();
+    both(&fx);
+    run(&fx.opts()).unwrap();
+    as_released(&fx);
+    let e = ask_with(&fx.opts(), TestHooks::default(), &mut |f| {
+        asked.extend(f.iter().map(|f| f.name.clone()));
+        false
+    })
+    .unwrap_err();
+    assert!(matches!(e, CreateError::Declined(_)), "{e}");
+    assert_eq!(asked, ["X.bsa"]);
+}
+
+#[test]
+fn a_released_records_target_that_cannot_be_read_is_refused() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    do_pack(&po).unwrap();
+    // Recorded bytes that are no archive.
+    let junk = b"not an archive";
+    std::fs::write(fx.dest.join("X - Textures.bsa"), junk).unwrap();
+    let record = serde_json::json!({"version": 1, "name": "X", "files": [{
+        "file": "X - Textures.bsa",
+        "accepted": [{"sha256": sha(junk), "size": junk.len()}],
+        "pending_removal": false
+    }]});
+    std::fs::write(fx.record_path(), record.to_string()).unwrap();
+    let e = do_pack(&po).unwrap_err();
+    assert!(matches!(e, PackError::OtherRecipe(_)), "{e}");
+    assert_eq!(fx.read("X - Textures.bsa"), junk);
+}
+
+/// Runs `f` and swallows the panic a hook raises to stop a publish where it is.
+fn interrupt<T>(f: impl FnOnce() -> T) {
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+    assert!(stopped.is_err(), "the hook did not fire");
+}
+
+fn die(step: Step) -> TestHooks {
+    pause(step, || panic!("interrupted"))
+}
+
+#[test]
+fn an_interrupted_publish_leaves_the_other_recipes_files() {
+    // Pack, stopped after its first of two files, beside Create's `X.bsa`.
+    for again_by_pack in [true, false] {
+        let fx = Fx::new();
+        let mut po = both(&fx);
+        po.loader_plugin = true;
+        run(&fx.opts()).unwrap();
+        let main = fx.read("X.bsa");
+        interrupt(|| {
+            vfs::pack::pack_with_hooks(&po, &|| false, &mut |_| {}, die(Step::AfterTarget(0)))
+        });
+        if again_by_pack {
+            do_pack(&po).unwrap();
+            assert_eq!(fx.read("X.bsa"), main);
+        } else {
+            let textures = fx.read("X - Textures.bsa");
+            run(&fx.opts()).unwrap();
+            assert_eq!(fx.read("X - Textures.bsa"), textures);
+        }
+    }
+    // Create, stopped the same way, beside Pack's `X - Textures.bsa`.
+    for again_by_create in [true, false] {
+        let fx = Fx::new();
+        let po = both(&fx);
+        do_pack(&po).unwrap();
+        let textures = fx.read("X - Textures.bsa");
+        let mut co = fx.opts();
+        co.loader_plugin = true;
+        interrupt(|| hooked(&co, die(Step::AfterTarget(0))));
+        if again_by_create {
+            run(&co).unwrap();
+        } else {
+            do_pack(&po).unwrap();
+        }
+        assert_eq!(
+            members(&fx.dest.join("X - Textures.bsa")),
+            [r"textures\p\a.dds"]
+        );
+        assert_eq!(fx.read("X - Textures.bsa").len(), textures.len());
+        assert!(fx.dest.join("X.bsa").is_file());
+    }
+}
+
+/// Pack stopped while replacing Create's archive: the record must not claim the old file for Pack.
+#[test]
+fn an_interrupted_replacement_of_creates_archive_is_still_not_packs() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    run(&split(&fx)).unwrap();
+    let textures = fx.read("X - Textures.bsa");
+    // Create's split textures archive holds only textures, so a released record lets Pack reach the swap.
+    as_released(&fx);
+    interrupt(|| vfs::pack::pack_with_hooks(&po, &|| false, &mut |_| {}, die(Step::A)));
+    let v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fx.record_path()).unwrap()).unwrap();
+    let writers: Vec<_> = v["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["file"] == "X - Textures.bsa")
+        .map(|f| f["writer"].clone())
+        .collect();
+    assert_eq!(writers, [serde_json::Value::Null]);
+    assert_eq!(fx.read("X - Textures.bsa"), textures);
 }
