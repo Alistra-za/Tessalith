@@ -282,3 +282,52 @@ fn a_bad_preset_starts_no_program() {
         assert_eq!(error("convert"), error("export"));
     }
 }
+
+#[test]
+fn invalid_preset_contents_start_no_program() {
+    let b = Bench::new();
+    for (name, body) in [
+        ("cycle", "base='cycle'"),
+        (
+            "glob",
+            "base='cs-quality'\n[[rules]]\nmatch={glob='['}\noverrides={}",
+        ),
+        ("profile", "base='cs-quality'\n[defaults]\nformat='invalid'"),
+    ] {
+        let path = format!("{name}.toml");
+        std::fs::write(
+            b.at.join("work").join(&path),
+            format!("schema_version=1\nid='{name}'\nversion='1.0.0'\n{body}\n"),
+        )
+        .unwrap();
+        let (code, _, why) = b.run(&["export", r"..\project", "--preset", &path]);
+        assert_eq!(code, 2);
+        assert!(
+            why.contains(&format!("--preset {path}")) && !why.contains("tessalith.exe"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn preset_errors_name_the_flag_in_both_commands() {
+    let b = Bench::new();
+    let presets = b.at.join("roaming/sdc/presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    for path in [presets.join("installed.toml"), b.at.join("work/dup.toml")] {
+        std::fs::write(
+            path,
+            "schema_version=1\nid='mine'\nversion='1.0.0'\nbase='cs-quality'\n",
+        )
+        .unwrap();
+    }
+    for id in ["cs-missing", "", "dup.toml"] {
+        let why = |verb| b.run(&[verb, r"..\project", "--preset", id, "--dry-run"]);
+        let (code, _, err) = why("convert");
+        assert_eq!(why("export"), (code, String::new(), err.clone()));
+        assert!(
+            code == 2 && err.contains("--preset") && err.contains(id),
+            "{err}"
+        );
+    }
+}

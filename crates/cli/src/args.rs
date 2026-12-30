@@ -618,6 +618,24 @@ pub fn overrides(set: &[String], bad: &mut Vec<String>) -> Vec<SetOverride> {
     checked
 }
 
+/// An explicit file can register successfully even if its chain or one of its rules is invalid.
+pub fn check_selected_preset(
+    given: &str,
+    id: Option<&str>,
+    files: &[PathBuf],
+) -> Result<(), String> {
+    use engine::presets::{user_presets_dir, PresetError, PresetRegistry};
+    let why = |e: PresetError| format!("--preset {given}: {e}");
+    let mut registry = PresetRegistry::builtin().map_err(why)?;
+    registry
+        .add_user(user_presets_dir().as_deref(), files)
+        .map_err(why)?;
+    let id = id.ok_or_else(|| format!("--preset {given}: no preset id"))?;
+    registry
+        .check_preset(id)
+        .map_err(|e| why(registry.name_refused(e)))
+}
+
 /// Translate the shared batch flags into a `BatchRequest`. Errors are usage or configuration errors (exit 2).
 pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, String> {
     // `BatchRequest::new` takes a target; `--target` is optional, so reset it to "not given".

@@ -99,10 +99,11 @@ impl AppModel {
         self.export.finished
     }
 
-    pub(super) fn has_set_overrides(&self) -> bool {
-        self.export_mode
-            .as_ref()
-            .is_some_and(|mode| !mode.settings.set.is_empty())
+    pub(super) fn has_run_settings(&self) -> bool {
+        self.export_mode.as_ref().is_some_and(|mode| {
+            let s = &mode.settings;
+            s.target.is_some() || s.preset.is_some() || !s.set.is_empty()
+        })
     }
 
     /// The first plan already used the picks for joins. Give the JSON writers the same picks, under
@@ -137,7 +138,7 @@ impl AppModel {
     /// The `[files]` settings the app made by itself since `sdc.toml` was read, by full key and field. Compared with the
     /// text as read, never with the file: another program's later edit is none.
     pub fn choices_made(&self) -> Vec<Choice> {
-        if self.has_set_overrides() {
+        if self.has_run_settings() {
             use super::items::{ItemKind, ItemStatus};
             let mut made = Vec::new();
             for item in &self.items {

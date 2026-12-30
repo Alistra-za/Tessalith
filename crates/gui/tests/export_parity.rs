@@ -1307,7 +1307,7 @@ fn the_summary_keeps_the_words_of_the_flags_and_names_a_missed_glob() {
 
 #[test]
 fn the_flags_equal_the_saved_project() {
-    for case in ["pbr", "short", "vanilla", "also", "skin"] {
+    for case in ["skin_json", "pbr", "short", "vanilla", "also", "skin"] {
         let d = tempfile::tempdir().unwrap();
         let at = long(d.path());
         let root = at.join("Mod");
@@ -1342,8 +1342,13 @@ fn the_flags_equal_the_saved_project() {
                     sets.replace("'default'", "'complex_material'"),
                 )
             }
-            "skin" => {
+            "skin" | "skin_json" => {
                 toml.push_str("[files.'textures/a/body_n.png']\nsubtype='pbr_normal'\n");
+                // With a diffuse, the RFAOS identifies the wet and detail maps as skin maps too.
+                if case == "skin_json" {
+                    support::colour(&root.join("textures/a/body.png"), 79);
+                    support::colour(&root.join("textures/a/body_rfaos.png"), 119);
+                }
                 for name in ["body_n", "body_wet", "body_detail_n"] {
                     support::colour(&root.join(format!("textures/a/{name}.png")), 92);
                 }
@@ -1424,6 +1429,7 @@ fn the_flags_equal_the_saved_project() {
                 has(FileKind::ComplexMaterial) && has(FileKind::Xpmf),
                 "{plain:?}"
             ),
+            "skin_json" => assert!(has(FileKind::CsSkin), "no skin JSON"),
             "skin" => {
                 for name in ["body_wet.dds", "body_detail_n.dds"] {
                     assert!(
@@ -1461,4 +1467,144 @@ fn a_dry_run_names_missed_globs_even_with_also() {
             r.notes
         );
     }
+}
+
+#[test]
+fn preset_alone_keeps_the_engines_normal() {
+    for extra in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        let root = at.join("Mod");
+        support::colour(&root.join("textures/a/wall.png"), 83);
+        image::ImageBuffer::from_fn(64, 64, |x, y| {
+            image::Rgba([128u8, 128, 255, ((x + y) * 2) as u8])
+        })
+        .save(root.join("textures/a/wall_n.png"))
+        .unwrap();
+        std::fs::write(
+            root.join("sdc.toml"),
+            "[files.'textures/a/wall.png']\nsubtype='pbr_albedo'\n",
+        )
+        .unwrap();
+        let run = |verb, out, flags: &[&str]| {
+            sdc(&at, &at.join("app"), &[verb, "Mod", "-o", out])
+                .args(flags)
+                .output()
+                .unwrap()
+        };
+        let window = run(
+            "export",
+            "plain",
+            &[
+                "--jobs",
+                "2",
+                "--mem-budget",
+                "512M",
+                "--ev",
+                "--validate",
+                "--json",
+            ],
+        );
+        let r = result(window);
+        assert!(
+            r.choices
+                .iter()
+                .any(|c| c.value == Some(json!("pbr_normal"))),
+            "{r:?}"
+        );
+        let mut args = vec!["--preset", "cs-compact"];
+        if extra {
+            args.extend(["--set", "encoder.effort=default"]);
+        }
+        let conv = run(
+            "convert",
+            "conv",
+            &[&args[..], &["--recursive", "--accept-suggestions", "high"]].concat(),
+        );
+        assert!(conv.status.success(), "{conv:?}");
+        let r = result(run("export", "out", &[&args[..], &["--json"]].concat()));
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        let normal = |folder: &str| {
+            let (_, _, file) = records(&at.join(folder))
+                .into_iter()
+                .find(|(_, _, p)| p.ends_with("wall_n.dds"))
+                .unwrap();
+            std::fs::read(file).unwrap()
+        };
+        assert!(
+            normal("conv") == normal("out"),
+            "normal bytes differ, {args:?}"
+        );
+        assert!(
+            r.choices.iter().any(|c| c.value == Some(json!("normal"))),
+            "{r:?}"
+        );
+    }
+}
+
+#[test]
+fn target_alone_keeps_the_engines_refusal() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("Mod/textures/a/wall.png"), 89);
+    std::fs::write(
+        at.join("Mod/sdc.toml"),
+        "target='cs'\n[files.'textures/a/wall.png']\nformat='bc7'\ncolor.tag='srgb'\n",
+    )
+    .unwrap();
+    for extra in [&[][..], &["--set", "encoder.effort=fast"]] {
+        for verb in ["convert", "export"] {
+            let mut cmd = sdc(
+                &at,
+                &at.join("app"),
+                &[verb, "Mod", "-o", verb, "--target", "vanilla", "--json"],
+            );
+            if verb == "convert" {
+                cmd.args(["--recursive", "--accept-suggestions", "high"]);
+            }
+            let (code, out, err) = ended(cmd.args(extra).output().unwrap());
+            assert_eq!(code, 1, "{verb} {extra:?}: {err}");
+            assert!(
+                format!("{out}{err}").contains("TAG-SRGB-VANILLA"),
+                "{out} {err}"
+            );
+            assert!(!at.join(verb).join("textures/a/wall.dds").exists());
+        }
+    }
+}
+
+#[test]
+fn also_filters_by_property_groups() {
+    let p = Pair::new(also);
+    let out = p.at.join("h/out");
+    let run = |flags: &[&str]| {
+        let r = p.export(&[&["-o", "out"][..], flags].concat());
+        assert_eq!(r.exit_code, 0, "{r:?}");
+    };
+    run(&[]);
+    age(&out, |f| {
+        f.ends_with("steel_n.dds")
+            || f.ends_with("steel_m.dds")
+            || f.ends_with("steel_rmaos.dds")
+            || f.ends_with("steel.dds")
+    });
+    let old = older(&out);
+    let keep: BTreeSet<_> = old
+        .iter()
+        .filter(|f| {
+            !(f.ends_with("steel_m.dds")
+                || f.ends_with("steel_n.dds") && f.starts_with(out.join("Mod Vanilla")))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(old.len() - keep.len(), 2, "{old:?}");
+    assert!(keep.len() >= 3);
+    run(&[
+        "--ev",
+        "--property",
+        "bc7,normal",
+        "--property",
+        "complex_material",
+    ]);
+    assert_eq!(older(&out), keep);
 }

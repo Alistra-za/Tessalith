@@ -89,21 +89,13 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
 
 /// Check the selected id against the same user presets the hidden program will load.
 fn checked_preset(p: &str) -> Result<String, String> {
-    use engine::presets::{preset_file_id, user_presets_dir, PresetError, PresetRegistry};
+    use engine::presets::preset_file_id;
     let (id, files) = if p.to_ascii_lowercase().ends_with(".toml") {
         (preset_file_id(p)?, vec![PathBuf::from(p)])
     } else {
         (Some(p.to_string()), vec![])
     };
-    let mut registry = PresetRegistry::builtin().map_err(|e| e.to_string())?;
-    registry
-        .add_user(user_presets_dir().as_deref(), &files)
-        .map_err(|e| e.to_string())?;
-    if let Some(missing) = id.as_deref().and_then(|id| registry.missing_from(id)) {
-        return Err(registry
-            .name_refused(PresetError::Unknown(missing.into()))
-            .to_string());
-    }
+    crate::args::check_selected_preset(p, id.as_deref(), &files)?;
     match files.first() {
         Some(path) => Ok(whole("--preset", path)?.display().to_string()),
         None => Ok(p.into()),

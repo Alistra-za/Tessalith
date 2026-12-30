@@ -6921,9 +6921,9 @@ impl AppModel {
             return;
         }
         self.auto_replans = 0;
-        // A follow-up can change the type that a subtype-scoped --set applies to. Keep the
-        // engine's decisions and report them directly from the jobs in this case.
-        if !self.has_set_overrides() {
+        // Window follow-ups can promote a normal or clear a tag the engine must check under
+        // the chosen target. Report the jobs themselves whenever the command sets a layer.
+        if !self.has_run_settings() {
             // Task 9 (Z11): the final pass; a cleanup re-plans once.
             if self.settle_types() {
                 return;
