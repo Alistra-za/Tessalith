@@ -180,6 +180,14 @@ impl Posed {
         i
     }
 
+    /// Whether a mesh that has an animation of its own keeps its tree of nodes under this skeleton. Not under an actor's:
+    /// many worn meshes have a behaviour graph for a glow or a fade alone, and their skin still follows the actor. Of the
+    /// game's 328 skeletons, those of actors and no other have this root.
+    pub fn leaves_own_trees(&self) -> bool {
+        let root = self.bones.first();
+        root.is_none_or(|b| !b.name.eq_ignore_ascii_case("NPC Root [Root]"))
+    }
+
     /// Adds the bones that the .nif `b` alone has, each below the bone it has there. Its root is the scene.
     fn join(&mut self, b: &[u8]) -> Result<(), String> {
         let h = Header::parse(b).map_err(|e| e.to_string())?;
@@ -229,13 +237,15 @@ impl Posed {
         own
     }
 
-    /// Which nodes of a mesh are bones, and what to tell of those in `used` that aren't.
+    /// Which nodes of a mesh are bones, and what to tell of those in `used` that aren't. With `own_tree` (see
+    /// [`Posed::pose`]) one that no bone moves stays as it does in the game.
     pub fn follow(
         &self,
         h: &Header,
         b: &[u8],
         g: &NodeGraph,
         used: impl Iterator<Item = u32>,
+        own_tree: bool,
     ) -> (Vec<(u32, usize)>, Vec<String>) {
         let names = names(h, b, g);
         let bone = |n: &u32| self.of_name.get(&key(names.get(n)?)).copied();
@@ -264,7 +274,7 @@ impl Posed {
                 listed(&along)
             ));
         }
-        if !still.is_empty() {
+        if !still.is_empty() && !own_tree {
             notes.push(format!(
                 "bones that {} lacks, left at rest, so what hangs on them isn't as in the game: {}",
                 self.skeleton,

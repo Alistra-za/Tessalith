@@ -334,7 +334,8 @@ pub struct RenderArgs {
     /// The shape that fills the picture, by name or # and its number.
     #[arg(long, value_name = "SHAPE")]
     pub look_at: Option<String>,
-    /// A shape that is left out, by name or # and its number; may be given more than once.
+    /// A shape that is left out, by its whole name (case counts) or # and its number; may be given more than once. A
+    /// name that no file has fails; a file without it is drawn. With --together a number means that block of every file.
     #[arg(long, value_name = "SHAPE")]
     pub hide: Vec<String>,
     /// All files are one model, for example a body and its armour.
@@ -343,7 +344,8 @@ pub struct RenderArgs {
     /// The mesh as this clip of its own has it: an open door.
     #[arg(long, value_name = "NAME", conflicts_with = "pose")]
     pub clip: Option<String>,
-    /// The mesh as an animation file (.hkx) has the bones of --skeleton.
+    /// The mesh as an animation file (.hkx) has the bones of --skeleton. A mesh with an animation of its own (a bow, a
+    /// door) keeps its own tree of nodes, as in the game, unless the skeleton is an actor's.
     #[arg(long, value_name = "FILE", requires = "skeleton")]
     pub pose: Option<PathBuf>,
     /// The skeleton.hkx of the creature. A .nif of its name beside it adds the bones of mods.

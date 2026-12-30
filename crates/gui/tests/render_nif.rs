@@ -1034,58 +1034,102 @@ fn a_pose_moves_the_bones_of_a_mesh() {
     );
 }
 
-/// `file` as a mesh with an animation of its own, as a bow is.
-fn behaved(file: &Path) {
+/// `file` as a mesh with an animation of its own, as a bow is; `project` is its behaviour graph's.
+fn behaved(file: &Path, project: &str) {
     let bytes = std::fs::read(file).unwrap();
     let mut doc = nif::write::NifDoc::open(&bytes).unwrap();
     let name = doc.string(b"BGED").unwrap();
-    let path = doc.string(b"Weapons\\BowProject.hkx").unwrap();
+    let path = doc.string(project.as_bytes()).unwrap();
     let body = builder::W::default().i32(name).i32(path).u8(0).0;
     doc.append(b"BSBehaviorGraphExtraData", body).unwrap();
     std::fs::write(file, doc.bytes()).unwrap();
 }
 
-/// Its nodes hang as the mesh has them, as in the game; without one, as the skeleton has them.
+const BOW: &str = "Weapons\\BowProject.hkx";
+
+/// Its nodes hang as the mesh has them, as in the game, unless the skeleton is an actor's: then as the skeleton has
+/// them, as for a mesh without such an animation. Many worn meshes have one for a glow alone.
 #[test]
 fn a_mesh_with_its_own_animation_keeps_its_tree() {
-    let (d, file, mut req) = posed();
-    req.at = vec![0.0, 2.0];
-    // The door hangs on "Base" in the skeleton and on the root in the mesh; the clip turns "Base".
-    let bones = [
-        ("NPC Root [Root]", -1, 0.0),
-        ("Base", 0, 0.0),
-        ("door", 1, 10.0),
-    ];
-    put(d.path(), "skeleton.hkx", &skeleton(&bones));
-    let mut places = [at_x(0.0), at_x(0.0), at_x(10.0)].repeat(2);
-    let half = std::f32::consts::FRAC_PI_4;
-    places[4][3..7].copy_from_slice(&[0.0, 0.0, half.sin(), half.cos()]);
-    let mut p = hkx::Pack::default();
-    let clip = p.plain(2.0, 3, &places);
-    p.binding(clip, &[], 0);
-    put(d.path(), "open.hkx", &p.bytes());
-    let (_out, rows) = pictures(&file, &req);
-    assert!(gone(&rows), "{:?}", reds(&rows));
+    for (root, project, keeps) in [
+        ("Bow_Mid", BOW, true),
+        ("NPC Root [Root]", BOW, false),
+        ("Bow_Mid", "AuxBones\\Tail.hkx", false),
+    ] {
+        let (d, file, mut req) = posed();
+        req.at = vec![0.0, 2.0];
+        // The door hangs on "Base" in the skeleton and on the root in the mesh; the clip turns "Base".
+        let bones = [(root, -1, 0.0), ("Base", 0, 0.0), ("door", 1, 10.0)];
+        put(d.path(), "skeleton.hkx", &skeleton(&bones));
+        let mut places = [at_x(0.0), at_x(0.0), at_x(10.0)].repeat(2);
+        let half = std::f32::consts::FRAC_PI_4;
+        places[4][3..7].copy_from_slice(&[0.0, 0.0, half.sin(), half.cos()]);
+        let mut p = hkx::Pack::default();
+        let clip = p.plain(2.0, 3, &places);
+        p.binding(clip, &[], 0);
+        put(d.path(), "open.hkx", &p.bytes());
+        let (_out, rows) = pictures(&file, &req);
+        assert!(gone(&rows), "{:?}", reds(&rows));
 
-    behaved(&file);
-    let (_out, rows) = pictures(&file, &req);
-    let red = reds(&rows);
-    assert!(red[0] > 100 && red[1] == red[0], "{red:?}");
-    assert!(
-        noted(&rows[0], &["animation of its own"]),
-        "{:?}",
-        rows[0].notes
-    );
-    // The bone's own track still moves it.
-    let bones = [("NPC Root [Root]", -1, 0.0), ("door", 0, 10.0)];
-    put(d.path(), "skeleton.hkx", &skeleton(&bones));
-    put(d.path(), "open.hkx", &quarter(&[0.0, 10.0]));
-    let (_out, rows) = pictures(&file, &req);
-    // Edge on to the camera.
-    let red = reds(&rows);
-    assert!(red[0] > 100 && red[1] < 5, "{red:?}");
+        behaved(&file, project);
+        let (_out, rows) = pictures(&file, &req);
+        let red = reds(&rows);
+        let told = noted(&rows[0], &["animation of its own"]);
+        if !keeps {
+            assert!(gone(&rows) && !told, "{root} {project}: {red:?}");
+            continue;
+        }
+        assert!(red[0] > 100 && red[1] == red[0] && told, "{red:?}");
+        // The bone's own track still moves it.
+        let bones = [(root, -1, 0.0), ("door", 0, 10.0)];
+        put(d.path(), "skeleton.hkx", &skeleton(&bones));
+        put(d.path(), "open.hkx", &quarter(&[0.0, 10.0]));
+        let (_out, rows) = pictures(&file, &req);
+        // Edge on to the camera.
+        let red = reds(&rows);
+        assert!(red[0] > 100 && red[1] < 5, "{red:?}");
+    }
 }
 
+/// In a kept tree the root stays where it is, what the skeleton's .nif alone has keeps the mesh's place, and a bone
+/// that the skeleton lacks is as in the game.
+#[test]
+fn a_kept_tree_takes_only_what_the_game_writes() {
+    let (d, file, mut req) = posed();
+    behaved(&file, BOW);
+    req.at = vec![0.0, 2.0];
+    // The clip turns the bone that has the root's name. "Door" is in the skeleton's .nif alone, 5 to the side.
+    put(d.path(), "skeleton.hkx", &skeleton(&[("Root", -1, 0.0)]));
+    put(d.path(), "open.hkx", &quarter(&[0.0]));
+    let (_out, alone) = pictures(&file, &req);
+    let red = reds(&alone);
+    assert!(red[0] > 100 && red[1] == red[0], "{red:?}");
+    assert!(
+        !alone[0].notes.iter().any(|n| n.contains("at rest")),
+        "{:?}",
+        alone[0].notes
+    );
+    put(d.path(), "skeleton.nif", &nif_skeleton());
+    let (_out, beside) = pictures(&file, &req);
+    assert!(mask(&beside[0].out, RED) == mask(&alone[0].out, RED));
+    std::fs::remove_file(d.path().join("skeleton.nif")).unwrap();
+
+    // The door has no bone above it that the skeleton knows: it is at rest, in the game too.
+    let other = nif::nodes::NewNode {
+        kind: "NiNode",
+        name: b"Other",
+        under: b"",
+        at: [0.0; 3],
+        holds: &[],
+    };
+    let more = nif::nodes::add_node(&scenes::door(&[], true), &other).unwrap();
+    std::fs::write(&file, more.bytes).unwrap();
+    put(d.path(), "skeleton.hkx", &skeleton(&[("Other", -1, 0.0)]));
+    let at_rest = |file: &Path| noted(&pictures(file, &req).1[0], &["at rest", "Door"]);
+    assert!(at_rest(&file));
+    behaved(&file, BOW);
+    assert!(!at_rest(&file));
+}
 /// A clip that moves nothing changes no pixel.
 #[test]
 fn a_pose_at_rest_is_todays_picture() {
@@ -1692,9 +1736,8 @@ fn broken_leaf() -> Vec<u8> {
     b
 }
 
-#[test]
-fn a_broken_part_that_a_switch_does_not_show_fails_no_file() {
-    let (_d, file) = doors(&[], false);
+/// `door` with its "Door" and "Post", in this order, below a switch node that shows child `index`.
+fn switched(door: &[u8], index: u32) -> Vec<u8> {
     let switch = nif::nodes::NewNode {
         kind: "NiSwitchNode",
         name: b"Switch",
@@ -1702,33 +1745,73 @@ fn a_broken_part_that_a_switch_does_not_show_fails_no_file() {
         at: [0.0; 3],
         holds: &[b"Door", b"Post"],
     };
-    let switched = nif::nodes::add_node(&broken_leaf(), &switch).unwrap().bytes;
+    let mut b = nif::nodes::add_node(door, &switch).unwrap().bytes;
     // Its index is the last number of the last block, before the footer's two.
+    let at = b.len() - 12;
+    b[at..at + 4].copy_from_slice(&index.to_le_bytes());
+    b
+}
+
+#[test]
+fn a_broken_part_that_a_switch_does_not_show_fails_no_file() {
+    let (_d, file) = doors(&[], false);
     let showing = |index: u32| {
-        let mut b = switched.clone();
-        let at = b.len() - 12;
-        b[at..at + 4].copy_from_slice(&index.to_le_bytes());
-        std::fs::write(&file, b).unwrap();
+        std::fs::write(&file, switched(&broken_leaf(), index)).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        run(std::slice::from_ref(&file), &small(), out.path())
+    };
+    // The leaf is below "Door", the first of the two.
+    let r = showing(1);
+    let p = picture(&r.rows[0]);
+    assert_eq!((r.done.failed, p.problems.len()), (0, 0), "{p:?}");
+    assert!(noted(p, &["Leaf", "switch"]), "{p:?}");
+    // Shown, it is all there is to draw: "Post" is the other child.
+    let r = showing(0);
+    let Row::Failed { why, .. } = &r.rows[0] else {
+        panic!("{:?}", r.rows);
+    };
+    assert!(why.contains("Leaf"), "{why}");
+}
+
+#[test]
+fn what_a_switch_does_not_show_is_not_drawn() {
+    let (d, file) = doors(&[], false);
+    // The leaf's texture is not there.
+    std::fs::remove_file(d.path().join("textures/red.dds")).unwrap();
+    let showing = |index: u32| {
+        std::fs::write(&file, switched(&scenes::door(&[], false), index)).unwrap();
         let out = tempfile::tempdir().unwrap();
         let r = run(std::slice::from_ref(&file), &small(), out.path());
-        (r.done.failed, picture(&r.rows[0]).clone())
+        let p = picture(&r.rows[0]).clone();
+        let seen = [MAGENTA, GREEN].map(|c| share(&p.out, c) > 50);
+        (r.done.failed, seen, p)
     };
-    // The children keep their order: "Door", which the leaf is below, then "Post".
-    let (failed, p) = showing(1);
-    assert_eq!((failed, p.problems.len()), (0, 0), "{p:?}");
-    assert!(noted(&p, &["Leaf", "switch"]), "{p:?}");
-    let (failed, p) = showing(0);
-    assert_eq!(failed, 1, "{p:?}");
-    assert!(p.problems.iter().any(|w| w.contains("Leaf")), "{p:?}");
+    let (failed, seen, p) = showing(0);
+    assert_eq!((failed, seen[0]), (1, true), "{p:?}");
+    let (failed, seen, p) = showing(1);
+    assert_eq!((failed, seen), (0, [false, true]), "{p:?}");
+    let told = |n: &&String| n.contains("switch") && n.contains("Leaf");
+    assert_eq!(p.notes.iter().filter(told).count(), 1, "{p:?}");
+    // An index past the children shows none of them: nothing is left to draw.
+    std::fs::write(&file, switched(&scenes::door(&[], false), 7)).unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let r = run(std::slice::from_ref(&file), &small(), out.path());
+    let Row::Failed { why, .. } = &r.rows[0] else {
+        panic!("{:?}", r.rows);
+    };
+    assert!(why.contains("switch"), "{why}");
+}
+
+fn hidden(hide: &[&str]) -> RenderRequest {
+    RenderRequest {
+        hide: hide.iter().map(|h| h.to_string()).collect(),
+        ..small()
+    }
 }
 
 #[test]
 fn a_hidden_shape_is_not_drawn() {
     let (_d, file) = doors(&[], false);
-    let hidden = |hide: &[&str]| RenderRequest {
-        hide: hide.iter().map(|h| h.to_string()).collect(),
-        ..small()
-    };
     let colours = |hide: &[&str]| {
         let (_out, rows) = pictures(&file, &hidden(hide));
         [RED, GREEN].map(|c| share(&rows[0].out, c) > 50)
@@ -1753,6 +1836,54 @@ fn a_hidden_shape_is_not_drawn() {
     // What is left out fails nothing either.
     std::fs::write(&file, broken_leaf()).unwrap();
     assert_eq!(colours(&["Leaf"]), [false, true]);
+}
+
+#[test]
+fn a_hidden_shape_of_one_of_several_files() {
+    let (d, file) = doors(&[], false);
+    put(d.path(), "meshes/haze.nif", &scenes::effect_tri());
+    let both = [file.clone(), d.path().join("meshes/haze.nif")];
+    let ran = |req: &RenderRequest| {
+        let out = tempfile::tempdir().unwrap();
+        let r = run(&both, req, out.path());
+        (r.done.failed, r.rows.len(), format!("{:?}", r.rows))
+    };
+    // Each file is a model: only one of them has the shape.
+    let req = RenderRequest {
+        allow_missing: true,
+        ..hidden(&["Post"])
+    };
+    let (failed, rows, told) = ran(&req);
+    assert_eq!((failed, rows), (0, 2), "{told}");
+    let out = tempfile::tempdir().unwrap();
+    let to = WriteTo {
+        out: out.path().into(),
+        ..WriteTo::default()
+    };
+    let e = run_to(&both, &hidden(&["Scabbard"]), &to);
+    let e = e.err().unwrap().text;
+    assert!(e.contains("no file has a shape Scabbard"), "{e}");
+    // One model: a file may lose all it has, an effect that isn't drawn can be named, and collision alone knows the
+    // names too.
+    let together = |hide: &[&str]| RenderRequest {
+        together: true,
+        allow_missing: true,
+        ..hidden(hide)
+    };
+    let (failed, rows, told) = ran(&together(&["Post", "Leaf"]));
+    assert_eq!((failed, rows), (0, 1), "{told}");
+    let quiet = RenderRequest {
+        no_effects: true,
+        ..together(&["Haze"])
+    };
+    let (failed, rows, told) = ran(&quiet);
+    assert_eq!((failed, rows), (0, 1), "{told}");
+    let only = RenderRequest {
+        collision: Some("only".into()),
+        ..together(&["Scabbard"])
+    };
+    let (_, _, told) = ran(&only);
+    assert!(told.contains("no shape Scabbard to hide"), "{told}");
 }
 
 #[test]

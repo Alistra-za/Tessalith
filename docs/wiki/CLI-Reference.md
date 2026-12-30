@@ -1126,7 +1126,8 @@ sdc nif render body.nif cuirass.nif --together --view front --view back --mo2 C:
 - **The light is a studio with soft boxes,** so metal has something to reflect. `--hdri <file.hdr>` takes your own. <!-- D:KJ1 -->
 - **Give `--mo2` or `--data` for the textures.** Without them only the folders above the mesh, or its archive, are searched. <!-- D:KJ6 -->
 - **Exit 1 means that the picture isn't what the game shows,** for example because a texture is missing. The picture is there, and its row says why. `--allow-missing` makes a missing texture a note. <!-- D:KJ5 -->
-- **Leave a shape out,** a scabbard for example: `--hide Scabbard`, more than once for more. <!-- D:OZ5 -->
+- **Leave a shape out,** a scabbard for example: `--hide Scabbard`, more than once for more. Give the whole name (case counts) or `#` and the block number, which with `--together` means that block of every file. A name that no file has fails; a file without it is drawn. <!-- D:OZ5 -->
+- **Parts that a switch node doesn't show aren't drawn,** and a note names them. <!-- D:OZ4 -->
 - **A door in motion:** `--clip Open --at 0,0.5,1` makes a picture for each second you name.
 - **Collision:** `--collision over` draws it over the model, `only` in place of it. Blue stands still, orange follows its node, green is moved by physics, purple is a trigger. <!-- D:KW3 -->
 
@@ -1138,7 +1139,7 @@ sdc nif render cuirass.nif --mo2 C:\MO2 --pose meshes\actors\character\animation
 
 Take the skeleton of the creature the animation was made for: an animation holds numbers of bones, not their names. A note tells when the two name different skeletons and the animation has another number of tracks than the skeleton has bones. <!-- D:KZ2,KZ4 -->
 
-A mesh with an animation of its own (a bow, a door) hangs as its own nodes have it, as in the game: a bow with a bone under the wrong node folds up. Armour and other worn parts hang as the skeleton has them. <!-- D:OZ1 -->
+A mesh with an animation of its own (a bow, a door) hangs as its own nodes have it, as in the game: a bow with a bone under the wrong node folds up. Under the skeleton of an actor (its root bone is `NPC Root [Root]`) every mesh hangs as the skeleton has it, also one with an animation of its own for a glow or a fade. <!-- D:OZ1 -->
 
 ### Make a door that opens
 
@@ -1221,7 +1222,7 @@ With `--json` each mesh or picture is one line on stdout, and the last line is t
 {"cancelled":false,"exit_code":0,"failed":0,"files":1,"kept":0,"kind":"result","schema":1}
 ```
 
-- **A `picture` row** has `camera`: its `position`, `direction` and `fov_y` in degrees, in the mesh's space. <!-- D:OZ7 -->
+- **A `picture` row** has `camera`: its `position`, `direction` and `fov_y` in degrees, in the mesh's space. A picture that was kept has none. <!-- D:OZ7 -->
 - **`row`** is the command that made it (`info`, `check`, `diff`, `set`, `export`, `clips`, `convert`), `block` for `dump`, `blocks` for the ones that change the blocks of one mesh and for `set --clips`, `picture` for `render`, or `failed`, which has a `path` and a `why`.
 - **`state`** is `"written"`, `"would_write"` or `"unchanged"`. For a file that was kept or refused it is an object with the reason: `{"kept":"..."}` or `{"refused":"..."}`.
 - **Without `--json`** the same rows are text on stdout, and the count of files is on stderr.

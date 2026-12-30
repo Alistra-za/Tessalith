@@ -5,10 +5,10 @@
 - New: with `--json`, each picture of `sdc nif render` says where its camera stood.
 - Improved: `sdc nif render --help` says which side yaw 0 looks at, what the numbers of a view mean, what `--show` draws and what isn't drawn as in the game.
 - New: `sdc nif render --hide <SHAPE>` leaves a shape out of the picture.
-- Fixed: a part that a switch node doesn't show and that can't be read no longer makes `sdc nif render` fail the mesh; it is a note, and the 3D view lists it as a warning.
-- Fixed: in `sdc nif render --view`, the yaw turns the picture at a pitch of 88 or 89 (or -88, -89) too.
+- Fixed: `sdc nif render` leaves out what a switch node doesn't show, with a note, so those parts and their textures no longer fail the mesh. A part there that can't be read is a warning in the 3D view too.
+- Fixed: in `sdc nif render --view`, the yaw turns the picture at a pitch of 88 or 89 (or -88, -89) too. A view at those pitches can come out turned by half against before: in `top=0,89,1` the mesh's -Y is now up.
 - Fixed: `sdc nif render --pose` no longer says that the picture may be wrong for a vanilla bow clip on its own skeleton.
-- Fixed: `sdc nif render --pose` shows a bow or a door with the parents its own nodes have, as the game does. A bow whose bones hang under the wrong node now folds up in the picture; before, it looked right.
+- Fixed: `sdc nif render --pose` shows a bow or a door with the parents its own nodes have, as the game does, when the skeleton isn't an actor's. A bow whose bones hang under the wrong node now folds up in the picture; before, it looked right.
 - Fixed, data loss since 3.3.0 (when `sdc bsa create` and **Archives > Create** arrived): packing and creating under one name into one folder could delete or silently replace each other's archives. `sdc pack` or **Pack…** removed the `<Name>.bsa` that Create had written (meshes, scripts and the rest, with no copy kept, also with `--keep-main-bsa-free`) and replaced Create's textures archive; Create with `--overwrite` or **Replace** could remove Pack's textures archives. If you used both under one name, check that your archives are all there and rebuild what is missing.
   - Each now removes only what it wrote. Pack stops at an archive of Create's under a name it wants to write (**Pack…** asks first), and a loader plugin stays while an archive needs it.
   - Archives that an earlier version packed or created are never removed, and a warning names them. Pack still replaces one that holds only `.dds` files under `textures\`, and says so. A rebuild records who wrote it.
