@@ -176,13 +176,17 @@ fn lines(row: &Row) -> Vec<String> {
     let mut t = vec![];
     match row {
         Row::Info(i) => info(&mut t, i),
-        Row::Check { path, findings } => {
+        Row::Check {
+            path,
+            findings,
+            notes,
+        } => {
             let word = match findings.is_empty() {
                 true => "nothing found",
                 false => "",
             };
             t.push(format!("{path}: {word}").trim_end().to_string());
-            t.extend(findings.iter().flat_map(finding));
+            after(&mut t, notes, findings);
         }
         Row::Diff {
             old,
@@ -723,8 +727,15 @@ mod tests {
         let check = |findings| Row::Check {
             path: "a.nif".into(),
             findings,
+            notes: vec![],
         };
         shows(check(vec![]), "a.nif: nothing found");
+        let noted = Row::Check {
+            path: "a.nif".into(),
+            findings: vec![],
+            notes: vec!["why".into()],
+        };
+        shows(noted, "a.nif: nothing found\n  note: why");
         let all = vec![
             finding_of(true, Some(4), Some("Door")),
             finding_of(false, Some(4), None),

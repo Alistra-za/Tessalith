@@ -236,6 +236,8 @@ pub enum Row {
     Check {
         path: String,
         findings: Vec<Finding>,
+        /// What wasn't checked, and why.
+        notes: Vec<String>,
     },
     Diff {
         old: String,

@@ -1,6 +1,7 @@
 //! The NIF commands (`sdc nif`, Note KB): each walks its inputs, hands out one row per file and ends with a [`Done`].
 //! No egui and no `AppModel`: the hidden program runs them without a project.
 mod blocks;
+mod bones;
 mod clips;
 mod collision;
 mod convert;
@@ -105,13 +106,14 @@ pub fn info(
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
-    each(inputs, recursive, lookup, cancel, row, |path, b| {
+    let sources = Sources::new(lookup)?;
+    each(inputs, recursive, &sources, cancel, row, |_, path, b| {
         Ok(Row::Info(Box::new(read::info(path, b)?)))
     })
 }
 
-/// One [`Row::Check`] per file: the editor's warnings, and the parts of the file that don't read. Whether a texture
-/// exists is not looked at, because the load order isn't read.
+/// One [`Row::Check`] per file: the editor's warnings, the parts of the file that don't read, and the bones that the
+/// skeleton has elsewhere (Note OW). Whether a texture exists is not looked at.
 pub fn check(
     inputs: &[PathBuf],
     recursive: bool,
@@ -120,14 +122,23 @@ pub fn check(
     row: &mut dyn FnMut(Row),
 ) -> Result<Done, Usage> {
     let mut errors = false;
-    let mut done = each(inputs, recursive, lookup, cancel, row, |path, b| {
+    let sources = Sources::new(lookup)?;
+    let mut bones = bones::Bones::default();
+    let mut done = each(inputs, recursive, &sources, cancel, row, |file, path, b| {
         let m = read_model(b).map_err(|e| e.to_string())?;
         let mut said = validate(&m, None);
         let h = Header::parse(b).map_err(|e| e.to_string())?;
         said.extend(nif::edit::clips::check(&h, b, &m));
-        let findings = read::findings(b, &m, &said);
+        let mut findings = read::findings(b, &m, &said);
         errors |= findings.iter().any(|f| f.error);
-        Ok(Row::Check { path, findings })
+        let (bones, note) = bones.check(file, b, &m, &sources, lookup)?;
+        findings.extend(bones);
+        let notes = note.into_iter().collect();
+        Ok(Row::Check {
+            path,
+            findings,
+            notes,
+        })
     })?;
     if errors && done.exit_code == 0 {
         done.exit_code = 4;
@@ -257,12 +268,12 @@ fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
 fn each(
     inputs: &[PathBuf],
     recursive: bool,
-    lookup: &Lookup,
+    sources: &Sources,
     cancel: &CancelToken,
     row: &mut dyn FnMut(Row),
-    mut f: impl FnMut(String, &[u8]) -> Result<Row, String>,
+    mut f: impl FnMut(&Input, String, &[u8]) -> Result<Row, String>,
 ) -> Result<Done, Usage> {
-    let (files, failed) = collect(inputs, recursive, &Sources::new(lookup)?)?;
+    let (files, failed) = collect(inputs, recursive, sources)?;
     let mut tally = Tally::default();
     for r in failed {
         tally.count(&r);
@@ -274,7 +285,7 @@ fn each(
             break;
         }
         let path = file.path.display().to_string();
-        let r = guarded(|| f(path.clone(), &file.read()?))
+        let r = guarded(|| f(&file, path.clone(), &file.read()?))
             .unwrap_or_else(|why| Row::Failed { path, why });
         tally.0.files += 1;
         tally.count(&r);

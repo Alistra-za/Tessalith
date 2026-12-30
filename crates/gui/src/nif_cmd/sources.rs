@@ -111,6 +111,29 @@ impl Sources {
         Ok(None)
     }
 
+    /// What the game path `game` names for the mesh `mesh`: in its own data folder or archive, else what [`Sources::find`]
+    /// gets.
+    pub fn near(&self, mesh: &Input, game: &str) -> Result<Option<Input>, String> {
+        let rel = PathBuf::from(game);
+        in_data(&rel)?;
+        let folder = match &mesh.packed {
+            None => data_folder(&mesh.path),
+            Some((a, _)) => a.path().parent().map(Path::to_path_buf),
+        };
+        let loose = folder.map(|f| f.join(&rel)).filter(|p| p.is_file());
+        if let Some(path) = loose {
+            return Ok(Some(Input::found(path, rel)));
+        }
+        if let Some((a, _)) = &mesh.packed {
+            let key = canon_mesh(game);
+            let mut all = 0..a.items().len();
+            if let Some(i) = all.find(|&i| canon_mesh(&a.stored_name(i)) == key) {
+                return Input::packed(a, i).map(Some).map_err(|e| e.1);
+            }
+        }
+        self.find(game)
+    }
+
     /// Every mesh whose game path `rule` takes, once, from where the game loads it, by game path; and the rows of those
     /// whose names are no paths.
     pub fn matching(&self, rule: &str) -> Result<(Vec<Input>, Vec<Row>), String> {
@@ -309,7 +332,7 @@ fn walk(
 
 /// The folder that stands for the game's Data folder: the one that holds the mesh's `meshes` folder, else the nearest
 /// one above the mesh that has a `textures` folder.
-fn data_folder(nif: &Path) -> Option<PathBuf> {
+pub(super) fn data_folder(nif: &Path) -> Option<PathBuf> {
     let full = std::path::absolute(nif).ok()?;
     let is_meshes = |a: &&Path| {
         a.file_name()

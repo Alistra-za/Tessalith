@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: `sdc nif check` warns about a bone of an animated mesh (a bow, a trap, a mill) that is below another bone than in its skeleton, so that its part doesn't follow the bone above it in game. It looks for the skeleton in the mesh's own data folder, then in `--mo2` or `--data`, and a note says when it wasn't found.
 - Fixed: `sdc nif info`, `check` and `clips` tell you when the text keys of a clip can't be read. Such a clip used to look like one without text keys.
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
 - Fixed: `sdc uv` reports why an archive could not be opened for each affected mesh.

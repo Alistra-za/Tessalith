@@ -26,7 +26,8 @@ pub enum NifCmd {
     },
     /// List what is wrong with a mesh, each with its fix, if there is one. Exit 4 when one is an error.
     ///
-    /// It doesn't look for the textures.
+    /// It doesn't look for the textures. For a mesh with a behaviour graph it also compares the bones with the skeleton,
+    /// which it finds in the mesh's own data folder, or with --mo2 or --data.
     Check {
         #[command(flatten)]
         files: Files,

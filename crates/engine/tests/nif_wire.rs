@@ -263,6 +263,7 @@ fn rows() -> Vec<Row> {
         Row::Check {
             path: path.clone(),
             findings: vec![finding()],
+            notes: vec!["n".into()],
         },
         Row::Diff {
             old: path.clone(),
