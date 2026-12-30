@@ -68,6 +68,18 @@ pub enum NifCmd {
     /// `sdc nif set --npz` takes vertex colours and eye data back.
     Export(Many),
     /// Draw a mesh as Tessalith's 3D view does, lit by a studio: <name>_<view>.png.
+    ///
+    /// Views are in the mesh's own space: Z is up, and an actor faces +Y. At yaw 0, which is front, the camera stands on
+    /// +Y and looks towards -Y; for furniture and other things that may be the back. A positive yaw moves the camera
+    /// towards -X, the mesh's own left, and a positive pitch lifts it. Zoom 1 holds the whole model and 2 stands half as
+    /// far away. The field of view is 50 degrees over the picture's height. The named views as yaw,pitch,zoom:
+    /// three-quarter 35,15,1; front 0,5,1; back 180,5,1; left 90,5,1; right -90,5,1.
+    ///
+    /// --show draws the values that Community Shaders' shader works with: colours aren't the texture's bytes, and hair
+    /// shows its strand direction as the normal and a darker colour. A normal's x, y and z in the mesh's space are red,
+    /// green and blue.
+    ///
+    /// A Skyrim LE mesh isn't drawn: convert it first with `sdc nif convert`. A billboard doesn't turn to the camera.
     Render(Box<RenderArgs>),
     /// Make Skyrim SE meshes from Skyrim LE ones. SE meshes are left out.
     Convert {

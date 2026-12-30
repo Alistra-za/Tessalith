@@ -1120,6 +1120,9 @@ The arrays of a shape: `_v` positions, `_uv`, `_n` normals, `_tan`, `_bit`, `_t`
 sdc nif render body.nif cuirass.nif --together --view front --view back --mo2 C:\MO2 -o pictures
 ```
 
+- **Views:** Z is up and an actor faces +Y. `front` (yaw 0) looks from +Y towards -Y, which for furniture may be the back. A positive yaw moves the camera towards -X, a positive pitch lifts it; zoom 2 stands half as far away as 1; the field of view is 50 degrees over the height. As yaw,pitch,zoom: `three-quarter` 35,15,1, `front` 0,5,1, `back` 180,5,1, `left` 90,5,1, `right` -90,5,1. <!-- D:OZ6 -->
+- **`--show`** draws the values the shader of Community Shaders works with: colours aren't the texture's bytes, and hair shows its strand direction as the normal and a darker colour. <!-- D:OZ6 -->
+- **Not drawn as in the game:** a Skyrim LE mesh isn't drawn (`sdc nif convert` first), and a billboard doesn't turn to the camera. <!-- D:OZ6 -->
 - **The light is a studio with soft boxes,** so metal has something to reflect. `--hdri <file.hdr>` takes your own. <!-- D:KJ1 -->
 - **Give `--mo2` or `--data` for the textures.** Without them only the folders above the mesh, or its archive, are searched. <!-- D:KJ6 -->
 - **Exit 1 means that the picture isn't what the game shows,** for example because a texture is missing. The picture is there, and its row says why. `--allow-missing` makes a missing texture a note. <!-- D:KJ5 -->
