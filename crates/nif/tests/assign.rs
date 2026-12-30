@@ -61,8 +61,9 @@ fn every_name_reads_back() {
     files.push(scenes::one_shape_set(&["textures\\a=b.dds", "", "c"]));
     files.extend([83, 100].map(scenes::effects));
     files.push(scenes::turned(&scenes::two(100), 1, scenes::TILTED));
+    files.push(all_animated());
     let known = names();
-    assert_eq!(known.len(), 9 + 1 + 14 + 25 + 64 + 11 + 3 + 1 + 3);
+    assert_eq!(known.len(), 9 + 1 + 14 + 25 + 64 + 11 + 3 + 1 + 3 + 13);
     let one_each: std::collections::BTreeSet<_> = known.iter().collect();
     assert_eq!(one_each.len(), known.len());
     let mut seen = std::collections::BTreeSet::new();
@@ -103,6 +104,7 @@ fn every_name_changes_the_value_it_shows() {
     n.block("BSTriShape", scenes::bstri_named(0, 1, -1));
     n.block("BSEffectShaderProperty", scenes::effect("a.dds", "b.dds"));
     files.push(n.bytes());
+    files.push(all_animated());
     let mut done = std::collections::BTreeSet::new();
     for b in &files {
         let (h, m) = open(b);
@@ -118,6 +120,8 @@ fn every_name_changes_the_value_it_shows() {
                 "lighting_influence" | "env_map_min_lod" => "77".into(),
                 "source_texture" | "greyscale_texture" => "textures\\a longer one.dds".into(),
                 "rotation" => "10,20,30".into(),
+                n if n.starts_with("animate.") && n.ends_with("_color") => "0:0.25/0.5/1".into(),
+                n if n.starts_with("animate.") => "0:40.5,3:41.5".into(),
                 _ => old
                     .split(',')
                     .enumerate()
@@ -616,4 +620,112 @@ fn vertex_names_take_bytes_sides_or_a_number() {
     ] {
         assert!(what(bad).unwrap_err().contains(" takes "), "{bad}");
     }
+}
+
+/// "S" (0) -> BSLSP (1) and NiAlphaProperty (2), below the root node (3).
+fn rooted() -> Vec<u8> {
+    let mut n = builder::Nif::new(100);
+    let (root, s) = (n.string("Root"), n.string("S"));
+    n.block("BSTriShape", scenes::bstri_named(s, 1, 2));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    let alpha = builder::W::default().raw(&nif::net::encode_net(-1, &[], -1));
+    n.block("NiAlphaProperty", alpha.u16(4844).u8(128).0);
+    n.block("NiNode", scenes::node(root, &[], &[0]));
+    n.roots = vec![3];
+    n.bytes()
+}
+
+const ANIMATED: [&str; 13] = [
+    "refraction_strength",
+    "env_map_scale",
+    "glossiness",
+    "specular_strength",
+    "emissive_multiple",
+    "shader_alpha",
+    "uv_offset.u",
+    "uv_scale.u",
+    "uv_offset.v",
+    "uv_scale.v",
+    "specular_color",
+    "emissive_color",
+    "alpha.threshold",
+];
+
+fn line(name: &str) -> String {
+    match name.ends_with("_color") {
+        true => format!("animate.{name}=0:1/0/0.5,1.5:0/1/0"),
+        false => format!("animate.{name}=0:0.5,1:2,2:0.5"),
+    }
+}
+
+fn all_animated() -> Vec<u8> {
+    ANIMATED.iter().fold(rooted(), |b, n| set(&b, 0, &line(n)))
+}
+
+#[test]
+fn a_new_animation_is_a_looping_controller_and_is_shown_as_it_was_given() {
+    for name in ANIMATED {
+        let text = line(name);
+        let b = set(&rooted(), 0, &text);
+        let (_, m) = open(&b);
+        let [c] = m.ctrls.values().collect::<Vec<_>>()[..] else {
+            panic!("{name}");
+        };
+        let end = if name.ends_with("_color") { 1.5 } else { 2.0 };
+        assert_eq!(
+            (c.flags, c.start, c.stop, c.frequency),
+            (0x48, 0.0, end, 1.0)
+        );
+        let (field, value) = text.split_once('=').unwrap();
+        assert_eq!(shows(&b, 0, field).as_deref(), Some(value), "{name}");
+        assert!(put(&b, 0, &text).unwrap() == b, "{name} again");
+        let none = set(&b, 0, &format!("animate.{name}=none"));
+        let (_, m) = open(&none);
+        let of = |p: &nif::model::PropModel| p.ctrls.len();
+        let left: usize = m.lighting.values().map(|l| of(&l.prop)).sum::<usize>()
+            + m.alphas.values().map(|a| of(&a.prop)).sum::<usize>();
+        assert_eq!((left, shows(&none, 0, field)), (0, None), "{name}");
+        assert!(put(&none, 0, &format!("animate.{name}=none")).unwrap() == none);
+    }
+}
+
+#[test]
+fn keys_replace_those_of_the_controller_that_is_there() {
+    let b = set(&rooted(), 0, "animate.emissive_multiple=0:1,1:2");
+    let now = set(&b, 0, "animate.emissive_multiple=0.5:3,4:5,6:1");
+    let (_, m) = open(&now);
+    let [c] = m.ctrls.values().collect::<Vec<_>>()[..] else {
+        panic!("one controller");
+    };
+    // The times of the controller go with the keys: else the game would cut them off.
+    assert_eq!((c.start, c.stop), (0.5, 6.0));
+    let shown = shows(&now, 0, "animate.emissive_multiple");
+    assert_eq!(shown.as_deref(), Some("0.5:3,4:5,6:1"));
+}
+
+/// Keys with tangents print as times and values, and those given back change nothing.
+#[test]
+fn a_curve_that_is_shown_stays_as_it_is() {
+    let b = scenes::keyed_pair(scenes::Share::No, [2, 2]);
+    let shown = shows(&b, 0, "animate.emissive_multiple").expect("shown");
+    assert!(put(&b, 0, &format!("animate.emissive_multiple={shown}")).unwrap() == b);
+}
+
+#[test]
+fn what_is_no_animation_is_refused_in_the_editor_s_words() {
+    let why = |t: &str| parse(t).unwrap_err().text;
+    assert!(why("animate.scale=0:1").contains("no such field"));
+    assert!(why("animate.glossiness=1:1,0:2").contains("Key times must not decrease"));
+    assert!(why("animate.glossiness=0:inf").contains("finite"));
+    for bad in ["", "1", "0:1,", "0:1/2/3", "a:1"] {
+        let t = format!("animate.glossiness={bad}");
+        assert!(why(&t).contains("seconds:number"), "{t}: {}", why(&t));
+    }
+    assert!(why("animate.emissive_color=0:1").contains("r/g/b"));
+    // An effect shader's values are not the editor's to animate.
+    let e = scenes::effects(100);
+    assert_eq!(
+        put(&e, 1, "animate.glossiness=0:1"),
+        Err(Lacks::Field("lighting shader".into()))
+    );
 }

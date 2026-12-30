@@ -420,9 +420,14 @@ fn name_note(n: &NameNote) -> String {
 
 /// The shapes that use the block of a lighting shader or alpha that `a` changes.
 fn users(m: &NifModel, shape: u32, a: &Assignment) -> Vec<u32> {
-    let of = |s: &ShapeModel| match a.what {
-        What::Fields(Owner::Alpha, _) => Some(m.alphas.get(&s.alpha?)?.prop.users.clone()),
-        _ => Some(m.lighting.get(&s.shader?)?.prop.users.clone()),
+    let alpha = match a.what {
+        What::Fields(owner, _) => owner == Owner::Alpha,
+        What::Animate { of, .. } => of.owner() == Owner::Alpha,
+        _ => false,
+    };
+    let of = |s: &ShapeModel| match alpha {
+        true => Some(m.alphas.get(&s.alpha?)?.prop.users.clone()),
+        false => Some(m.lighting.get(&s.shader?)?.prop.users.clone()),
     };
     m.shape(shape).and_then(of).unwrap_or_default()
 }
