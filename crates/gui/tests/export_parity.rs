@@ -1847,6 +1847,8 @@ fn a_folder_without_a_project_gets_one() {
     );
     assert!(!r.questions.is_empty(), "{r:?}");
     assert!(r.notes.iter().any(|n| n.contains("saved")));
+    assert_eq!(r.exit_code, 1, "{r:?}");
+    assert!(!at.join("out").exists());
     let text = std::fs::read_to_string(at.join("Mod/sdc.toml")).unwrap();
     let doc: toml::Value = toml::from_str(&text).unwrap();
     assert_eq!(doc["target"].as_str(), Some("cs"));
@@ -1990,6 +1992,8 @@ fn a_dry_run_saves_nothing() {
     let file = at.join("Mod/sdc.toml");
     let before = "[files.'textures/a/steel.png']\nalpha.threshold=73\n";
     std::fs::write(&file, before).unwrap();
+    assert_eq!(selected_run(&at, &["Mod"], "out", &[]).exit_code, 0);
+    let original = disk(&at.join("out"));
     let flags = ["--save", "--set", "alpha.threshold=59"];
     let plan = selected_run(
         &at,
@@ -2003,12 +2007,27 @@ fn a_dry_run_saves_nothing() {
         "{plan:?}"
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
-    assert!(!at.join("out").exists());
+    assert!(!plan.notes.iter().any(|n| n.contains("saved")));
+    assert_eq!(disk(&at.join("out")), original);
+    assert_eq!(plan.planned.len(), 4);
+    for file in &plan.planned {
+        let expected = if file.output.ends_with("steel.dds") {
+            OutputState::Current
+        } else {
+            OutputState::WillWrite { exists: true }
+        };
+        assert_eq!(file.state, expected, "{file:?}");
+    }
     let did = selected_run(&at, &["Mod"], "out", &flags);
     assert_eq!(did.exit_code, 0, "{did:?}");
     assert_eq!(did.files.len(), plan.planned.len());
     assert!(did.notes.iter().any(|n| n.contains("steel.png")));
-    for (_, v, path) in records(&at.join("out")) {
+    let latest: BTreeMap<_, _> = records(&at.join("out"))
+        .into_iter()
+        .map(|(_, v, path)| (path, v))
+        .collect();
+    assert_eq!(latest.len(), 4);
+    for (path, v) in latest {
         assert_eq!(
             v["profile"]["alpha"]["threshold"],
             if path.ends_with("steel.dds") { 73 } else { 59 }
@@ -2051,5 +2070,351 @@ fn save_equals_the_edit_in_the_window() {
     assert_eq!(
         doc["files"][key]["encoder"]["effort"].as_str(),
         Some("fast")
+    );
+}
+
+/// A flag edit must survive the trip through TOML, even when it changes which files a later flag matches.
+fn save_pair(at: &Path, inputs: &[&str], flags: &[&str]) {
+    let plain = selected_run(at, inputs, "plain", flags);
+    assert_eq!(plain.exit_code, 0, "{plain:?}");
+    let mut save = flags.to_vec();
+    save.push("--save");
+    let saved = selected_run(at, inputs, "saved", &save);
+    assert_eq!(saved.exit_code, 0, "{saved:?}");
+    let bytes = |out: &str, r: &ExportResult| {
+        let root = at.join(out);
+        r.files
+            .iter()
+            .map(|f| {
+                (
+                    f.path.strip_prefix(&root).unwrap().to_owned(),
+                    std::fs::read(&f.path).unwrap(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let expected = bytes("plain", &plain);
+    let actual = bytes("saved", &saved);
+    assert!(!expected.is_empty());
+    assert_eq!(
+        expected.keys().collect::<Vec<_>>(),
+        actual.keys().collect::<Vec<_>>()
+    );
+    for (path, content) in expected {
+        assert!(actual[&path] == content, "different bytes at {path:?}");
+    }
+}
+fn saved_values(at: &Path) -> toml::Value {
+    toml::from_str(&std::fs::read_to_string(at.join("Mod/sdc.toml")).unwrap()).unwrap()
+}
+
+#[test]
+fn save_matches_the_new_type() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("Mod/textures/a/wall.png"), 94);
+    support::flat(&at.join("Mod/textures/a/wall_n.png"));
+    std::fs::write(at.join("Mod/sdc.toml"), "").unwrap();
+    save_pair(
+        &at,
+        &["Mod/textures/a/wall.png", "Mod/textures/a/wall_n.png"],
+        &[
+            "--set",
+            "file:wall.png.subtype=normal",
+            "--set",
+            "subtype:normal.mips.levels=none",
+        ],
+    );
+    assert_eq!(
+        saved_values(&at)["files"]["textures/a/wall.png"]["mips"]["levels"].as_str(),
+        Some("none")
+    );
+}
+
+#[test]
+fn save_matches_the_new_target() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let dir = at.join("Mod/textures/pbr/a");
+    support::colour(&dir.join("steel.png"), 94);
+    support::colour(&dir.join("steel_rmaos.png"), 112);
+    support::flat(&dir.join("steel_n.png"));
+    std::fs::write(at.join("Mod/sdc.toml"), "target='vanilla'\n").unwrap();
+    save_pair(
+        &at,
+        &["Mod"],
+        &["--target", "cs", "--set", "subtype:pbr_albedo.format=bc7"],
+    );
+}
+
+#[test]
+fn save_matches_the_new_join() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let dir = at.join("Mod/textures/a");
+    support::flat(&dir.join("body_n.png"));
+    support::colour(&dir.join("body_wet.png"), 83);
+    std::fs::write(
+        at.join("Mod/sdc-project.toml"),
+        "[[sets]]\nid='textures/a/body'\nshader='default'\n",
+    )
+    .unwrap();
+    let inputs = &["Mod/textures/a/body_wet.png"];
+    let flags = &["--set", "set:body.shader=advanced_skin"];
+    // HG2 and HG3: with a diffuse and no skin maps the explicit shader alone cannot join _wet.
+    support::colour(&dir.join("body.png"), 90);
+    let plain = selected_run(&at, inputs, "plain", flags);
+    let saved = selected_run(&at, inputs, "saved", &["--save", flags[0], flags[1]]);
+    assert_eq!(plain.exit_code, 2);
+    assert_eq!((saved.exit_code, saved.message), (2, plain.message));
+    assert!(!at.join("saved").exists() && !at.join("plain").exists());
+    std::fs::remove_file(dir.join("body.png")).unwrap();
+    save_pair(&at, inputs, flags);
+    assert!(at.join("saved/textures/a/body_wet.dds").exists());
+}
+
+#[test]
+fn save_matches_the_new_dds_job() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("wall.png"), 94);
+    let o = sdc(
+        &at,
+        &at.join("app"),
+        &[
+            "convert",
+            "wall.png",
+            "-o",
+            "Mod/textures/a",
+            "--set",
+            "subtype=diffuse",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(o.status.success());
+    std::fs::write(at.join("Mod/sdc.toml"), "").unwrap();
+    save_pair(
+        &at,
+        &["Mod/textures/a/wall.dds"],
+        &[
+            "--set",
+            "reencode=true",
+            "--set",
+            "subtype:diffuse.encoder.effort=fast",
+        ],
+    );
+    assert_eq!(
+        saved_values(&at)["files"]["textures/a/wall.dds"]["encoder"]["effort"].as_str(),
+        Some("fast")
+    );
+}
+
+#[test]
+fn save_uses_the_deciding_table() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    std::fs::write(at.join("Mod/sdc.toml"),"[files.'textures/a/STEEL.PNG']\nalpha.threshold=50\n[files.'textures/a/steel']\nencoder.effort='ultrafast'\n").unwrap();
+    save_pair(&at, &[STEEL_PNG], &["--set", "encoder.effort=fast"]);
+    assert!(records(&at.join("saved"))
+        .iter()
+        .any(|(_, v, f)| f.ends_with("steel.dds") && v["profile"]["encoder"]["effort"] == "fast"));
+}
+
+#[test]
+fn save_spares_a_shared_stem() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    image::RgbImage::new(64, 64)
+        .save(at.join("Mod/textures/a/steel.tga"))
+        .unwrap();
+    std::fs::write(
+        at.join("Mod/sdc.toml"),
+        "[files.'textures/a/steel']\nalpha.threshold=50\n",
+    )
+    .unwrap();
+    let r = selected_run(
+        &at,
+        &[STEEL_PNG],
+        "out",
+        &["--save", "--set", "encoder.effort=fast"],
+    );
+    let doc = saved_values(&at);
+    assert!(
+        doc["files"]["textures/a/steel"].get("encoder").is_none(),
+        "{doc:?}"
+    );
+    assert_eq!(
+        doc["files"]["textures/a/steel.png"]["encoder"]["effort"].as_str(),
+        Some("fast"),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn save_matches_virtual_packs() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let dir = at.join("Mod/textures/pbr/a");
+    for (name, v) in [("steel", 94), ("steel_roughness", 77), ("steel_ao", 63)] {
+        support::colour(&dir.join(format!("{name}.png")), v);
+    }
+    support::flat(&dir.join("steel_n.png"));
+    save_pair(
+        &at,
+        &["Mod"],
+        &["--set", "file:**/*_rmaos.*.mips.variance_bake=false"],
+    );
+    assert_eq!(
+        saved_values(&at)["files"]["textures/pbr/a/steel_rmaos"]["mips"]["variance_bake"].as_bool(),
+        Some(false)
+    );
+}
+
+#[test]
+fn save_writes_every_cube_face() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for (n, side) in ["px", "nx", "py", "ny", "pz", "nz"].iter().enumerate() {
+        support::colour(
+            &at.join(format!("Mod/textures/cubemaps/sky_{side}.png")),
+            90 + n as u8,
+        );
+    }
+    save_pair(
+        &at,
+        &["Mod"],
+        &["--set", "file:**/sky_*.png.cubemap.face_size=256"],
+    );
+    let doc = saved_values(&at);
+    let faces = doc["files"].as_table().unwrap();
+    assert_eq!(faces.len(), 6);
+    assert!(faces
+        .values()
+        .all(|v| v["cubemap"]["face_size"].as_integer() == Some(256)));
+}
+
+#[test]
+fn save_updates_an_existing_guard() {
+    for (table, scope) in [
+        ("defaults", ""),
+        ("subtypes.diffuse", "subtype:diffuse."),
+        ("files.'textures/a/steel.png'", "file:steel.png."),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        metal(&at);
+        let path = at.join("Mod/sdc.toml");
+        std::fs::write(
+            &path,
+            format!("[{table}]\nencoder.channel_guard.a=false # keep\n"),
+        )
+        .unwrap();
+        save_pair(
+            &at,
+            &["Mod"],
+            &["--set", &format!("{scope}encoder.channel_guard.a=true")],
+        );
+        let first = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            first.contains("# keep") && first.contains("true") && !first.contains("false"),
+            "{first}"
+        );
+        std::fs::write(
+            &path,
+            format!("[{table}]\nencoder.channel_guard.a='bad' # keep\n"),
+        )
+        .unwrap();
+        let args = [
+            "--save",
+            "--set",
+            &format!("{scope}alpha.exact_opaque=true"),
+        ];
+        let _ = selected_run(&at, &["Mod"], "invalid", &args);
+        assert!(std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("'bad' # keep"));
+        std::fs::write(&path,format!("[{table}]\nencoder.channel_guard.a=false # keep\nalpha.exact_opaque=false # canonical\n")).unwrap();
+        let r = selected_run(&at, &["Mod"], "both", &args);
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(
+            text.contains("# keep")
+                && text.contains("# canonical")
+                && text.contains("true")
+                && !text.contains("false"),
+            "{text}"
+        );
+    }
+}
+#[test]
+fn save_keeps_the_rest_of_a_list() {
+    for (table, scope) in [("defaults", ""), ("subtypes.diffuse", "subtype:diffuse.")] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        metal(&at);
+        let path = at.join("Mod/sdc.toml");
+        let invalid = format!("[{table}]\nmips=['all','box'] # keep\n");
+        assert!(engine::config_clean::list_keys("mips", &json!(["all", "box"])).is_none());
+        std::fs::write(&path, &invalid).unwrap();
+        let r = selected_run(
+            &at,
+            &["Mod"],
+            "invalid",
+            &["--save", "--set", &format!("{scope}mips.levels=none")],
+        );
+        assert_eq!(r.exit_code, 2);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+        assert!(!at.join("invalid").exists());
+        std::fs::write(&path, format!("[{table}]\nmips=['full','box','wrap',false,4,'renormalize','renormalize',0.25,true,'auto'] # keep\n")).unwrap();
+        save_pair(
+            &at,
+            &["Mod"],
+            &["--set", &format!("{scope}mips.levels=none")],
+        );
+        let text = std::fs::read_to_string(path).unwrap();
+        assert!(
+            text.contains("# keep") && text.contains("box") && text.contains("none"),
+            "{text}"
+        );
+    }
+}
+#[test]
+fn save_shader_writes_no_empty_document() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let dir = at.join("Mod/textures/a");
+    support::colour(&dir.join("steel.png"), 94);
+    support::flat(&dir.join("steel_n.png"));
+    save_pair(&at, &["Mod"], &["--set", "set:steel.shader=pbr"]);
+    assert!(!at.join("Mod/sdc.toml").exists());
+}
+
+#[test]
+fn save_shader_keeps_old_keys_and_separate_records() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let dir = at.join("Mod/textures/pbr/a");
+    support::colour(&dir.join("steel.png"), 94);
+    support::colour(&dir.join("steel_rmaos.png"), 103);
+    support::flat(&dir.join("steel_n.png"));
+    let sets = at.join("Mod/sdc-project.toml");
+    let before = "[[sets]]\nid='textures/pbr/a/steel'\nshader=\"pbr\" # mine\nlock_cubemap=true\n";
+    std::fs::write(&sets, before).unwrap();
+    let first = selected_run(&at, &["Mod"], "first", &[]);
+    assert_eq!(first.exit_code, 0, "{first:?}");
+    assert!(at.join("Mod/_sdc/generated.json").exists());
+    let r = selected_run(
+        &at,
+        &["Mod"],
+        "out",
+        &["--save", "--set", "set:steel.shader=default"],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(
+        std::fs::read_to_string(sets).unwrap(),
+        before.replace("\"pbr\"", "\"default\"")
     );
 }

@@ -3215,3 +3215,29 @@ fn a_late_edit_beats_each_document_save() {
         }
     }
 }
+
+#[test]
+fn save_cancellation_knows_what_was_written() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let mut req = saving(selected(request(&root), &["textures/clutter/cup.png"]), &[]);
+    req.settings.target = Some(engine::config::Target::Vanilla);
+    let token = CancelToken::default();
+    let mut checking = false;
+    let r = export(&mut model(), &req, token.clone(), &mut |msg| {
+        if let FromProgram::Progress { phase, .. } = msg {
+            if phase == RunPhase::Checking {
+                checking = true;
+            }
+            if checking && phase == RunPhase::Opening {
+                token.cancel();
+            }
+        }
+    });
+    assert_eq!(r.exit_code, 1, "{r:?}");
+    assert!(r.message.as_ref().unwrap().contains("saved"), "{r:?}");
+    assert!(r.files.is_empty() && !r.notes.iter().any(|n| n.contains("out of date")));
+    assert!(std::fs::read_to_string(root.join("sdc.toml"))
+        .unwrap()
+        .contains("vanilla"));
+}

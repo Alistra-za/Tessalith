@@ -1735,6 +1735,24 @@ impl ProjectDoc {
         let (key, parents) = at.split_last()?;
         let mut t: &mut dyn TableLike = self.f.doc.as_table_mut();
         for (i, name) in parents.iter().enumerate() {
+            if i >= depth {
+                name_list(t, name);
+            }
+            if i == depth
+                && field == "alpha.exact_opaque"
+                && field_value(t, crate::model::fields::GUARD_A_ALIAS)
+                    .is_some_and(|v| v.is_boolean())
+            {
+                let guard = t
+                    .get_mut("encoder")?
+                    .get_mut("channel_guard")?
+                    .as_table_like_mut()?;
+                set_value(guard, "a", json_to_toml(value)?);
+                if field_value(t, field).is_none() {
+                    self.touch();
+                    return Some(());
+                }
+            }
             t = sub_table(t, name, || {
                 if i >= depth {
                     return dotted_table();

@@ -186,12 +186,17 @@ fn result(
             r.changed_on_disk = changed.map(|(p, _)| p.clone()).collect();
         }
     }
+    let interrupted = matches!(end, Err(Stop::Changed | Stop::Cancelled));
     match end {
         Ok(_) if req.dry_run => {}
         Ok(skipped) => ended(&mut r, m, skipped, &cancel),
         Err(stop) => {
             let (code, why) = match stop {
                 Stop::Refused(code, why) => (code, why),
+                Stop::Cancelled if req.save && !req.dry_run => (
+                    1,
+                    "The settings were saved. Export was cancelled before writing outputs".into(),
+                ),
                 Stop::Cancelled => (1, CANCELLED.into()),
                 Stop::Changed => (
                     1,
@@ -204,7 +209,7 @@ fn result(
         }
     }
     if let Some(edits) = save {
-        edits.report(m, &mut r);
+        edits.report(m, &mut r, interrupted);
     }
     r
 }
@@ -249,13 +254,13 @@ struct Saved {
 }
 
 impl Saved {
-    fn report(&self, m: &AppModel, r: &mut ExportResult) {
+    fn report(&self, m: &AppModel, r: &mut ExportResult, interrupted: bool) {
         use engine::presets::Provenance;
         if !r.dry_run {
             r.notes
                 .push("The settings were saved in the project.".into());
         }
-        if m.plan_failed {
+        if interrupted || m.plan_failed || !m.plan_settled() {
             return;
         }
         let mut kept = vec![];
@@ -359,12 +364,10 @@ impl Saved {
             }
         }
         if self.count_others() {
-            for item in m.items.iter().filter(|i| !m.item_in_run(i)) {
-                if let Some(job) = &item.job {
-                    self.previous.insert(item.key.clone(), job.profile.clone());
-                }
-            }
+            self.previous
+                .retain(|key, _| m.item(key).is_some_and(|i| !m.item_in_run(i)));
         }
+        let faces: BTreeMap<_, _> = m.cube_face_keys().into_iter().collect();
         let mut fields: Vec<_> = flags
             .set
             .iter()
@@ -402,32 +405,69 @@ impl Saved {
             }
             let mut matched = false;
             for i in &m.items {
-                if matches!(i.kind, super::super::items::ItemKind::Packed)
-                    || (!flags.files.is_empty() && !flags.files.contains(&path_key(&i.input)))
+                use super::super::items::{virtual_key, ItemKind};
+                let packed = i.kind == ItemKind::Packed;
+                if !flags.files.is_empty() && (packed || !flags.files.contains(&path_key(&i.input)))
                 {
                     continue;
                 }
-                let applies = match &o.scope {
-                    Scope::All => true,
-                    Scope::Subtype(st) => i.job.as_ref().is_some_and(|j| j.profile.subtype == *st),
-                    Scope::File(glob) => {
-                        let rel = PathBuf::from(m.read_as_of(&i.key).as_deref().unwrap_or(&i.key));
-                        let game =
-                            engine::discover::game_path(&project.path().with_file_name(&rel), &rel);
-                        engine::policy::matches_file_glob(glob, &rel, &game)
+                let keys = std::iter::once(&i.key).chain(faces.get(&i.key).into_iter().flatten());
+                for key in keys {
+                    let applies = match &o.scope {
+                        Scope::All => true,
+                        Scope::Subtype(st) => {
+                            i.job.as_ref().is_some_and(|j| j.profile.subtype == *st)
+                        }
+                        Scope::File(glob) if packed => i.job.as_ref().is_some_and(|job| {
+                            engine::policy::matches_file_glob(
+                                glob,
+                                Path::new(&virtual_key(key, job)),
+                                &job.game_path,
+                            )
+                        }),
+                        Scope::File(glob) => {
+                            let rel = PathBuf::from(m.read_as_of(key).as_deref().unwrap_or(key));
+                            let game = engine::discover::game_path(
+                                &project.path().with_file_name(&rel),
+                                &rel,
+                            );
+                            engine::policy::matches_file_glob(glob, &rel, &game)
+                        }
+                        _ => false,
+                    };
+                    if !applies {
+                        continue;
                     }
-                    _ => false,
-                };
-                if !applies {
-                    continue;
-                }
-                matched = true;
-                project.set_file_value(&i.key, field, &o.value);
-                if project.file_value(&i.key, field).as_ref() != Some(&o.value) {
-                    return Err(usage(format!(
-                        "--save: cannot write {field} for {} in sdc.toml",
-                        i.key
-                    )));
+                    matched = true;
+                    let refused = || {
+                        usage(format!(
+                            "--save: cannot write {field} for {key} alone in sdc.toml"
+                        ))
+                    };
+                    let tables = m.row_tables(key);
+                    if tables.why(project, field).is_some()
+                        || m.packed_field(key, field)
+                        || packed && (field == "subtype" || engine::overrides::is_selector(field))
+                    {
+                        return Err(refused());
+                    }
+                    let table = tables.table(project, field).ok_or_else(refused)?;
+                    let alias = super::super::fields::GUARD_A_ALIAS;
+                    if field == "alpha.exact_opaque" && project.exact_value(&table, alias).is_some()
+                    {
+                        // Update either spelling in place so the user's inline comments survive.
+                        project.set_exact_file_value(&table, alias, &o.value);
+                        if project.exact_value(&table, alias).as_ref() != Some(&o.value) {
+                            return Err(refused());
+                        }
+                        if project.exact_value(&table, field).is_none() {
+                            continue;
+                        }
+                    }
+                    project.set_exact_file_value(&table, field, &o.value);
+                    if project.exact_value(&table, field).as_ref() != Some(&o.value) {
+                        return Err(refused());
+                    }
                 }
             }
             if !matched {
@@ -501,7 +541,7 @@ impl Export<'_> {
             .export_mode
             .as_mut()
             .expect("export mode set before opening");
-        let flags = std::mem::take(&mut mode.settings);
+        let flags = &mode.settings;
         if flags.preset_file.is_some()
             || (flags.target.is_none() && flags.preset.is_none() && flags.set.is_empty())
         {
@@ -510,12 +550,23 @@ impl Export<'_> {
                 "--save needs --set, --target or --preset with a preset id".into(),
             ));
         }
-        let mut edits = Saved {
-            flags,
-            previous: Default::default(),
-        };
         let was = files.each_ref().map(|p| observe(p));
         let root = &self.req.folder;
+        // Only the stale count needs the old project. Resolve joins, groups and types with
+        // the same settings as the requested export before choosing a destination for each edit.
+        let mut previous = BTreeMap::new();
+        if !flags.files.is_empty() && (flags.target.is_some() || flags.preset.is_some()) {
+            let settings = std::mem::take(&mut mode.settings);
+            self.m.open_folder(root.clone());
+            self.m.refresh_known_paths();
+            self.settle(RunPhase::Opening)?;
+            for item in &self.m.items {
+                if let Some(job) = &item.job {
+                    previous.insert(item.key.clone(), job.profile.clone());
+                }
+            }
+            self.m.export_mode.as_mut().unwrap().settings = settings;
+        }
         self.m.open_folder(root.clone());
         self.m.refresh_known_paths();
         self.settle(RunPhase::Opening)?;
@@ -533,6 +584,10 @@ impl Export<'_> {
                 .select_export_files(&self.req.files)
                 .map_err(|why| Stop::Refused(2, why))?;
         }
+        let mode = self.m.export_mode.as_mut().unwrap();
+        let flags = std::mem::take(&mut mode.settings);
+        mode.settings.saved = true;
+        let mut edits = Saved { flags, previous };
         let skipped = project.skip_paths();
         project.hold();
         sets.hold();
@@ -555,7 +610,7 @@ impl Export<'_> {
             project.preview_saved();
             return Ok((edits, Some((project, sets.with_records()))));
         }
-        let wrote = project.is_dirty() || was[0] == Observation::Absent;
+        let wrote = project.is_dirty();
         if wrote {
             project
                 .save(false)

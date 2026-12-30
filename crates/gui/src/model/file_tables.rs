@@ -434,7 +434,7 @@ impl RowTables<'_> {
     }
 
     /// The table an edit of the field `f` writes, in its exact spelling. The caller has asked `why`.
-    fn table(&self, doc: &ProjectDoc, f: &str) -> Option<String> {
+    pub(super) fn table(&self, doc: &ProjectDoc, f: &str) -> Option<String> {
         match (self.decide(doc, f), self) {
             (Some(table), _) => table.ok(),
             (None, RowTables::Own(t)) => t.write.clone(),

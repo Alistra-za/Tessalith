@@ -29,6 +29,8 @@ pub struct ExportMode {
 /// Resolve the file and parse the overrides once, before the opening plan.
 #[derive(Default)]
 pub struct ExportSettings {
+    /// After --save, the same engine type decisions apply but the document now supplies the values.
+    pub(super) saved: bool,
     pub(super) files: BTreeSet<String>,
     pub(super) target: Option<engine::config::Target>,
     pub(super) preset: Option<String>,
@@ -47,6 +49,7 @@ impl TryFrom<&engine::command_wire::RunSettings> for ExportSettings {
             id => (id.clone(), None),
         };
         Ok(Self {
+            saved: false,
             files: BTreeSet::new(),
             target: s.target,
             preset,
@@ -113,7 +116,7 @@ impl AppModel {
     pub(super) fn has_run_settings(&self) -> bool {
         self.export_mode.as_ref().is_some_and(|mode| {
             let s = &mode.settings;
-            s.target.is_some() || s.preset.is_some() || !s.set.is_empty()
+            s.saved || s.target.is_some() || s.preset.is_some() || !s.set.is_empty()
         })
     }
 
