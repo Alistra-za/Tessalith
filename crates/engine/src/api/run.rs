@@ -29,7 +29,9 @@ use crate::sources::Sources;
 use crate::unmade::{outcome, Unmade};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(feature = "test-hooks")]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::Mutex;
 
 /// Refuses to run a request that is only to be planned and looked at (`BatchRequest::plan_only`).
