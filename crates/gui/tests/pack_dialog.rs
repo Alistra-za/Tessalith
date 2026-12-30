@@ -1408,3 +1408,26 @@ fn the_question_leaves_out_what_pack_keeps_and_names_the_writer() {
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert!(rows[0].ends_with("recorded as Create's"), "{rows:?}");
 }
+
+/// bug-224: every Pack writes `<name> - Textures.bsa`, so the question about Create's comes before anything is read.
+#[test]
+fn creates_textures_archive_is_asked_about_before_anything_is_compressed() {
+    let d = tempfile::tempdir().unwrap();
+    let input = twelve(d.path());
+    let dest = d.path().join("out");
+    let src = d.path().join("src");
+    add(&src, r"meshes\a.nif", &noise(2000, 1));
+    add(&src, r"textures\t.dds", &noise(3000, 2));
+    create_into(&src, &dest, "X", 4000);
+    let mut m = ready(&input, &dest);
+    // A run that reads a file stops there, so only a question asked before it arrives.
+    let (_hold, held) = channel();
+    m.pack.hold_after_first_file = Some(held);
+    let rows = question(&mut m);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert!(rows[0].starts_with("X - Textures.bsa  "), "{rows:?}");
+    assert!(rows[0].ends_with("recorded as Create's"), "{rows:?}");
+    m.pack.hold_after_first_file = None;
+    m.start_pack();
+    poll_until(&mut m, "the replacing pack", is_done);
+}

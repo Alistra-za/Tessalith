@@ -110,9 +110,11 @@ fn question_rows(
     }
     let main = format!("{}.bsa", opts.name);
     let mut found = Vec::new();
+    // Every Pack writes this one, so its question can't wait until everything is compressed.
+    let first = format!("{} - Textures.bsa", opts.name);
     for r in recorded(&opts.dest, &opts.name)? {
         let replaced = listed
-            && !r.asks
+            && (!r.asks || r.file.eq_ignore_ascii_case(&first))
             && r.file.to_ascii_lowercase().ends_with(".bsa")
             && !(opts.keep_main_free
                 && r.by == WrittenBy::Unrecorded
