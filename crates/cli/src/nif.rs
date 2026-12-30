@@ -546,6 +546,35 @@ mod tests {
         }
     }
 
+    #[test]
+    fn shape_takes_one_target() {
+        let words = [
+            "shape", "m.nif", "--from", "a.npz", "--like", "A", "--under", "B", "--name", "n",
+            "-o", "out",
+        ];
+        let want = NifCommand::Shape {
+            file: "m.nif".into(),
+            shape: engine::nif_wire::ShapeRequest {
+                from: "a.npz".into(),
+                name: Some("n".into()),
+                replace: None,
+                like: Some("A".into()),
+                under: "B".into(),
+            },
+        };
+        assert_eq!(asked(&words).unwrap().0.command, want);
+        let head = ["shape", "m.nif", "--from", "a.npz", "-o", "out"];
+        let bad: [&[&str]; 3] = [
+            &[],
+            &["--replace", "A", "--like", "B"],
+            &["--replace", "A", "--under", "B"],
+        ];
+        for more in bad {
+            let words: Vec<&str> = head.iter().chain(more).copied().collect();
+            assert!(asked(&words).is_err(), "{more:?}");
+        }
+    }
+
     fn done(exit_code: i32) -> Done {
         Done {
             exit_code,
@@ -1235,6 +1264,14 @@ mod tests {
         let node =
             json!({"kind": "NiNode", "name": "N", "under": "", "at": [0.0, 0.0, 0.0], "holds": []});
         assert_eq!(got["node"]["node"], node);
+        let got = value(&[
+            "move", "a", "--block", "p", "--block", "#3", "--under", "U", "-o", "x",
+        ]);
+        let moves =
+            json!({"blocks": ["p", "#3"], "under": "U", "keep_local": false, "as_skeleton": false});
+        assert_eq!(got, json!({"move": {"file": "a", "moves": moves}}));
+        let got = value(&["move", "a", "--as-skeleton", "-o", "x"]);
+        assert_eq!(got["move"]["moves"]["as_skeleton"], true);
         let got = value(&["order", "a", "p", "q", "--node", "N", "-o", "x"]);
         let want = json!({"order": {"file": "a", "node": "N", "children": ["p", "q"]}});
         assert_eq!(got, want);

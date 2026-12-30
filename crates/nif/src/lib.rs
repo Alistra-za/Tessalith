@@ -27,12 +27,14 @@ pub mod net;
 pub mod nodes;
 pub mod path;
 pub mod props;
+pub mod put_shape;
 pub mod rename;
 pub mod scan;
 pub mod schema;
 pub mod shape_head;
 pub mod stored;
 pub mod text;
+mod vertices;
 pub mod write;
 
 #[derive(Debug, thiserror::Error, PartialEq)]

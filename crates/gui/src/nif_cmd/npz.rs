@@ -253,8 +253,8 @@ fn unpack(e: &Entry, most: usize) -> Result<(Vec<usize>, Data), String> {
             "<f8" => (8, 1),
             other => {
                 return Err(format!(
-                    "its type is {other}; save it as float32, little-endian"
-                ))
+                "its type is {other}; save it as float32 (int32 for whole numbers), little-endian"
+            ))
             }
         },
     };

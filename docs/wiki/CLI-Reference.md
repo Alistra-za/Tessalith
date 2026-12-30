@@ -1049,7 +1049,9 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 | `render` | [Pictures](#draw-a-mesh) of a mesh, as the 3D view shows it. |
 | `set` | [Changes values](#change-values), [vertex colours](#edit-vertex-colours-in-python) or [clips](#make-a-door-that-opens). |
 | `export` | The shapes as arrays in an `.npz`, for Python. |
+| `shape` | [Puts a static shape from an `.npz` into a mesh](#put-a-shape-into-a-mesh), in place of one or as a new one. |
 | `clips` | The animations of nodes as text (`.clips.json`). |
+| `move` | [Puts nodes and shapes under another node](#move-a-node-under-another), or the bones where the skeleton has them. |
 | `copy`, `remove` | Copy a shape, node or extra data into another mesh with all it uses, or delete one. |
 | `new`, `node`, `order` | Start an empty mesh, add a node, put the children of a node in order. |
 | `collision` | [Makes collision](#add-collision) from the shapes. |
@@ -1059,7 +1061,7 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 
 ### Check the bones of an animated mesh
 
-A mesh with a behaviour graph, such as a bow, a trap or a mill, is moved by a skeleton. When a bone of the mesh is below another bone than in the skeleton, its part doesn't follow the bone above it in game, although a picture of the mesh looks right. `check` warns about that and has no fix for it: put the bones in the skeleton's order in your 3D editor. <!-- D:OW1 -->
+A mesh with a behaviour graph, such as a bow, a trap or a mill, is moved by a skeleton. When a bone of the mesh is below another bone than in the skeleton, its part doesn't follow the bone above it in game, although a picture of the mesh looks right. `check` warns about that, and [`sdc nif move bow.nif --as-skeleton -o out`](#move-a-node-under-another) puts them right. <!-- D:OW1,QB2 -->
 
 ```powershell
 sdc nif check meshes\weapons\mybow\bow.nif --mo2 C:\MO2
@@ -1072,7 +1074,7 @@ sdc nif check meshes\weapons\mybow\bow.nif --mo2 C:\MO2
 
 ### Name the meshes
 
-- **A file or a folder.** Add `--recursive` for the folders below it. `diff`, `dump`, `copy`, `remove`, `node`, `order` and `collision` take single files. <!-- D:KS5 -->
+- **A file or a folder.** Add `--recursive` for the folders below it. `diff`, `dump`, `copy`, `remove`, `move`, `node`, `order` and `collision` take single files. <!-- D:KS5 -->
 - **A mesh in an archive:** `Mod.bsa\meshes\clutter\cup.nif`, or `Mod.bsa\meshes\clutter\*.nif` for all of a folder. You don't have to extract it. <!-- D:KS1 -->
 - **A mesh of your load order:** `meshes\clutter\cup.nif` with `--mo2 <instance>`. It is the copy the game would load, archives included. `--data <folder>` looks in a folder like the game's Data folder instead, at loose files only. <!-- D:KS2 -->
 - **A shape or node inside a mesh:** by its name, or by `#` and its number in `info`. Put quotes around that one, `"#5"`: PowerShell takes a bare `#` for a comment. A number is for one mesh, so `set` refuses it for several.
@@ -1095,6 +1097,18 @@ sdc nif check meshes\weapons\mybow\bow.nif --mo2 C:\MO2
 
 `set`, `copy`, `remove`, `node`, `order` and `convert` use the same errors: a change that adds one writes nothing.
 
+### Move a node under another
+
+```powershell
+sdc nif move mill.nif --block Blade1 --block Blade2 --under Rotor -o out
+sdc nif move bow.nif --as-skeleton --mo2 C:\MO2 -o out
+```
+
+- **Nothing moves in the world:** the numbers are worked out from the new parent. `--keep-local` leaves them as they are instead. <!-- D:QB1 -->
+- **`--as-skeleton`** finds the skeleton as `check` does and gives each bone the parent it has there. <!-- D:QB2 -->
+- **Refused:** the root, a node below itself, and a place that can't be told, for example under a node with scale 0. <!-- D:QB1 -->
+- **Read the notes.** A clip that moves, turns or scales the node now means something else, and a shape can get another 3D index. A switch node keeps the place empty, and it can hide or show what goes below it. Below a `NiBillboardNode` a part turns with the camera. <!-- D:QB1 -->
+
 ### Compare two meshes
 
 `diff` pairs blocks by name, number and place in the tree, and only what is then left under one parent by type and order, so a block that only got another number is no difference. `set` changes no number, so its own list of changes pairs by number. For each shape it names the arrays whose values differ, how many values, and the largest difference. Bone weights are compared bone by bone: each vertex's weight on each bone is one value, and a renamed bone is still the same one. Files too large to compare in full get a line saying so (`notes` in `--json`). Between an LE mesh and its SE one, what the conversion only rounds is not listed. With `--json` a shape's numbers are a change of their own: `{"geometry":{"vertices":[4,4],"triangles":[2,2],"arrays":[{"name":"positions","values":1,"largest":0.5}]}}` (`largest` is null when the arrays are of other lengths, when a value that differs is no number, and for triangle corners). A shape's block can so have two entries in `blocks`, one with its fields and one with its geometry; the changes of `set --json` can have `geometry` too. A removed block has its number in the old file, every other entry the number in the new one. <!-- D:OY -->
@@ -1107,6 +1121,8 @@ sdc nif set meshes\armor\iron "shader_type=Environment Map" slot5=textures\cubem
 
 - **Without `--shape` and `--node` every shape is changed.** Give either one more than once to name several. A mesh that lacks one of them is listed as failed. <!-- D:KB2 -->
 - **Slots count from 1:** `slot1` is the diffuse, `slot2` the normal map, `slot5` the cubemap, `slot6` its mask.
+- **A value that changes over time:** `animate.emissive_multiple=0:0.5,1:2,2:0.5` gives seconds and values; a colour is `r/g/b`. A new controller loops. One that is there keeps its frequency and its cycle, and a note says when the line then doesn't play as written. One that is switched off has no line in `info`, and `set` switches it on. `info` shows the line a mesh has, and `=none` removes it. A value that a clip drives is refused: change the clip in the window. The values are `refraction_strength`, `env_map_scale`, `glossiness`, `specular_strength`, `emissive_multiple`, `shader_alpha`, `uv_offset.u`, `uv_offset.v`, `uv_scale.u`, `uv_scale.v`, `specular_color`, `emissive_color` and `alpha.threshold`. <!-- D:QB3 -->
+- **Transparency:** `alpha.flags` and `alpha.threshold` make the alpha property on a shape that you name with `--shape` and that has none, and a note says so. Without `--shape` such a shape is skipped, and a file fails when none of its shapes has the property. <!-- D:QB4 -->
 - **`name=` renames** one shape or node, also where the file's own clips and palettes name it. <!-- D:KD6 -->
 - **For a field that `info` doesn't show,** find its path with `dump` and set it on one block of one file: `sdc nif set a.nif --block 5 "Rigid Body Info.Mass=4" -o out`. <!-- D:KD7 -->
 - **One vertex** is such a field: `"Vertex Data[12].Vertex=1,2,3"` on an SE shape (on its `NiSkinPartition` block when it is skinned), `"Vertices[12]=1,2,3"` on the data block of an LE one. The bounding sphere stays as it was; `check` tells when it no longer holds the vertices.
@@ -1132,6 +1148,60 @@ Only colours (`_c`) and eye data (`_eye`) go back in, and only for a shape whose
 `export` leaves a triangle that names a vertex past the last out, and passes a position that is no number on; its row says so.
 
 The arrays of a shape: `_v` positions, `_uv`, `_n` normals, `_tan`, `_bit`, `_t` triangles, `_c` colours, `_eye`, `_tex` texture paths, `_world` its place (with the rotation of the top node, which the game leaves out), and for a skin `_W` weights, `_bones`, `_skin2bone`, `_root2skin`, `_part`. `names` lists the shapes and `blocks` their block numbers. `_tan` points along the V of the UVs and `_bit` along their U, as the file names them. `nodes`, `nodeparents` (an index into `nodes`, -1 for none) and `nodeworld` are the node tree. <!-- D:KR2 -->
+
+### Put a shape into a mesh
+
+```powershell
+sdc nif shape lantern.nif --from Frame.npz --replace Lantern:0 -o step1
+sdc nif shape step1\lantern.nif --from Glass.npz --like Lantern:0 -o step2
+```
+
+- **`--replace`** gives the shape new vertices and triangles, in any number. Its name, place, shader, textures, alpha, extra data and collision stay. <!-- D:QC1 -->
+- **`--like`** makes a new shape with a copy of that shape's shader, texture set and alpha, named as in the `.npz`, under the same node (`--under` for another). It has no place of its own: `_v` counts from the node. <!-- D:QC1 -->
+- **The arrays** are those `export` writes: `<name>_v` and `_t`, and `_uv`, `_n`, `_c`, `_tan`, `_bit` as far as there are any. `_v`, `_n` and `_tan` count from the shape, not from the root; `_world` is not applied. A note says where the shape stands when that isn't at the root, or when `_world` says otherwise. UVs have V downwards. A triangle's front is where its corners run counterclockwise. An `.npz` with several shapes needs `--name`. <!-- D:QC2 -->
+- **Sdc works out** the tangents when there are none (give `_tan` and `_bit` both or neither), the bounding sphere and the vertex layout. A normal that is no unit vector is made one. <!-- D:QC3 -->
+- **Refused:** a corner past the vertices, a value that is no finite number, more than 65,535 vertices or triangles, no UVs when the shader has textures, no normals unless the normal map is in model space, skinned shapes, eye data, and an output that is the `.npz` itself. A note names arrays it doesn't take. <!-- D:QC4 -->
+
+After it, `.tri` and BodySlide files made for the old vertices no longer fit, and the collision is as it was: `sdc nif collision --replace` makes it anew. <!-- D:QC5 -->
+
+From Blender, this script writes the active object as `<name>.npz` beside the `.blend` file (a `:` or another character a file name can't have becomes `_` in the file's name). Save the file first. The object needs a UV map. +Z is up and 1 game unit is 1.42875 cm.
+
+**Where it lands.** `_v` counts from the shape, so Blender's origin becomes the shape's zero point (with `--like`, the zero point of its node). Many shapes stand somewhere else than the mesh's zero point, and `sdc nif shape` says so in a note with the place. For such a one, model where the part is to be in the mesh, run `sdc nif export` on the mesh, put the `.npz` beside the `.blend` file and set `PLACE` to its name and the shape's (with `--like`, the node's). The script then counts `_v` from that place.
+
+```python
+import bpy, mathutils, re, numpy as np
+CM = 1.42875  # one game unit
+PLACE = None  # for a shape that has a place of its own: ("dagger.npz", "Scb")
+obj = bpy.context.active_object
+place = mathutils.Matrix()
+if PLACE:
+    z, at = np.load(bpy.path.abspath("//" + PLACE[0])), PLACE[1] + "_world"
+    of = z[at] if at in z else z["nodeworld"][list(z["nodes"]).index(PLACE[1])]
+    place = mathutils.Matrix(of.tolist())
+units = mathutils.Matrix.Scale(100 * bpy.context.scene.unit_settings.scale_length / CM, 4)
+into = place.inverted() @ units @ obj.matrix_world
+mesh = obj.evaluated_get(bpy.context.evaluated_depsgraph_get()).to_mesh()
+turn = into.to_3x3().inverted().transposed()  # for normals
+mirrored = into.determinant() < 0
+uv = mesh.uv_layers.active.data
+keys, verts, tris = {}, [], []
+for t in mesh.loop_triangles:
+    for i in (reversed(t.loops) if mirrored else t.loops):
+        v = mesh.loops[i].vertex_index
+        n = tuple((turn @ mesh.corner_normals[i].vector).normalized())  # sharp edges have two
+        key = (v, *uv[i].uv, *(round(x, 4) for x in n))  # and so do UV seams
+        if key not in keys:
+            keys[key] = len(verts)
+            verts.append((*(into @ mesh.vertices[v].co), uv[i].uv[0], 1 - uv[i].uv[1], *n))
+        tris.append(keys[key])
+a = np.array(verts, np.float32)
+out = {obj.name + "_v": a[:, :3], obj.name + "_uv": a[:, 3:5], obj.name + "_n": a[:, 5:],
+       obj.name + "_t": np.array(tris, np.int32).reshape(-1, 3)}
+if PLACE:
+    out[obj.name + "_world"] = np.array(place, np.float32)
+file = re.sub(r'[\x00-\x1f<>:"/\\|?*]', "_", obj.name) + ".npz"
+np.savez(bpy.path.abspath("//" + file), **out)
+```
 
 ### Draw a mesh
 
@@ -1254,7 +1324,7 @@ Exit codes: 0 done; 1 a mesh failed, was refused or kept, or you cancelled befor
 
 ### What it can't do
 
-Import geometry or add vertices and triangles, make UVs or weights, write `.hkx` files, or change LE meshes other than converting them (single values of an LE block `set --block` still changes). I tried doors, collision and converted meshes in the game and they work there, but look at yours in the game too before you release it. <!-- D:OC1,OC2,OC3,OC5 -->
+Make or change skinned geometry, make UVs or weights, read .fbx, .obj or .blend files, write `.hkx` files, or change LE meshes other than converting them (single values of an LE block `set --block` still changes). I tried doors, collision and converted meshes in the game and they work there, but look at yours in the game too before you release it. <!-- D:OC1,OC2,OC3,OC5 -->
 
 ## Cubemaps from the command line
 

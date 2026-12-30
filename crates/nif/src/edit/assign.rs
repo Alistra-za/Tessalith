@@ -1,10 +1,11 @@
 //! Names and values for scripted edits: `name=value` in, a [`Step`] out (Notes KB, KD). The names [`object_fields`]
 //! prints are the names [`parse`] takes.
-use super::validate::{type_flag_errors, type_slsf2_fix};
+use super::validate::{type_flag_errors, type_slsf2_fix, validate_ops, LSCC, LSCF, TESTREF};
 use super::vertex::{Channel, Eye};
-use super::{anchor_role, euler, Op, Owner, Role};
+use super::{anchor_role, euler, keys_of_in, Anchor, Op, Owner, Role};
 use crate::fields::{locate, Field, Value};
 use crate::header::Header;
+use crate::keys::{Key, KeyData, KeyGroup};
 use crate::material::{SHADER_TYPES, SLSF1_NAMES, SLSF2_NAMES};
 use crate::model::NifModel;
 use crate::props::{decode_effect, LightingTrailer};
@@ -52,7 +53,54 @@ pub enum What {
     Name(String),
     /// Not for [`step`]: [`super::vertex::set`] rewrites the block.
     Vertex(Channel),
+    /// The keys of the controller that drives a value; none takes it out.
+    Animate {
+        of: Animated,
+        keys: Option<KeyData>,
+    },
 }
+
+/// A value a controller can drive, by the name after `animate.`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Animated {
+    pub name: &'static str,
+    class: &'static str,
+    var: Option<u32>,
+}
+
+impl Animated {
+    pub fn owner(self) -> Owner {
+        match self.class {
+            TESTREF => Owner::Alpha,
+            _ => Owner::Shader,
+        }
+    }
+}
+
+const fn animated(name: &'static str, class: &'static str, var: Option<u32>) -> Animated {
+    Animated { name, class, var }
+}
+
+/// What the editor offers (its float and colour variables, and the alpha test's threshold).
+const ANIMATE: [Animated; 13] = [
+    animated("refraction_strength", LSCF, Some(0)),
+    animated("env_map_scale", LSCF, Some(8)),
+    animated("glossiness", LSCF, Some(9)),
+    animated("specular_strength", LSCF, Some(10)),
+    animated("emissive_multiple", LSCF, Some(11)),
+    animated("shader_alpha", LSCF, Some(12)),
+    animated("uv_offset.u", LSCF, Some(20)),
+    animated("uv_scale.u", LSCF, Some(21)),
+    animated("uv_offset.v", LSCF, Some(22)),
+    animated("uv_scale.v", LSCF, Some(23)),
+    animated("specular_color", LSCC, Some(0)),
+    animated("emissive_color", LSCC, Some(1)),
+    animated("alpha.threshold", TESTREF, None),
+];
+const ANIMATE_PREFIX: &str = "animate.";
+/// Active, loops, and takes its time from the game's clock: what the editor gives a new controller.
+const CTRL_FLAGS: u16 = 0x48;
+const CTRL_ACTIVE: u32 = 0x08;
 
 /// Why a `name=value` was refused. `word` is what to look for in `known` when the name may be misspelt; both are
 /// empty when the name was right.
@@ -69,6 +117,8 @@ pub enum Lacks {
     Shader,
     Alpha,
     Field(String),
+    /// A clip drives the value, and it has the keys.
+    Managed(String),
 }
 
 const SHADER_TYPE: &str = "shader_type";
@@ -251,6 +301,17 @@ pub fn parse(text: &str) -> Result<Assignment, BadAssignment> {
         return done(name, What::Effect { path, value });
     }
     let value = value.trim();
+    if let Some(of) = ANIMATE
+        .iter()
+        .find(|a| is(&format!("{ANIMATE_PREFIX}{}", a.name)))
+    {
+        let name = format!("{ANIMATE_PREFIX}{}", of.name);
+        let keys = match value.eq_ignore_ascii_case("none") {
+            true => None,
+            false => Some(keys(*of, value).map_err(|e| refused(format!("{name}={value}: {e}")))?),
+        };
+        return done(&name, What::Animate { of: *of, keys });
+    }
     let numbers = |n: usize| {
         let good = value
             .split(',')
@@ -361,8 +422,303 @@ pub fn parse(text: &str) -> Result<Assignment, BadAssignment> {
     Err(BadAssignment {
         text: format!("{name}: no such field"),
         word: name.to_string(),
-        known: names(),
+        // Every value that animates has a plain name too: beside it, none would be the one closest name.
+        known: names()
+            .into_iter()
+            .filter(|n| n.starts_with(ANIMATE_PREFIX) == name.starts_with(ANIMATE_PREFIX))
+            .collect(),
     })
+}
+
+/// `seconds:number,…` as linear keys, a colour's number as `r/g/b`; refused as the editor refuses them.
+fn keys(of: Animated, value: &str) -> Result<KeyData, String> {
+    let colour = of.class == LSCC;
+    let form = match colour {
+        true => "it takes seconds:r/g/b,… or none",
+        false => "it takes seconds:number,… or none",
+    };
+    let number = |s: &str| s.trim().parse::<f32>().map_err(|_| form.to_string());
+    fn linear<T>(time: f32, value: T) -> Key<T> {
+        Key {
+            time,
+            value,
+            forward: None,
+            backward: None,
+            tbc: None,
+        }
+    }
+    let (mut floats, mut colours) = (vec![], vec![]);
+    for key in value.split(',') {
+        let (time, v) = key.split_once(':').ok_or(form)?;
+        let time = number(time)?;
+        match colour {
+            false => floats.push(linear(time, number(v)?)),
+            true => {
+                let v = v.split('/').map(number).collect::<Result<Vec<_>, _>>()?;
+                let v: [f32; 3] = v.try_into().map_err(|_| form)?;
+                colours.push(linear(time, v));
+            }
+        }
+    }
+    let keys = match colour {
+        false => KeyData::Float(KeyGroup {
+            key_type: Some(1),
+            keys: floats,
+        }),
+        true => KeyData::Pos(KeyGroup {
+            key_type: Some(1),
+            keys: colours,
+        }),
+    };
+    // Only the anchor's block goes into the answer, and nobody reads it.
+    let at = Anchor {
+        block: 0,
+        kind: String::new(),
+        shape: None,
+        role: Role::Shader,
+    };
+    let add = Op::AddController {
+        at,
+        class: of.class.into(),
+        var: of.var,
+        keys: keys.clone(),
+        flags: CTRL_FLAGS,
+        freq: 1.0,
+        start: 0.0,
+        stop: 0.0,
+    };
+    match validate_ops(&[add]).into_iter().next() {
+        Some(w) => Err(w.text),
+        None => Ok(keys),
+    }
+}
+
+/// Each key's time and numbers.
+fn points(k: &KeyData) -> Vec<(f32, Vec<f32>)> {
+    match k {
+        KeyData::Float(g) => g.keys.iter().map(|k| (k.time, vec![k.value])).collect(),
+        KeyData::Pos(g) => g.keys.iter().map(|k| (k.time, k.value.to_vec())).collect(),
+        KeyData::Bool(_) => vec![],
+    }
+}
+
+/// Times and values alone: what a line says, whatever tangents the curve has.
+fn same_points(a: &KeyData, b: &KeyData) -> bool {
+    let bits = |k| -> Vec<(u32, Vec<u32>)> {
+        let all = points(k).into_iter();
+        all.map(|(t, v)| (t.to_bits(), v.iter().map(|v| v.to_bits()).collect()))
+            .collect()
+    };
+    bits(a) == bits(b)
+}
+
+/// The controllers on the property that drive what `of` names, in chain order.
+fn drivers(m: &NifModel, property: u32, of: Animated) -> Vec<u32> {
+    let prop = match of.owner() {
+        Owner::Shader => m.lighting.get(&property).map(|l| &l.prop),
+        Owner::Alpha => m.alphas.get(&property).map(|a| &a.prop),
+    };
+    let chain = prop.map(|p| p.ctrls.as_slice()).unwrap_or_default();
+    let drives = |c: &&u32| {
+        let c = m.ctrls.get(*c);
+        c.is_some_and(|c| &*c.class == of.class && c.var == of.var)
+    };
+    chain.iter().filter(drives).copied().collect()
+}
+
+fn active(m: &NifModel, ctrl: u32) -> bool {
+    let c = m.ctrls.get(&ctrl);
+    c.is_some_and(|c| u32::from(c.flags) & CTRL_ACTIVE != 0)
+}
+
+/// What the controller that gets the keys keeps, and why the line isn't what plays.
+pub fn animation_notes(
+    h: &Header,
+    b: &[u8],
+    m: &NifModel,
+    shape: u32,
+    a: &Assignment,
+) -> Vec<String> {
+    let What::Animate {
+        of,
+        keys: Some(keys),
+    } = &a.what
+    else {
+        return vec![];
+    };
+    let role = match of.owner() {
+        Owner::Shader => Role::Shader,
+        Owner::Alpha => Role::Alpha,
+    };
+    let property = anchor_role(m, Some(shape), role);
+    let last = property.and_then(|p| drivers(m, p.block, *of).last().copied());
+    let Some(c) = last
+        .filter(|&c| !m.managed(c))
+        .and_then(|c| m.ctrls.get(&c))
+    else {
+        return vec![];
+    };
+    let mut v = vec![];
+    if c.frequency != 1.0 {
+        v.push(format!(
+            "the controller keeps its frequency of {}, so the seconds of the keys aren't the game's",
+            c.frequency
+        ));
+    }
+    match (c.flags >> 1) & 3 {
+        0 => {}
+        1 => v.push("the controller keeps its cycle, which runs there and back".into()),
+        _ => v.push("the controller keeps its cycle, which plays once".into()),
+    }
+    let times = points(keys);
+    let same = keys_of_in(h, b, m, c.block, None).is_ok_and(|now| same_points(&now, keys));
+    let cut =
+        times.first().is_some_and(|k| k.0 < c.start) || times.last().is_some_and(|k| k.0 > c.stop);
+    if !active(m, c.block) {
+        v.push("the controller was switched off and is on now".into());
+    } else if same && cut {
+        v.push(format!(
+            "keys are cut off: the controller runs from {} to {} seconds",
+            c.start, c.stop
+        ));
+    }
+    v
+}
+
+/// The `animate.` lines of a shape: of each value the controller that plays, the last one, when its keys can be given
+/// back. A clip's controller and one that is switched off are left out: what they have doesn't play.
+fn animations(h: &Header, b: &[u8], m: &NifModel, shape: u32) -> Vec<(String, String)> {
+    let line = |of: &Animated| {
+        let role = match of.owner() {
+            Owner::Shader => Role::Shader,
+            Owner::Alpha => Role::Alpha,
+        };
+        let property = anchor_role(m, Some(shape), role)?.block;
+        let ctrl = *drivers(m, property, *of).last()?;
+        // A line says that the value plays.
+        let plays = !m.managed(ctrl) && active(m, ctrl);
+        let keys = keys_of_in(h, b, m, ctrl, None).ok().filter(|_| plays)?;
+        let value: Vec<String> = points(&keys)
+            .iter()
+            .map(|(t, v)| {
+                let v: Vec<String> = v.iter().map(f32::to_string).collect();
+                format!("{t}:{}", v.join("/"))
+            })
+            .collect();
+        let name = format!("{ANIMATE_PREFIX}{}", of.name);
+        let value = value.join(",");
+        parse(&format!("{name}={value}")).ok()?;
+        Some((name, value))
+    };
+    ANIMATE.iter().filter_map(line).collect()
+}
+
+/// The operations that give `shape` the controller `of` names with these keys, or take it out.
+fn animate(
+    h: &Header,
+    b: &[u8],
+    m: &NifModel,
+    shape: u32,
+    of: Animated,
+    keys: Option<&KeyData>,
+) -> Result<Vec<Op>, Lacks> {
+    let (role, lacks) = match of.owner() {
+        Owner::Shader => (Role::Shader, Lacks::Shader),
+        Owner::Alpha => (Role::Alpha, Lacks::Alpha),
+    };
+    let property = anchor_role(m, Some(shape), role).ok_or(lacks)?;
+    let have = drivers(m, property.block, of);
+    let ctrl = |nth: usize| {
+        let role = Role::Ctrl {
+            owner: of.owner(),
+            class: of.class.into(),
+            var: of.var,
+            nth: nth as u32,
+        };
+        anchor_role(m, Some(shape), role)
+            .ok_or(Lacks::Field(format!("{ANIMATE_PREFIX}{}", of.name)))
+    };
+    let Some(keys) = keys else {
+        // From the last one, so that the places of the others stay.
+        let all = (0..have.len()).rev();
+        return all
+            .map(|n| Ok(Op::RemoveController { at: ctrl(n)? }))
+            .collect();
+    };
+    let times = points(keys);
+    let (start, stop) = (
+        times.first().map_or(0.0, |k| k.0),
+        times.last().map_or(0.0, |k| k.0),
+    );
+    let Some(&last) = have.last() else {
+        return Ok(vec![Op::AddController {
+            at: property,
+            class: of.class.into(),
+            var: of.var,
+            keys: keys.clone(),
+            flags: CTRL_FLAGS,
+            freq: 1.0,
+            start,
+            stop,
+        }]);
+    };
+    // Keys that can't be read leave an empty base, and the editor says why it can't edit them.
+    let empty = |k: &KeyData| match k {
+        KeyData::Pos(_) => KeyData::Pos(KeyGroup {
+            key_type: None,
+            keys: vec![],
+        }),
+        _ => KeyData::Float(KeyGroup {
+            key_type: None,
+            keys: vec![],
+        }),
+    };
+    let base = keys_of_in(h, b, m, last, None).unwrap_or_else(|_| empty(keys));
+    let same = same_points(&base, keys);
+    // One that is off gets its times and is switched on, also when it has the keys.
+    if same && active(m, last) {
+        return Ok(vec![]);
+    }
+    if m.managed(last) {
+        return Err(Lacks::Managed(format!("{ANIMATE_PREFIX}{}", of.name)));
+    }
+    let at = ctrl(have.len() - 1)?;
+    let mut ops = vec![];
+    // Keys that are there keep their tangents.
+    if !same {
+        ops.push(Op::SetKeys {
+            at: at.clone(),
+            clip: None,
+            clip_name: None,
+            keys: keys.clone(),
+            base,
+        });
+    }
+    // The controller's own times cut the keys off.
+    for (field, time) in [(Field::StartTime, start), (Field::StopTime, stop)] {
+        let value = Value::F32(time.to_bits());
+        let (_, base) = locate(h, b, last as usize, field)
+            .map_err(|_| Lacks::Field(format!("{ANIMATE_PREFIX}{}", of.name)))?;
+        if base != value {
+            ops.push(Op::SetField {
+                at: at.clone(),
+                field,
+                value,
+                base,
+            });
+        }
+    }
+    let flags = m.ctrls.get(&last).map_or(0, |c| u32::from(c.flags));
+    if flags & CTRL_ACTIVE == 0 {
+        ops.push(Op::SetBits {
+            at,
+            field: Field::CtrlFlags,
+            mask: CTRL_ACTIVE,
+            value: CTRL_ACTIVE,
+            base: flags,
+        });
+    }
+    Ok(ops)
 }
 
 fn slot_name(slot: u32) -> String {
@@ -406,6 +762,11 @@ pub fn names() -> Vec<String> {
     v.extend([ROTATION, NAME].map(String::from));
     v.extend(VERTEX.map(String::from));
     v.extend(flags().map(|(_, _, n)| format!("{FLAG}{n}")));
+    v.extend(
+        ANIMATE
+            .iter()
+            .map(|a| format!("{ANIMATE_PREFIX}{}", a.name)),
+    );
     v
 }
 
@@ -557,6 +918,7 @@ pub fn object_fields(h: &Header, b: &[u8], m: &NifModel, object: u32) -> Vec<(St
     let blocks = [shader, set, alpha, Some(object)].into_iter().flatten();
     let mut v: Vec<_> = blocks.flat_map(|x| block_fields(h, b, m, x)).collect();
     v.retain(|f| f.0 != NAME);
+    v.extend(animations(h, b, m, object));
     v
 }
 
@@ -618,6 +980,11 @@ pub fn step(
     match &a.what {
         What::Effect { path, value } => one(effect, path, value),
         What::Fields(Owner::Alpha, _) => ops(h, b, m, object, a).map(Step::Ops),
+        What::Animate { of, .. } => match of.owner() {
+            Owner::Alpha => ops(h, b, m, object, a).map(Step::Ops),
+            // The editor animates lighting shaders only.
+            Owner::Shader => Err(Lacks::Field("lighting shader".into())),
+        },
         What::Fields(Owner::Shader, fields) => {
             let on_effect = |f: &Field| {
                 Some(match f {
@@ -681,6 +1048,9 @@ pub fn ops(
         }
         return Ok(v);
     }
+    if let What::Animate { of, keys } = &a.what {
+        return animate(h, b, m, shape, *of, keys.as_ref());
+    }
     if let What::Effect { .. }
     | What::Object { .. }
     | What::Rotation(_)
@@ -703,6 +1073,7 @@ pub fn ops(
     };
     Ok(match &a.what {
         What::Fields(..)
+        | What::Animate { .. }
         | What::Effect { .. }
         | What::Object { .. }
         | What::Rotation(_)

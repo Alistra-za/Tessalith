@@ -127,6 +127,16 @@ fn commands() -> Vec<NifCommand> {
             node: "N".into(),
             children: vec!["p".into()],
         },
+        NifCommand::Shape {
+            file: "a.nif".into(),
+            shape: ShapeRequest {
+                from: "a.npz".into(),
+                name: Some("n".into()),
+                replace: Some("A".into()),
+                like: None,
+                under: String::new(),
+            },
+        },
         NifCommand::Collision {
             file: "a".into(),
             collision,

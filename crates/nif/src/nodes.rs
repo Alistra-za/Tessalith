@@ -1,18 +1,20 @@
-//! A new file, a new node, and the order of a node's children (Note KT). What a new node holds stays where it is in
-//! the world.
+//! A new file, a new node, the order of a node's children (Note KT), and blocks under another node (Note QB). What
+//! moves into a new node or under another one stays where it is in the world.
 use crate::blocks::{
     add, all_links, i32_at, moved, name_of, place, reached, Changed, Note, Refused,
 };
-use crate::graph::read_graph;
+use crate::geom::av::{read_av_head, AvHead};
+use crate::geom::skin_partition::block_cursor;
+use crate::graph::{hidden, read_graph, switched_off, NodeGraph, MAX_DEPTH};
 use crate::header::Header;
 use crate::model::read_model;
-use crate::motion::placed;
+use crate::motion::{placed, transformed};
 use crate::net::{encode_net, read_net};
 use crate::rename::user_of;
 use crate::schema::{self, is_a, Links};
 use crate::text::lossy;
 use crate::write::NifDoc;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub const KINDS: [&str; 4] = ["BSFadeNode", "NiNode", "NiBillboardNode", "NiSwitchNode"];
 
@@ -285,6 +287,453 @@ pub fn order(b: &[u8], node: &[u8], first: &[&[u8]]) -> Result<Changed, Refused>
     Ok(Changed {
         notes: moved((&h, b), &bytes, |i| i)?,
         bytes,
+        ..Changed::default()
+    })
+}
+
+/// What [`move_nodes`] is asked: nodes and shapes by name, or `#` and a block number.
+pub struct Move<'a> {
+    pub blocks: &'a [&'a [u8]],
+    /// The node they go under.
+    pub under: &'a [u8],
+    /// Keep the numbers, not the place in the world.
+    pub keep_local: bool,
+}
+
+/// The node or shape that `text` means.
+fn object(h: &Header, b: &[u8], text: &[u8]) -> Result<u32, Refused> {
+    let objects = || (0..h.sizes.len()).filter(|&i| is_a(h.kind(i), "NiAVObject"));
+    let named: Vec<usize> = objects()
+        .filter(|&i| !text.is_empty() && name_of(h, b, i) == text)
+        .collect();
+    match named.as_slice() {
+        [one] => return Ok(*one as u32),
+        [] => {}
+        many => {
+            return Err(Refused::Several {
+                name: lossy(text),
+                found: many.len(),
+            })
+        }
+    }
+    let number = text.strip_prefix(b"#");
+    let number = number.and_then(|n| std::str::from_utf8(n).ok()?.parse().ok());
+    number
+        .and_then(|n: usize| objects().find(|&i| i == n))
+        .map(|i| i as u32)
+        .ok_or_else(|| Refused::Move(format!("the file has no node or shape {}", lossy(text))))
+}
+
+/// `b`, an SE file, with the blocks under another node.
+pub fn move_nodes(b: &[u8], m: &Move) -> Result<Changed, Refused> {
+    let h = Header::parse(b)?;
+    let under = place(&h, b, m.under)? as u32;
+    let moves = m.blocks.iter().map(|t| Ok((object(&h, b, t)?, under)));
+    let moves = moves.collect::<Result<Vec<_>, Refused>>()?;
+    rearrange(b, &moves, m.keep_local, true)
+}
+
+type Mat3 = [[f64; 3]; 3];
+
+/// Where something is: `linear` is the turn and `scale` together.
+#[derive(Clone, Copy)]
+struct World {
+    linear: Mat3,
+    scale: f64,
+    at: [f64; 3],
+}
+
+fn times(a: &Mat3, b: &Mat3) -> Mat3 {
+    [0, 1, 2].map(|i| [0, 1, 2].map(|j| (0..3).map(|k| a[i][k] * b[k][j]).sum()))
+}
+
+fn turned(a: &Mat3, v: [f64; 3]) -> [f64; 3] {
+    [0, 1, 2].map(|i| (0..3).map(|k| a[i][k] * v[k]).sum())
+}
+
+fn determinant(a: &Mat3) -> f64 {
+    let [x, y, z] = a;
+    x[0] * (y[1] * z[2] - y[2] * z[1]) - x[1] * (y[0] * z[2] - y[2] * z[0])
+        + x[2] * (y[0] * z[1] - y[1] * z[0])
+}
+
+fn inverse(a: &Mat3) -> Option<Mat3> {
+    let d = determinant(a);
+    let cofactor = |i: usize, j: usize| {
+        let (r, s) = ((i + 1) % 3, (i + 2) % 3);
+        let (c, e) = ((j + 1) % 3, (j + 2) % 3);
+        a[r][c] * a[s][e] - a[r][e] * a[s][c]
+    };
+    let out = [0, 1, 2].map(|i| [0, 1, 2].map(|j| cofactor(j, i) / d));
+    out.as_flattened()
+        .iter()
+        .all(|v| v.is_finite())
+        .then_some(out)
+}
+
+/// The nodes and shapes of a file and what is above each.
+struct Tree<'a> {
+    h: &'a Header,
+    b: &'a [u8],
+    /// Block -> every place in a children list that names it: the node, and where in its block.
+    held: HashMap<u32, Vec<(u32, usize)>>,
+    roots: Vec<i32>,
+}
+
+impl Tree<'_> {
+    fn label(&self, block: u32) -> String {
+        match name_of(self.h, self.b, block as usize) {
+            n if n.is_empty() => format!("block {block}"),
+            n => lossy(&n),
+        }
+    }
+
+    fn head(&self, block: u32) -> Option<AvHead> {
+        let mut c = block_cursor(self.h, self.b, block as usize).ok()?;
+        read_av_head(&mut c).ok()
+    }
+
+    /// The one node above `block`.
+    fn parent(&self, block: u32) -> Result<Option<u32>, Refused> {
+        match self.held.get(&block).map(Vec::as_slice) {
+            None => Ok(None),
+            Some([(p, _)]) => Ok(Some(*p)),
+            Some(_) => Err(Refused::Move(format!(
+                "{} is a child in more than one place, so where it is can't be told",
+                self.label(block)
+            ))),
+        }
+    }
+
+    /// `block` and the nodes above it, up to the root.
+    fn chain(&self, block: u32) -> Result<Vec<u32>, Refused> {
+        let mut chain = vec![block];
+        let mut seen = BTreeSet::from([block]);
+        let mut at = block;
+        while let Some(up) = self.parent(at)? {
+            if !seen.insert(up) || chain.len() > MAX_DEPTH {
+                return Err(Refused::Move(format!(
+                    "{} is in a ring of nodes, so where it is can't be told",
+                    self.label(block)
+                )));
+            }
+            chain.push(up);
+            at = up;
+        }
+        match self.roots.contains(&(at as i32)) {
+            true => Ok(chain),
+            false => Err(Refused::Move(format!(
+                "no node holds {}, so where it is can't be told",
+                self.label(at)
+            ))),
+        }
+    }
+
+    fn world(&self, block: u32) -> Result<World, Refused> {
+        let identity = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mut w = World {
+            linear: identity,
+            scale: 1.0,
+            at: [0.0; 3],
+        };
+        for n in self.chain(block)?.into_iter().rev() {
+            let lost = || {
+                Refused::Move(format!(
+                    "the place of {} can't be read or is no number",
+                    self.label(n)
+                ))
+            };
+            let head = self.head(n).ok_or_else(lost)?;
+            let m = head.transform;
+            if !m.as_flattened().iter().all(|v| v.is_finite()) {
+                return Err(lost());
+            }
+            let own = [0, 1, 2].map(|i| [0, 1, 2].map(|j| f64::from(m[i][j])));
+            let at = turned(&w.linear, [0, 1, 2].map(|i| f64::from(m[i][3])));
+            w.at = [0, 1, 2].map(|i| w.at[i] + at[i]);
+            w.linear = times(&w.linear, &own);
+            w.scale *= f64::from(head.scale);
+        }
+        Ok(w)
+    }
+
+    /// The translation, rotation and scale that put `child` under `to` where it is now.
+    fn local(&self, child: u32, to: u32) -> Result<[f32; 13], Refused> {
+        let (of, up) = (self.world(child)?, self.world(to)?);
+        let zero = |block| {
+            Refused::Move(format!(
+                "{} has scale 0 or is below such a node",
+                self.label(block)
+            ))
+        };
+        if of.scale == 0.0 {
+            return Err(zero(child));
+        }
+        let back = inverse(&up.linear).filter(|_| up.scale != 0.0);
+        let back = back.ok_or_else(|| zero(to))?;
+        // The stored scales multiply; taking it from the matrix would round a plain 1 away.
+        let scale = of.scale / up.scale;
+        let turn = times(&back, &of.linear).map(|r| r.map(|v| v / scale));
+        let square = times(&turn, &[0, 1, 2].map(|i| [0, 1, 2].map(|j| turn[j][i])));
+        let off = (0..9).any(|k| {
+            let want = f64::from(u8::from(k / 3 == k % 3));
+            (square[k / 3][k % 3] - want).abs() > 0.01
+        });
+        if off || determinant(&turn) < 0.0 {
+            return Err(Refused::Move(format!(
+                "the rotations around {} and {} are skewed or mirrored, so its place can't be told",
+                self.label(child),
+                self.label(to)
+            )));
+        }
+        let at = turned(&back, [0, 1, 2].map(|i| of.at[i] - up.at[i]));
+        let mut out = [0.0f32; 13];
+        for i in 0..3 {
+            out[i] = at[i] as f32;
+            for j in 0..3 {
+                out[3 + 3 * i + j] = turn[i][j] as f32;
+            }
+        }
+        out[12] = scale as f32;
+        match out.iter().all(|v| v.is_finite()) {
+            true => Ok(out),
+            false => Err(zero(to)),
+        }
+    }
+}
+
+/// The nearest node with collision above `block`, and the collision object.
+fn covered(all: &[Links], g: &NodeGraph, block: u32) -> Option<(u32, u32)> {
+    let above = std::iter::successors(g.parent.get(&block).copied(), |at| {
+        g.parent.get(at).copied()
+    });
+    let mut above = above.take(MAX_DEPTH).filter_map(|i| {
+        let refs = all.get(i as usize)?.refs.iter();
+        let mut of = refs.filter(|r| r.field == "Collision Object" && r.to >= 0);
+        Some((i, of.next()?.to as u32))
+    });
+    above.next()
+}
+
+/// The nearest node above `block` that turns to the camera.
+fn billboard(h: &Header, g: &NodeGraph, block: u32) -> Option<u32> {
+    let above = std::iter::successors(g.parent.get(&block).copied(), |at| {
+        g.parent.get(at).copied()
+    });
+    let mut above = above.take(MAX_DEPTH);
+    above.find(|&i| is_a(h.kind(i as usize), "NiBillboardNode"))
+}
+
+/// Whether a constraint holds the rigid body of the node's collision.
+fn constrained(h: &Header, all: &[Links], node: u32) -> bool {
+    let named = |from: usize, field: &str| {
+        let hit = all.get(from)?.refs.iter().find(|r| r.field == field)?;
+        usize::try_from(hit.to).ok()
+    };
+    let body = named(node as usize, "Collision Object").and_then(|o| named(o, "Body"));
+    body.is_some_and(|body| {
+        (0..all.len()).any(|i| {
+            h.kind(i).windows(10).any(|w| w == b"Constraint")
+                && all[i].refs.iter().any(|r| r.to == body as i32)
+        })
+    })
+}
+
+/// `b`, an SE file, with each block of `moves` under the node beside it. All at once: what is above a new parent may
+/// move too. `behaviour`: the new parents are not the skeleton's, so a behaviour graph gets a note.
+pub fn rearrange(
+    b: &[u8],
+    moves: &[(u32, u32)],
+    keep_local: bool,
+    behaviour: bool,
+) -> Result<Changed, Refused> {
+    let h = Header::parse(b)?;
+    if h.bsver != 100 {
+        return Err(Refused::Le);
+    }
+    let all = all_links(&h, b, false)?;
+    let mut held: HashMap<u32, Vec<(u32, usize)>> = HashMap::new();
+    for i in 0..all.len() {
+        for (at, to) in slots(&all, i) {
+            if let Some(to) = u32::try_from(to).ok().filter(|&t| (t as usize) < all.len()) {
+                held.entry(to).or_default().push((i as u32, at));
+            }
+        }
+    }
+    let roots = h.roots(b)?;
+    let tree = Tree {
+        h: &h,
+        b,
+        held,
+        roots,
+    };
+    // Block -> new parent, without what has it already.
+    let mut to: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut order = vec![];
+    for &(child, under) in moves {
+        if tree.roots.contains(&(child as i32)) {
+            return Err(Refused::Move(format!(
+                "{} is the root of the file",
+                tree.label(child)
+            )));
+        }
+        tree.chain(child)?;
+        if tree.parent(child)? != Some(under) && to.insert(child, under).is_none() {
+            order.push(child);
+        }
+    }
+    for &child in &order {
+        let mut seen = BTreeSet::new();
+        let mut at = child;
+        while seen.insert(at) {
+            let up = match to.get(&at) {
+                Some(&up) => up,
+                None => match tree.parent(at)? {
+                    Some(up) => up,
+                    None => break,
+                },
+            };
+            if up == child {
+                return Err(Refused::Move(format!(
+                    "{} would be below itself",
+                    tree.label(child)
+                )));
+            }
+            at = up;
+        }
+    }
+
+    let switch = |node: u32| is_a(h.kind(node as usize), "NiSwitchNode");
+    let graph = (0..all.len()).find(|i| is_a(h.kind(*i), "BSBehaviorGraphExtraData"));
+    let graph = graph.filter(|_| behaviour).map(|graph| {
+        let of = schema::read(&h, b, graph, usize::MAX).unwrap_or_default();
+        let file = of.iter().find(|n| n.name == "Behaviour Graph File");
+        let file = file.and_then(|n| schema::text(&h.strings, n));
+        file.unwrap_or_default()
+    });
+    let set_by = transformed(&h, b, &read_model(b)?);
+    let mut doc = NifDoc::open(b)?;
+    let mut notes = vec![];
+    let mut told = |text: String| notes.push(Note::Told(text));
+
+    // The children lists first: a moved node's own numbers lie before its list, so they stay where they are.
+    let parents: BTreeSet<u32> = order
+        .iter()
+        .flat_map(|c| [tree.held[c][0].0, to[c]])
+        .collect();
+    for &node in &parents {
+        let mut d = doc.block(node).to_vec();
+        let new: Vec<u32> = order.iter().copied().filter(|c| to[c] == node).collect();
+        let lost = order.iter().filter(|c| tree.held[*c][0].0 == node);
+        let mut lost: Vec<usize> = lost.map(|c| tree.held[c][0].1).collect();
+        lost.sort_unstable();
+        let list = all[node as usize]
+            .lists
+            .iter()
+            .find(|l| l.field == "Children");
+        let list = list.ok_or_else(|| Refused::Under(tree.label(node)))?;
+        let bytes: Vec<u8> = new.iter().flat_map(|c| (*c as i32).to_le_bytes()).collect();
+        d.splice(list.end..list.end, bytes);
+        let mut count = new.len() as i32;
+        for &at in lost.iter().rev() {
+            if switch(node) {
+                d[at..at + 4].copy_from_slice(&(-1i32).to_le_bytes());
+            } else {
+                d.drain(at..at + 4);
+                count -= 1;
+            }
+        }
+        add(&mut d, list.count_at, count);
+        doc.set_block(node, d);
+    }
+
+    let g = read_graph(&h, b);
+    for &child in &order {
+        let (from, under) = (tree.held[&child][0].0, to[&child]);
+        let name = tree.label(child);
+        if !keep_local {
+            let local = tree.local(child, under)?;
+            // The translation is behind the flags.
+            let at = read_net(&h, b, child as usize)?.end + 4 - h.offsets()[child as usize];
+            let mut d = doc.block(child).to_vec();
+            for (i, v) in local.iter().enumerate() {
+                d[at + 4 * i..at + 4 * i + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            doc.set_block(child, d);
+        } else {
+            let (was, is) = (tree.world(from)?, tree.world(under)?);
+            if was.linear != is.linear || was.at != is.at {
+                told(format!(
+                    "{name}: keeps its numbers, so it is elsewhere in the world now"
+                ));
+            }
+        }
+        if switch(from) {
+            told(format!(
+                "{name}: {} counts its places, so its place there stays empty",
+                tree.label(from)
+            ));
+        }
+        if switch(under) {
+            told(format!(
+                "{name}: {} shows one child, by its number, and this is its last now",
+                tree.label(under)
+            ));
+        }
+        if let Some(by) = set_by.get(&child) {
+            told(format!(
+                "{name}: a clip or controller (block {by}) sets its place, turn or scale, by numbers from its old parent"
+            ));
+        }
+        if constrained(&h, &all, child) {
+            told(format!("{name}: a constraint holds its collision"));
+        }
+        let node = is_a(h.kind(child as usize), "NiNode");
+        if let Some(file) = graph.as_ref().filter(|_| node) {
+            told(format!(
+                "{file} may set the place of {name}, by numbers from its old parent"
+            ));
+        }
+    }
+    let bytes = doc.bytes();
+    let new = Header::parse(&bytes)?;
+    let now = read_graph(&new, &bytes);
+    for &child in &order {
+        let name = tree.label(child);
+        let was = covered(&all, &g, child);
+        if let Some((node, block)) = was.filter(|w| covered(&all, &now, child) != Some(*w)) {
+            told(format!(
+                "{name}: the collision in block {block} stays on {}, which it is no longer below",
+                tree.label(node)
+            ));
+        }
+        let gone = |g: &NodeGraph, h: &Header, b: &[u8]| {
+            hidden(g, h, b, child) || switched_off(g, h, b, child)
+        };
+        let is = gone(&now, &new, &bytes);
+        if gone(&g, &h, b) != is {
+            let what = if is { "isn't" } else { "is" };
+            told(format!(
+                "{name}: {what} shown now, as the nodes above it have it"
+            ));
+        }
+        let (was, is) = (billboard(&h, &g, child), billboard(&new, &now, child));
+        match (was, is) {
+            (was, Some(on)) if was != Some(on) => told(format!(
+                "{name}: turns with {} to the camera in game now",
+                tree.label(on)
+            )),
+            (Some(off), None) => told(format!(
+                "{name}: no longer turns with {} to the camera in game",
+                tree.label(off)
+            )),
+            _ => {}
+        }
+    }
+    notes.extend(moved((&h, b), &bytes, |i| i)?);
+    Ok(Changed {
+        bytes,
+        notes,
         ..Changed::default()
     })
 }

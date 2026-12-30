@@ -6,7 +6,7 @@ use builder::{scenes, Nif, W};
 use engine::api::CancelToken;
 use nif::edit::assign;
 use sdc_gui::nif_cmd::rows::*;
-use sdc_gui::nif_cmd::{self, set, Lookup, SetRequest, WriteTo};
+use sdc_gui::nif_cmd::{self, set, Lookup, MoveRequest, SetRequest, WriteTo};
 use std::path::{Path, PathBuf};
 
 // The commands without a load order.
@@ -2222,4 +2222,98 @@ fn what_a_node_command_can_not_start_with_is_a_usage_error() {
     let r = nif_cmd::order(&two, "", &[], &none, &to, &mut { no_row });
     assert!(r.unwrap_err().text.contains("children"));
     assert!(!to.out.exists());
+}
+
+#[test]
+fn a_shape_is_moved_under_another_node() {
+    let d = tempfile::tempdir().unwrap();
+    let mut n = builder::Nif::new(100);
+    let [root, a, b] = ["Root", "A", "B"].map(|s| n.string(s));
+    n.block("NiNode", scenes::node(root, &[], &[1, 2]));
+    n.block("NiNode", scenes::node(a, &[], &[]));
+    n.block("NiNode", scenes::node(b, &[], &[]));
+    let p = put(d.path(), "in\\a.nif", &n.bytes());
+    let out = d.path().join("out");
+    let ask = |blocks: &[&str], under: &str, as_skeleton| MoveRequest {
+        blocks: blocks.iter().map(|s| s.to_string()).collect(),
+        under: under.into(),
+        keep_local: false,
+        as_skeleton,
+    };
+    let to = into(&out);
+    let done = blocks_row(|row| {
+        nif_cmd::move_blocks(&p, &ask(&["B"], "A", false), &Lookup::default(), &to, row)
+    });
+    assert_eq!(done.state, SetState::Written);
+    let now = std::fs::read(out.join("a.nif")).unwrap();
+    let h = nif::header::Header::parse(&now).unwrap();
+    let g = nif::graph::read_graph(&h, &now);
+    assert_eq!(g.parent.get(&2), Some(&1));
+    // Nothing of the request may be passed over.
+    for bad in [
+        ask(&["B"], "A", true),
+        ask(&[], "A", false),
+        ask(&["B"], "", false),
+    ] {
+        let got = nif_cmd::move_blocks(&p, &bad, &Lookup::default(), &to, &mut |r| panic!("{r:?}"));
+        assert!(got.is_err(), "{bad:?}");
+    }
+    // A mesh without a behaviour graph has no skeleton to go by.
+    let done = blocks_row(|row| {
+        nif_cmd::move_blocks(
+            &p,
+            &ask(&[], "", true),
+            &Lookup::default(),
+            &into(&d.path().join("o2")),
+            row,
+        )
+    });
+    assert!(
+        refused(&done).contains("behaviour graph"),
+        "{}",
+        refused(&done)
+    );
+}
+
+#[test]
+fn transparency_is_made_on_a_named_shape_without_it_and_said() {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "in\\a.nif", &scenes::lsp_shape(0, &[]));
+    let out = d.path().join("out");
+    let mut req = asked(&p, &out, &["alpha.threshold=100"]);
+    // Without --shape nothing is made: a folder would get transparency on every mesh.
+    let (done, rows) = run_set(&req);
+    assert_eq!((done.exit_code, done.failed), (1, 1), "{rows:?}");
+    assert!(!out.exists());
+    req.shapes = vec!["S".into()];
+    let (done, rows) = run_set(&req);
+    assert_eq!(done.exit_code, 0, "{rows:?}");
+    let b = std::fs::read(out.join("a.nif")).unwrap();
+    assert_eq!(value(&b, 0, "alpha.flags").as_deref(), Some("4844"));
+    assert_eq!(value(&b, 0, "alpha.threshold").as_deref(), Some("100"));
+    let said = notes(&rows[0]).iter().any(|n| n.contains("had no alpha"));
+    assert!(said, "{rows:?}");
+    // Both at once make one property.
+    req.out = d.path().join("o2");
+    req.assignments = vec!["alpha.flags=4333".into(), "alpha.threshold=7".into()];
+    let (_, rows) = run_set(&req);
+    let b = std::fs::read(req.out.join("a.nif")).unwrap();
+    let h = nif::header::Header::parse(&b).unwrap();
+    assert_eq!((h.sizes.len(), notes(&rows[0]).len()), (3, 1), "{rows:?}");
+    assert_eq!(value(&b, 0, "alpha.flags").as_deref(), Some("4333"));
+}
+
+/// Another shape has the shader: keys for one would play on both.
+#[test]
+fn a_shared_shader_is_not_animated_for_one_shape() {
+    let d = tempfile::tempdir().unwrap();
+    let p = put(d.path(), "in\\a.nif", &scenes::two_shapes_one_shader());
+    let mut req = asked(&p, &d.path().join("out"), &["animate.glossiness=0:1,1:2"]);
+    req.shapes = vec!["A".into()];
+    let (_, rows) = run_set(&req);
+    assert!(
+        matches!(&rows[0], Row::Failed { why, .. } if why.contains("B uses the same block")),
+        "{rows:?}"
+    );
+    assert!(!req.out.exists());
 }

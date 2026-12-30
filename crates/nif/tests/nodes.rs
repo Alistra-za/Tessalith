@@ -8,7 +8,7 @@ use nif::header::Header;
 use nif::keys::{encode_transform, encode_transform_interp, TransformInterp, TransformKeys};
 use nif::keys::{Key, KeyGroup, Rotation};
 use nif::model::read_model;
-use nif::nodes::{add_node, file, order, NewNode, KINDS};
+use nif::nodes::{add_node, file, move_nodes, order, rearrange, Move, NewNode, KINDS};
 use nif::schema::links;
 use nif::write::block_diff;
 
@@ -768,4 +768,302 @@ fn nothing_moves_in_real_meshes() {
     told.iter()
         .for_each(|(k, v)| println!("{:6} {k} ({})", v.0, v.1));
     assert!(!told.is_empty() && !told.keys().any(|k| k.contains("MOVED")));
+}
+
+fn moved(b: &[u8], blocks: &[&[u8]], under: &[u8], keep_local: bool) -> Result<Changed, Refused> {
+    let m = Move {
+        blocks,
+        under,
+        keep_local,
+    };
+    move_nodes(b, &m)
+}
+
+/// Root (0): "Frame" (1: turned, scale 2; children A (2), B (3)), "Turn" (4: turned, scale 0.5; child C (5)).
+fn two_frames() -> Nif {
+    let mut n = Nif::new(100);
+    let [root, frame, a, b, other, c] =
+        ["Root", "Frame", "A", "B", "Turn", "C"].map(|s| n.string(s));
+    n.block("BSFadeNode", scenes::node(root, &[], &[1, 4]));
+    let turn = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    let w = av(frame, [5.0, 6.0, 7.0], turn, 2.0, -1);
+    n.block("NiNode", list(w, &[2, 3]));
+    n.block("BSTriShape", shape(a, [1.5, 20.0, -3.25], -1));
+    n.block("BSTriShape", shape(b, [2.5, 0.0, 1.0], -1));
+    let turn = [1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.0, 1.0, 0.0];
+    let w = av(other, [-4.0, 1.0, 9.0], turn, 0.5, -1);
+    n.block("NiNode", list(w, &[5]));
+    n.block("BSTriShape", shape(c, [8.0, 8.0, 8.0], -1));
+    n
+}
+
+fn told(c: &Changed) -> Vec<&str> {
+    let of = c.notes.iter().filter_map(|n| match n {
+        Note::Told(t) => Some(t.as_str()),
+        _ => None,
+    });
+    of.collect()
+}
+
+#[test]
+fn a_move_keeps_every_world_place() {
+    let b = two_frames().bytes();
+    let c = moved(&b, &[b"A", b"#1"], b"Turn", false).unwrap();
+    assert_eq!(children(&c.bytes, 0), [4], "the list loses the entry");
+    assert_eq!(children(&c.bytes, 1), [3]);
+    assert_eq!(children(&c.bytes, 4), [5, 2, 1]);
+    for block in 0..6 {
+        near(world(&b, block), world(&c.bytes, block));
+    }
+    assert_ne!(own(&b, 2), own(&c.bytes, 2));
+    assert_eq!(read_model(&c.bytes).unwrap().problems, Vec::<String>::new());
+    // Back again: the numbers it had.
+    let back = moved(&c.bytes, &[b"A"], b"Frame", false).unwrap();
+    let both = own(&b, 2).into_iter().zip(own(&back.bytes, 2));
+    assert!(both.into_iter().all(|(x, y)| (x - y).abs() < 1e-4));
+}
+
+#[test]
+fn keep_local_leaves_the_numbers() {
+    let b = two_frames().bytes();
+    let c = moved(&b, &[b"A"], b"Turn", true).unwrap();
+    assert_eq!(own(&b, 2), own(&c.bytes, 2));
+    assert_eq!(children(&c.bytes, 4), [5, 2]);
+    assert!(
+        told(&c).iter().any(|t| t.contains("keeps its numbers")),
+        "{c:?}"
+    );
+}
+
+#[test]
+fn what_has_that_parent_already_is_left() {
+    let b = two_frames().bytes();
+    assert_eq!(moved(&b, &[b"A", b"B"], b"Frame", false).unwrap().bytes, b);
+}
+
+#[test]
+fn moves_that_can_not_be_are_refused() {
+    let b = two_frames().bytes();
+    let why = |blocks: &[&[u8]], under: &[u8]| {
+        let e = moved(&b, blocks, under, false).unwrap_err();
+        e.to_string()
+    };
+    assert!(why(&[b"Root"], b"Frame").contains("root"));
+    assert!(why(&[b"Frame"], b"Frame").contains("below itself"));
+    assert!(why(&[b"Nothing"], b"Frame").contains("Nothing"));
+    assert!(why(&[b"A"], b"B").contains("no node B"));
+    // Below itself, two down.
+    let c = moved(&b, &[b"Turn"], b"Frame", false).unwrap().bytes;
+    let e = moved(&c, &[b"Frame"], b"Turn", false).unwrap_err();
+    assert!(e.to_string().contains("below itself"), "{e}");
+    // A child of two nodes.
+    let mut n = two_frames();
+    n.block("NiNode", scenes::node(-1, &[], &[2]));
+    let e = moved(&n.bytes(), &[b"A"], b"Turn", false).unwrap_err();
+    assert!(e.to_string().contains("more than one"), "{e}");
+    // No node holds it.
+    let mut n = two_frames();
+    let lone = n.string("Lone");
+    n.block("BSTriShape", shape(lone, [0.0; 3], -1));
+    let e = moved(&n.bytes(), &[b"Lone"], b"Turn", false).unwrap_err();
+    assert!(e.to_string().contains("no node holds"), "{e}");
+}
+
+#[test]
+fn a_new_parent_with_scale_zero_is_refused() {
+    let mut n = Nif::new(100);
+    let [root, zero, a] = ["Root", "Zero", "A"].map(|s| n.string(s));
+    n.block("BSFadeNode", scenes::node(root, &[], &[1, 2]));
+    n.block("NiNode", list(av(zero, [0.0; 3], PLAIN, 0.0, -1), &[]));
+    n.block("BSTriShape", shape(a, [1.0; 3], -1));
+    let e = moved(&n.bytes(), &[b"A"], b"Zero", false).unwrap_err();
+    assert!(e.to_string().contains("scale 0"), "{e}");
+    let c = moved(&n.bytes(), &[b"A"], b"Zero", true).unwrap();
+    assert_eq!(children(&c.bytes, 1), [2]);
+}
+
+#[test]
+fn a_switch_keeps_the_place_empty() {
+    let mut n = Nif::new(100);
+    let [root, switch, a, b] = ["Root", "Switch", "A", "B"].map(|s| n.string(s));
+    n.block("BSFadeNode", scenes::node(root, &[], &[1]));
+    let mut body = list(av(switch, [0.0; 3], PLAIN, 1.0, -1), &[2, 3]);
+    body.extend([3, 0, 0, 0, 0, 0]);
+    n.block("NiSwitchNode", body);
+    n.block("BSTriShape", shape(a, [1.0; 3], -1));
+    n.block("BSTriShape", shape(b, [2.0; 3], -1));
+    let c = moved(&n.bytes(), &[b"A"], b"Root", false).unwrap();
+    assert_eq!(children(&c.bytes, 1), [-1, 3]);
+    assert_eq!(children(&c.bytes, 0), [1, 2]);
+    assert!(told(&c).iter().any(|t| t.contains("place")), "{c:?}");
+}
+
+/// `two_frames` with a controller on "A" that has keys on one channel: 0 translation, 1 rotation, 2 scale.
+fn animated_a(channel: usize) -> Vec<u8> {
+    fn group<T>(on: bool, value: T) -> KeyGroup<T> {
+        let key = Key {
+            time: 0.0,
+            value,
+            forward: None,
+            backward: None,
+            tbc: None,
+        };
+        KeyGroup {
+            key_type: on.then_some(1),
+            keys: on.then_some(key).into_iter().collect(),
+        }
+    }
+    let mut n = two_frames();
+    let data = TransformKeys {
+        rotation: match channel {
+            1 => Rotation::Quat(group(true, [1.0, 0.0, 0.0, 0.0])),
+            _ => Rotation::None,
+        },
+        translation: group(channel == 0, [1.0, 2.0, 3.0]),
+        scale: group(channel == 2, 2.0),
+    };
+    let d = n.block("NiTransformData", encode_transform(&data));
+    let i = TransformInterp { data: d, ..STILL };
+    let i = n.block("NiTransformInterpolator", encode_transform_interp(&i));
+    let w = W::default().i32(-1).u16(8).f(1.0).f(0.0).f(0.0).f(1.0);
+    n.block("NiTransformController", w.i32(2).i32(i).0);
+    n.bytes()
+}
+
+/// A lid's clip turns it and nothing else; `move` changes the turn and the scale as much as the place.
+#[test]
+fn a_clip_that_moves_turns_or_scales_and_the_3d_index_are_noted() {
+    for channel in 0..3 {
+        let c = moved(&animated_a(channel), &[b"A"], b"Turn", false).unwrap();
+        assert!(
+            told(&c).iter().any(|t| t.contains("a clip or controller")),
+            "{channel}: {c:?}"
+        );
+        let index = c.notes.iter().filter(|n| matches!(n, Note::Index3d { .. }));
+        assert_eq!(index.count(), 3, "{c:?}");
+    }
+}
+
+/// Root (0) > "Switch" (1, shows its first) > "Shown" (2), "Other" (3); Root > "Out" (4) > shape "A" (5).
+fn switch_above() -> Vec<u8> {
+    let mut n = Nif::new(100);
+    let [root, switch, shown, other, out, a] =
+        ["Root", "Switch", "Shown", "Other", "Out", "A"].map(|s| n.string(s));
+    n.block("BSFadeNode", scenes::node(root, &[], &[1, 4]));
+    let mut body = list(av(switch, [0.0; 3], PLAIN, 1.0, -1), &[2, 3]);
+    body.extend([3, 0, 0, 0, 0, 0]);
+    n.block("NiSwitchNode", body);
+    n.block("NiNode", scenes::node(shown, &[], &[]));
+    n.block("NiNode", scenes::node(other, &[], &[]));
+    n.block("NiNode", scenes::node(out, &[], &[5]));
+    n.block("BSTriShape", shape(a, [1.0; 3], -1));
+    n.bytes()
+}
+
+#[test]
+fn what_a_switch_further_up_shows_or_leaves_out_is_noted() {
+    let b = switch_above();
+    let off = moved(&b, &[b"A"], b"Other", false).unwrap();
+    assert!(
+        told(&off).iter().any(|t| t.contains("isn't shown now")),
+        "{off:?}"
+    );
+    let on = moved(&off.bytes, &[b"A"], b"Out", false).unwrap();
+    assert!(
+        told(&on).iter().any(|t| t.contains("is shown now")),
+        "{on:?}"
+    );
+    let same = moved(&b, &[b"A"], b"Shown", false).unwrap();
+    assert_eq!(told(&same), Vec::<&str>::new());
+}
+
+#[test]
+fn a_node_that_is_hidden_is_noted() {
+    let mut n = two_frames();
+    let dark = n.string("Dark");
+    let mut body = list(av(dark, [0.0; 3], PLAIN, 1.0, -1), &[]);
+    body[12..16].copy_from_slice(&15u32.to_le_bytes()); // flags, bit 0: hidden
+    n.block("NiNode", body);
+    let e = moved(&n.bytes(), &[b"A"], b"Dark", false);
+    // Block 6 is in no list yet.
+    assert!(e.unwrap_err().to_string().contains("no node holds"));
+    let held = moved(&n.bytes(), &[b"Turn"], b"Root", false).unwrap();
+    assert_eq!(told(&held), Vec::<&str>::new(), "it was there");
+    let mut b = n.bytes();
+    b = added(&b, &new_node("N", "Root", &[])).bytes;
+    let mut doc = nif::write::NifDoc::open(&b).unwrap();
+    let mut d = doc.block(7).to_vec();
+    d[12..16].copy_from_slice(&15u32.to_le_bytes());
+    doc.set_block(7, d);
+    let b = doc.bytes();
+    let c = moved(&b, &[b"A"], b"N", false).unwrap();
+    assert!(
+        told(&c).iter().any(|t| t.contains("isn't shown now")),
+        "{c:?}"
+    );
+}
+
+#[test]
+fn what_turns_to_the_camera_is_noted() {
+    let mut n = Nif::new(100);
+    let [root, board, a] = ["Root", "Board", "A"].map(|s| n.string(s));
+    n.block("BSFadeNode", scenes::node(root, &[], &[1, 2]));
+    let mut body = list(av(board, [0.0; 3], PLAIN, 1.0, -1), &[]);
+    body.extend(1u16.to_le_bytes()); // mode
+    n.block("NiBillboardNode", body);
+    n.block("BSTriShape", shape(a, [1.0; 3], -1));
+    let under = moved(&n.bytes(), &[b"A"], b"Board", false).unwrap();
+    assert!(
+        told(&under).iter().any(|t| t.contains("turns with Board")),
+        "{under:?}"
+    );
+    let back = moved(&under.bytes, &[b"A"], b"Root", false).unwrap();
+    assert!(
+        told(&back).iter().any(|t| t.contains("no longer turns")),
+        "{back:?}"
+    );
+}
+
+/// "A" leaves "Frame", which has a collision object and a behaviour graph above it.
+#[test]
+fn collision_a_constraint_and_a_behaviour_graph_are_noted() {
+    let mut n = two_frames();
+    let (bged, path) = (n.string("BGED"), n.string("GenericBehaviors\\Lever.hkx"));
+    let extra = n.block(
+        "BSBehaviorGraphExtraData",
+        W::default().i32(bged).i32(path).u8(0).0,
+    );
+    let body = n.block("bhkSphereShape", W::default().u32(0).f(1.0).0);
+    let object = n.block("bhkCollisionObject", W::default().i32(1).u16(0).i32(body).0);
+    let w = W::default().u32(2).i32(body).i32(-1).u32(1);
+    n.block("bhkBallAndSocketConstraint", w.fs(&[0.0; 8]).0);
+    let b = n.bytes();
+    let mut doc = nif::write::NifDoc::open(&b).unwrap();
+    let h = header(&b);
+    let mut root = scenes::node(
+        h.strings.iter().position(|s| s == b"Root").unwrap() as i32,
+        &[extra],
+        &[1, 4],
+    );
+    doc.set_block(0, std::mem::take(&mut root));
+    // The collision object of "Frame": the ref before its children list.
+    let mut d = doc.block(1).to_vec();
+    let at = d.len() - 4 - 2 * 4 - 4 - 4;
+    d[at..at + 4].copy_from_slice(&object.to_le_bytes());
+    doc.set_block(1, d);
+    let b = doc.bytes();
+
+    let shape = moved(&b, &[b"A"], b"Turn", false).unwrap();
+    let said = told(&shape).join("\n");
+    assert!(said.contains("stays on Frame"), "{said}");
+    assert!(!said.contains("Lever.hkx"), "a shape is no node: {said}");
+    let node = moved(&b, &[b"Frame"], b"Turn", false).unwrap();
+    let said = told(&node).join("\n");
+    assert!(
+        said.contains("Lever.hkx may set the place of Frame"),
+        "{said}"
+    );
+    assert!(said.contains("a constraint holds its collision"), "{said}");
+    let skeleton = rearrange(&b, &[(1, 4)], false, false).unwrap();
+    assert!(!told(&skeleton).join("\n").contains("Lever.hkx"));
 }

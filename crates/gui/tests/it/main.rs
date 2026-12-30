@@ -242,6 +242,8 @@ mod nif_convert;
 mod nif_npz;
 #[path = "../nif_run.rs"]
 mod nif_run;
+#[path = "../nif_shape.rs"]
+mod nif_shape;
 #[path = "../nif_sources.rs"]
 mod nif_sources;
 #[path = "../nif_tells.rs"]

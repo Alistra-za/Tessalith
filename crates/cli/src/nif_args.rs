@@ -2,8 +2,8 @@
 //! command says: here are only the names.
 use clap::{Args, Subcommand, ValueEnum};
 use engine::nif_wire::{
-    CollisionRequest, Inputs, Lookup, NifCommand, NifRequest, NodeRequest, RenderRequest,
-    SetRequest, WriteTo,
+    CollisionRequest, Inputs, Lookup, MoveRequest, NifCommand, NifRequest, NodeRequest,
+    RenderRequest, SetRequest, ShapeRequest, WriteTo,
 };
 use std::path::{Path, PathBuf};
 
@@ -65,6 +65,9 @@ pub enum NifCmd {
     /// Change values: textures, flags, shader and alpha values, names, places. The input files stay as they are.
     ///
     /// `sdc nif info` shows the names. Without --shape and --node every shape is meant.
+    ///
+    /// `animate.emissive_multiple=0:0.5,1:2` is a value that changes over the seconds, looping when new (a colour r/g/b);
+    /// =none removes it. `alpha.flags` and `alpha.threshold` make the property on a shape named with --shape.
     ///
     /// --block with `sdc nif dump`'s paths also moves single vertices: `Vertex Data[12].Vertex=1,2,3` on an SE shape (on its
     /// NiSkinPartition block when skinned), `Vertices[12]=1,2,3` on an LE shape's data block. The bounding sphere stays.
@@ -199,10 +202,40 @@ pub enum NifCmd {
         #[command(flatten)]
         common: Common,
     },
+    /// Put nodes or shapes under another node. They stay where they are in the world.
+    Move {
+        /// A .nif file. It stays as it is.
+        file: PathBuf,
+        /// A node or shape that moves, by name or # and its number; may be given more than once.
+        #[arg(long, value_name = "NAME", required_unless_present = "as_skeleton")]
+        block: Vec<String>,
+        /// The node it goes under, by name or # and its number.
+        #[arg(long, value_name = "NAME", required_unless_present = "as_skeleton")]
+        under: Option<String>,
+        /// Keep the numbers, not the place in the world.
+        #[arg(long)]
+        keep_local: bool,
+        /// Every bone to where the mesh's own animation skeleton has it, as `check` asks.
+        #[arg(long, conflicts_with_all = ["block", "under", "keep_local"])]
+        as_skeleton: bool,
+        #[command(flatten)]
+        to: To,
+        #[command(flatten)]
+        common: Common,
+    },
     /// Give a node collision, made from its shapes.
     ///
     /// SHAPE is a shape's name, # and its number, or `all` for one around each.
     Collision(CollisionArgs),
+    /// Put a static shape from a .npz into a mesh, in place of one or as a new one.
+    ///
+    /// The arrays are those of `sdc nif export`: <name>_v and _t, and _uv, _n, _c, _tan and _bit as far as there are
+    /// any. _v, _n and _tan count from the shape itself (with --like: from its node), not from the root: <name>_world
+    /// is not applied. UVs have V downwards, and a triangle's front is where its corners run counterclockwise.
+    ///
+    /// Tangents, bounding sphere and vertex layout are worked out. Collision stays. The manual's page on `sdc nif` has
+    /// a Blender script that writes the .npz.
+    Shape(ShapeArgs),
 }
 
 /// The meshes of a command that takes many.
@@ -461,6 +494,33 @@ pub struct CollisionArgs {
     pub common: Common,
 }
 
+#[derive(Args)]
+#[command(group(clap::ArgGroup::new("target").required(true).args(["replace", "like"])))]
+pub struct ShapeArgs {
+    /// A .nif file. It stays as it is.
+    pub file: PathBuf,
+    /// The .npz with the arrays.
+    #[arg(long, value_name = "FILE")]
+    pub from: PathBuf,
+    /// The shape of the .npz, when it has several.
+    #[arg(long)]
+    pub name: Option<String>,
+    /// The shape that gets the arrays, by name or # and its number: name, place, shader, alpha, extra data and
+    /// collision stay.
+    #[arg(long, value_name = "SHAPE")]
+    pub replace: Option<String>,
+    /// A new shape, with copies of this one's shader, texture set and alpha, and the name it has in the .npz.
+    #[arg(long, value_name = "SHAPE")]
+    pub like: Option<String>,
+    /// The node of the new shape, by name or # and its number (default: the node of --like).
+    #[arg(long, value_name = "NODE", conflicts_with = "replace")]
+    pub under: Option<String>,
+    #[command(flatten)]
+    pub to: To,
+    #[command(flatten)]
+    pub common: Common,
+}
+
 /// Without `nan` and `inf`, which a request can't hold.
 fn number(text: &str) -> Result<f32, String> {
     let n = text.trim().parse().ok().filter(|n: &f32| n.is_finite());
@@ -606,6 +666,23 @@ pub fn request(cmd: NifCmd, cwd: PathBuf) -> Result<(NifRequest, bool), String> 
             };
             (command, to.into(), common)
         }
+        NifCmd::Move {
+            file,
+            block,
+            under,
+            keep_local,
+            as_skeleton,
+            to,
+            common,
+        } => {
+            let moves = MoveRequest {
+                blocks: block,
+                under: under.unwrap_or_default(),
+                keep_local,
+                as_skeleton,
+            };
+            (NifCommand::Move { file, moves }, to.into(), common)
+        }
         NifCmd::Collision(a) => {
             let kinds = [
                 ("box", a.boxes),
@@ -629,6 +706,20 @@ pub fn request(cmd: NifCmd, cwd: PathBuf) -> Result<(NifRequest, bool), String> 
             };
             let file = a.file;
             let command = NifCommand::Collision { file, collision };
+            (command, a.to.into(), a.common)
+        }
+        NifCmd::Shape(a) => {
+            let shape = ShapeRequest {
+                from: a.from,
+                name: a.name,
+                replace: a.replace,
+                like: a.like,
+                under: a.under.unwrap_or_default(),
+            };
+            let command = NifCommand::Shape {
+                file: a.file,
+                shape,
+            };
             (command, a.to.into(), a.common)
         }
     };

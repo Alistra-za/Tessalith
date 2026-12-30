@@ -1,15 +1,17 @@
 //! `remove` and `copy`: whole blocks out of a NIF, or from one into another (Note KC). `new`, `node` and `order`: a
-//! new file, a new node, and the order of a node's children (Note KT).
+//! new file, a new node, and the order of a node's children (Note KT). `move`: blocks under another node (Note QB).
+use super::bones::Bones;
 use super::files::{is_nif, one, Input};
 use super::out::{kept, no_clash, real_output, usage, write};
-use super::rows::{Done, Finding, NodeRequest, Row, SetState, Usage, WriteTo};
+use super::rows::{Done, Finding, MoveRequest, NodeRequest, Row, SetState, Usage, WriteTo};
 use super::sources::Sources;
 use super::{guarded, read, Lookup, Tally};
+use engine::publish::path_key;
 use nif::blocks::{Changed, Note, Refused};
 use nif::edit::validate::validate;
 use nif::header::Header;
 use nif::model::read_model;
-use nif::nodes::NewNode;
+use nif::nodes::{Move, NewNode};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use vfs::archive::safe_rel;
@@ -136,6 +138,47 @@ pub fn order(
     })
 }
 
+/// `file` with blocks under another node: the ones named, or the bones as the mesh's animation skeleton has them. One
+/// [`Row::Blocks`].
+pub fn move_blocks(
+    file: &Path,
+    req: &MoveRequest,
+    lookup: &Lookup,
+    to: &WriteTo,
+    row: &mut dyn FnMut(Row),
+) -> Result<Done, Usage> {
+    let chosen = !req.blocks.is_empty() || !req.under.is_empty() || req.keep_local;
+    if req.as_skeleton && chosen {
+        return usage("--as-skeleton says what moves and where; give nothing else".into());
+    }
+    if !req.as_skeleton && (req.blocks.is_empty() || req.under.is_empty()) {
+        return usage("name what moves (--block) and the node it goes under (--under)".into());
+    }
+    let under = nif::text::win1252(&req.under).or_else(usage)?;
+    let blocks = names(&req.blocks)?;
+    let blocks: Vec<&[u8]> = blocks.iter().map(Vec::as_slice).collect();
+    change(&[file], None, lookup, to, row, |b| {
+        if !req.as_skeleton {
+            let m = Move {
+                blocks: &blocks,
+                under: &under,
+                keep_local: req.keep_local,
+            };
+            return nif::nodes::move_nodes(&b[0], &m);
+        }
+        let moves = as_skeleton(file, &b[0], lookup).map_err(Refused::Move)?;
+        nif::nodes::rearrange(&b[0], &moves, false, false)
+    })
+}
+
+/// Read again, only for this: `change` keeps its own.
+fn as_skeleton(file: &Path, b: &[u8], lookup: &Lookup) -> Result<Vec<(u32, u32)>, String> {
+    let sources = Sources::new(lookup).map_err(|e| e.text)?;
+    let file = one(file, &sources).map_err(|e| e.text)?;
+    let m = read_model(b).map_err(|e| e.to_string())?;
+    Bones::default().moves(&file, b, &m, &sources, lookup)
+}
+
 fn one_of(kind: &str, kinds: &[&str]) -> Result<(), Usage> {
     match kinds.contains(&kind) {
         true => Ok(()),
@@ -165,6 +208,19 @@ pub(super) fn change(
     row: &mut dyn FnMut(Row),
     f: impl FnOnce(&[Vec<u8>]) -> Result<Changed, Refused>,
 ) -> Result<Done, Usage> {
+    change_sparing(inputs, None, block, lookup, to, row, f)
+}
+
+/// [`change`] with a file that is no mesh and must not be written over either, and the option that named it.
+pub(super) fn change_sparing(
+    inputs: &[&Path],
+    spared: Option<(&Path, &str)>,
+    block: Option<u32>,
+    lookup: &Lookup,
+    to: &WriteTo,
+    row: &mut dyn FnMut(Row),
+    f: impl FnOnce(&[Vec<u8>]) -> Result<Changed, Refused>,
+) -> Result<Done, Usage> {
     let sources = Sources::new(lookup)?;
     let files = inputs.iter().map(|p| one(p, &sources));
     let files = files.collect::<Result<Vec<_>, _>>()?;
@@ -184,6 +240,15 @@ pub(super) fn change(
         why,
     };
     let dest = out.join(&files[last].rel);
+    if let Some((file, option)) = spared {
+        let real = |p: &Path| std::fs::canonicalize(p).ok().map(|p| path_key(&p));
+        if real(&dest).is_some_and(|d| Some(d) == real(file)) {
+            return usage(format!(
+                "{}: the output is the {option} file; choose another output folder",
+                to.out.join(&files[last].rel).display()
+            ));
+        }
+    }
     // Looked at before the files are read, so that one that appears or changes meanwhile is kept.
     let kept = kept(&out, &dest, to.overwrite);
     let mut bytes = vec![];

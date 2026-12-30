@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- New: `sdc nif shape` puts a static shape from Blender into a mesh, from an `.npz` file with its vertices and triangles: `--replace` gives a shape of the mesh a new form, `--like` adds a shape that looks like one it has. The manual has the Blender script.
+- New: `sdc nif move` puts nodes and shapes under another node; they stay where they are in the world. `--as-skeleton` moves every bone of an animated mesh to where its skeleton has it, which repairs what `check` warns about.
+- New: `sdc nif set` makes a glow or colour that changes over time (`animate.emissive_multiple=0:0.5,1:2,2:0.5`), and `info` shows such lines.
+- New: `sdc nif set alpha.flags=…` or `alpha.threshold=…` with `--shape` makes the alpha property on a named shape without one, with a note.
 - New: with `--json`, each picture of `sdc nif render` says where its camera stood.
 - Improved: `sdc nif render --help` says which side yaw 0 looks at, what the numbers of a view mean, what `--show` draws and what isn't drawn as in the game.
 - New: `sdc nif render --hide <SHAPE>` leaves a shape out of the picture.
