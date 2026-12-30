@@ -1063,8 +1063,8 @@ A mesh with a behaviour graph, such as a bow, a trap or a mill, is moved by a sk
 sdc nif check meshes\weapons\mybow\bow.nif --mo2 C:\MO2
 ```
 
-- **The skeleton is found** through the project the mesh names: first in the mesh's own data folder (the folder that holds `meshes`), then in `--mo2` or `--data`. `--data` looks at loose files only. <!-- D:OW2 -->
-- **A note says when the bones weren't checked,** and why. It doesn't change the exit code. <!-- D:OW2 -->
+- **The skeleton is found** through the project the mesh names: first in `--mo2` or `--data`, where the file that wins counts as in the game. Then, and without them, in the mesh's own data folder (the folder that holds `meshes`); for a mesh in an archive, in the archive's folder and then the archive. `--data` looks at loose files only. <!-- D:OW2 -->
+- **A note says when the bones weren't checked,** and why. It doesn't change the exit code. When files weren't found and you check several meshes, the text has one line for all of them at the end; `--json` keeps the note in each row. <!-- D:OW2 -->
 - **Not checked:** worn meshes with projects below `AuxBones` (tails, SOS, TNG), and meshes without a behaviour graph, such as armour. <!-- D:OW1 -->
 - **Only the command checks this,** not the editor in the window. <!-- D:OW1 -->
 

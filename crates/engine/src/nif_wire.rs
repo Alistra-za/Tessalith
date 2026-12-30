@@ -238,6 +238,8 @@ pub enum Row {
         findings: Vec<Finding>,
         /// What wasn't checked, and why.
         notes: Vec<String>,
+        /// The note says that a file the bones are checked with wasn't found.
+        unfound: bool,
     },
     Diff {
         old: String,

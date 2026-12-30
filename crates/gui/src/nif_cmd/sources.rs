@@ -111,11 +111,13 @@ impl Sources {
         Ok(None)
     }
 
-    /// What the game path `game` names for the mesh `mesh`: in its own data folder or archive, else what [`Sources::find`]
-    /// gets.
+    /// What the game path `game` names for the mesh `mesh`: what [`Sources::find`] gets, as in the game, and else what
+    /// its own data folder or archive has, for a mod that isn't switched on.
     pub fn near(&self, mesh: &Input, game: &str) -> Result<Option<Input>, String> {
+        if let Some(hit) = self.find(game)? {
+            return Ok(Some(hit));
+        }
         let rel = PathBuf::from(game);
-        in_data(&rel)?;
         let folder = match &mesh.packed {
             None => data_folder(&mesh.path),
             Some((a, _)) => a.path().parent().map(Path::to_path_buf),
@@ -124,14 +126,22 @@ impl Sources {
         if let Some(path) = loose {
             return Ok(Some(Input::found(path, rel)));
         }
-        if let Some((a, _)) = &mesh.packed {
-            let key = canon_mesh(game);
-            let mut all = 0..a.items().len();
-            if let Some(i) = all.find(|&i| canon_mesh(&a.stored_name(i)) == key) {
-                return Input::packed(a, i).map(Some).map_err(|e| e.1);
-            }
+        let Some((a, _)) = &mesh.packed else {
+            return Ok(None);
+        };
+        let own = self.opened(a.path());
+        let (archive, names) = own.index().as_ref().map_err(String::clone)?;
+        match names.get(&canon_mesh(game)) {
+            Some(&i) => Input::packed(archive, i).map(Some).map_err(|e| e.1),
+            None => Ok(None),
         }
-        self.find(game)
+    }
+
+    /// The archive at `path`, opened once for the run.
+    fn opened(&self, path: &Path) -> Rc<Archive> {
+        let mut all = self.beside.borrow_mut();
+        let new = || Rc::new(Archive::at(path.to_path_buf()));
+        all.entry(path.to_path_buf()).or_insert_with(new).clone()
     }
 
     /// Every mesh whose game path `rule` takes, once, from where the game loads it, by game path; and the rows of those
@@ -205,11 +215,6 @@ impl Sources {
         problems: &'a RefCell<Vec<String>>,
     ) -> impl Fn(&str) -> Option<Vec<u8>> + 'a {
         let (mut own, mut beside) = (vec![], Vec::<Rc<Archive>>::new());
-        let open = |path: PathBuf| {
-            let mut all = self.beside.borrow_mut();
-            let new = || Rc::new(Archive::at(path.clone()));
-            all.entry(path.clone()).or_insert_with(new).clone()
-        };
         for n in nifs.iter().filter(|_| self.own) {
             match &n.packed {
                 None => own.extend(data_folder(&n.path)),
@@ -222,9 +227,9 @@ impl Sources {
                     let mut name = file.file_stem().unwrap_or_default().to_os_string();
                     name.push(" - Textures.bsa");
                     let textures = file.with_file_name(name);
-                    beside.push(open(file.to_path_buf()));
+                    beside.push(self.opened(file));
                     if textures.is_file() {
-                        beside.push(open(textures));
+                        beside.push(self.opened(&textures));
                     }
                 }
             }

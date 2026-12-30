@@ -64,22 +64,31 @@ fn report(
             | NifCommand::Diff { .. }
             | NifCommand::Dump { .. }
     );
+    let mut unfound = Unfound::default();
     // A reader that is gone is no failure of the command.
     let got = ask(Command::Nif(Box::new(request)), &mut |said| {
-        let FromProgram::Nif(row) = said else { return };
+        let FromProgram::Nif(mut row) = said else {
+            return;
+        };
         let told = match json {
             true => match serde_json::to_string(&row) {
                 Ok(line) => writeln!(out, "{line}"),
                 Err(e) => writeln!(err, "a line can't be written as JSON: {e}"),
             },
-            false => lines(&row)
-                .iter()
-                .try_for_each(|l| writeln!(out, "{}", plain(l))),
+            false => {
+                unfound.take(&mut row);
+                lines(&row)
+                    .iter()
+                    .try_for_each(|l| writeln!(out, "{}", plain(l)))
+            }
         };
         if told.is_err() && reads {
             cancel.cancel();
         }
     });
+    if let Some(line) = unfound.line() {
+        let _ = writeln!(out, "{}", plain(&line));
+    }
     let r = match got {
         Ok(CommandResult::Nif(r)) => *r,
         Ok(other) => {
@@ -128,6 +137,53 @@ fn report(
         let _ = writeln!(out, "{last}");
     }
     Ok(done.exit_code)
+}
+
+/// As text, the meshes whose bones weren't checked for want of a file get one line at the end: without `--mo2` that is
+/// nearly every animated mesh of a mod.
+#[derive(Default)]
+struct Unfound {
+    rows: usize,
+    meshes: usize,
+    /// The path and the note of the first.
+    first: (String, String),
+}
+
+impl Unfound {
+    /// Takes the note out of `row`.
+    fn take(&mut self, row: &mut Row) {
+        self.rows += 1;
+        if let Row::Check {
+            path,
+            notes,
+            unfound: true,
+            ..
+        } = row
+        {
+            let note = std::mem::take(notes).concat();
+            self.meshes += 1;
+            if self.meshes == 1 {
+                self.first = (path.clone(), note);
+            }
+        }
+    }
+
+    fn line(&self) -> Option<String> {
+        let (path, note) = &self.first;
+        match self.meshes {
+            0 => None,
+            // Its own row is the last one printed: the note stands below it as ever.
+            1 if self.rows == 1 => Some(format!("  note: {note}")),
+            // One mesh keeps its note, here with its name.
+            1 => Some(format!("{path}: {note}")),
+            n => {
+                let why = note.split_once(": ").map_or("", |n| n.1);
+                Some(format!(
+                    "the bones of {n} meshes weren't checked; the first: {why}"
+                ))
+            }
+        }
+    }
 }
 
 fn said(e: &Usage) -> String {
@@ -180,6 +236,7 @@ fn lines(row: &Row) -> Vec<String> {
             path,
             findings,
             notes,
+            ..
         } => {
             let word = match findings.is_empty() {
                 true => "nothing found",
@@ -501,6 +558,41 @@ mod tests {
     }
 
     #[test]
+    fn meshes_whose_bones_were_not_checked_get_one_line() {
+        let row = |path: &str, why: &str| Row::Check {
+            path: path.into(),
+            findings: vec![],
+            notes: vec![format!("the bones weren't checked: {why}")],
+            unfound: true,
+        };
+        let two = || vec![row("a.nif", "x isn't found"), row("b.nif", "y isn't found")];
+        let (_, out, _) = told(false, two(), ran(done(0)));
+        assert_eq!(
+            out,
+            "a.nif: nothing found\nb.nif: nothing found\nthe bones of 2 meshes weren't checked; the first: x isn't \
+             found\n"
+        );
+        // One mesh alone keeps its note.
+        let (_, out, _) = told(false, vec![row("a.nif", "x isn't found")], ran(done(0)));
+        assert_eq!(
+            out,
+            "a.nif: nothing found\n  note: the bones weren't checked: x isn't found\n"
+        );
+        // And so does one among many, with its name.
+        let among = vec![failed(), row("b.nif", "y isn't found")];
+        let (_, out, _) = told(false, among, ran(done(1)));
+        assert!(
+            out.ends_with("b.nif: the bones weren't checked: y isn't found\n"),
+            "{out}"
+        );
+        let (_, out, _) = told(true, two(), ran(done(0)));
+        assert!(
+            out.contains("x isn't found") && out.contains("y isn't found"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn rows_go_to_stdout_and_the_totals_to_stderr() {
         let d = Done {
             failed: 1,
@@ -728,12 +820,14 @@ mod tests {
             path: "a.nif".into(),
             findings,
             notes: vec![],
+            unfound: false,
         };
         shows(check(vec![]), "a.nif: nothing found");
         let noted = Row::Check {
             path: "a.nif".into(),
             findings: vec![],
             notes: vec!["why".into()],
+            unfound: false,
         };
         shows(noted, "a.nif: nothing found\n  note: why");
         let all = vec![

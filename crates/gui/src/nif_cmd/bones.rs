@@ -10,6 +10,7 @@ use nif::graph::read_graph;
 use nif::header::Header;
 use nif::hkx::{self, HkxError, Skeleton};
 use nif::model::NifModel;
+use nif::path::canon_model_str;
 use nif::text::label;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -18,8 +19,26 @@ use std::rc::Rc;
 /// More differences than this are told as one.
 const ONE_EACH: usize = 3;
 
+/// Why there is no skeleton, and whether a file of the way to it wasn't found.
+struct Lost {
+    missing: bool,
+    why: String,
+}
+
+impl From<String> for Lost {
+    fn from(why: String) -> Lost {
+        Lost {
+            missing: false,
+            why,
+        }
+    }
+}
+
 /// The skeleton and the name of its file, or why there is none.
-type Found = Result<Rc<(String, Skeleton)>, String>;
+type Found = Result<Rc<(String, Skeleton)>, Lost>;
+
+/// The warnings, and the note with whether it is for a file that wasn't found.
+type Checked = (Vec<Finding>, Option<(String, bool)>);
 
 /// The skeletons of a run: each project is read once for all meshes of one data folder or archive.
 #[derive(Default)]
@@ -34,20 +53,10 @@ fn key(name: &str) -> String {
 /// way (tails, SOS, TNG) is flat in the mesh and right.
 fn project(h: &Header, b: &[u8], m: &NifModel) -> Option<String> {
     let named = m.extras.values().find_map(|e| behaviour(h, b, e))?;
-    let mut parts = named
-        .split(['\\', '/'])
-        .filter(|p| !p.is_empty())
-        .peekable();
-    parts.next_if(|p| p.eq_ignore_ascii_case("meshes"));
-    if parts.peek()?.eq_ignore_ascii_case("auxbones") {
-        return None;
-    }
-    Some(
-        std::iter::once("meshes")
-            .chain(parts)
-            .collect::<Vec<_>>()
-            .join("\\"),
-    )
+    // As a model path: some name it `Data\Meshes\...`.
+    let named = canon_model_str(&named);
+    let parts: Vec<&str> = named.split('/').filter(|p| !p.is_empty()).collect();
+    (*parts.get(1)? != "auxbones").then(|| parts.join("\\"))
 }
 
 /// `rel` as a file that lies in `dir` names another: `..` goes up, never out of the Data folder.
@@ -69,14 +78,17 @@ fn read<T>(
     sources: &Sources,
     game: &str,
     of: fn(&[u8]) -> Result<T, HkxError>,
-) -> Result<T, String> {
+) -> Result<T, Lost> {
     let shown = label(game);
     let file = sources.near(mesh, game);
     let file = file.map_err(|e| format!("{shown}: {e}"))?;
-    let file = file.ok_or_else(|| format!("{shown} isn't found"))?;
+    let file = file.ok_or_else(|| Lost {
+        missing: true,
+        why: format!("{shown} isn't found"),
+    })?;
     let read = file.read();
     let read = read.and_then(|b| guarded(|| of(&b).map_err(|e| e.to_string())));
-    read.map_err(|e| format!("{}: {e}", label(&file.path.to_string_lossy())))
+    Ok(read.map_err(|e| format!("{}: {e}", label(&file.path.to_string_lossy())))?)
 }
 
 fn skeleton(mesh: &Input, sources: &Sources, project: &str) -> Found {
@@ -96,7 +108,8 @@ fn skeleton(mesh: &Input, sources: &Sources, project: &str) -> Found {
 }
 
 impl Bones {
-    /// The warnings for the mesh `file`, and why its bones weren't checked when they should have been.
+    /// The warnings for the mesh `file`; when its bones weren't checked though they should have been, the note that
+    /// says why, and whether that is for a file that wasn't found.
     pub fn check(
         &mut self,
         file: &Input,
@@ -104,7 +117,7 @@ impl Bones {
         m: &NifModel,
         sources: &Sources,
         lookup: &Lookup,
-    ) -> Result<(Vec<Finding>, Option<String>), String> {
+    ) -> Result<Checked, String> {
         let h = Header::parse(b).map_err(|e| e.to_string())?;
         let Some(project) = project(&h, b, m) else {
             return Ok(Default::default());
@@ -125,12 +138,12 @@ impl Bones {
             .or_insert_with(|| skeleton(file, sources, &project));
         let (skeleton, tree) = match found {
             Ok(found) => (label(&found.0).into_owned(), &found.1),
-            Err(why) => {
-                let mut note = format!("the bones weren't checked: {why}");
-                if lookup.mo2.is_none() {
+            Err(lost) => {
+                let mut note = format!("the bones weren't checked: {}", lost.why);
+                if lost.missing && lookup.mo2.is_none() {
                     note += "; --mo2 <instance> looks in your load order too";
                 }
-                return Ok((vec![], Some(note)));
+                return Ok((vec![], Some((note, lost.missing))));
             }
         };
         let bones: Vec<String> = tree.bones.iter().map(|b| key(&b.name)).collect();
@@ -194,8 +207,7 @@ impl Bones {
         let findings = if wrong.len() > ONE_EACH {
             let all: Vec<String> = wrong.iter().map(|w| w.1.to_string()).collect();
             let text = format!(
-                "{} bones are below other bones here than in {skeleton}, so in game their parts don't follow the \
-                 bones above them: {}",
+                "{} bones hang below other bones here than in {skeleton}, so they move differently in the game: {}",
                 all.len(),
                 listed(&all)
             );

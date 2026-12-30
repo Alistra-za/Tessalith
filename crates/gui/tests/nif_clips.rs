@@ -206,6 +206,12 @@ fn text_keys_that_dont_read_are_told() {
     };
     assert!(i.problems.iter().any(|p| p.contains(told)), "{i:?}");
     assert!(findings.iter().any(|f| f.error && f.text.contains(told)));
+    // Its keys may well be there.
+    let none = |f: &&_| {
+        let f: &sdc_gui::nif_cmd::rows::Finding = f;
+        f.text.contains("Vanish has no text key")
+    };
+    assert!(!findings.iter().any(|f| none(&f)), "{findings:?}");
 
     let (done, rows) = exported(&p, &to(o.path()));
     assert_eq!(done.unwrap().exit_code, 0);

@@ -133,11 +133,13 @@ pub fn check(
         errors |= findings.iter().any(|f| f.error);
         let (bones, note) = bones.check(file, b, &m, &sources, lookup)?;
         findings.extend(bones);
-        let notes = note.into_iter().collect();
+        let unfound = note.as_ref().is_some_and(|n| n.1);
+        let notes = note.into_iter().map(|n| n.0).collect();
         Ok(Row::Check {
             path,
             findings,
             notes,
+            unfound,
         })
     })?;
     if errors && done.exit_code == 0 {
