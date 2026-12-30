@@ -96,7 +96,7 @@ fn shape<'a>(h: &Header, m: &'a NifModel, text: &[u8]) -> Result<&'a ShapeModel,
     let block = found.block as usize;
     let kind = h.kind(block);
     let why = match kind {
-        b"BSTriShape" | b"BSMeshLODTriShape" => return Ok(found),
+        b"BSTriShape" => return Ok(found),
         b"BSSubIndexTriShape" => "has segments, which can't be made",
         b"BSDynamicTriShape" => "is a head part (FaceGen), which can't be changed so",
         _ => {
@@ -207,14 +207,14 @@ fn check(a: &Arrays, notes: &mut Vec<Note>) -> Result<Checked, Refused> {
         };
         return refuse(format!("{key}_{missing}: missing beside {key}_{there}"));
     }
-    let number = "is no finite number";
+    let number = "is no finite number up to 1e18";
     rows(key, "v", &a.positions, usable, number)?;
-    rows(key, "uv", &a.uvs, f32::is_finite, number)?;
+    rows(key, "uv", &a.uvs, f32::is_finite, "is no finite number")?;
     let half = |x: f32| x.abs() <= HALF;
     let past = "is past 65504, which a half float can't hold";
     rows(key, "uv", &a.uvs, half, past)?;
     rows(key, "n", &a.normals, usable, number)?;
-    let frame = "is no finite number; without _tan and _bit they are calculated";
+    let frame = "is no finite number up to 1e18; without _tan and _bit they are calculated";
     rows(key, "tan", &a.tangents, usable, frame)?;
     rows(key, "bit", &a.bitangents, usable, frame)?;
     let share = |x: f32| (0.0..=1.0).contains(&x);
@@ -346,6 +346,8 @@ fn geometry(
             "{key}_n: missing, and the normal map isn't in model space"
         ));
     }
+    // The copy for particles has them also when the records don't, as the converter's.
+    let bumps = c.normals.clone();
     if needs.lit && needs.model_space && !c.normals.is_empty() {
         (c.normals, c.tangents, c.bitangents) = Default::default();
         notes.push(told(
@@ -423,29 +425,58 @@ fn geometry(
         let far = |x: f32| x.abs() <= HALF;
         let why = "is past 65504, and particles start from a copy in half floats";
         rows(key, "v", &a.positions, far, why)?;
-        out.extend(particle_copy(&a.positions, &c.normals, &c.triangles));
+        out.extend(particle_copy(&a.positions, &bumps, &c.triangles));
     } else {
         out.extend([0; 4]);
     }
     Ok(out)
 }
 
-/// The world place in the arrays is left alone; told when it is another than `place`, from which `_v` counts.
-fn world(a: &Arrays, place: Option<[[f32; 4]; 3]>, whose: &str, notes: &mut Vec<Note>) {
-    let (Some(world), Some(place)) = (a.world, place) else {
-        return;
+fn near(a: &[[f32; 4]; 3], b: &[[f32; 4]; 3]) -> bool {
+    let mut all = a.as_flattened().iter().zip(b.as_flattened());
+    all.all(|(a, b)| (a - b).abs() <= 1e-3)
+}
+
+/// Where a place is, in words: `0, 9.5, 0.25, turned, scaled 2`.
+fn stands(place: &[[f32; 4]; 3]) -> String {
+    let short = |v: f32| (v * 100.0).round() / 100.0 + 0.0; // no -0
+    let [x, y, z] = place.map(|row| short(row[3]));
+    let mut out = format!("{x}, {y}, {z}");
+    let row = [place[0][0], place[0][1], place[0][2]];
+    let scale = dot(row, row).sqrt();
+    let turned =
+        (0..3).any(|i| (0..3).any(|j| (place[i][j] / scale - f32::from(i == j)).abs() > 1e-3));
+    if turned {
+        out += ", turned";
+    }
+    if (scale - 1.0).abs() > 1e-3 {
+        out += &format!(", scaled {}", short(scale));
+    }
+    out
+}
+
+/// The world place in the arrays is left alone. Told when it is another than `place`, from which `_v` counts, and
+/// without one when `place` isn't the root's.
+fn world(
+    a: &Arrays,
+    place: Option<[[f32; 4]; 3]>,
+    root: Option<[[f32; 4]; 3]>,
+    whose: &str,
+    notes: &mut Vec<Note>,
+) {
+    let Some(place) = place else { return };
+    let own = root.is_some_and(|root| !near(&place, &root));
+    let at = match own {
+        true => format!(", which stands at {} from the root", stands(&place)),
+        false => String::new(),
     };
-    let near = |(x, y): (&f32, &f32)| (x - y).abs() <= 1e-3;
-    if !world[..3]
-        .as_flattened()
-        .iter()
-        .zip(place.as_flattened())
-        .all(near)
-    {
-        notes.push(told(format!(
-            "{0}_world isn't applied: {0}_v counts from {whose}",
-            a.key
-        )));
+    let key = &a.key;
+    match a.world {
+        Some([x, y, z, _]) if !near(&[x, y, z], &place) => notes.push(told(format!(
+            "{key}_world isn't applied: {key}_v counts from {whose}{at}"
+        ))),
+        None if own => notes.push(told(format!("{key}_v counts from {whose}{at}"))),
+        _ => {}
     }
 }
 
@@ -485,8 +516,9 @@ pub fn put(b: &[u8], a: &Arrays, target: &Target) -> Result<Changed, Refused> {
     };
     let needs = needs(&h, b, &m, of.shader);
     let g = read_graph(&h, b);
+    let root = h.roots(b)?.first().and_then(|r| u32::try_from(*r).ok());
+    let root = root.and_then(|r| world_of(&g, &h, b, r));
     let mut notes = vec![];
-    let lod = h.kind(i) == b"BSMeshLODTriShape";
     let now = format!(
         "{} and {}",
         count(a.positions.len(), "vertex", "vertices"),
@@ -504,16 +536,10 @@ pub fn put(b: &[u8], a: &Arrays, target: &Target) -> Result<Changed, Refused> {
             };
             let emitter = int(&s.fields, "Particle Data Size").is_some_and(|n| n > 0)
                 || (0..h.sizes.len()).any(|e| h.kind(e) == b"NiPSysMeshEmitter" && emits(e));
-            world(a, world_of(&g, &h, b, of.block), "the shape", &mut notes);
+            let place = world_of(&g, &h, b, of.block);
+            world(a, place, root, "the shape", &mut notes);
             let mut body = s.bytes[..sphere_at].to_vec();
             body.extend(geometry(a, had, &needs, refs, emitter, &mut notes)?);
-            if lod {
-                body.extend((a.triangles.len() as u32).to_le_bytes());
-                body.extend([0; 8]);
-                notes.push(told(format!(
-                    "{name} has three sizes for the distance: all triangles are in the one that is always drawn"
-                )));
-            }
             let (vertices, triangles) = (
                 int(&s.fields, "Num Vertices").unwrap_or(0),
                 int(&s.fields, "Num Triangles").unwrap_or(0),
@@ -580,12 +606,14 @@ pub fn put(b: &[u8], a: &Arrays, target: &Target) -> Result<Changed, Refused> {
                     .map_or(-1, |p| *p as i32)
             };
             let refs = [-1, link(of.shader), link(of.alpha)].map(i32::to_le_bytes);
-            world(
-                a,
-                world_of(&g, &h, b, parent as u32),
-                "the node that holds the new shape",
-                &mut notes,
-            );
+            if h.kind(parent) == b"NiSwitchNode" {
+                notes.push(told(
+                    "the new shape is under a switch node, which shows one of its children at a time".into(),
+                ));
+            }
+            let place = world_of(&g, &h, b, parent as u32);
+            let whose = "the node that holds the new shape";
+            world(a, place, root, whose, &mut notes);
             let mut body = encode_net(doc.string(new)?, &[], -1);
             body.extend(0x8000Eu32.to_le_bytes()); // the flags most of the game's shapes have
             let place = [
