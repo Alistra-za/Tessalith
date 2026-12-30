@@ -466,3 +466,27 @@ fn a_flat_bow_is_moved_into_the_skeleton_s_tree() {
         "{state:?}"
     );
 }
+
+/// The topmost bone hangs below another one: the skeleton has none above it.
+#[test]
+fn a_topmost_bone_below_another_goes_beside_the_topmost() {
+    let d = data(&CHAIN);
+    let turned = [("Bow_Mid", -1), ("Bow_Base", 0)];
+    let p = put(d.path(), "meshes/weapons/bow.nif", &mesh(PROJECT, &turned));
+    let req = MoveRequest {
+        as_skeleton: true,
+        ..MoveRequest::default()
+    };
+    let to = WriteTo {
+        out: d.path().join("out"),
+        ..WriteTo::default()
+    };
+    let mut rows = vec![];
+    move_blocks(&p, &req, &Lookup::default(), &to, &mut |r| rows.push(r)).unwrap();
+    let b = std::fs::read(d.path().join("out/bow.nif")).expect("written");
+    let h = nif::header::Header::parse(&b).unwrap();
+    let g = nif::graph::read_graph(&h, &b);
+    // Block 1 is Bow_Mid, 2 Bow_Base.
+    assert_eq!((g.parent.get(&2), g.parent.get(&1)), (Some(&0), Some(&2)));
+    nothing(in_data(d.path(), &b));
+}
