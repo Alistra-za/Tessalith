@@ -89,9 +89,31 @@ pub struct Owner {
 pub fn inventory(
     engine: &Engine,
     cache: &AnalysisCache,
+    req: BatchRequest,
+    also: Option<&AlsoSpec>,
+    cancel: &CancelToken,
+) -> Result<Inventory, Stopped> {
+    collect(engine, cache, req, also, cancel, true)
+}
+
+/// Only the project's competing paths and detail slots. Do not look for a manifest
+/// or any output under the temporary root used by the window's plan.
+pub fn project_conflicts(
+    engine: &Engine,
+    cache: &AnalysisCache,
+    req: BatchRequest,
+    cancel: &CancelToken,
+) -> Result<Inventory, Stopped> {
+    collect(engine, cache, req, None, cancel, false)
+}
+
+fn collect(
+    engine: &Engine,
+    cache: &AnalysisCache,
     mut req: BatchRequest,
     also: Option<&AlsoSpec>,
     cancel: &CancelToken,
+    compare: bool,
 ) -> Result<Inventory, Stopped> {
     refuse_plan_only(&req)?;
     req.dry_run = true;
@@ -114,7 +136,18 @@ pub fn inventory(
             unread.extend(plan.unread.iter().map(|(_, s)| s.clone()));
         }
         list.note_claims(Phase::Pbr, &plan);
-        list.plan(engine, Phase::Pbr, &plan, cancel)?;
+        if compare {
+            list.plan(engine, Phase::Pbr, &plan, cancel)?;
+        } else {
+            list.not_ready(Phase::Pbr, &plan);
+            list.rows
+                .retain(|o| matches!(o.state, OutputState::Duplicate(_)));
+            for row in &mut list.rows {
+                if let Ok(relative) = row.output.strip_prefix(&row.root) {
+                    row.output = relative.to_owned();
+                }
+            }
+        }
         plan.notices
     };
     if !manual {
@@ -133,11 +166,14 @@ pub fn inventory(
         unread,
         notices,
         lost_details: list.lost_details,
+        unreadable: list.unreadable,
     })
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Inventory {
+    /// A whole phase could not be compared. Its jobs carry the reason.
+    pub unreadable: bool,
     pub outputs: Vec<PlannedOutput>,
     /// Manual inputs discovery could not read. The project model has its own list.
     pub unread: Vec<String>,
@@ -150,6 +186,7 @@ pub struct Inventory {
 /// The rows of the phases seen so far.
 #[derive(Default)]
 pub(crate) struct Listing {
+    unreadable: bool,
     rows: Vec<PlannedOutput>,
     /// Vanilla copies that require an append, including a refresh reported as current.
     copy_records: Vec<usize>,
@@ -469,6 +506,7 @@ impl Listing {
         plan: &Plan,
         e: EngineError,
     ) -> Result<(), EngineError> {
+        self.unreadable = true;
         for job in plan.ready_jobs() {
             let state = OutputState::Failed(e.to_string());
             self.job(phase, &plan.request, job, None, state);

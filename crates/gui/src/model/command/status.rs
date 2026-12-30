@@ -46,7 +46,14 @@ fn texture(i: &TextureItem) -> TextureStatus {
 }
 
 fn problem(p: &Problem) -> Option<ProblemRow> {
-    if matches!(p.level, Level::Blocks | Level::Decide) || p.question && !p.intended {
+    // Carried rows are export blocks and PGPatcher questions. The window also
+    // blocks on individual failed textures, which have no export issue of their own.
+    if p.level == Level::Decide
+        || (p.carried || p.question) && !p.intended
+        || p.mark
+            .as_ref()
+            .is_some_and(|k| k.code == bottom::kind::SLOT_LINK_GONE)
+    {
         return None;
     }
     let (set, file) = match &p.at {
@@ -70,6 +77,11 @@ fn problem(p: &Problem) -> Option<ProblemRow> {
     })
 }
 
+/// Review also serves export, which has a destination override that status does not take.
+fn advice(text: &str) -> String {
+    text.replace(check::WHERE, check::WHERE.trim_start_matches("-o, or "))
+}
+
 /// Use a fresh model. Missing destinations skip the output comparison, never the project's own checks.
 pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> StatusResult {
     let cancelled = || status_error(req, 1, "Status cancelled".into());
@@ -87,30 +99,34 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
         return status_error(req, code, why);
     }
     let destination = m.export_folder_ref().is_some();
-    let seen = if destination {
-        match inventory::inspect(m, cancel) {
-            Ok(seen) => seen,
-            Err(_) if cancel.is_cancelled() => return cancelled(),
-            Err(why) => return status_error(req, 2, why),
-        }
-    } else {
-        inventory::Inspected::default()
+    let seen = match inventory::inspect_for(m, cancel, destination) {
+        Ok(seen) => seen,
+        Err(_) if cancel.is_cancelled() => return cancelled(),
+        Err(why) => return status_error(req, 2, why),
     };
-    let checked = check::checked(m, &seen, destination);
+    let mut checked = check::checked(m, &seen, destination);
     if cancel.is_cancelled() {
         return cancelled();
     }
     if let Some(why) = checked.usage {
-        return status_error(req, 2, why);
+        let lines = why
+            .lines()
+            .map(|line| line.trim_start_matches("The export stops: "));
+        return status_error(req, 2, advice(&lines.collect::<Vec<_>>().join("\n")));
     }
-    if m.plan_failed && m.plan_exit_code == Some(2) {
+    if m.plan_failed {
         let why = checked
             .blocks
             .first()
             .map_or("Planning failed", |b| &b.text);
-        return status_error(req, 2, why.into());
+        return status_error(req, m.plan_exit_code.unwrap_or(3), why.into());
     }
-    let outputs = if destination && !m.plan_failed {
+    for issue in &mut checked.blocks {
+        if issue.fix.contains(check::WHERE) {
+            issue.fix = advice(&issue.fix);
+        }
+    }
+    let outputs = if destination && seen.failed.is_none() && !seen.unreadable {
         let Some((files, _)) = ready::plan(m, &seen, &|| inventory::stopped(m, cancel)) else {
             return cancelled();
         };
@@ -152,8 +168,14 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
         .filter(|i| !members.contains(i.key.as_str()))
         .map(texture)
         .collect();
-    let problems = bottom::problems(m).iter().filter_map(problem).collect();
+    let rows = bottom::problems(m);
+    let problems = rows.iter().filter_map(problem).collect();
     let mut notes = checked.notes;
+    if !destination {
+        notes.push(
+            "No export folder chosen. Folder locations and files on disk were not checked.".into(),
+        );
+    }
     notes.extend(seen.notices);
     notes.extend(m.unreadable.iter().map(|w| w.message.clone()));
     notes.extend(
@@ -162,7 +184,9 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
             .iter()
             .map(|p| format!("Could not read the recovery file {}", p.display())),
     );
-    let waits = !checked.blocks.is_empty() || !checked.questions.is_empty();
+    let waits = !checked.blocks.is_empty()
+        || !checked.questions.is_empty()
+        || rows.iter().any(|p| p.level == Level::Blocks);
     if cancel.is_cancelled() {
         return cancelled();
     }

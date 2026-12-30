@@ -47,11 +47,7 @@ pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
 
 /// Without a destination status still reports project problems and decisions.
 pub(super) fn checked(m: &AppModel, seen: &Inspected, destination: bool) -> Checked {
-    let usage = if destination {
-        usage(m).or_else(|| seen.usage.clone())
-    } else {
-        documents(m)
-    };
+    let usage = usage_for(m, destination).or_else(|| seen.usage.clone());
     let (blocks, questions) = match usage {
         Some(_) => (vec![], vec![]),
         // The model still holds the plan before it.
@@ -88,8 +84,16 @@ pub(super) fn skipped_settings(m: &AppModel) -> Vec<String> {
     skipped.map(|s| s.text()).collect()
 }
 
+pub(super) fn usage_for(m: &AppModel, destination: bool) -> Option<String> {
+    if destination {
+        usage(m)
+    } else {
+        documents(m).or_else(|| also_settings(m, false).err())
+    }
+}
+
 /// Where an export's folder is named.
-const WHERE: &str =
+pub(super) const WHERE: &str =
     "-o, or export_folder (with Also export also_location) in [project] of sdc-project.toml";
 
 /// Reads the two documents and how the folders resolve, never an output: `inspect` asks it before it looks at one.
@@ -244,6 +248,20 @@ pub(super) fn written(m: &AppModel) -> Vec<PathBuf> {
     }
 }
 
+fn also_settings(m: &AppModel, destination: bool) -> Result<(), String> {
+    if m.also_runs() {
+        m.also_settings(destination)
+            .map_err(|why| match why.as_str() {
+                also::NEEDS_CS => {
+                    format!("{why}. In sdc.toml, set target = \"cs\" or remove also from [export]")
+                }
+                _ if !destination => format!("{why}. Correct [export] in sdc.toml"),
+                _ => format!("{why}. Correct [export] in sdc.toml, or the folder: {WHERE}"),
+            })?;
+    }
+    Ok(())
+}
+
 /// Design 6: the export's folders as they resolve on the disk. `Err`: why it may not write there.
 fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
     let export = m.export_folder_ref().ok_or(
@@ -271,14 +289,7 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
             ));
         }
     }
-    if also {
-        m.also_gate_with(None).map_err(|why| match why.as_str() {
-            also::NEEDS_CS => {
-                format!("{why}. In sdc.toml, set target = \"cs\" or remove also from [export]")
-            }
-            _ => format!("{why}. Correct [export] in sdc.toml, or the folder: {WHERE}"),
-        })?;
-    }
+    also_settings(m, true)?;
 
     let own = root.join("_sdc");
     let folder = |p: &Path| {
@@ -393,9 +404,7 @@ fn blocks(m: &AppModel, seen: &Inspected, destination: bool) -> Vec<Issue> {
     out.extend(blocked_files(seen));
     out.extend(records(m, seen));
     out.extend(slot_clashes(m, &seen.lost_details));
-    if destination {
-        out.extend(shared_paths(m, seen));
-    }
+    out.extend(shared_paths(m, seen));
     out.extend(cs_pbr_clashes(m));
     out.extend(seen.refused.iter().cloned());
     if out.is_empty() {

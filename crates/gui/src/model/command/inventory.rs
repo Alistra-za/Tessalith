@@ -29,6 +29,8 @@ pub struct Inspected {
     pub refused: Vec<Issue>,
     /// Why the outputs could not be looked at, when none of them says it.
     pub failed: Option<PlanFailure>,
+    /// A folder could not be compared and its outputs carry the reason.
+    pub unreadable: bool,
     /// The records the hair JSON in `json` were found by. The plan asks them again, since a second read can fail.
     pub hair_records: BTreeMap<String, ManifestEntry>,
 }
@@ -69,23 +71,40 @@ pub(super) fn stopped(_m: &AppModel, cancel: &CancelToken) -> bool {
 /// Empty when the export stops before it may look at its folders (`check::usage`) or has no plan. `Err`: `cancel` is set,
 /// which is asked before each preparation and each file, and once more behind the last one.
 pub fn inspect(m: &AppModel, cancel: &CancelToken) -> Result<Inspected, String> {
-    if m.plan_failed || super::check::usage(m).is_some() {
+    inspect_for(m, cancel, true)
+}
+
+pub(super) fn inspect_for(
+    m: &AppModel,
+    cancel: &CancelToken,
+    destination: bool,
+) -> Result<Inspected, String> {
+    if m.plan_failed || super::check::usage_for(m, destination).is_some() {
         return Ok(Inspected::default());
     }
     let (Some(session), Some(req)) = (&m.session, m.export_request()) else {
         return Err("no project is open".into());
     };
-    let also = m.also_runs().then(|| m.also_spec());
     let (engine, cache) = (session.engine(), session.cache());
     let mut seen = Inspected::default();
-    match engine::inventory::inventory(engine, cache, req, also.as_ref(), cancel) {
+    let list = if destination {
+        let also = m.also_runs().then(|| m.also_spec());
+        engine::inventory::inventory(engine, cache, req, also.as_ref(), cancel)
+    } else {
+        engine::inventory::project_conflicts(engine, cache, req, cancel)
+    };
+    match list {
         Ok(list) => {
+            seen.unreadable = list.unreadable;
             seen.notices = list.notices;
             seen.outputs = list.outputs;
             seen.lost_details = list.lost_details;
         }
         Err(stopped) if cancel.is_cancelled() => return Err(stopped.error.to_string()),
         Err(stopped) => seen.failed = Some(stopped.error.into()),
+    }
+    if !destination {
+        return Ok(seen);
     }
     let stopped = || stopped(m, cancel);
     let done = match &m.sets_doc {

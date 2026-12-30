@@ -713,9 +713,10 @@ sdc status OakBeam
 sdc status OakBeam --verbose
 ```
 
-- Check the sets, loose textures, blocks and questions. `--verbose` shows every problem and the full lists. Tessalith finishes the check even when a block would stop an export.
+- Check the sets, loose textures, blocks and questions. A failed texture appears under Problems with the reason. `--verbose` shows every problem, marks the ones you meant to keep and prints the full lists.
+- Before you choose an export folder, Tessalith checks the Also export settings, files that would write the same DDS and detail maps competing for one slot. The notes tell you which checks still need a folder.
 - The output list uses the same checks as a [dry run](#dry-run-of-an-export). To try a different folder or settings, use a dry run.
-- Exit **0** means there are no blocks or questions. You can still have work to export. **1** means a block, a question or a cancelled check. **2** means the project or command could not be read. For scripts, [`--json`](#json-event-stream) gives one object.
+- Exit **0** means there are no blocks or questions. You can still have work to export. **1** means a block, a failed texture, a question or a cancelled check. **2** means the project or command could not be read. **3** means a fatal error, such as a failure to start planning. For scripts, [`--json`](#json-event-stream) gives one object.
 
 ### From convert and inspect to export and status
 
@@ -1665,7 +1666,7 @@ After an error that stops the command, the last line of stdout is [an error obje
 
 The last `export` result uses schema 1. The optional `settings` list gives the flags and values for that run. `choices` lists automatic decisions. With `--manual`, `project` is the working directory. Read the file paths for the actual inputs. <!-- D:VZ1 -->
 
-**`status --json`** writes one schema 1 object. Read `command` (`status`), `exit_code` and `message` first. The project fields are `project`, `target` and `preset`. Each of the `sets` has an `id`, `shader`, `excluded` and `textures`. Each texture here and in `loose` has a `key`, `subtype`, `format` and `waits`. Check `blocks`, `questions` and `problems`. The `outputs` array uses the same rows as `planned` in a dry run. It is `null` without an export folder. The remaining fields are `choices`, `skipped_settings`, `recovery`, `nif_drafts`, `scan` and `notes`. A cancelled check can return an error object instead. <!-- D:VZ7 -->
+**`status --json`** writes one schema 1 object. Read `command` (`status`), `exit_code` and `message` first. The project fields are `project`, `target` and `preset`. Each of the `sets` has an `id`, `shader`, `excluded` and `textures`. Each texture here and in `loose` has a `key`, `subtype`, `format` and `waits`. Check `blocks`, `questions` and `problems`. The `outputs` array uses the same rows as `planned` in a dry run. It is `null` when you have no export folder or Tessalith could not compare the outputs. Look in `blocks` for a read error. The remaining fields are `choices`, `skipped_settings`, `recovery`, `nif_drafts`, `scan` and `notes`. A cancelled check can return an error object instead. <!-- D:VZ7 -->
 
 - `skip` values: `up_to_date`, `on_existing_skip`, `unresolved`, `blocked`, `duplicate`, `dds_input`, `packing_input`, `unknown_existing`, `pack_conflict`, `packed_source`, `generated_replaced`.
 - `stage` values: `discover`, `group`, `load`, `analyse`, `resolve`, `preprocess`, `mipmaps`, `compress`, `write`, `validate`.

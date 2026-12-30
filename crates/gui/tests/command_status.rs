@@ -1,10 +1,10 @@
 //! The read-only command, through the same two programs as an export.
-use crate::command_check::{disk, headless, linked, saved, small};
+use crate::command_check::{disk, headless, linked, project, saved, small};
 use crate::command_run::{clean, request, run};
 use crate::export_parity::{long, sdc};
 use crate::support;
-use sdc_gui::model::bottom::{problems, Level};
-use serde_json::Value;
+use sdc_gui::model::bottom::{problems, At, Level};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 fn call(root: &Path, flags: &[&str]) -> std::process::Output {
@@ -87,7 +87,9 @@ fn no_export_folder_is_no_error() {
     let d = tempfile::tempdir().unwrap();
     let at = long(d.path());
     let root = small(&at, "", "");
-    assert!(status(&root, 0)["outputs"].is_null());
+    let r = status(&root, 0);
+    assert!(r["outputs"].is_null());
+    assert!(r["notes"].to_string().contains("not checked"), "{r}");
     let root = trouble(&at);
     let path = root.join("sdc-project.toml");
     let text = std::fs::read_to_string(&path).unwrap();
@@ -117,6 +119,7 @@ fn blocks_and_questions_are_all_listed() {
     );
     assert_eq!(r["blocks"], serde_json::to_value(dry.blocks).unwrap());
     assert_eq!(r["questions"], serde_json::to_value(dry.questions).unwrap());
+    assert!(!r["problems"].to_string().contains("gone_f.png"), "{r}");
 }
 
 #[test]
@@ -149,6 +152,7 @@ fn a_broken_toml_exits_2() {
         std::fs::write(root.join(file), "[").unwrap();
         let r = status(&root, 2);
         assert!(r["message"].as_str().unwrap().contains(file), "{r}");
+        assert!(!r.to_string().contains("The export stops"), "{r}");
     }
     assert!(status(&at.join("gone"), 2)["message"]
         .as_str()
@@ -156,28 +160,237 @@ fn a_broken_toml_exits_2() {
         .contains("gone"));
 }
 
+fn destination(at: &Path, chosen: bool) -> String {
+    if chosen {
+        project("export_folder", &at.join("out"), "")
+    } else {
+        String::new()
+    }
+}
+
+fn failed_rows(chosen: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = long(&small(&at, "", &destination(&at, chosen)));
+    std::fs::write(root.join("broken.png"), []).unwrap();
+    for face in ["px", "nx", "py", "ny", "pz"] {
+        support::colour(&root.join(format!("chrome_e_{face}.png")), 9);
+    }
+    let all = problems(&headless(&root, None));
+    let failed = all
+        .iter()
+        .filter(|p| p.level == Level::Blocks)
+        .collect::<Vec<_>>();
+    assert!(
+        failed.len() >= 2 && failed.iter().any(|p| !p.also.is_empty()),
+        "{all:?}"
+    );
+    let r = status(&root, 1);
+    assert_eq!(r["outputs"].is_array(), chosen);
+    let brief = String::from_utf8(call(&root, &[]).stderr).unwrap();
+    for row in failed {
+        let At::Texture(key) = &row.at else {
+            panic!("{row:?}")
+        };
+        let expected = json!({"file": key, "set": null, "text": row.shown(), "level": "blocks",
+            "codes": row.also.iter().map(|c| c.as_str()).collect::<Vec<_>>(), "intended":false});
+        assert!(
+            r["problems"].as_array().unwrap().contains(&expected),
+            "{expected} in {r}"
+        );
+        assert!(
+            brief.contains(key) && brief.contains(row.shown().as_ref()),
+            "{brief}"
+        );
+    }
+}
+
 #[test]
 fn the_problems_are_the_windows() {
+    failed_rows(true);
+}
+
+#[test]
+fn failed_files_without_an_export_folder() {
+    failed_rows(false);
+}
+
+#[test]
+fn also_settings_without_an_export_folder() {
     let d = tempfile::tempdir().unwrap();
-    let root = trouble(&long(d.path()));
-    support::flat(&root.join("odd.png"));
-    let m = headless(&root, None);
-    let all = problems(&m);
-    let rows = all.iter().filter(|p| {
-        !matches!(p.level, Level::Blocks | Level::Decide) && (!p.question || p.intended)
-    });
-    let expected = rows.map(|p| p.shown()).collect::<Vec<_>>();
-    assert!(!expected.is_empty(), "{all:?}");
+    let root = small(
+        &long(d.path()),
+        "target='vanilla'\n[export]\nalso=['vanilla']\n",
+        "",
+    );
+    let r = status(&root, 2);
+    assert!(
+        r["message"].as_str().unwrap().contains("needs the cs mode"),
+        "{r}"
+    );
+    assert!(!r.to_string().contains("The export stops"), "{r}");
+}
+
+#[test]
+fn shared_path_without_an_export_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let root = small(&long(d.path()), "", "");
+    for ext in ["png", "tga"] {
+        support::colour(&root.join(format!("steel.{ext}")), 9);
+    }
     let r = status(&root, 1);
-    let shown = r["problems"]
+    let why = r["blocks"].to_string();
+    for name in ["steel.dds", "steel.png", "steel.tga"] {
+        assert!(why.contains(name), "{r}");
+    }
+    assert!(!why.contains("sdc-out") && r["outputs"].is_null(), "{r}");
+}
+
+#[test]
+fn detail_slot_without_an_export_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let root = small(&long(d.path()), "", "");
+    let land = root.join("textures/landscape");
+    support::colour(&land.join("dirt.png"), 9);
+    support::flat(&land.join("dirt_detail.png"));
+    support::flat(&land.join("dirt_detailnorm.png"));
+    let r = status(&root, 1);
+    let why = r["blocks"].to_string();
+    for part in [
+        "one slot for a detail map",
+        "dirt_detail.png",
+        "dirt_detailnorm.png",
+    ] {
+        assert!(why.contains(part), "{r}");
+    }
+    assert!(r["outputs"].is_null());
+}
+
+fn pitfall(marked: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::pbr_ready(&long(d.path()));
+    let id = "landscape/rock01";
+    for key in ["subsurface", "subsurface_foliage"] {
+        m.set_json_value(id, key, Some(json!(true)));
+    }
+    support::idle_long(&mut m);
+    let rows = problems(&m);
+    let row = rows
+        .iter()
+        .find(|p| p.text.contains("are both on"))
+        .unwrap();
+    if marked {
+        m.mark_intended(row.mark.clone().unwrap(), true, "row");
+    }
+    let root = saved(m);
+    let r = status(&root, 1); // odd.png still needs a decision
+    assert_eq!(
+        r["questions"].to_string().contains("are both on"),
+        !marked,
+        "{r}"
+    );
+    let found = r["problems"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|p| p["text"].as_str().unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(shown, expected);
-    let text = String::from_utf8(call(&root, &["--verbose"]).stderr).unwrap();
-    assert!(text.contains(shown[0]), "{text}");
+        .find(|p| p["text"].as_str().unwrap().contains("are both on"));
+    if marked {
+        let all = problems(&headless(&root, None));
+        let intended = all
+            .iter()
+            .find(|p| p.text.contains("are both on") && p.intended)
+            .unwrap();
+        assert_eq!(
+            found.unwrap(),
+            &json!({"file": null,"set": id, "level": format!("{:?}", intended.level).to_ascii_lowercase(), "intended": true, "text":intended.shown(), "codes":[]})
+        );
+        let text = String::from_utf8(call(&root, &["--verbose"]).stderr).unwrap();
+        assert!(
+            text.lines()
+                .any(|l| l.contains("are both on") && l.contains("(intended)")),
+            "{text}"
+        );
+    } else {
+        assert!(found.is_none(), "{r}");
+    }
+}
+
+#[test]
+fn a_pitfall_is_only_a_question() {
+    pitfall(false);
+}
+
+#[test]
+fn verbose_shows_an_intended_warning() {
+    pitfall(true);
+}
+
+#[test]
+fn a_failed_plan_matches_export() {
+    use sdc_gui::worker::NO_THREAD;
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let mut req = request(&root);
+    req.dry_run = true;
+    NO_THREAD.set(Some("plan"));
+    let dry = run(&req);
+    let r = read(&mut model(), &root, CancelToken::default());
+    NO_THREAD.set(None);
+    assert_eq!(dry.exit_code, 3, "{dry:?}");
+    assert!(dry
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("could not start planning"));
+    assert_eq!((r.exit_code, r.message), (dry.exit_code, dry.message));
+}
+
+fn unreadable_manifest(ready: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = small(&at, "", &destination(&at, true));
+    if !ready {
+        std::fs::remove_file(root.join("textures/a/wall_n.png")).unwrap();
+        support::colour(&root.join("mystery_1.png"), 9);
+    }
+    std::fs::create_dir_all(at.join("out/_sdc/manifest.jsonl")).unwrap();
+    let r = status(&root, 1);
+    assert!(
+        r["outputs"].is_null() && r["blocks"].to_string().contains("manifest.jsonl"),
+        "{r}"
+    );
+    let brief = String::from_utf8(call(&root, &[]).stderr).unwrap();
+    assert!(
+        brief.contains("Outputs not compared") && brief.contains("manifest.jsonl"),
+        "{brief}"
+    );
+    assert!(!brief.contains("-o,"), "{brief}");
+}
+
+#[test]
+fn unreadable_manifest_with_ready_jobs() {
+    unreadable_manifest(true);
+}
+
+#[test]
+fn unreadable_manifest_without_ready_jobs() {
+    unreadable_manifest(false);
+}
+
+#[test]
+fn an_unusable_folder_names_the_project_setting() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = small(&at, "", &destination(&at, true));
+    std::fs::write(at.join("out"), b"file").unwrap();
+    let r = status(&root, 2);
+    let text = r["message"].as_str().unwrap();
+    assert!(
+        text.contains("export_folder")
+            && !text.contains("-o,")
+            && !text.contains("The export stops"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -209,20 +422,25 @@ fn model() -> AppModel {
     AppModel::new(Default::default(), None, support::session())
 }
 
+/// Status only knows saved settings. Give both commands the fixture's
+/// destination before taking the read-only snapshot.
+pub(crate) fn give_folder(root: &Path, out: &Path) {
+    let mut doc = sdc_gui::sets_doc::SetsDoc::open(root);
+    if doc.export_folder().is_none() {
+        doc.set_export_folder(out);
+        doc.save(false).unwrap();
+    }
+}
+
 pub(crate) fn agree(root: &Path) {
     let mut req = request(root);
     req.dry_run = true;
     let dry = run(&req);
     let r = read(&mut model(), root, CancelToken::default());
-    if dry.exit_code != 2 {
-        assert_eq!(r.blocks, dry.blocks);
-        assert_eq!(r.questions, dry.questions);
-        if !dry.planned.is_empty() {
-            assert_eq!(r.outputs.as_deref(), Some(dry.planned.as_slice()));
-        }
-    } else {
-        assert!(r.outputs.is_none());
-    }
+    assert_ne!(dry.exit_code, 2, "{dry:?}");
+    assert_eq!(r.blocks, dry.blocks);
+    assert_eq!(r.questions, dry.questions);
+    assert_eq!(r.outputs.as_deref(), Some(dry.planned.as_slice()));
 }
 
 #[test]
@@ -232,6 +450,9 @@ fn status_and_a_dry_run_agree() {
     agree(&root);
     assert_eq!(run(&request(&root)).exit_code, 0);
     agree(&root);
+    let loose = small(d.path(), "", "");
+    give_folder(&loose, &d.path().join("export"));
+    agree(&loose);
 }
 
 #[test]
@@ -249,8 +470,10 @@ fn cancellation_discards_every_list() {
     let d = tempfile::tempdir().unwrap();
     let root = clean(d.path());
     let cancel = CancelToken::default();
-    cancel.cancel();
-    let r = read(&mut model(), &root, cancel);
+    let mut m = model();
+    m.before_look = Some(|m| m.export_mode.as_ref().unwrap().cancel.cancel());
+    let r = read(&mut m, &root, cancel.clone());
+    assert!(cancel.is_cancelled());
     assert_eq!(r.exit_code, 1);
     assert!(r.message.unwrap().contains("cancelled"));
     assert!(
@@ -261,6 +484,44 @@ fn cancellation_discards_every_list() {
             && r.choices.is_empty()
             && r.questions.is_empty()
             && r.blocks.is_empty()
+            && r.recovery.is_empty()
+            && r.nif_drafts.is_empty()
+            && r.skipped_settings.is_empty()
             && r.notes.is_empty()
     );
+}
+
+#[test]
+fn a_cancel_with_the_status_result_discards_it() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = clean(&at);
+    let hooks = tempfile::tempdir().unwrap();
+    let mut c = sdc(&at, &at.join("app"), &["status", "--json"]);
+    c.arg(root).env(
+        "SDC_TEST_HOLD",
+        format!("result:{}", hooks.path().display()),
+    );
+    let mut held = support::exes::Started::new(&mut c);
+    crate::export_parity::reached(hooks.path());
+    held.ctrl_break();
+    let out = held.ended();
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(out.status.code(), Some(1), "{r}");
+    assert_eq!(r["message"], "Status cancelled");
+    assert!(r["outputs"].is_null());
+    for k in [
+        "sets",
+        "loose",
+        "blocks",
+        "questions",
+        "problems",
+        "choices",
+        "skipped_settings",
+        "recovery",
+        "nif_drafts",
+        "notes",
+    ] {
+        assert_eq!(r[k], json!([]), "{r}");
+    }
 }

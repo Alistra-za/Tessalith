@@ -102,19 +102,33 @@ fn text(r: &StatusResult, verbose: bool) -> String {
             t.list(title, rows.iter().map(|i| issue(i, true)), "");
         }
     }
-    if verbose && !r.problems.is_empty() {
+    if !verbose || r.problems.is_empty() {
+        t.line(&format!("Problems {}", r.problems.len()));
+    }
+    let mut shown = r
+        .problems
+        .iter()
+        .filter(|p| verbose || p.level == "blocks")
+        .peekable();
+    if shown.peek().is_some() {
         t.list(
-            "Problems",
-            r.problems
-                .iter()
-                .map(|p| match p.file.as_ref().or(p.set.as_ref()) {
-                    Some(at) => format!("{} {at} {}", p.level, p.text),
-                    None => format!("{} {}", p.level, p.text),
-                }),
+            if verbose {
+                "Problems"
+            } else {
+                "Blocking problems"
+            },
+            shown.map(|p| {
+                let at = p
+                    .file
+                    .as_ref()
+                    .or(p.set.as_ref())
+                    .map(|s| format!(" {s}"))
+                    .unwrap_or_default();
+                let mark = if p.intended { " (intended)" } else { "" };
+                format!("{}{at}{mark} {}", p.level, p.text)
+            }),
             "",
         );
-    } else {
-        t.line(&format!("Problems {}", r.problems.len()));
     }
     if let Some(files) = &r.outputs {
         let (mut create, mut replace, mut current, mut kept, mut pending, mut unmade) =

@@ -166,6 +166,10 @@ fn run_status(req: &StatusRequest) -> StatusResult {
         let mut notes = vec![];
         let mut m = model(&mut notes)?;
         let mut r = status(&mut m, req, &cancel);
+        #[cfg(feature = "test-hooks")]
+        if held().is_some_and(|(place, _)| place == "result") {
+            wait(&m);
+        }
         r.notes.splice(0..0, notes);
         Ok(r)
     }));

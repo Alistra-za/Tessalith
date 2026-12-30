@@ -248,6 +248,9 @@ fn phase_of(path: &Path) -> Phase {
 /// decides on one that was left to it; it makes no other one and has the same exit code. The dry run leaves `dir` as it is.
 #[track_caller]
 fn foretold(dir: &Path, req: &ExportRequest) -> (BTreeMap<PathBuf, OutputState>, i32) {
+    if let Some(out) = &req.out {
+        crate::command_status::give_folder(&req.folder, out);
+    }
     let before = disk(dir);
     crate::command_status::agree(&req.folder);
     let said = dry(req);
