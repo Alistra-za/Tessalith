@@ -195,7 +195,46 @@ fn lanes(px: &[[u8; 4]], n: usize) -> Vec<u8> {
 
 // ---- formats ----
 
-/// Each LDR format on a size that is no multiple of four, against the decoder and with the file's channels written
+#[test]
+fn l16_keeps_both_bytes_whole_split_and_in_cube_rows() {
+    let d = dir();
+    let src = d.path().join("height.dds");
+    let values: Vec<u16> = (0..24).map(|i| 0xc807 + i).collect();
+    let bytes: Vec<_> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    flat(L16, 6, 4, 1).save(&src, &bytes);
+    let out = d.path().join("png");
+    assert_eq!(run(&[&s(&src)]).0, 0);
+    let whole = out.join("height.png");
+    assert_eq!(png(&whole).0, C::L16);
+    assert_eq!(
+        image::open(&whole).unwrap().into_luma16().into_raw(),
+        values
+    );
+    assert_eq!(run(&[&s(&src), "--channels", "split", "--clip"]).0, 0);
+    assert_eq!(names(&out), ["height.png", "height.r.png"]);
+    assert_eq!(png(&out.join("height.r.png")), png(&whole));
+
+    let mut cube = flat(L16, 2, 2, 1);
+    cube.cube = true;
+    cube.save(&src, &bytes);
+    assert_eq!(run(&[&s(&src), "--overwrite"]).0, 0);
+    let img = image::open(whole).unwrap();
+    assert_eq!((img.width(), img.height(), img.color()), (12, 2, C::L16));
+    let rows: Vec<_> = [0, 2]
+        .into_iter()
+        .flat_map(|i| {
+            values
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .flat_map(move |p| &p[i..i + 2])
+        })
+        .copied()
+        .collect();
+    assert_eq!(img.into_luma16().into_raw(), rows);
+}
+
+/// Each 8-bit format on a size that is no multiple of four, against the decoder and with the file's channels written
 /// out. Catches BC5 written as two channels or as grey, BGRX8 with an alpha, and block padding left in the picture.
 #[test]
 fn every_ldr_format_gives_the_decoders_codes() {
@@ -213,7 +252,6 @@ fn every_ldr_format_gives_the_decoders_codes() {
         ("bgrx8", of(88), C::Rgb8),
         ("rgb8", (RGB24, P::Rgb8), C::Rgb8),
         ("a8l8", (A8L8, P::La8), C::Rgba8),
-        ("l16", (L16, P::R16), C::L8),
         ("r8", of(61), C::L8),
         ("rg8", of(49), C::Rgb8),
     ];
@@ -246,7 +284,7 @@ fn uncompressed_texels_keep_their_codes() {
         ("bgrx", Head::Dxgi(88), &[1, 2, 3, 9], &[3, 2, 1]),
         ("rgb", RGB24, &[1, 2, 3], &[3, 2, 1]),
         ("la", A8L8, &[5, 0], &[5, 5, 5, 0]),
-        ("l16", L16, &[7, 200], &[200]),
+        ("l16", L16, &[7, 200], &0xc807u16.to_ne_bytes()),
         ("rg", Head::Dxgi(49), &[11, 12], &[11, 12, 0]),
     ];
     for (name, head, texel, want) in cases {
@@ -345,7 +383,6 @@ fn split_writes_one_grey_file_per_stored_channel() {
         ("rg8", of(49), noise(4, 32), "rg"),
         ("rgb8", (RGB24, P::Rgb8), noise(5, 48), "rgb"),
         ("a8l8", (A8L8, P::La8), noise(6, 32), "ra"),
-        ("l16", (L16, P::R16), noise(7, 32), "r"),
         ("solid", of(71), solid, "rgb"),
         ("holes", of(71), hole, "rgba"),
     ];

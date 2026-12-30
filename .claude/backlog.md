@@ -5,12 +5,13 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-212
+- Next number: bug-219
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-218 | 2026-12-29 | owner on Nif's agent trial | S9 | ~~`sdc png` writes an uncompressed 16-bit grey DDS (L16) as an 8-bit PNG, only its high byte. Owner 2026-12-29: the PNG has the depth of the DDS. 8-bit formats and BC4 stay 8 bits, float formats stay EXR.~~ | Minor, edge case | cli/src/png.rs (`decode`, `encode`) | done (Note VW1) |
 | bug-211 | 2026-12-29 | set-shares last review | 3 | ~~Two Redos before the first one's plan lands, one a planned set move and one an empty borrower taking the old id, map a recorded share twice, so the notice of a lost shared file is missing. Queue document-only moves in `set_moves` while others wait.~~ | Important, edge case | gui/src/model/input_name.rs `move_sets`, `land_set_moves` | done (Note VH) |
 | bug-210 | 2026-12-29 | set-shares last review | 2 | ~~`also_paths_changed` counts for the whole project: with any automatic-prefix PBR set, two colliding inputs of an unrelated PBR set are reported as DERIVE-NOT-CONVERTED in Vanilla instead of IN-DUPLICATE. Pass the changed paths and filter only groups that hold one.~~ | Minor, edge case | engine/src/also/mod.rs `run_phases`, engine/src/api.rs `prepare` | done (Note VH) |
 | bug-209 | 2026-12-29 | set-shares last review | 1 | ~~In Vanilla, a kept landscape map (`_p`, `_noise`, `_detail`) of a PBR landscape set that lands on the path of a plain map leaves both out with IN-DUPLICATE; the plain map should win (TA12). Take `members(d)` out of the early duplicate groups when Also changed paths, and let `plan_derived` refuse a kept landscape job whose path is taken.~~ | Important, edge case | engine/src/derive/plan.rs `replaced_members`, `kept_of`; engine/src/api.rs `prepare` | done (Note VH) |

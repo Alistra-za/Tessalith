@@ -4801,3 +4801,6 @@ ARCHIVED (wording before the edit, superseded in part by Note VP, 2026-12-29)
 
 ARCHIVED (wording before the edit, superseded in part by Note VP, 2026-12-29)
 - **PJ2 Shared JSON lines.** The Review JSON cache holds its lines in an `Arc<Vec<JsonLine>>`; `review_json_shared` is what Review draws, `review_json` still returns an owned Vec. The 1 s TTL, the evidence revision and approval invalidation are unchanged, and the JSON rows stay before the Also line. The cache is also dropped when the currency check is invalidated (an overwrite was dropped) and is keyed by the project revision, since the lines carry the overwrite approvals (I2).
+
+ARCHIVED (wording before the edit, superseded in part by Note VW, 2026-12-29)
+- **RK1 The values are the inspection decoder's (FM17), as stored.** `decode_level` for LDR and BC6H, `decode_level_rgba` for RGBA16F and RGBA32F: no curve, no renormalising, no rebuilt Z, no gamma or profile chunk, and colour under alpha 0 stays. L16 has its high byte.
