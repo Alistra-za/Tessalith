@@ -2,15 +2,6 @@
 
 ## Unreleased
 
-### `sdc nif` tells what it passed over
-
-- `check` reads the geometry and the node tree: corners past the vertices, numbers that are no number, loops in the tree and shapes `render` could not draw are errors; scale 0, a wrong bounding sphere, flat normals or UVs, inside-out shapes and more are warnings. `set`, `copy`, `remove`, `node`, `order` and `convert` refuse a change that adds such an error, unless `--allow-errors`.
-- `check --textures` lists the textures that are not found.
-- `diff` pairs blocks by name and place, not by number, and tells which arrays of a shape differ. In `--json` that is a new change, `geometry`.
-- `export` says which triangles it leaves out and which positions are no number (`notes`).
-- `info` says the node above each node, where there is collision, and the counts of LE shapes.
-- `set --npz` with a file that fits no shape ends with "nothing applied" (exit 1).
-
 - Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
 - Fixed: `sdc uv` reports why an archive could not be opened for each affected mesh.
 - Fixed: The CLI uses PBR and CM in the text it prints when an Also export phase fails.
@@ -152,6 +143,15 @@
 - Fixed: Old names stops checking JSON files and replacement textures when a newer check is waiting.
 - Fixed: The 3D preview filters BC5 and RG8 normals before rebuilding blue on TruePBR shapes (including built-ins) and Advanced Skin faces and bodies, even on shared maps.
 - Fixed: Screen readers name each reset button after its setting, both for one texture and for a selection.
+
+### `sdc nif` tells what it passed over
+
+- `check` reads the geometry and the node tree: corners past the vertices, numbers that are no number, loops in the tree and shapes `render` could not draw are errors; scale 0, a wrong bounding sphere, flat normals or UVs, inside-out shapes and more are warnings. `set`, `copy`, `remove`, `node`, `order` and `convert` refuse a change that adds such an error, unless `--allow-errors`.
+- `check --textures` lists the textures that are not found.
+- `diff` pairs blocks by name first and place, not only by number, tells bone weights per bone, and tells which arrays of a shape differ. In `--json` that is a new change, `geometry`, also among the changes of `set`: a block can have two entries (fields and geometry), and a removed block has its number in the old file, every other entry the number in the new one.
+- `export` says which triangles it leaves out and which positions are no number (`notes`).
+- `info` says the node above each node, where there is collision, and the counts of LE shapes.
+- `set --npz` with a file that fits no shape ends with "nothing applied" (exit 1).
 
 ## 3.7.0
 

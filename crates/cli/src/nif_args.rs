@@ -38,7 +38,7 @@ pub enum NifCmd {
     },
     /// Say in which blocks, fields and shape numbers two meshes differ.
     ///
-    /// Blocks are paired by name and place in the tree, then by type and order, not by number.
+    /// Blocks are paired by name, number and place in the tree, and only what is left under one parent by type and order.
     Diff {
         /// The .nif it was.
         old: PathBuf,
