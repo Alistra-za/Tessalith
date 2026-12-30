@@ -1209,7 +1209,7 @@ fn create_and_pack_share_one_record() {
     // Pack again: told to, it replaces Create's `X - Textures.bsa`; it removes its own `X1` and keeps `X.bsa`.
     po.max_size = DEFAULT_MAX_SIZE;
     po.keep_main_free = false;
-    let approved = ["X - Textures.bsa".to_string()];
+    let approved = [shown(&fx, "X - Textures.bsa")];
     let r = vfs::pack::pack_approved(&po, &approved, &|| false, &mut |_| {}).unwrap();
     assert_eq!(root_names(&fx.dest), ["X - Textures.bsa", "X.bsa"]);
     assert_eq!(
@@ -5260,7 +5260,7 @@ fn pack_refuses_an_archive_create_wrote_at_its_name() {
     assert_eq!(listing(&fx.dest), before);
     assert_eq!(std::fs::read(fx.record_path()).unwrap(), record);
 
-    let approved = ["x - textures.bsa".to_string()];
+    let approved = [shown(&fx, "x - textures.bsa")];
     vfs::pack::pack_approved(&po, &approved, &|| false, &mut |_| {}).unwrap();
     assert_eq!(
         members(&fx.dest.join("X - Textures.bsa")),
@@ -5545,7 +5545,7 @@ fn a_stopped_approved_replacement_still_knows_creates_archive() {
     run(&split(&fx)).unwrap();
     let textures = fx.read("X - Textures.bsa");
     let hooks = TestHooks {
-        approved: vec!["X - Textures.bsa".into()],
+        approved: vec![shown(&fx, "X - Textures.bsa")],
         ..die(Step::A)
     };
     interrupt(|| vfs::pack::pack_with_hooks(&po, &|| false, &mut |_| {}, hooks));
@@ -5972,4 +5972,29 @@ fn ordinary_runs_are_refused_nothing() {
     as_released(&fx);
     do_pack(&po).unwrap();
     do_pack(&po).unwrap();
+}
+
+/// The approval of `name` as a question would show it now.
+fn shown(fx: &Fx, name: &str) -> (String, vfs::archive::Seen) {
+    let m = std::fs::metadata(fx.dest.join(name)).unwrap();
+    let seen = vfs::archive::Seen {
+        len: m.len(),
+        modified: m.modified().ok(),
+    };
+    (name.into(), seen)
+}
+
+/// Another Create published between the question and Pack's lock: the approval was for the archive shown.
+#[test]
+fn an_approval_does_not_cover_an_archive_written_since() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    run(&split(&fx)).unwrap();
+    let approved = [shown(&fx, "X - Textures.bsa")];
+    fx.add(r"textures\a\t.dds", &noise(3100, 8));
+    run(&split(&fx)).unwrap();
+    let second = fx.read("X - Textures.bsa");
+    let e = vfs::pack::pack_approved(&po, &approved, &|| false, &mut |_| {}).unwrap_err();
+    assert!(matches!(e, PackError::OtherRecipe(_)), "{e}");
+    assert_eq!(fx.read("X - Textures.bsa"), second);
 }
