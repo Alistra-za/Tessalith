@@ -33,7 +33,7 @@ A new note goes at the end of this file and adds its letter to the index line of
 - nif: BT, CI, CM, CQ, CR, CS, CU, CV, CY, DJ, DK, GA, GC, GD, GF, GH, GP, GQ, GR, LD, IG, IX, KA, KB, KC, KD, KE, KJ, KM, KN, KP, KQ, KU, KS, KR, KT, KW, KV, KX, KY, KZ, OA, OC, OV, OW, OY, OZ
 - render3d: BT, IW, CI, CJ, CM, CV, CX, DL, GA, GG, GJ, GL, GM, GN, GP, FM, GQ, GT, GX, GZ, IC, HX, IF, JL, IG, IH, NJ, IO, PH, IX, KJ, KK, KL, KM, KN, KP, KQ, KU, KW, KZ, OB, OD, OG, OM, ON, OT
 - pgpsim: AU, CM, GE, IG, IO, IX
-- Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN, SY, TK, TP, VJ, VK
+- Process and docs: Answers, BX, DM, FD, FG, FH, FM, HA, HB, HK, GS, GV, HM, HN, HO, GW, HP, HT, HU, PF, HW, HX, HZ, JA, JI, JL, JM, JT, JU, JS, LA, LC, LM, LF, LH, LK, LL, LS, LW, NB, NF, ND, LY, NI, NJ, NK, NM, IM, NL, NO, NP, NT, NU, NY, PB, PE, PG, PN, SY, TK, TP, VJ, VK, VX
 
 ## Digest
 
@@ -5277,3 +5277,9 @@ The owner said yes to the list of the trial (agents with `sdc` and Blender only)
 - **OZ5 `--hide <SHAPE>`** leaves shapes and effects out, by whole name or `#` and number, with what would be told of one that can't be read; a name counts for a shape that wouldn't be drawn too. Over several files it fails, before anything is drawn, only when no file has the name (not when a file can't be read); a single file or model without it fails as `--look-at` does. A file of a `--together` model may lose all its shapes. Collision stays.
 - **OZ6 The help of `render`** gives the views' numbers and signs, the zoom, what `--show` shows, and that LE meshes aren't drawn and billboards don't turn.
 - **OZ7 A picture's row has its camera** (`--json`): position, direction and vertical field of view. A picture that was kept has none.
+
+## Note VX — Tests once per commit, ownership reviews, index-lint at the commit (owner, 2026-12-30)
+
+- **VX1 CI on `main` skips the two test jobs when the same commit passed CI as `test/*`.** The job `tested` in `ci.yml` asks GitHub for a successful push run of that commit on a `test/` branch. Lint always runs. The tests run after all when `Cargo.lock` or `rust-toolchain.toml` differs from `main` before the push, because only `main` saves the build cache, and when any lookup fails.
+- **VX2 A change to who owns a file is reviewed against a table** of every place by every source, with a run of the built program, in the first round (`CODING_STANDARDS.md`). In 3.7.1 review rounds kept finding holes of one kind in the same fix.
+- **VX3 `.githooks/pre-commit` also runs `tools/index-lint.py`** (adds to JT9's list): a wrong "Next number" in the backlog turned `main` red on 2026-12-30.
