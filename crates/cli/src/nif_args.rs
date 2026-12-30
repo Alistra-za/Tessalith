@@ -67,7 +67,7 @@ pub enum NifCmd {
     /// `sdc nif info` shows the names. Without --shape and --node every shape is meant.
     ///
     /// `animate.emissive_multiple=0:0.5,1:2` is a value that changes over the seconds and loops (a colour r/g/b);
-    /// =none removes it. `alpha.flags` and `alpha.threshold` make the property on a shape without one.
+    /// =none removes it. `alpha.flags` and `alpha.threshold` make the property on a shape named with --shape.
     ///
     /// --block with `sdc nif dump`'s paths also moves single vertices: `Vertex Data[12].Vertex=1,2,3` on an SE shape (on its
     /// NiSkinPartition block when skinned), `Vertices[12]=1,2,3` on an LE shape's data block. The bounding sphere stays.
@@ -223,7 +223,8 @@ pub enum NifCmd {
         #[command(flatten)]
         common: Common,
     },
-    /// Give a node collision, made from its shapes.    ///
+    /// Give a node collision, made from its shapes.
+    ///
     /// SHAPE is a shape's name, # and its number, or `all` for one around each.
     Collision(CollisionArgs),
 }

@@ -316,7 +316,8 @@ fn edit(
             skipped.extend(lacking);
             continue;
         }
-        if matches!(a.what, What::Fields(Owner::Alpha, _)) {
+        // Only for shapes named: a folder would get transparency on every mesh.
+        if matches!(a.what, What::Fields(Owner::Alpha, _)) && !req.shapes.is_empty() {
             for &object in &objects {
                 if let Some(new) = with_alpha(&bytes, object)? {
                     let h = Header::parse(&new).map_err(|e| e.to_string())?;
