@@ -5,10 +5,10 @@ use crate::blocks::{
 };
 use crate::geom::av::{read_av_head, AvHead};
 use crate::geom::skin_partition::block_cursor;
-use crate::graph::{hidden, read_graph, NodeGraph, MAX_DEPTH};
+use crate::graph::{hidden, read_graph, switched_off, NodeGraph, MAX_DEPTH};
 use crate::header::Header;
 use crate::model::read_model;
-use crate::motion::placed;
+use crate::motion::{placed, transformed};
 use crate::net::{encode_net, read_net};
 use crate::rename::user_of;
 use crate::schema::{self, is_a, Links};
@@ -515,6 +515,15 @@ fn covered(all: &[Links], g: &NodeGraph, block: u32) -> Option<(u32, u32)> {
     above.next()
 }
 
+/// The nearest node above `block` that turns to the camera.
+fn billboard(h: &Header, g: &NodeGraph, block: u32) -> Option<u32> {
+    let above = std::iter::successors(g.parent.get(&block).copied(), |at| {
+        g.parent.get(at).copied()
+    });
+    let mut above = above.take(MAX_DEPTH);
+    above.find(|&i| is_a(h.kind(i as usize), "NiBillboardNode"))
+}
+
 /// Whether a constraint holds the rigid body of the node's collision.
 fn constrained(h: &Header, all: &[Links], node: u32) -> bool {
     let named = |from: usize, field: &str| {
@@ -602,7 +611,7 @@ pub fn rearrange(
         let file = file.and_then(|n| schema::text(&h.strings, n));
         file.unwrap_or_default()
     });
-    let set_by = placed(&h, b, &read_model(b)?);
+    let set_by = transformed(&h, b, &read_model(b)?);
     let mut doc = NifDoc::open(b)?;
     let mut notes = vec![];
     let mut told = |text: String| notes.push(Note::Told(text));
@@ -673,7 +682,7 @@ pub fn rearrange(
         }
         if let Some(by) = set_by.get(&child) {
             told(format!(
-                "{name}: a clip or controller (block {by}) sets its place, by numbers from its old parent"
+                "{name}: a clip or controller (block {by}) sets its place, turn or scale, by numbers from its old parent"
             ));
         }
         if constrained(&h, &all, child) {
@@ -698,10 +707,27 @@ pub fn rearrange(
                 tree.label(node)
             ));
         }
-        let (was, is) = (hidden(&g, &h, b, child), hidden(&now, &new, &bytes, child));
-        if was != is {
-            let what = if is { "is hidden" } else { "shows" };
-            told(format!("{name}: {what} now, as its new parent has it"));
+        let gone = |g: &NodeGraph, h: &Header, b: &[u8]| {
+            hidden(g, h, b, child) || switched_off(g, h, b, child)
+        };
+        let is = gone(&now, &new, &bytes);
+        if gone(&g, &h, b) != is {
+            let what = if is { "isn't" } else { "is" };
+            told(format!(
+                "{name}: {what} shown now, as the nodes above it have it"
+            ));
+        }
+        let (was, is) = (billboard(&h, &g, child), billboard(&new, &now, child));
+        match (was, is) {
+            (was, Some(on)) if was != Some(on) => told(format!(
+                "{name}: turns with {} to the camera in game now",
+                tree.label(on)
+            )),
+            (Some(off), None) => told(format!(
+                "{name}: no longer turns with {} to the camera in game",
+                tree.label(off)
+            )),
+            _ => {}
         }
     }
     notes.extend(moved((&h, b), &bytes, |i| i)?);

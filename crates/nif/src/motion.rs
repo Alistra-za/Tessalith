@@ -381,8 +381,8 @@ impl<'a> File<'a> {
         });
     }
 
-    /// Whether interpolator `interp` gives a place, not only a turn or a scale.
-    fn sets_place(&mut self, interp: i32) -> bool {
+    /// Whether interpolator `interp` gives a place; with `all`, a turn or a scale count too.
+    fn sets_place(&mut self, interp: i32, all: bool) -> bool {
         match self.kind(interp) {
             None => false,
             // A manager fills it from the clips.
@@ -391,10 +391,15 @@ impl<'a> File<'a> {
                 let Ok(own) = read_transform_interp(self.h, self.b, interp as usize) else {
                     return true;
                 };
-                let places =
-                    |(k, bad): Kept| !k.translation.keys.is_empty() || bad.contains(&"translation");
+                let places = |(k, bad): Kept| {
+                    let turns = !matches!(k.rotation, Rotation::None) || !k.scale.keys.is_empty();
+                    !k.translation.keys.is_empty()
+                        || bad.contains(&"translation")
+                        || (all && (turns || !bad.is_empty()))
+                };
                 let keyed = own.data >= 0 && self.transform(own.data).is_none_or(places);
-                keyed || own.translation.iter().all(|v| held(*v))
+                let turned = own.rotation.iter().all(|v| held(*v)) || held(own.scale);
+                keyed || own.translation.iter().all(|v| held(*v)) || (all && turned)
             }
             Some(_) => true,
         }
@@ -522,6 +527,15 @@ pub fn clip(h: &Header, b: &[u8], m: &NifModel, sequence: u32) -> Motion {
 
 /// The nodes and shapes whose place a clip or a controller sets, each with that block. One that can't be read counts.
 pub fn placed(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, u32> {
+    set_by(h, b, m, false)
+}
+
+/// [`placed`], and those that a clip or a controller only turns or scales.
+pub fn transformed(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, u32> {
+    set_by(h, b, m, true)
+}
+
+fn set_by(h: &Header, b: &[u8], m: &NifModel, all: bool) -> BTreeMap<u32, u32> {
     let mut f = File::new(h, b, m);
     let mut out = BTreeMap::new();
     // Tracks of one name share it, and it can be long: looked up once.
@@ -533,7 +547,7 @@ pub fn placed(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, u32> {
                 let seen = asked.entry(n.as_ptr());
                 *seen.or_insert_with(|| f.names.get(n).copied())
             });
-            if let Some(node) = node.filter(|_| moves && f.sets_place(cb.interp)) {
+            if let Some(node) = node.filter(|_| moves && f.sets_place(cb.interp, all)) {
                 out.insert(node, s.block);
             }
         }
@@ -541,7 +555,7 @@ pub fn placed(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, u32> {
     for i in (0..h.sizes.len()).filter(|i| h.kind(*i) == b"NiTransformController") {
         let target = read_ctrl(h, b, i).ok().and_then(|c| f.target(c.target));
         let interp = at_i32(h, b, i, BASE_LEN).unwrap_or(-1);
-        if let Some(node) = target.filter(|_| f.sets_place(interp)) {
+        if let Some(node) = target.filter(|_| f.sets_place(interp, all)) {
             out.insert(node, i as u32);
         }
     }
