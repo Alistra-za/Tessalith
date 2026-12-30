@@ -174,6 +174,21 @@ impl OtherClaims {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Whether a peer that could name `name` could not be read, so `peer_writer` only supposes it is Create's.
+    pub fn unchecked(&self, name: &str) -> bool {
+        self.unread(name) && !self.created.contains(&name.to_ascii_lowercase())
+    }
+
+    fn unread(&self, name: &str) -> bool {
+        !self.listed
+            || self.unreadable.iter().any(|r| {
+                let base = r.to_ascii_lowercase();
+                base.strip_prefix("pack-")
+                    .and_then(|b| b.strip_suffix(".json"))
+                    .is_some_and(|base| owned(base, name))
+            })
+    }
+
     /// Who else than `Pack` may have written the archive `name`, as the peers tell it: `Create` when one names it as
     /// Create's, or could but cannot be read; else no writer when one records the bytes on disk without one. `disk` is
     /// asked only when a peer lists the name (Note OX).
@@ -182,14 +197,7 @@ impl OtherClaims {
         name: &str,
         disk: impl FnOnce() -> Option<Tuple>,
     ) -> Option<Option<Writer>> {
-        let unknown = !self.listed
-            || self.unreadable.iter().any(|r| {
-                let base = r.to_ascii_lowercase();
-                base.strip_prefix("pack-")
-                    .and_then(|b| b.strip_suffix(".json"))
-                    .is_some_and(|base| owned(base, name))
-            });
-        if unknown || self.created.contains(&name.to_ascii_lowercase()) {
+        if self.unread(name) || self.created.contains(&name.to_ascii_lowercase()) {
             return Some(Some(Writer::Create));
         }
         let mut listed = self

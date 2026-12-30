@@ -171,6 +171,7 @@ fn packed_row(path: &Path, by: WrittenBy) -> std::io::Result<Packed> {
         WrittenBy::Pack => "recorded as Pack's",
         WrittenBy::Create => "recorded as Create's",
         WrittenBy::Unrecorded => "writer not recorded",
+        WrittenBy::Unchecked => "another pack record can't be read",
     };
     Ok(Packed {
         row: format!("{file}  {}  {when}  {by}", vfs::human(bytes)),

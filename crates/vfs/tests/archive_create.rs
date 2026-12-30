@@ -6176,3 +6176,57 @@ fn pack_writes_the_same_bytes_again_without_a_refusal() {
     do_pack(&po).unwrap();
     assert_eq!(fx.read("X1 - Textures.bsa"), creates);
 }
+
+fn listed(fx: &Fx, name: &str) -> vfs::pack::Recorded {
+    let files = vfs::pack::recorded_files(&fx.dest, "X").unwrap().unwrap();
+    files.into_iter().find(|f| f.file == name).unwrap()
+}
+
+/// bug-232: a record that can't be read says nothing about who wrote the file.
+#[test]
+fn an_unreadable_peer_record_is_not_told_as_creates() {
+    let fx = Fx::new();
+    overlapping(&fx);
+    std::fs::write(peer_record(&fx), b"not a record").unwrap();
+    let x1 = listed(&fx, "X1 - Textures.bsa");
+    assert!(
+        x1.by == vfs::pack::WrittenBy::Unchecked && x1.asks,
+        "{x1:?}"
+    );
+}
+
+/// bug-225: a replacement of Create's archive stopped before the swap leaves it Create's, and one stopped after it
+/// leaves a file without a writer, which the next Pack replaces only because it holds textures alone.
+#[test]
+fn a_stopped_approved_replacement_is_told_as_it_is() {
+    for (step, by) in [
+        (Step::A, vfs::pack::WrittenBy::Create),
+        (
+            Step::AfterInstallTarget(0),
+            vfs::pack::WrittenBy::Unrecorded,
+        ),
+    ] {
+        let fx = Fx::new();
+        let po = both(&fx);
+        run(&split(&fx)).unwrap();
+        let mut hooks = die(step);
+        hooks.approved = vec![shown(&fx, "X - Textures.bsa")];
+        interrupt(|| {
+            vfs::pack::pack_with_hooks(&po, &|| false, &mut |_| {}, hooks)
+                .map(|_| ())
+                .unwrap()
+        });
+        assert_eq!(listed(&fx, "X - Textures.bsa").by, by, "{step:?}");
+        if step == Step::A {
+            let e = do_pack(&po).unwrap_err();
+            assert!(matches!(e, PackError::OtherRecipe(_)), "{e}");
+        } else {
+            let r = do_pack(&po).unwrap();
+            assert!(
+                warned(&r.warnings, "X - Textures.bsa was replaced"),
+                "{:?}",
+                r.warnings
+            );
+        }
+    }
+}

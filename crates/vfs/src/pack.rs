@@ -1742,11 +1742,7 @@ fn pack_impl(
             Recipe::Create(_) if is_archive(&name) => None,
             Recipe::Create(_) => looked.next().flatten(),
         };
-        // A stopped replacement leaves the old file still its first writer's.
-        let mut writer = recorded(&name).and_then(|f| {
-            f.writer
-                .or_else(|| f.before.filter(|_| matched.as_ref() == f.accepted.first()))
-        });
+        let mut writer = recorded(&name).and_then(|f| writer_of(f, || matched.clone()));
         // Where Pack's own record lists the very bytes it is about to write, replacing them costs no one a file, so no
         // peer is asked (Note OX5).
         let same_again = writer == Some(me) && matched.as_ref() == Some(&new);
@@ -2184,6 +2180,15 @@ fn keep_needed_plugins(
         false
     });
     Ok(())
+}
+
+/// Who wrote a listed file, by its own record: a stopped replacement leaves the old file still its first writer's.
+/// `on_disk` is asked only then.
+fn writer_of(f: &FileEntry, on_disk: impl FnOnce() -> Option<Tuple>) -> Option<Writer> {
+    f.writer.or_else(|| {
+        f.before
+            .filter(|_| on_disk().as_ref() == f.accepted.first())
+    })
 }
 
 type Ask<'a> = dyn FnMut(&[ForeignFile]) -> bool + 'a;
@@ -3845,6 +3850,8 @@ pub enum WrittenBy {
     Pack,
     Create,
     Unrecorded,
+    /// Another pack record that could name the file can't be read, so it may be Create's.
+    Unchecked,
 }
 
 /// One file of a pack record.
@@ -3889,14 +3896,19 @@ pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<Recorded>>, 
     );
     refuse_read_only_ahead(dest, &record.name, &record, || &claims)?;
     let files = record.files.into_iter().map(|f| {
-        let mut by = match f.writer {
+        let disk = || hash_file(&dest.join(&f.file)).ok().flatten();
+        let mut by = match writer_of(&f, disk) {
             Some(Writer::Pack) => WrittenBy::Pack,
             Some(Writer::Create) => WrittenBy::Create,
             None => WrittenBy::Unrecorded,
         };
         if is_archive(&f.file) {
-            let disk = || hash_file(&dest.join(&f.file)).ok().flatten();
             match claims.peer_writer(&f.file, disk) {
+                Some(Some(Writer::Create))
+                    if by != WrittenBy::Create && claims.unchecked(&f.file) =>
+                {
+                    by = WrittenBy::Unchecked;
+                }
                 Some(Some(Writer::Create)) => by = WrittenBy::Create,
                 Some(None) if by == WrittenBy::Pack => by = WrittenBy::Unrecorded,
                 _ => {}
@@ -3905,7 +3917,7 @@ pub fn recorded_files(dest: &Path, name: &str) -> Result<Option<Vec<Recorded>>, 
         let asks = is_archive(&f.file)
             && match by {
                 WrittenBy::Pack => false,
-                WrittenBy::Create => true,
+                WrittenBy::Create | WrittenBy::Unchecked => true,
                 WrittenBy::Unrecorded => !textures_only(&dest.join(&f.file)),
             };
         Recorded {
