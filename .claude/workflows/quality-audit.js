@@ -226,9 +226,10 @@ const skillsFor = s => {
   if (s.gui) opt.push('egui-ui-rules') // its per-frame cost rules (group 9) are the GUI efficiency yardstick
   return opt
 }
+// The ponytail skill is not in these lists, since its own hook gives it to every subagent.
 const skillLine = (required, optional) =>
-  `Before anything else, load these skills with the Skill tool and follow them: ${required.join(', ')}.` +
-  (optional.length ? ` Also load each of these ONLY if the Skill tool lists it (skip silently if not): ${optional.join(', ')}. Apply them to your scope only.` : '')
+  (required.length ? `Before anything else, load these skills with the Skill tool and follow them: ${required.join(', ')}.` : '') +
+  (optional.length ? ` Load each of these ONLY if the Skill tool lists it (skip silently if not): ${optional.join(', ')}. Apply them to your scope only.` : '')
 
 const a = args || {}
 const pick = a.sections ? SECTIONS.filter(s => a.sections.includes(s.id)) : SECTIONS
@@ -312,14 +313,14 @@ await pipeline(scopes,
   s => agent(
     s.kind === 'section'
       ? `You are a quality assessor for section ${s.id} — ${s.name} — of the Tessalith repo (Rust) in ${REPO}. This is not a bug hunt: assess dead code, efficiency, duplication, design, complexity, test gaps and consistency.
-${skillLine(['ponytail:ponytail'], skillsFor(s))}
+${skillLine([], skillsFor(s))}
 Your files: ${JSON.stringify(s.paths.concat(extra[s.id] || []))} (a bare file name is in the folder of the previous full path). About ${sizeOf[s.id] || 'unknown'} lines. Read the main files in full, skim the rest by signatures, grep tests instead of reading them.
 Largest files in the repo, for context: ${largest}.
 Look for: functions or types nothing calls (grep before you claim); code that recomputes, clones or allocates per call on a hot path${s.hot ? ' (this section is hot: per pixel, per frame or per batch file)' : ''}; rules computed twice; functions over ~120 lines or nesting over 4 that a split would make clearer; error handling that loses information; risky paths with no test; places that disagree with their neighbours or with docs/gui.md. Max 10 findings, best payoff first.
 ${BAR}${PRIOR}
 ${RULES}`
       : `You are a whole-repo quality sweeper for "${s.name}" in the Tessalith repo (Rust) in ${REPO}.
-${skillLine(['ponytail:ponytail'], [RUST('design'), RUST('build')])}
+${skillLine([], [RUST('design'), RUST('build')])}
 Task: ${s.task}
 Largest files in the repo, for context: ${largest}. Max 12 findings, best payoff first. The scorecard rates the repo as a whole on this theme.
 ${BAR}${PRIOR}
@@ -374,7 +375,7 @@ if (skippedBriefs > 0) log(`${skippedBriefs} medium/high findings get no brief (
 await parallel(briefed.map(k => () =>
   agent(
     `Turn this checked quality finding into a self-contained refactor brief for an implementer who has not seen this conversation.
-${skillLine(['ponytail:ponytail'], [RUST('design')])} Write the brief only; do not implement.
+${skillLine([], [RUST('design')])} Write the brief only; do not implement.
 Finding (${k.kind}, payoff ${k.payoff}, effort ${k.effort}): ${k.finding.title} at ${k.finding.file}:${k.finding.line}; sites ${k.finding.sites.join(', ') || 'none'}
 Claim: ${k.finding.claim}
 Checker: ${k.reason} (verified: ${k.verified})
