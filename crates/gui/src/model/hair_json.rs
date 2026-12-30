@@ -575,15 +575,17 @@ impl PendingHair {
                 })
         };
         let mut listed: Vec<PathBuf> = vec![];
-        // Distinct hard links have separate JSON destinations. On a case-insensitive volume two spellings of
-        // a single directory entry still give just one destination even before its JSON exists.
+        // Either file can be missing. Only a shared directory entry identifies one destination (TQ4, VY4).
+        // Distinct hard links can each need their own JSON.
         let mut at: HashMap<String, Vec<usize>> = HashMap::new();
         for r in self.rows.iter().chain(&packed) {
             if certain(r) || may(r) {
                 let near = at.entry(path_key(&r.json)).or_default();
                 let same = |&i: &usize| {
                     let old = &listed[i];
-                    old == &r.json || same_entry(&old.with_extension("dds"), &r.normal)
+                    old == &r.json
+                        || same_entry(old, &r.json)
+                        || same_entry(&old.with_extension("dds"), &r.normal)
                 };
                 if let Some(i) = near.iter().copied().find(same) {
                     listed[i].clone_from(&r.json);

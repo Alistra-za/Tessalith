@@ -166,6 +166,7 @@
 - Fixed: Screen readers name each reset button after its setting, both for one texture and for a selection.
 - Fixed: Problems warns when a shared map differs from the lending set’s PGPatcher entry and offers to share the other file when possible.
 - Fixed: After a restart with all scan sources disabled, the set and Problems no longer say that no mesh uses the diffuse.
+- Fixed: Review lists a removed hair normal’s JSON once when the DDS is gone and the records differ only in case.
 
 ### `sdc nif` tells what it passed over
 

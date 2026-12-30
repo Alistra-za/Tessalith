@@ -2272,6 +2272,60 @@ fn a_normal_discovered_by_export_warns_once() {
     assert!(!notes(&m).contains(STALE), "{}", notes(&m));
 }
 
+fn check_removed_normal_rows(names: [&str; 2], link: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    textures(&root.join("misc"), "other", false);
+    let mut m = open(d.path(), &root, &uncompressed("misc/", "other"));
+    let folder = out(&m, "textures/gone");
+    std::fs::create_dir_all(&folder).unwrap();
+    let [a, b] = names.map(|name| folder.join(name));
+    std::fs::write(&a, PACKED).unwrap();
+    let separate = !b.try_exists().unwrap();
+    if separate {
+        if link {
+            std::fs::hard_link(&a, &b).unwrap();
+        } else {
+            std::fs::File::create_new(&b).unwrap();
+            std::fs::write(&b, PACKED).unwrap();
+        }
+    } else if link {
+        eprintln!("skipped: this volume folds the two sigmas into one file");
+        return;
+    }
+
+    let sha = engine::publish::sha256_hex(PACKED.as_bytes());
+    let keys = [&a, &b].map(|p| p.to_string_lossy().replace('\\', "/"));
+    let shas = keys.clone().map(|k| (k, sha.clone())).into();
+    m.sets_doc
+        .as_mut()
+        .unwrap()
+        .record_table(HashTable::Hair, &shas, &keys.into())
+        .unwrap();
+    m.invalidate_views();
+    let mut listed: Vec<_> = lines(&m).into_iter().map(|l| l.path).collect();
+    if separate {
+        let mut expected = [a, b];
+        expected.sort();
+        listed.sort();
+        assert_eq!(listed, expected);
+    } else {
+        assert_eq!(listed.len(), 1, "{listed:?}");
+        assert!(listed[0] == a || listed[0] == b);
+    }
+}
+
+#[test]
+fn removed_normal_case_variants_list_each_json_once_without_a_dds() {
+    check_removed_normal_rows(["x_n.json", "X_n.json"], false);
+    check_removed_normal_rows(["σ_n.json", "ς_n.json"], false);
+}
+
+#[test]
+fn removed_normal_hard_links_still_list_two_json_files_without_a_dds() {
+    check_removed_normal_rows(["σ_n.json", "ς_n.json"], true);
+}
+
 /// Two directory entries whose names fold together, with one DDS identity and two absent JSON destinations.
 #[test]
 fn linked_packed_normals_in_one_folder_list_both_json_files() {
