@@ -1892,20 +1892,21 @@ fn pack_impl(
     let published = if let (Some(check), Some(ask)) = (&archive_check, ask) {
         let names: Vec<_> = summary.iter().map(|a| a.file_name.clone()).collect();
         let held = check.check(&names, ask, cancelled, hooks, &mut notes)?;
-        let going: Vec<&str> = held
+        // What the run writes, and every held archive, which moves aside at the spelling it has there.
+        let taken: Vec<&str> = targets
             .iter()
-            .filter(|h| !h.written)
-            .map(|h| h.row.name.as_str())
+            .map(|t| t.name.as_str())
+            .chain(held.iter().map(|h| h.row.name.as_str()))
             .collect();
         keep_needed_plugins(
             &dirs.dest,
+            hooks,
             record.as_ref(),
-            &targets,
-            &going,
+            &taken,
             &mut stale,
             &mut carried,
             &mut notes,
-        );
+        )?;
         refuse_read_only_files(&dirs.dest, &targets, &stale)?;
         let recorded: Vec<String> = names
             .iter()
@@ -1927,21 +1928,26 @@ fn pack_impl(
         if cancelled() {
             return Err(PackError::Cancelled.into());
         }
-        let going: Vec<String> = stale
+        let taken: Vec<String> = targets
             .iter()
-            .filter(|s| s.present && is_archive(&s.name))
-            .map(|s| s.name.clone())
+            .map(|t| t.name.clone())
+            .chain(
+                stale
+                    .iter()
+                    .filter(|s| s.present && is_archive(&s.name))
+                    .map(|s| s.name.clone()),
+            )
             .collect();
-        let going: Vec<&str> = going.iter().map(String::as_str).collect();
+        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
         keep_needed_plugins(
             &dirs.dest,
+            hooks,
             record.as_ref(),
-            &targets,
-            &going,
+            &taken,
             &mut stale,
             &mut carried,
             &mut notes,
-        );
+        )?;
         refuse_read_only_files(&dirs.dest, &targets, &stale)?;
         record_file.carried = carried;
         // shortcut: Pack can omit unrecorded names without scanning for warnings. Upgrade its report
@@ -2079,16 +2085,32 @@ fn refuse_read_only_files(
     Ok(())
 }
 
-/// A loader plugin stays while an archive it loads stays and this run does not write it, whoever wrote either.
+/// A loader plugin stays while an archive it loads stays and this run does not write it, whoever wrote either. The
+/// archive is looked for in the folder's listing: in a case-sensitive folder it may stay under other capitals.
 fn keep_needed_plugins(
     dest: &Path,
+    hooks: &Hooks,
     record: Option<&Record>,
-    targets: &[Target],
-    going: &[&str],
+    taken: &[&str],
     stale: &mut Vec<Stale>,
     carried: &mut Vec<FileEntry>,
     notes: &mut Vec<String>,
-) {
+) -> Result<(), PackError> {
+    let mut names = Vec::new();
+    for entry in hooks.entries(dest).map_err(io_at(dest))? {
+        let path = entry.map_err(io_at(dest))?;
+        if let Some(n) = path.file_name().and_then(|n| n.to_str()) {
+            names.push(n.to_owned());
+        }
+    }
+    // Whether the run takes the entry `name` by writing or removing `file`: that very spelling, or, where the folder
+    // doesn't tell case apart, the one entry that spelling opens.
+    let takes = |file: &str, name: &str| {
+        file == name
+            || file.eq_ignore_ascii_case(name)
+                && !names.iter().any(|n| n == file)
+                && !is_gone(&dest.join(file))
+    };
     stale.retain(|s| {
         let Some(stem) = s
             .name
@@ -2099,13 +2121,11 @@ fn keep_needed_plugins(
             return true;
         };
         let stem = &s.name[..stem];
-        let needs = [format!("{stem}.bsa"), format!("{stem} - Textures.bsa")]
-            .into_iter()
-            .find(|a| {
-                !targets.iter().any(|t| t.name.eq_ignore_ascii_case(a))
-                    && !going.iter().any(|g| g.eq_ignore_ascii_case(a))
-                    && !is_gone(&dest.join(a))
-            });
+        let loads = [format!("{stem}.bsa"), format!("{stem} - Textures.bsa")];
+        let needs = names.iter().find(|name| {
+            loads.iter().any(|a| name.eq_ignore_ascii_case(a))
+                && !taken.iter().any(|t| takes(t, name))
+        });
         let (true, Some(archive)) = (s.present, needs) else {
             return true;
         };
@@ -2116,6 +2136,7 @@ fn keep_needed_plugins(
         carried.extend(record.and_then(|r| r.get(&s.name)).cloned());
         false
     });
+    Ok(())
 }
 
 type Ask<'a> = dyn FnMut(&[ForeignFile]) -> bool + 'a;

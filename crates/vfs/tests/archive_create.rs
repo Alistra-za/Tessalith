@@ -1832,9 +1832,14 @@ fn a_kept_stale_archive_is_judged_at_the_spelling_that_is_there() {
         .collect();
     assert_eq!(
         about_x1,
-        ["X1.bsa is no longer written and was kept (also listed by pack-y.json)"]
+        [
+            "X1.bsa is no longer written and was kept (also listed by pack-y.json)",
+            // bug-231: the loader of the archive that stays, stays with it.
+            "X1.esp is no longer written and was kept (x1.bsa needs it)",
+        ]
     );
-    assert_eq!(fx.record_files(), ["X.bsa"]);
+    assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN);
+    assert_eq!(fx.record_files(), ["X.bsa", "X1.esp"]);
 }
 
 #[test]
@@ -6023,4 +6028,66 @@ fn an_approval_does_not_cover_an_archive_written_since() {
     let e = vfs::pack::pack_approved(&po, &approved, &|| false, &mut |_| {}).unwrap_err();
     assert!(matches!(e, PackError::OtherRecipe(_)), "{e}");
     assert_eq!(fx.read("X - Textures.bsa"), second);
+}
+
+fn case_sensitive(dir: &Path) -> bool {
+    std::fs::create_dir_all(dir).unwrap();
+    let _ = std::process::Command::new("fsutil")
+        .args(["file", "setCaseSensitiveInfo"])
+        .arg(dir)
+        .arg("enable")
+        .output();
+    std::fs::write(dir.join("probe"), b"").unwrap();
+    let apart = !dir.join("PROBE").exists();
+    std::fs::remove_file(dir.join("probe")).unwrap();
+    apart
+}
+
+/// bug-231: the archive the loader plugin loads stays under other capitals.
+#[test]
+#[cfg(windows)]
+fn a_loader_stays_for_an_archive_under_other_capitals() {
+    let fx = Fx::new();
+    if !case_sensitive(&fx.dest) {
+        eprintln!("skipped: this system refused a case-sensitive folder");
+        return;
+    }
+    let mut po = two_textures(&fx);
+    po.keep_main_free = true;
+    do_pack(&po).unwrap();
+    assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN);
+    std::fs::rename(
+        fx.dest.join("X1 - Textures.bsa"),
+        fx.dest.join("x1 - textures.bsa"),
+    )
+    .unwrap();
+    po.max_size = DEFAULT_MAX_SIZE;
+    let r = do_pack(&po).unwrap();
+    assert!(!r.removed.contains(&"X1.esp".into()), "{:?}", r.removed);
+    assert_eq!(fx.read("X1.esp"), BLANK_PLUGIN);
+    assert!(
+        warned(
+            &r.warnings,
+            "X1.esp is no longer written and was kept (x1 - textures.bsa"
+        ),
+        "{:?}",
+        r.warnings
+    );
+}
+
+/// In a folder that doesn't tell case apart, the other capitals are the file the run writes.
+#[test]
+fn an_archive_the_run_writes_under_other_capitals_keeps_no_loader() {
+    let fx = Fx::new();
+    let mut po = both(&fx);
+    po.loader_plugin = true;
+    do_pack(&po).unwrap();
+    std::fs::rename(
+        fx.dest.join("X - Textures.bsa"),
+        fx.dest.join("x - textures.bsa"),
+    )
+    .unwrap();
+    po.loader_plugin = false;
+    let r = do_pack(&po).unwrap();
+    assert_eq!(r.removed, ["X.esp"], "{:?}", r.warnings);
 }
