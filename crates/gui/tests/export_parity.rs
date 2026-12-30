@@ -13,6 +13,7 @@ use sdc_gui::model::cs_pbr::Statics;
 use sdc_gui::model::AppModel;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -880,4 +881,584 @@ format = "bc7"
     assert_eq!(older(&out).len(), 2);
     run(&["--ev", "--property", "bc7"]);
     assert_eq!(older(&out), BTreeSet::from([out.join("a.dds")]));
+}
+
+/// The command-line programs see the same sources, project and user settings.
+#[track_caller]
+fn compare_dds(at: &Path, flags: &[&str]) -> ExportResult {
+    let app = at.join("app");
+    let run = |args: &[&str]| sdc(at, &app, args).args(flags).output().unwrap();
+    let (code, _, err) = ended(run(&[
+        "convert",
+        "Mod",
+        "--recursive",
+        "--accept-suggestions",
+        "high",
+        "-o",
+        "converted",
+    ]));
+    assert_eq!(code, 0, "convert {flags:?}: {err}");
+    let output = run(&["export", "Mod", "-o", "out", "--json", "--accept-questions"]);
+    let r = result(output);
+    assert_eq!(r.exit_code, 0, "export {flags:?}: {r:?}");
+    let dds = |folder: &str| {
+        let root = at.join(folder);
+        walkdir::WalkDir::new(&root)
+            .into_iter()
+            .map(Result::unwrap)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "dds"))
+            .map(|e| {
+                (
+                    e.path().strip_prefix(&root).unwrap().to_owned(),
+                    std::fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let (expected, mut actual) = (dds("converted"), dds("out"));
+    if flags.contains(&"set:wall.shader=pbr") {
+        // Note RL: only export writes the PGPatcher files. Its match names the path below textures/pbr.
+        let json = r
+            .files
+            .iter()
+            .find(|f| f.kind == FileKind::PgPatcher)
+            .unwrap();
+        let record: Value = serde_json::from_slice(&std::fs::read(&json.path).unwrap()).unwrap();
+        assert_eq!(record["entries"][0]["match1"], r"a\wall.dds");
+        actual = actual
+            .into_iter()
+            .map(|(path, bytes)| {
+                let file = path.strip_prefix("textures/pbr").unwrap();
+                (Path::new("textures").join(file), bytes)
+            })
+            .collect();
+    }
+    assert!(!expected.is_empty(), "{flags:?}");
+    assert_eq!(
+        expected.keys().collect::<Vec<_>>(),
+        actual.keys().collect::<Vec<_>>(),
+        "{flags:?}"
+    );
+    for (path, bytes) in expected {
+        assert!(actual[&path] == bytes, "{flags:?}: {path:?}");
+    }
+    r
+}
+
+#[test]
+fn the_flags_give_converts_bytes() {
+    for flags in [
+        &["--target", "vanilla"][..],
+        &[],
+        &["--preset", "cs-compact"],
+        &["--preset", "custom.toml"],
+        &["--set", "encoder.effort=fast"],
+        &["--set", "subtype:normal.mips.levels=none"],
+        &["--set", "file:**/steel.png.format=bc1"],
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        let root = at.join("Mod");
+        support::colour(&root.join("textures/a/steel.png"), 91);
+        support::flat(&root.join("textures/a/steel_n.png"));
+        if flags.contains(&"custom.toml") {
+            std::fs::write(
+                at.join("custom.toml"),
+                "schema_version = 1\nid = 'local'\nversion = '1.0.0'\nbase = 'cs-compact'\n",
+            )
+            .unwrap();
+        }
+        if flags.contains(&"file:**/steel.png.format=bc1") {
+            std::fs::write(
+                root.join("sdc.toml"),
+                "[files.'textures/a/steel.png']\nformat = 'bc7'\n",
+            )
+            .unwrap();
+        }
+        let before = disk(&root);
+        compare_dds(&at, flags);
+        assert_eq!(disk(&root), before);
+    }
+}
+
+#[test]
+fn scope_and_preset_precedence_match_convert() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for name in ["wall", "floor"] {
+        support::colour(&at.join(format!("Mod/textures/a/{name}.png")), 102);
+    }
+    let config = at.join("app/roaming/sdc/config.toml");
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(config, "target='vanilla'\npreset='vanilla-compact'\n").unwrap();
+    std::fs::write(
+        at.join("Mod/sdc.toml"),
+        "target='cs'\npreset='cs-compact'\n",
+    )
+    .unwrap();
+    compare_dds(
+        &at,
+        &[
+            "--preset",
+            "vanilla-quality",
+            "--set",
+            "file:**/wall.png.alpha.threshold=47",
+            "--set",
+            "subtype:diffuse.alpha.threshold=46",
+            "--set",
+            "alpha.threshold=45",
+            "--set",
+            "alpha.threshold=44",
+            "--set",
+            "subtype:normal.alpha.threshold=99",
+            "--set",
+            "subtype=diffuse",
+            "--set",
+            "file:**/*.png.mips.bake_clamp=0.3",
+            "--set",
+            "file:**/floor.png.mips.bake_clamp=0.4",
+        ],
+    );
+    let files = records(&at.join("out"));
+    assert_eq!(files.len(), 2);
+    for (_, v, file) in files {
+        let profile = &v["profile"];
+        let wall = file.ends_with("wall.dds");
+        assert_eq!(profile["target"], "cs");
+        assert_eq!(v["preset"]["id"], "vanilla-quality");
+        assert_eq!(profile["alpha"]["threshold"], if wall { 47 } else { 46 });
+        let clamp = profile["mips"]["bake_clamp"].as_f64().unwrap();
+        assert!((clamp - if wall { 0.3 } else { 0.4 }).abs() < 0.00001);
+    }
+}
+
+#[test]
+fn a_set_keeps_the_engines_normal_and_reports_its_choice() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("Mod/textures/a/wall.png"), 91);
+    support::flat(&at.join("Mod/textures/a/wall_n.png"));
+    let r = compare_dds(
+        &at,
+        &[
+            "--set",
+            "set:wall.shader=pbr",
+            "--set",
+            "file:**/wall.png.subtype=pbr_albedo",
+            "--set",
+            "subtype:normal.mips.levels=none",
+        ],
+    );
+    let chosen: Vec<_> = r.choices.iter().filter(|c| c.field == "subtype").collect();
+    assert_eq!(chosen.len(), 1, "{chosen:?}");
+    assert!(chosen[0].key.ends_with("wall_n.png"));
+    assert_eq!(chosen[0].value, Some(json!("normal")));
+}
+
+#[test]
+fn reencoding_dds_and_packing_hair_match_convert() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("src/textures/a/wall.png"), 91);
+    let o = sdc(
+        &at,
+        &at.join("app"),
+        &[
+            "convert",
+            "src",
+            "--recursive",
+            "--target",
+            "vanilla",
+            "--set",
+            "subtype=diffuse",
+            "-o",
+            "source",
+        ],
+    )
+    .output()
+    .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    std::fs::create_dir_all(at.join("Mod/textures/a")).unwrap();
+    std::fs::copy(
+        at.join("source/textures/a/wall.dds"),
+        at.join("Mod/textures/a/wall.dds"),
+    )
+    .unwrap();
+    compare_dds(
+        &at,
+        &[
+            "--target",
+            "vanilla",
+            "--set",
+            "subtype=diffuse",
+            "--set",
+            "reencode=true",
+        ],
+    );
+
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = at.join("Mod/textures/a");
+    support::flat(&root.join("x_n.png"));
+    image::ImageBuffer::from_fn(64, 64, |x, _| image::Rgb([255u8, 128 + x as u8, 0]))
+        .save(root.join("x_flow.png"))
+        .unwrap();
+    compare_dds(&at, &["--set", "file:**/x_flow.png.helper.role=hairflow"]);
+    assert!(at.join("out/textures/a/x_n.dds").exists());
+    assert!(!at.join("out/textures/a/x_flow.dds").exists());
+}
+
+#[test]
+fn also_matches_convert_and_a_loose_pbr_set_only_adds_its_records() {
+    for also in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        let root = at.join("Mod");
+        for (file, rgb) in [
+            ("pbr/arm/steel", [200, 200, 200]),
+            ("pbr/arm/steel_n", [128, 128, 255]),
+            ("pbr/arm/steel_rmaos", [128, 255, 200]),
+            ("clutter/cup", [90, 120, 150]),
+            ("clutter/cup_n", [128, 128, 255]),
+        ] {
+            support::projects::also::png(
+                &root.join(format!("textures/{file}.png")),
+                [rgb[0], rgb[1], rgb[2], 255],
+            );
+        }
+        if also {
+            std::fs::write(root.join("sdc.toml"), "[export]\nalso=['vanilla','cm']\n").unwrap();
+        }
+        let before = disk(&root);
+        let flags = ["--set", "encoder.effort=fast"];
+        let r = compare_dds(&at, if also { &flags } else { &[] });
+        assert!(r.files.iter().any(|f| f.kind == FileKind::PgPatcher));
+        let added: BTreeSet<_> = disk(&root)
+            .into_keys()
+            .filter(|f| !before.contains_key(f))
+            .collect();
+        assert_eq!(
+            added,
+            BTreeSet::from([
+                root.join("_sdc"),
+                root.join("_sdc/generated.json"),
+                root.join("_sdc/generated.lock")
+            ])
+        );
+    }
+}
+
+#[test]
+fn a_flag_changes_no_project_file() {
+    let p = Pair::new(support::projects::also::project);
+    let app = p.at.join("app");
+    std::fs::create_dir_all(app.join("roaming/sdc")).unwrap();
+    std::fs::write(
+        app.join("roaming/sdc/gui.toml"),
+        "validate_exports = true\n",
+    )
+    .unwrap();
+    let root = p.root("h");
+    let before = || {
+        let files = ["sdc.toml", "sdc-project.toml"].map(|k| std::fs::read(root.join(k)).unwrap());
+        (files, disk(&app))
+    };
+    let keep = before();
+    let flags = [
+        "-o",
+        "out",
+        "--target",
+        "cs",
+        "--preset",
+        "cs-compact",
+        "--set",
+        "set:cup.shader=default",
+        "--set",
+        "encoder.effort=fast",
+    ];
+    let dry = p.export(&[&flags[..], &["--dry-run"]].concat());
+    assert_eq!(dry.exit_code, 0, "{dry:?}");
+    assert_eq!(before(), keep);
+    let hooks = p.at.join("hold");
+    std::fs::create_dir(&hooks).unwrap();
+    let mut c = p.command("h", &flags);
+    c.env("SDC_TEST_HOLD", format!("convert:{}", hooks.display()));
+    let mut held = Started::new(&mut c);
+    reached(&hooks);
+    held.ctrl_break();
+    assert_eq!(result(held.ended()).exit_code, 1);
+    assert_eq!(before(), keep);
+    let r = p.export(&flags);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert!(r.validated);
+    assert_eq!(before(), keep);
+}
+
+#[test]
+fn preset_answers_a_preset_that_is_not_loaded() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let toml = at.join("Mod/sdc.toml");
+    support::colour(&at.join("Mod/wall.png"), 81);
+    std::fs::write(&toml, "preset = 'gone'\n").unwrap();
+    let run = |args: &[&str]| {
+        result(
+            sdc(
+                &at,
+                &at.join("app"),
+                &["export", "Mod", "-o", "out", "--json"],
+            )
+            .args(args)
+            .output()
+            .unwrap(),
+        )
+    };
+    assert_eq!(run(&[]).exit_code, 2);
+    let r = run(&["--preset", "cs-compact"]);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(records(&at.join("out"))[0].1["profile"]["format"], "bc1");
+    assert_eq!(std::fs::read_to_string(toml).unwrap(), "preset = 'gone'\n");
+}
+
+#[test]
+fn an_unknown_set_id_exits_2() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("Mod/wall.png"), 81);
+    let before = disk(&at);
+    for more in [&[][..], &["--dry-run"]] {
+        let r = result(
+            sdc(
+                &at,
+                &at.join("app"),
+                &[
+                    "export",
+                    "Mod",
+                    "-o",
+                    "out",
+                    "--json",
+                    "--set",
+                    "set:nothing/here.shader=hair",
+                ],
+            )
+            .args(more)
+            .output()
+            .unwrap(),
+        );
+        assert_eq!(r.exit_code, 2, "{r:?}");
+        assert!(r.message.unwrap().contains("nothing/here"));
+        assert_eq!(disk(&at), before);
+    }
+}
+
+#[test]
+fn the_summary_keeps_the_words_of_the_flags_and_names_a_missed_glob() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("Mod/wall.png"), 81);
+    let args = [
+        "--target",
+        "cs",
+        "--preset",
+        "cs-compact",
+        "--set",
+        "file:**/lost.png.format=bc1",
+        "--ev",
+        "--property",
+        "Mips,bc7",
+    ];
+    let run = |verb| {
+        let mut cmd = sdc(&at, &at.join("app"), &[verb, "Mod", "-o", "out"]);
+        cmd.args(args);
+        cmd
+    };
+    let (_, _, convert) = ended(
+        run("convert")
+            .args(["--recursive", "--accept-suggestions", "high", "--dry-run"])
+            .output()
+            .unwrap(),
+    );
+    let warning = convert
+        .lines()
+        .find(|s| s.contains("matches no input file"))
+        .unwrap();
+    let (code, _, text) = ended(run("export").output().unwrap());
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains(warning), "{text}");
+    let line = text
+        .lines()
+        .find(|s| s.starts_with("Settings of this run: "))
+        .unwrap();
+    let r = result(run("export").arg("--json").output().unwrap());
+    let settings = serde_json::to_value(r).unwrap()["settings"].clone();
+    for flag in [
+        "--target cs",
+        "--preset cs-compact",
+        "--set file:**/lost.png.format=bc1",
+        "--property Mips,bc7",
+    ] {
+        assert!(line.contains(flag), "{line}");
+        assert!(
+            settings.as_array().unwrap().contains(&json!(flag)),
+            "{settings}"
+        );
+    }
+}
+
+#[test]
+fn the_flags_equal_the_saved_project() {
+    for case in ["pbr", "short", "vanilla", "also", "skin"] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        let root = at.join("Mod");
+        let mut toml = String::new();
+        let mut sets = String::new();
+        let (flag, value, saved) = match case {
+            "pbr" => {
+                support::colour(&root.join("textures/a/steel.png"), 91);
+                support::flat(&root.join("textures/a/steel_n.png"));
+                support::colour(&root.join("textures/a/steel_rmaos.png"), 103);
+                toml.push_str("[files.'textures/a/steel.png']\nsubtype='pbr_albedo'\n[files.'textures/a/steel_n.png']\nsubtype='pbr_normal'\n");
+                sets.push_str("[[sets]]\nid='textures/a/steel'\nshader='pbr'\n");
+                (
+                    "--set",
+                    "set:textures/a/steel.shader=default",
+                    sets.replace("'pbr'", "'default'"),
+                )
+            }
+            "short" => {
+                for folder in ["armor", "weapons"] {
+                    support::colour(&root.join(format!("{folder}/iron.png")), 92);
+                    support::colour(&root.join(format!("{folder}/iron_m.png")), 137);
+                    writeln!(toml, "[files.'{folder}/iron_m.png']\nsubtype='envmask'").unwrap();
+                    writeln!(sets, "[[sets]]\nid='{folder}/iron'\nshader='default'").unwrap();
+                    if folder == "armor" {
+                        sets.push_str("[sets.cm]\nexport=true\n");
+                    }
+                }
+                (
+                    "--set",
+                    "set:iron.shader=complex_material",
+                    sets.replace("'default'", "'complex_material'"),
+                )
+            }
+            "skin" => {
+                toml.push_str("[files.'textures/a/body_n.png']\nsubtype='pbr_normal'\n");
+                for name in ["body_n", "body_wet", "body_detail_n"] {
+                    support::colour(&root.join(format!("textures/a/{name}.png")), 92);
+                }
+                (
+                    "--set",
+                    "set:body.shader=advanced_skin",
+                    "[[sets]]\nid='textures/a/body'\nshader='advanced_skin'\n".to_string(),
+                )
+            }
+            "vanilla" => {
+                support::colour(&root.join("m/iron.png"), 94);
+                support::colour(&root.join("m/iron_m.png"), 128);
+                support::colour(&root.join("landscape/rock.png"), 100);
+                toml.push_str("[files.'m/iron_m.png']\nsubtype='complex_material'\n");
+                sets.push_str("[[sets]]\nid='m/iron'\nshader='complex_material'\n[sets.cm]\nexport=true\n[[sets]]\nid='landscape/rock'\n[sets.xpmf]\neditorIds=['MatoA']\nshelterFade=40\n");
+                ("--target", "vanilla", sets.clone())
+            }
+            _ => {
+                support::colour(&root.join("wall.png"), 90);
+                toml.push_str("[export]\nalso=['vanilla']\n");
+                ("--target", "vanilla", sets.clone())
+            }
+        };
+        let run = |to, flags: &[&str]| {
+            result(
+                sdc(
+                    &at,
+                    &at.join("app"),
+                    &["export", "Mod", "--json", "-o", to, "--accept-questions"],
+                )
+                .args(flags)
+                .output()
+                .unwrap(),
+            )
+        };
+        std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
+        std::fs::write(root.join("sdc.toml"), &toml).unwrap();
+        let flagged = run("flagged", &[flag, value]);
+        if flag == "--target" {
+            toml.insert_str(0, "target='vanilla'\n");
+        }
+        std::fs::write(root.join("sdc-project.toml"), saved).unwrap();
+        std::fs::write(root.join("sdc.toml"), toml).unwrap();
+        let plain = run("saved", &[]);
+        assert_eq!(
+            (flagged.exit_code, &flagged.message),
+            (plain.exit_code, &plain.message),
+            "{case}: {flagged:?} {plain:?}"
+        );
+        if case == "also" {
+            assert_ne!(plain.exit_code, 0);
+            assert!(!at.join("flagged").exists() && !at.join("saved").exists());
+            continue;
+        }
+        assert_eq!(plain.exit_code, 0, "{case}: {plain:?}");
+        let files = |name: &str| {
+            let out = at.join(name);
+            disk(&out)
+                .into_iter()
+                .filter_map(|(p, (_, hash))| {
+                    hash?;
+                    let rel = p.strip_prefix(&out).unwrap();
+                    (!rel.starts_with("_sdc")).then(|| rel.to_owned())
+                })
+                .collect::<BTreeSet<_>>()
+        };
+        let expected = files("saved");
+        assert!(!expected.is_empty());
+        assert_eq!(files("flagged"), expected, "{case}");
+        for path in &expected {
+            let bytes = |side: &str| std::fs::read(at.join(side).join(path)).unwrap();
+            assert!(bytes("flagged") == bytes("saved"), "{case}: {path:?}");
+        }
+        let has = |kind| plain.files.iter().any(|f| f.kind == kind);
+        match case {
+            "pbr" => assert!(has(FileKind::PgPatcher), "{plain:?}"),
+            "vanilla" => assert!(
+                has(FileKind::ComplexMaterial) && has(FileKind::Xpmf),
+                "{plain:?}"
+            ),
+            "skin" => {
+                for name in ["body_wet.dds", "body_detail_n.dds"] {
+                    assert!(
+                        plain.files.iter().any(|f| f.path.ends_with(name)
+                            && f.set.as_deref() == Some("textures/a/body")),
+                        "{plain:?}"
+                    );
+                }
+            }
+            _ => assert!(has(FileKind::ComplexMaterial) && expected.len() == 5),
+        }
+    }
+}
+
+#[test]
+fn a_dry_run_names_missed_globs_even_with_also() {
+    let p = Pair::new(support::projects::also::project);
+    for also in [true, false] {
+        if !also {
+            std::fs::write(p.root("h").join("sdc.toml"), "").unwrap();
+        }
+        let r = p.export(&[
+            "--dry-run",
+            "-o",
+            "out",
+            "--set",
+            "file:**/lost.png.format=bc1",
+        ]);
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        assert!(
+            r.notes
+                .iter()
+                .any(|n| n.contains("file:**/lost.png") && n.contains("matches no input file")),
+            "{:?}",
+            r.notes
+        );
+    }
 }

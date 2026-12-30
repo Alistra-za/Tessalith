@@ -25,6 +25,7 @@ fn mode(out: Option<&Path>) -> ExportMode {
         foreign: false,
         ev: Default::default(),
         flags: Default::default(),
+        settings: Default::default(),
         approvals: BTreeMap::new(),
     }
 }

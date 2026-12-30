@@ -51,6 +51,17 @@ pub struct ExportRequest {
     /// Encode the outputs of an older encode version again, limited by any property groups.
     pub ev: bool,
     pub flags: RunFlags,
+    pub settings: RunSettings,
+}
+
+/// Settings of one run, above the project's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunSettings {
+    pub target: Option<crate::config::Target>,
+    /// An id or the absolute path of a preset file.
+    pub preset: Option<String>,
+    /// As typed, checked by sdc.
+    pub set: Vec<String>,
 }
 
 /// What the flags of one run change. The default changes nothing.
@@ -157,6 +168,9 @@ pub struct ExportResult {
     pub entries: Vec<EntryPreview>,
     /// The automatic choices of this run, which are not saved.
     pub choices: Vec<Choice>,
+    /// The settings given on the command line, with the user's spelling.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<String>,
     /// The settings of the two toml files that could not be used.
     pub skipped_settings: Vec<String>,
     pub notes: Vec<String>,

@@ -103,14 +103,16 @@ pub fn inventory(
         pbr_writes: also.map(|_| HashSet::new()),
         ..Default::default()
     };
-    if let Some(spec) = also {
-        crate::also::list_phases(engine, cache, checked, spec, &mut list, cancel)?;
+    let mut notices = if let Some(spec) = also {
+        crate::also::list_phases(engine, cache, checked, spec, &mut list, cancel)?
     } else {
         let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
         let plan = engine.plan_checked(checked, &rep, cancel, cache)?;
         list.note_claims(Phase::Pbr, &plan);
         list.plan(engine, Phase::Pbr, &plan, cancel)?;
-    }
+        plan.notices
+    };
+    notices.retain(|line| line.starts_with("warning: --set "));
     if cancel.is_cancelled() {
         return Err(cancelled().into());
     }
@@ -121,6 +123,7 @@ pub fn inventory(
     });
     Ok(Inventory {
         outputs: rows,
+        notices,
         lost_details: list.lost_details,
     })
 }
@@ -128,6 +131,8 @@ pub fn inventory(
 #[derive(Debug, PartialEq, Eq)]
 pub struct Inventory {
     pub outputs: Vec<PlannedOutput>,
+    /// Globs on the command line that missed every phase (Note PT).
+    pub notices: Vec<String>,
     /// The detail maps competing for one slot per set in this run, across all its folders (Note GW1).
     pub lost_details: BTreeMap<String, BTreeSet<PathBuf>>,
 }

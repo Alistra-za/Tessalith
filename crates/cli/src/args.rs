@@ -5,7 +5,8 @@ use engine::codes::Code;
 use engine::config::Target;
 use engine::overrides::{is_selector, parse_set, Scope, SetOverride, SUBTYPE_FIELD};
 use engine::policy::AcceptSuggestions;
-use engine::presets::{PresetError, PresetRegistry};
+#[cfg(test)]
+use engine::presets::PresetRegistry;
 use engine::schemas::SchemaKind;
 use std::path::PathBuf;
 
@@ -412,6 +413,24 @@ pub struct ExportArgs {
     /// folder the PBR, Vanilla and CM folders go in (default: also_location, else export_folder).
     #[arg(short = 'o', long)]
     pub output: Option<PathBuf>,
+    /// Target (default: from the configs or the selected preset, finally `cs`).
+    #[arg(long, value_enum)]
+    pub target: Option<TargetArg>,
+    /// Preset id (built-in, or from %APPDATA%\sdc\presets\*.toml), or a path to a preset .toml file.
+    #[arg(long)]
+    pub preset: Option<String>,
+    /// Field override: field=value, subtype:<id>.field=value, file:<glob>.field=value. `set:<id>.shader=<shader>`
+    /// picks a set's shader (an id is the set's path below the input folder, such as textures/armor/iron).
+    ///
+    /// Use `--set channels.green_convention=opengl` for OpenGL normal maps.
+    /// Use `--set encoder.effort=fast` (ultrafast, fast, default, max),
+    /// `--set encoder.bc1_search=default` (fast, default),
+    /// `--set encoder.bc45_search_radius=max` (fast, default, max).
+    /// `--set subtype:rmaos.mips.bake_clamp=0.4` sets how strongly the normal bake can raise roughness (above 0, up to
+    /// 1; default 0.25), and `--set subtype:rmaos.mips.variance_bake=false` turns that bake off (rmaos, skin_rfaos,
+    /// coat_normal; for complex_material it is off, and `true` turns it on).
+    #[arg(long = "set")]
+    pub set: Vec<String>,
     /// Write nothing, and say what the export would do with each file.
     #[arg(long)]
     pub dry_run: bool,
@@ -427,14 +446,15 @@ pub struct ExportArgs {
     /// output). Without it such outputs are kept and counted.
     #[arg(long, visible_alias = "encoder-version")]
     pub ev: bool,
-    /// Worker threads (0 = all cores).
-    #[arg(long, default_value_t = 0)]
-    pub jobs: usize,
+    /// Worker threads (default 0 = all cores).
+    #[arg(long)]
+    pub jobs: Option<usize>,
     /// Memory budget, e.g. 8G or 512M (default 50% of RAM).
     #[arg(long)]
     pub mem_budget: Option<String>,
     /// With --ev, re-encode only outputs that have every listed property (comma-separated); repeat the flag for
-    /// alternatives. Words: a format (bc1, bc3, bc7, ...), alpha, cutout, mips, or a texture type.
+    /// alternatives. Words: a format (bc1, bc3, bc7, ...), alpha, cutout, mips, or a texture type (as --set subtype=
+    /// takes it).
     #[arg(long = "property", requires = "ev", value_parser = checked_property)]
     pub property: Vec<String>,
     /// Decode and check each DDS this run encodes, and check current outputs left unchecked (VAL-* codes,
@@ -584,6 +604,20 @@ pub fn keys_root(req: &BatchRequest) -> Option<PathBuf> {
     engine::api::project_root(req).or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned())
 }
 
+pub fn overrides(set: &[String], bad: &mut Vec<String>) -> Vec<SetOverride> {
+    let mut checked = vec![];
+    for s in set {
+        match parse_set(s) {
+            Ok(o) => match check_value(&o) {
+                Ok(()) => checked.push(o),
+                Err(e) => bad.push(format!("--set '{s}': {e}")),
+            },
+            Err(e) => bad.push(e),
+        }
+    }
+    checked
+}
+
 /// Translate the shared batch flags into a `BatchRequest`. Errors are usage or configuration errors (exit 2).
 pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, String> {
     // `BatchRequest::new` takes a target; `--target` is optional, so reset it to "not given".
@@ -592,16 +626,8 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
     match &b.preset {
         Some(p) if p.to_ascii_lowercase().ends_with(".toml") => {
             // `--preset <file.toml>` loads the file and selects the id it declares.
-            let path = PathBuf::from(p);
-            let mut reg = PresetRegistry::builtin().map_err(|e| format!("--preset {p}: {e}"))?;
-            r.preset_files.push(path);
-            match reg.add_user(None, &r.preset_files) {
-                // What it needs the user to choose is asked with the choices of the configs.
-                Ok(_) | Err(PresetError::NeedsChoice(_)) => {}
-                Err(e) => return Err(format!("--preset {p}: {e}")),
-            }
-            let loaded = reg.user_presets().first().map(|(id, _)| id.to_string());
-            r.preset = loaded.or_else(|| reg.refused().first()?.id.clone());
+            r.preset = engine::presets::preset_file_id(p)?;
+            r.preset_files.push(PathBuf::from(p));
         }
         Some(p) => r.preset = Some(p.clone()),
         None => {}
@@ -617,15 +643,7 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
     r.user_presets = engine::presets::user_presets_dir();
     // Ruling FR-a: every bad `--set` and `--allow` in one error, so a pasted 1.x command is fixed in one pass.
     let mut bad = vec![];
-    for s in &b.set {
-        match parse_set(s) {
-            Ok(o) => match check_value(&o) {
-                Ok(()) => r.overrides.push(o),
-                Err(e) => bad.push(format!("--set '{s}': {e}")),
-            },
-            Err(e) => bad.push(e),
-        }
-    }
+    r.overrides = overrides(&b.set, &mut bad);
     for a in &b.allow {
         match Code::parse_allow(a) {
             Ok(c) => {

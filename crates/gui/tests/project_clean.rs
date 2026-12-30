@@ -661,6 +661,7 @@ fn export_mode() -> ExportMode {
         foreign: false,
         ev: Default::default(),
         flags: Default::default(),
+        settings: Default::default(),
         approvals: Default::default(),
     }
 }

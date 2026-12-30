@@ -1157,6 +1157,17 @@ pub struct PresetRegistry {
     refused: Vec<RefusedPreset>,
 }
 
+/// The id selected by --preset <file>, including a refused id so the planner can explain the choice.
+pub fn preset_file_id(path: &str) -> Result<Option<String>, String> {
+    let mut reg = PresetRegistry::builtin().map_err(|e| format!("--preset {path}: {e}"))?;
+    match reg.add_user(None, &[PathBuf::from(path)]) {
+        Ok(_) | Err(PresetError::NeedsChoice(_)) => {}
+        Err(e) => return Err(format!("--preset {path}: {e}")),
+    }
+    let loaded = reg.user_presets().first().map(|(id, _)| id.to_string());
+    Ok(loaded.or_else(|| reg.refused().first()?.id.clone()))
+}
+
 impl PresetRegistry {
     pub fn builtin() -> Result<Self, PresetError> {
         let mut r = PresetRegistry::default();

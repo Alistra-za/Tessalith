@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 pub struct Inspected {
     /// The folder of a file may not be written to (exit 2). Then nothing else is listed.
     pub usage: Option<String>,
+    pub notices: Vec<String>,
     pub outputs: Vec<PlannedOutput>,
     pub lost_details: BTreeMap<String, BTreeSet<PathBuf>>,
     pub json: Vec<ObservedFile>,
@@ -79,6 +80,7 @@ pub fn inspect(m: &AppModel, cancel: &CancelToken) -> Result<Inspected, String> 
     let mut seen = Inspected::default();
     match engine::inventory::inventory(engine, cache, req, also.as_ref(), cancel) {
         Ok(list) => {
+            seen.notices = list.notices;
             seen.outputs = list.outputs;
             seen.lost_details = list.lost_details;
         }

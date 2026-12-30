@@ -21,8 +21,41 @@ pub struct ExportMode {
     pub foreign: bool,
     pub ev: engine::api::EvScope,
     pub flags: engine::command_wire::RunFlags,
+    pub settings: ExportSettings,
     /// What the JSON and copy finishers may replace.
     pub approvals: Approvals,
+}
+
+/// Resolve the file and parse the overrides once, before the opening plan.
+#[derive(Default)]
+pub struct ExportSettings {
+    pub(super) target: Option<engine::config::Target>,
+    pub(super) preset: Option<String>,
+    pub(super) preset_file: Option<PathBuf>,
+    pub(super) set: Vec<engine::overrides::SetOverride>,
+}
+
+impl TryFrom<&engine::command_wire::RunSettings> for ExportSettings {
+    type Error = String;
+
+    fn try_from(s: &engine::command_wire::RunSettings) -> Result<Self, String> {
+        let (preset, preset_file) = match &s.preset {
+            Some(p) if p.to_ascii_lowercase().ends_with(".toml") => {
+                (engine::presets::preset_file_id(p)?, Some(PathBuf::from(p)))
+            }
+            id => (id.clone(), None),
+        };
+        Ok(Self {
+            target: s.target,
+            preset,
+            preset_file,
+            set: s
+                .set
+                .iter()
+                .map(|s| engine::overrides::parse_set(s))
+                .collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 /// Tests: what `AppModel::before_finishers` and `before_walk` run once.
@@ -66,9 +99,69 @@ impl AppModel {
         self.export.finished
     }
 
+    pub(super) fn has_set_overrides(&self) -> bool {
+        self.export_mode
+            .as_ref()
+            .is_some_and(|mode| !mode.settings.set.is_empty())
+    }
+
+    /// The first plan already used the picks for joins. Give the JSON writers the same picks, under
+    /// their full ids, without the follow-up edits that a change in the window would make.
+    pub(super) fn apply_run_shaders(
+        &mut self,
+        view: &super::items::PlanView,
+    ) -> Result<(), crate::worker::PlanFailure> {
+        let Some(mode) = &self.export_mode else {
+            return Ok(());
+        };
+        let (picks, stale) = engine::api::match_shaders(
+            &view.output_root,
+            view.sets.iter().map(|s| &s.key),
+            &BTreeMap::new(),
+            &mode.settings.set,
+        );
+        if let Some(id) = stale.first() {
+            return Err(crate::worker::PlanFailure {
+                message: format!("--set set:{id}.shader: no set named '{id}' in this project"),
+                exit_code: 2,
+            });
+        }
+        if let Some(doc) = &mut self.sets_doc {
+            for (key, shader) in picks {
+                doc.set_shader(&engine::sets::set_id(&view.output_root, &key), Some(shader));
+            }
+        }
+        Ok(())
+    }
+
     /// The `[files]` settings the app made by itself since `sdc.toml` was read, by full key and field. Compared with the
     /// text as read, never with the file: another program's later edit is none.
     pub fn choices_made(&self) -> Vec<Choice> {
+        if self.has_set_overrides() {
+            use super::items::{ItemKind, ItemStatus};
+            let mut made = Vec::new();
+            for item in &self.items {
+                let own = matches!(item.kind, ItemKind::Image | ItemKind::Dds)
+                    && !matches!(
+                        item.status,
+                        ItemStatus::PackedInto(_) | ItemStatus::Skipped(_)
+                    );
+                let Some(job) = item.job.as_ref().filter(|_| own) else {
+                    continue;
+                };
+                for (field, value) in self.automatic_values(&item.key, job) {
+                    if value.is_some() {
+                        made.push(Choice {
+                            key: item.key.clone(),
+                            field: field.into(),
+                            value,
+                        });
+                    }
+                }
+            }
+            made.sort_by(|a, b| (&a.key, &a.field).cmp(&(&b.key, &b.field)));
+            return made;
+        }
         let Some(doc) = self.project.as_ref() else {
             return vec![];
         };

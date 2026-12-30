@@ -102,6 +102,14 @@ fn result(
         events: Some(to),
         foreign: req.overwrite_foreign,
         ev,
+        settings: match (&req.settings).try_into() {
+            Ok(settings) => settings,
+            Err(why) => {
+                r.exit_code = 2;
+                r.message = Some(why);
+                return r;
+            }
+        },
         flags: req.flags.clone(),
         approvals: Approvals::new(),
     });
@@ -184,6 +192,7 @@ pub fn nothing_yet(req: &ExportRequest) -> ExportResult {
         planned: vec![],
         entries: vec![],
         choices: vec![],
+        settings: vec![],
         skipped_settings: vec![],
         notes: vec![],
         recovery: vec![],
@@ -310,6 +319,9 @@ impl Export<'_> {
         r.nif_drafts = checked.nif_drafts;
         r.scan = checked.scan;
         r.notes = checked.notes;
+        if self.req.dry_run {
+            r.notes.extend_from_slice(&seen.notices);
+        }
         let stop = |code, why: &str| Err(Stop::Refused(code, why.to_string()));
         if let Some(why) = checked.usage {
             return stop(2, &why);

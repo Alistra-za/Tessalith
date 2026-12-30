@@ -155,6 +155,7 @@ fn result(run: RunTotals, at: &dyn Fn(&str) -> PathBuf) -> ExportResult {
             field: "subtype".into(),
             value: Some(json!("normal")),
         }],
+        settings: vec![],
         skipped_settings: vec!["colour".into()],
         notes: vec!["said".into()],
         recovery: vec![at("one.toml")],
@@ -188,6 +189,7 @@ fn every_message_makes_the_round_trip() {
             overwrite_foreign: true,
             ev: true,
             flags: Default::default(),
+            settings: Default::default(),
         }),
     };
     assert_eq!(
@@ -195,7 +197,8 @@ fn every_message_makes_the_round_trip() {
         concat!(
             r#"{"request":{"protocol":2,"command":{"export":{"folder":"p q","out":"o","dry_run":true,"#,
             r#""accept_questions":false,"overwrite_foreign":true,"ev":true,"#,
-            r#""flags":{"jobs":0,"mem_budget":0,"validate":false,"property":[]}}}}}"#,
+            r#""flags":{"jobs":0,"mem_budget":0,"validate":false,"property":[]},"#,
+            r#""settings":{"target":null,"preset":null,"set":[]}}}}}"#,
             "\n"
         )
     );
@@ -325,6 +328,7 @@ fn a_cut_or_oversized_line_is_refused() {
             overwrite_foreign: false,
             ev: false,
             flags: Default::default(),
+            settings: Default::default(),
         }),
     });
     let read = |bytes: &[u8], limit| {
@@ -563,6 +567,7 @@ fn a_path_that_is_not_unicode_can_be_sent() {
             overwrite_foreign: false,
             ev: false,
             flags: Default::default(),
+            settings: Default::default(),
         }),
     };
     let mut out = vec![];

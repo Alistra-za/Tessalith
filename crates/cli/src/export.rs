@@ -9,7 +9,7 @@ use engine::api::{BatchSummary, CancelToken, EngineError};
 use engine::codes::Code;
 use engine::command_wire::{
     BatchTotals, Choice, Command, CommandResult, EntryPreview, ExportRequest, ExportResult,
-    FromProgram, Issue, PlannedFile, RunFlags, RunPhase, RunTotals, ScanState,
+    FromProgram, Issue, PlannedFile, RunFlags, RunPhase, RunSettings, RunTotals, ScanState,
 };
 use engine::discover::effective_output_root;
 use engine::events::{EventKind, EventSink, JsonLinesSink};
@@ -49,6 +49,17 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
     if !folder.is_dir() {
         return Err(format!("There is no folder {}", folder.display()));
     }
+    let mut bad = vec![];
+    crate::args::overrides(&a.set, &mut bad);
+    if !bad.is_empty() {
+        return Err(errors::explain(&bad.join("\n")));
+    }
+    let preset = a
+        .preset
+        .as_deref()
+        .map(checked_preset)
+        .transpose()
+        .map_err(|why| errors::explain(&why))?;
     let out = a.output.as_deref();
     Ok(ExportRequest {
         folder,
@@ -57,8 +68,13 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         accept_questions: a.accept_questions,
         overwrite_foreign: a.overwrite_foreign,
         ev: a.ev,
+        settings: RunSettings {
+            target: a.target.map(Into::into),
+            preset,
+            set: a.set.clone(),
+        },
         flags: RunFlags {
-            jobs: a.jobs,
+            jobs: a.jobs.unwrap_or_default(),
             mem_budget: a
                 .mem_budget
                 .as_deref()
@@ -69,6 +85,29 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
             property: a.property.clone(),
         },
     })
+}
+
+/// Check the selected id against the same user presets the hidden program will load.
+fn checked_preset(p: &str) -> Result<String, String> {
+    use engine::presets::{preset_file_id, user_presets_dir, PresetError, PresetRegistry};
+    let (id, files) = if p.to_ascii_lowercase().ends_with(".toml") {
+        (preset_file_id(p)?, vec![PathBuf::from(p)])
+    } else {
+        (Some(p.to_string()), vec![])
+    };
+    let mut registry = PresetRegistry::builtin().map_err(|e| e.to_string())?;
+    registry
+        .add_user(user_presets_dir().as_deref(), &files)
+        .map_err(|e| e.to_string())?;
+    if let Some(missing) = id.as_deref().and_then(|id| registry.missing_from(id)) {
+        return Err(registry
+            .name_refused(PresetError::Unknown(missing.into()))
+            .to_string());
+    }
+    match files.first() {
+        Some(path) => Ok(whole("--preset", path)?.display().to_string()),
+        None => Ok(p.into()),
+    }
 }
 
 fn whole(what: &str, p: &Path) -> Result<PathBuf, String> {
@@ -130,7 +169,7 @@ fn report<W: Write + Send>(
     });
     let _quiet = progress.as_ref().map(Progress::finish);
     let fatal = |why: String| Err(EngineError::Fatal(why));
-    let r = match got {
+    let mut r = match got {
         Ok(CommandResult::Export(r)) => r,
         Ok(other) => {
             let why = other.message().unwrap_or("it ran another command");
@@ -146,6 +185,30 @@ fn report<W: Write + Send>(
         Err(HiddenError::Unusable(why)) => return Err(EngineError::Usage(why)),
         Err(e) => return fatal(e.to_string()),
     };
+    // Only the caller still has the relative preset name and the units of the memory limit.
+    if let Some(target) = a.target {
+        let name = match target {
+            crate::args::TargetArg::Cs => "cs",
+            crate::args::TargetArg::Vanilla => "vanilla",
+        };
+        r.settings.push(format!("--target {name}"));
+    }
+    if let Some(p) = &a.preset {
+        r.settings.push(format!("--preset {p}"));
+    }
+    r.settings
+        .extend(a.set.iter().map(|s| format!("--set {s}")));
+    if let Some(jobs) = a.jobs {
+        r.settings.push(format!("--jobs {jobs}"));
+    }
+    if let Some(b) = &a.mem_budget {
+        r.settings.push(format!("--mem-budget {b}"));
+    }
+    if a.validate {
+        r.settings.push("--validate".into());
+    }
+    r.settings
+        .extend(a.property.iter().map(|s| format!("--property {s}")));
     // Nor is there anyone to tell when stderr is closed.
     let _ = err.write_all(text(a, &summary, &r).as_bytes());
     if a.json {
@@ -397,6 +460,9 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
     };
     if let Some(why) = why(r) {
         t.line(&format!("sdc: {why}\n"));
+    }
+    if !r.settings.is_empty() {
+        t.line(&format!("Settings of this run: {}", r.settings.join(" ")));
     }
     let hint = match a.overwrite_foreign {
         true => STILL_KEPT_HINT,
@@ -863,6 +929,7 @@ mod tests {
             planned: vec![],
             entries: vec![],
             choices: vec![],
+            settings: vec![],
             skipped_settings: vec![],
             notes: vec![],
             recovery: vec![],
@@ -974,6 +1041,32 @@ mod tests {
             let kind = |v: &Value| v["kind"].as_str().unwrap().to_string();
             self.lines().iter().map(kind).collect()
         }
+    }
+
+    #[test]
+    fn settings_keep_explicit_zero_and_units() {
+        let a = args(&[
+            ".",
+            "--json",
+            "--jobs",
+            "0",
+            "--mem-budget",
+            "512M",
+            "--validate",
+        ]);
+        let out = Out::default();
+        report(
+            &a,
+            asked(&a),
+            || out.clone(),
+            sink(),
+            |_, _| Ok(CommandResult::Export(Box::new(nothing()))),
+        )
+        .unwrap();
+        assert_eq!(
+            out.lines()[0]["settings"],
+            serde_json::json!(["--jobs 0", "--mem-budget 512M", "--validate"])
+        );
     }
 
     /// For an end without a result nothing but the events is printed here; `main` prints the one object, as the tests of

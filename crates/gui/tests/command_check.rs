@@ -58,6 +58,7 @@ pub(crate) fn headless(root: &Path, out: Option<&Path>) -> AppModel {
         foreign: false,
         ev: Default::default(),
         flags: Default::default(),
+        settings: Default::default(),
         approvals: BTreeMap::new(),
     });
     m.open_folder(root.to_path_buf());

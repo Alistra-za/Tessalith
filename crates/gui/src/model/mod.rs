@@ -2696,7 +2696,15 @@ impl AppModel {
         self.never_saved =
             !root.join("sdc.toml").exists() && !root.join("sdc-project.toml").exists();
         let on_disk = self.disk_hashes();
-        let project = ProjectDoc::open(&root);
+        let mut project = ProjectDoc::open(&root);
+        if let Some(mode) = &self.export_mode {
+            if let Some(target) = mode.settings.target {
+                project.set_target(target);
+            }
+            if let Some(id) = &mode.settings.preset {
+                project.set_preset(Some(id));
+            }
+        }
         self.project = Some(project);
         let mut sets = crate::sets_doc::SetsDoc::open(&root);
         // Before anything reads the sets: a plan can rename one (Note PZ).
@@ -2952,6 +2960,9 @@ impl AppModel {
         if let Some(mode) = &self.export_mode {
             req.jobs = mode.flags.jobs;
             req.mem_budget = mode.flags.mem_budget;
+            req.preset_files
+                .extend(mode.settings.preset_file.iter().cloned());
+            req.overrides.clone_from(&mode.settings.set);
         }
         req.own_layout_only = self.export_mode.is_none();
         req.set_export(self.output_root());
@@ -3939,7 +3950,10 @@ impl AppModel {
                 self.applied_seq = self.plan_sig.0;
                 self.partial_pending = false;
                 self.landing += 1;
-                match result {
+                match result.and_then(|view| {
+                    self.apply_run_shaders(&view)?;
+                    Ok(view)
+                }) {
                     Ok(view) => {
                         self.preview.resume_encodes();
                         self.landed_sig = Some(self.plan_sig.1);
@@ -6904,20 +6918,24 @@ impl AppModel {
             return;
         }
         self.auto_replans = 0;
-        // Task 9 (Z11): the final pass; a cleanup re-plans once.
-        if self.settle_types() {
-            return;
+        // A follow-up can change the type that a subtype-scoped --set applies to. Keep the
+        // engine's decisions and report them directly from the jobs in this case.
+        if !self.has_set_overrides() {
+            // Task 9 (Z11): the final pass; a cleanup re-plans once.
+            if self.settle_types() {
+                return;
+            }
+            if self.run_follow_ups() {
+                return;
+            }
+            // Note FC1: the settled plan's own decisions go into the project; its re-plan finds nothing new to record. A
+            // queued export waits for that plan (the flags below are taken then). Fuzz-8: the switch on open writes
+            // first; its re-plan records and joins its step (FI3).
+            if self.switch_fuzz_sets() || self.record_auto_decisions() {
+                return;
+            }
+            self.finish_fuzz_switch();
         }
-        if self.run_follow_ups() {
-            return;
-        }
-        // Note FC1: the settled plan's own decisions go into the project; its re-plan finds nothing new to record. A
-        // queued export waits for that plan (the flags below are taken then). Fuzz-8: the switch on open writes
-        // first; its re-plan records and joins its step (FI3).
-        if self.switch_fuzz_sets() || self.record_auto_decisions() {
-            return;
-        }
-        self.finish_fuzz_switch();
         // E8: the settled plan says which type choices made a set; the post-open next step below still wins the note.
         self.note_new_sets();
         if std::mem::take(&mut self.next_step_pending) {

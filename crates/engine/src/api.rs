@@ -6942,8 +6942,23 @@ pub(crate) fn explicit_shaders(
     req: &BatchRequest,
     sets: &[TextureSet],
 ) -> (BTreeMap<String, Shader>, Vec<String>) {
-    let gui = req.set_shaders.iter().map(|(k, s)| (k, *s, false));
-    let cli = req.overrides.iter().filter_map(|o| match &o.scope {
+    match_shaders(
+        &req.output_root,
+        sets.iter().map(|s| &s.key),
+        &req.set_shaders,
+        &req.overrides,
+    )
+}
+
+/// The planner and the project's JSON writers must resolve short ids and repeated picks alike.
+pub fn match_shaders<'a>(
+    root: &Path,
+    keys: impl ExactSizeIterator<Item = &'a String> + Clone,
+    saved: &BTreeMap<String, Shader>,
+    overrides: &[SetOverride],
+) -> (BTreeMap<String, Shader>, Vec<String>) {
+    let gui = saved.iter().map(|(k, s)| (k, *s, false));
+    let cli = overrides.iter().filter_map(|o| match &o.scope {
         Scope::Set(id) => Some((
             id,
             serde_json::from_value::<Shader>(o.value.clone()).ok()?,
@@ -6959,13 +6974,13 @@ pub(crate) fn explicit_shaders(
     }
     // Folded set id → its sets, so a choice finds its sets without testing every set. A short slice (one renamed set,
     // a fast re-plan's one set) is cheaper to test directly than to index.
-    let by_id = (sets.len() >= SHADER_INDEX_FROM).then(|| {
+    let by_id = (keys.len() >= SHADER_INDEX_FROM).then(|| {
         visit!(ShaderBuilds, 1);
-        let mut by_id: HashMap<String, Vec<&TextureSet>> = HashMap::new();
-        for s in sets {
+        let mut by_id: HashMap<String, Vec<&String>> = HashMap::new();
+        for key in keys.clone() {
             visit!(ExplicitShaders, 1);
-            let id = crate::sets::fold_id(&crate::sets::set_id(&req.output_root, &s.key));
-            by_id.entry(id).or_default().push(s);
+            let id = crate::sets::fold_id(&crate::sets::set_id(root, key));
+            by_id.entry(id).or_default().push(key);
         }
         by_id
     });
@@ -6974,25 +6989,25 @@ pub(crate) fn explicit_shaders(
         let mut hit = false;
         let folded = crate::sets::fold_id(id);
         if let Some(by_id) = &by_id {
-            for s in by_id.get(&folded).into_iter().flatten() {
-                out.insert(s.key.clone(), shader);
+            for &key in by_id.get(&folded).into_iter().flatten() {
+                out.insert(key.clone(), shader);
                 hit = true;
             }
         } else {
-            for s in sets {
+            for key in keys.clone() {
                 visit!(ExplicitShaders, 1);
-                let own = crate::sets::fold_id(&crate::sets::set_id(&req.output_root, &s.key));
+                let own = crate::sets::fold_id(&crate::sets::set_id(root, key));
                 if own == folded {
-                    out.insert(s.key.clone(), shader);
+                    out.insert(key.clone(), shader);
                     hit = true;
                 }
             }
         }
         if tail_match && !id.contains('/') {
             let tail = format!("/{}", crate::sets::fold_id(id));
-            visit!(ExplicitShaders, sets.len());
-            for s in sets.iter().filter(|s| s.key.ends_with(&tail)) {
-                out.insert(s.key.clone(), shader);
+            visit!(ExplicitShaders, keys.len());
+            for key in keys.clone().filter(|k| k.ends_with(&tail)) {
+                out.insert(key.clone(), shader);
                 hit = true;
             }
         }

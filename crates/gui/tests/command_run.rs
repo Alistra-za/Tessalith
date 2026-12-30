@@ -39,6 +39,7 @@ pub(crate) fn request(root: &Path) -> ExportRequest {
         overwrite_foreign: false,
         ev: false,
         flags: Default::default(),
+        settings: Default::default(),
     }
 }
 
@@ -2826,4 +2827,25 @@ fn jobs_and_memory_reach_every_plan_and_phase() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn the_plan_with_flags_is_what_the_run_does() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let root = small(
+        dir,
+        "target = 'cs'",
+        &project("export_folder", &dir.join("out"), ""),
+    );
+    let mut raw = serde_json::to_value(request(&root)).unwrap();
+    raw["settings"] =
+        json!({"target":"vanilla","preset":null,"set":["file:**/wall_n.png.mips.levels=none"]});
+    let req = serde_json::from_value(raw).unwrap();
+    let (plan, code) = foretold(dir, &req);
+    assert_eq!((plan.len(), code), (1, 0));
+    let files = records(&dir.join("out"));
+    let profile = &files[0].1["profile"];
+    assert_eq!(profile["target"], "vanilla", "{profile}");
+    assert_eq!(profile["mips"]["levels"], "none");
 }

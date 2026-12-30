@@ -73,6 +73,9 @@ fn the_arguments_of_the_command() {
         "--overwrite-foreign",
         "--ev",
         "--encoder-version",
+        "--preset",
+        "--target",
+        "--set",
         "--validate",
         "--property",
         "--jobs",
@@ -85,10 +88,6 @@ fn the_arguments_of_the_command() {
     for (args, want) in [
         (&["export"][..], "<FOLDER>"),
         (&["export", "a", "b"], "unexpected argument 'b'"),
-        (
-            &["export", "a", "--set", "x=1"],
-            "unexpected argument '--set'",
-        ),
         (
             &["export", "a", "--verbose", "--json"],
             "cannot be used with",
@@ -243,5 +242,43 @@ fn a_bad_flag_starts_no_program() {
             err.split("Usage:").next().unwrap().trim().to_string()
         };
         assert_eq!(error("export"), error("convert"), "{flags:?}");
+    }
+}
+
+#[test]
+fn a_bad_set_starts_no_program() {
+    let b = Bench::new();
+    let bad = [
+        "formt=bc1",
+        "file:**/a.png.subtype=norml",
+        "encoder.effort=wrong",
+        "set:iron.shader=no",
+    ];
+    let error = |verb| {
+        let mut args = vec![verb, r"..\project"];
+        for flag in bad {
+            args.extend(["--set", flag]);
+        }
+        let (code, _, err) = b.run(&args);
+        assert_eq!(code, 2);
+        for flag in bad {
+            assert!(err.contains(flag), "{err}");
+        }
+        err
+    };
+    assert_eq!(error("export"), error("convert"));
+}
+
+#[test]
+fn a_bad_preset_starts_no_program() {
+    let b = Bench::new();
+    for preset in ["cs-missing", "missing.toml"] {
+        let error = |verb| {
+            let (code, _, err) = b.run(&[verb, r"..\project", "--preset", preset, "--dry-run"]);
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains(preset), "{err}");
+            err
+        };
+        assert_eq!(error("convert"), error("export"));
     }
 }

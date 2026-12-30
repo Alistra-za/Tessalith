@@ -403,6 +403,44 @@ impl AppModel {
         self.export.running.is_some() || self.crash_restore_on_top()
     }
 
+    pub(super) fn automatic_values(
+        &self,
+        key: &str,
+        j: &engine::policy::ResolvedJob,
+    ) -> [(&'static str, Option<serde_json::Value>); 4] {
+        // Branch review #1: a Set pick's re-type is recorded too when it is the
+        // value `untouched_subtype` reads as untouched, so leaving the pick still takes it back.
+        let st = fields::auto_subtype_reason(j)
+            .is_some()
+            .then_some(j.profile.subtype)
+            .or_else(|| {
+                let pick = j
+                    .shader
+                    .as_ref()
+                    .filter(|p| p.provenance == ShaderOrigin::Set)?;
+                matches!(j.provenance.get("subtype"), Some(Provenance::Shader(_)))
+                    .then_some(j.profile.subtype)
+                    .filter(|st| self.auto_pick(key, Some(pick.shader)) == Some(*st))
+            })
+            .map(|st| json!(st));
+        let mesh = |f: &str| j.provenance.get(f) == Some(&Provenance::MeshAlpha);
+        let mesh_policy = mesh("alpha.policy");
+        let alpha = mesh_policy.then(|| json!(j.profile.alpha.policy));
+        let threshold =
+            (mesh_policy && mesh("alpha.threshold")).then(|| json!(j.profile.alpha.threshold));
+        // Note NR9: the planner's hint on an `auto` output; `recordable` is the one filter.
+        let edge = (j.profile.mips.edge == MipEdge::Auto)
+            .then(|| j.profile.edge_evidence.and_then(|e| recordable(&e)))
+            .flatten()
+            .map(|e| json!(e));
+        [
+            ("subtype", st),
+            ("alpha.policy", alpha),
+            ("alpha.threshold", threshold),
+            (EDGE_FIELD, edge),
+        ]
+    }
+
     /// Record planner decisions into the baseline. Only a recording caused by a re-encode joins its step.
     pub(super) fn record_auto_decisions(&mut self) -> bool {
         if self.recording_held() {
@@ -498,37 +536,7 @@ impl AppModel {
             let Some(j) = i.job.as_ref().filter(|_| own && !spared(&i.key)) else {
                 continue;
             };
-            // Branch review #1: a Set pick's re-type is recorded too (the CLI never reads the pick), when it is the
-            // value `untouched_subtype` reads as untouched, so leaving the pick still takes it back.
-            let st = fields::auto_subtype_reason(j)
-                .is_some()
-                .then_some(j.profile.subtype)
-                .or_else(|| {
-                    let pick = j
-                        .shader
-                        .as_ref()
-                        .filter(|p| p.provenance == ShaderOrigin::Set)?;
-                    matches!(j.provenance.get("subtype"), Some(Provenance::Shader(_)))
-                        .then_some(j.profile.subtype)
-                        .filter(|st| self.auto_pick(&i.key, Some(pick.shader)) == Some(*st))
-                })
-                .map(|st| json!(st));
-            let mesh = |f: &str| j.provenance.get(f) == Some(&Provenance::MeshAlpha);
-            let mesh_policy = mesh("alpha.policy");
-            let alpha = mesh_policy.then(|| json!(j.profile.alpha.policy));
-            let threshold =
-                (mesh_policy && mesh("alpha.threshold")).then(|| json!(j.profile.alpha.threshold));
-            // Note NR9: the planner's hint on an `auto` output; `recordable` is the one filter.
-            let edge = (j.profile.mips.edge == MipEdge::Auto)
-                .then(|| j.profile.edge_evidence.and_then(|e| recordable(&e)))
-                .flatten()
-                .map(|e| json!(e));
-            for (f, v) in [
-                ("subtype", st),
-                ("alpha.policy", alpha),
-                ("alpha.threshold", threshold),
-                (EDGE_FIELD, edge),
-            ] {
+            for (f, v) in self.automatic_values(&i.key, j) {
                 let Some(v) = v else { continue };
                 let held = tables.file_key(&i.key).and_then(|k| doc.file_value(k, f));
                 // Note NR9: `auto` written into `[files]` is the user's re-arm, so the verdict replaces it.
