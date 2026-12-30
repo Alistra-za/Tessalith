@@ -23,8 +23,8 @@ pub enum PickerPurpose {
     SaveReport { generation: u64 },
     /// Review's Also section: where the PBR, Vanilla and CM folders go (TA10).
     AlsoLocation,
-    /// Where the marker cube is saved.
-    MakeMarker,
+    /// Where the marker cube is saved, for the dialog opened as this generation.
+    MakeMarker(u64),
     /// Map to target…: the project's target mod folder (Note HL4).
     TargetMod,
     /// A 3D panel's View menu: the HDRI file for its background (`Viewport3d::picker` takes the result itself).
@@ -533,7 +533,7 @@ impl AppModel {
             PickerPurpose::SaveReport { generation } => {
                 self.save_report(path, generation, d.observed);
             }
-            PickerPurpose::MakeMarker => self.marker_picked(&path),
+            PickerPurpose::MakeMarker(generation) => self.marker_picked(&path, generation),
             PickerPurpose::TargetMod => self.target_picked(path),
             PickerPurpose::PackInput(_) | PickerPurpose::PackDest(_) => {
                 self.pack_picked(d.purpose, path)

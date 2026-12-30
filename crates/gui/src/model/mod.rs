@@ -1878,6 +1878,8 @@ pub struct AppModel {
     pub(crate) save_failed_at_close: bool,
     /// The Make marker cube dialog's colour and roughness.
     pub marker: marker::MarkerDraft,
+    /// Which opening of Make marker cube owns a pending Save.
+    marker_generation: u64,
     /// The last kept or failed marker write's note, shown inside the dialog (DT34); cleared when it opens.
     pub marker_note: Option<(messages::Severity, String)>,
     /// The Pack dialog's draft, its job and the result (Note IK9).
@@ -2441,6 +2443,7 @@ impl AppModel {
             displaced: None,
             save_failed_at_close: false,
             marker: Default::default(),
+            marker_generation: 0,
             marker_note: None,
             pack: Default::default(),
             old_names: Default::default(),

@@ -1,3 +1,4 @@
+//! Test renders and shimmer metrics for decoded mip chains.
 // Test-only render metric for the mip quality harness (metric B, spec section 1): GPU-style trilinear frames of a
 // decoded chain, a supersampled reference of mip 0, the alpha-test composite and the shimmer measure. Cost:
 // `render_candidate` takes n^2 trilinear samples (two bilinear lookups each) per configuration, view and offset;
