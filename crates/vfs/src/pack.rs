@@ -154,7 +154,7 @@ pub enum PackError {
     /// Recorded files at Pack's names that Create wrote, or may have (Note OX).
     #[error("{}: Create wrote it, or the pack record does not say that Pack did, so Pack did not replace it; move or delete it, or use another name, then pack again", paths_text(.0))]
     OtherRecipe(Vec<PathBuf>),
-    #[error("{}: the pack record is not valid ({why}); move or delete it, then pack again", .0.display(), why = .1)]
+    #[error("{}: the pack record is not valid ({why}). Without it Tessalith no longer knows which archives here are Create's, and a Pack under an overlapping name can replace them: move the archives to another folder first, then move or delete the record and pack again", .0.display(), why = .1)]
     BadRecord(PathBuf, String),
     #[error("another Pack is writing to {}", .0.display())]
     Busy(PathBuf),

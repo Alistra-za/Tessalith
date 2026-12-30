@@ -5752,6 +5752,32 @@ fn a_create_stopped_anywhere_never_costs_it_the_archive() {
     assert!(stopped >= 12, "only {stopped} points stopped a run");
 }
 
+/// The archive is no target of this Create: only its old entry, without `writer: pack`, can put it into `created`.
+#[test]
+fn an_old_entry_create_does_not_write_again_is_still_creates() {
+    let fx = Fx::new();
+    let po = overlapping(&fx);
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(peer_record(&fx)).unwrap()).unwrap();
+    released_form(&mut v);
+    std::fs::write(peer_record(&fx), v.to_string()).unwrap();
+    run(&other_create(&fx)).unwrap();
+    assert_pack_refuses_x1_textures(&fx, &po);
+}
+
+#[test]
+fn pack_carries_created_on() {
+    let fx = Fx::new();
+    let po = both(&fx);
+    run(&fx.opts()).unwrap();
+    for _ in 0..2 {
+        do_pack(&po).unwrap();
+        let v: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fx.record_path()).unwrap()).unwrap();
+        assert_eq!(v["created"], serde_json::json!(["x.bsa"]));
+    }
+}
+
 #[test]
 fn a_record_with_a_malformed_created_name_is_unreadable() {
     for bad in [
