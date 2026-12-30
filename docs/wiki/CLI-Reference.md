@@ -1050,6 +1050,7 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 | `set` | [Changes values](#change-values), [vertex colours](#edit-vertex-colours-in-python) or [clips](#make-a-door-that-opens). |
 | `export` | The shapes as arrays in an `.npz`, for Python. |
 | `clips` | The animations of nodes as text (`.clips.json`). |
+| `move` | [Puts nodes and shapes under another node](#move-a-node-under-another), or the bones where the skeleton has them. |
 | `copy`, `remove` | Copy a shape, node or extra data into another mesh with all it uses, or delete one. |
 | `new`, `node`, `order` | Start an empty mesh, add a node, put the children of a node in order. |
 | `collision` | [Makes collision](#add-collision) from the shapes. |
@@ -1059,7 +1060,7 @@ Notice: `info` prints `name=value` lines, and `set` takes them back. Put quotes 
 
 ### Check the bones of an animated mesh
 
-A mesh with a behaviour graph, such as a bow, a trap or a mill, is moved by a skeleton. When a bone of the mesh is below another bone than in the skeleton, its part doesn't follow the bone above it in game, although a picture of the mesh looks right. `check` warns about that and has no fix for it: put the bones in the skeleton's order in your 3D editor. <!-- D:OW1 -->
+A mesh with a behaviour graph, such as a bow, a trap or a mill, is moved by a skeleton. When a bone of the mesh is below another bone than in the skeleton, its part doesn't follow the bone above it in game, although a picture of the mesh looks right. `check` warns about that, and [`sdc nif move bow.nif --as-skeleton -o out`](#move-a-node-under-another) puts them right. <!-- D:OW1,QB2 -->
 
 ```powershell
 sdc nif check meshes\weapons\mybow\bow.nif --mo2 C:\MO2
@@ -1072,7 +1073,7 @@ sdc nif check meshes\weapons\mybow\bow.nif --mo2 C:\MO2
 
 ### Name the meshes
 
-- **A file or a folder.** Add `--recursive` for the folders below it. `diff`, `dump`, `copy`, `remove`, `node`, `order` and `collision` take single files. <!-- D:KS5 -->
+- **A file or a folder.** Add `--recursive` for the folders below it. `diff`, `dump`, `copy`, `remove`, `move`, `node`, `order` and `collision` take single files. <!-- D:KS5 -->
 - **A mesh in an archive:** `Mod.bsa\meshes\clutter\cup.nif`, or `Mod.bsa\meshes\clutter\*.nif` for all of a folder. You don't have to extract it. <!-- D:KS1 -->
 - **A mesh of your load order:** `meshes\clutter\cup.nif` with `--mo2 <instance>`. It is the copy the game would load, archives included. `--data <folder>` looks in a folder like the game's Data folder instead, at loose files only. <!-- D:KS2 -->
 - **A shape or node inside a mesh:** by its name, or by `#` and its number in `info`. Put quotes around that one, `"#5"`: PowerShell takes a bare `#` for a comment. A number is for one mesh, so `set` refuses it for several.
@@ -1095,6 +1096,18 @@ sdc nif check meshes\weapons\mybow\bow.nif --mo2 C:\MO2
 
 `set`, `copy`, `remove`, `node`, `order` and `convert` use the same errors: a change that adds one writes nothing.
 
+### Move a node under another
+
+```powershell
+sdc nif move mill.nif --block Blade1 --block Blade2 --under Rotor -o out
+sdc nif move bow.nif --as-skeleton --mo2 C:\MO2 -o out
+```
+
+- **Nothing moves in the world:** the numbers are worked out from the new parent. `--keep-local` leaves them as they are instead. <!-- D:QB1 -->
+- **`--as-skeleton`** finds the skeleton as `check` does and gives each bone the parent it has there. <!-- D:QB2 -->
+- **Refused:** the root, a node below itself, and a place that can't be told, for example under a node with scale 0. <!-- D:QB1 -->
+- **Read the notes.** A clip that moves the node now means something else, and a shape can get another 3D index. A switch node keeps the place empty. <!-- D:QB1 -->
+
 ### Compare two meshes
 
 `diff` pairs blocks by name, number and place in the tree, and only what is then left under one parent by type and order, so a block that only got another number is no difference. `set` changes no number, so its own list of changes pairs by number. For each shape it names the arrays whose values differ, how many values, and the largest difference. Bone weights are compared bone by bone: each vertex's weight on each bone is one value, and a renamed bone is still the same one. Files too large to compare in full get a line saying so (`notes` in `--json`). Between an LE mesh and its SE one, what the conversion only rounds is not listed. With `--json` a shape's numbers are a change of their own: `{"geometry":{"vertices":[4,4],"triangles":[2,2],"arrays":[{"name":"positions","values":1,"largest":0.5}]}}` (`largest` is null when the arrays are of other lengths, when a value that differs is no number, and for triangle corners). A shape's block can so have two entries in `blocks`, one with its fields and one with its geometry; the changes of `set --json` can have `geometry` too. A removed block has its number in the old file, every other entry the number in the new one. <!-- D:OY -->
@@ -1107,6 +1120,8 @@ sdc nif set meshes\armor\iron "shader_type=Environment Map" slot5=textures\cubem
 
 - **Without `--shape` and `--node` every shape is changed.** Give either one more than once to name several. A mesh that lacks one of them is listed as failed. <!-- D:KB2 -->
 - **Slots count from 1:** `slot1` is the diffuse, `slot2` the normal map, `slot5` the cubemap, `slot6` its mask.
+- **A value that changes over time:** `animate.emissive_multiple=0:0.5,1:2,2:0.5` gives seconds and values, and it loops; a colour is `r/g/b`. `info` shows the line a mesh has, and `=none` removes it. The values are `refraction_strength`, `env_map_scale`, `glossiness`, `specular_strength`, `emissive_multiple`, `shader_alpha`, `uv_offset.u`, `uv_offset.v`, `uv_scale.u`, `uv_scale.v`, `specular_color`, `emissive_color` and `alpha.threshold`. <!-- D:QB3 -->
+- **Transparency:** `alpha.flags` and `alpha.threshold` make the alpha property on a shape without one, and a note says so. <!-- D:QB4 -->
 - **`name=` renames** one shape or node, also where the file's own clips and palettes name it. <!-- D:KD6 -->
 - **For a field that `info` doesn't show,** find its path with `dump` and set it on one block of one file: `sdc nif set a.nif --block 5 "Rigid Body Info.Mass=4" -o out`. <!-- D:KD7 -->
 - **One vertex** is such a field: `"Vertex Data[12].Vertex=1,2,3"` on an SE shape (on its `NiSkinPartition` block when it is skinned), `"Vertices[12]=1,2,3"` on the data block of an LE one. The bounding sphere stays as it was; `check` tells when it no longer holds the vertices.
