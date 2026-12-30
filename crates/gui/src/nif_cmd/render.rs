@@ -582,7 +582,9 @@ fn read(
         model.warnings.extend(p.warnings.into_iter().map(&why));
         model.errors.extend(p.errors.into_iter().map(&why));
     }
-    if let Some(asked) = hide.iter().zip(&found).find(|x| !x.1).map(|x| x.0) {
+    // `only` draws no shape, so there is nothing to hide.
+    let lost = hide.iter().zip(&found).find(|x| !x.1 && !only);
+    if let Some((asked, _)) = lost {
         let first = names[..names.len().min(10)].join(", ");
         return Err(format!("no shape {asked} to hide; there are {first}"));
     }

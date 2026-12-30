@@ -281,7 +281,7 @@ impl Posed {
         if own_tree {
             let bones = self.locals(t);
             for (node, bone) in nodes {
-                // The root is where the thing lies in the world; the .nif of the skeleton has bones for actors alone.
+                // The root is where the thing lies in the world. What the skeleton's .nif alone has keeps the mesh's place.
                 if *bone < self.in_hkx && rest.parent.contains_key(node) {
                     graph.local.insert(*node, bones[*bone]);
                 }

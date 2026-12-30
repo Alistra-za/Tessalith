@@ -1695,25 +1695,29 @@ fn broken_leaf() -> Vec<u8> {
 #[test]
 fn a_broken_part_that_a_switch_does_not_show_fails_no_file() {
     let (_d, file) = doors(&[], false);
-    let under = |holds: &[&[u8]]| {
-        let switch = nif::nodes::NewNode {
-            kind: "NiSwitchNode",
-            name: b"Switch",
-            under: b"",
-            at: [0.0; 3],
-            holds,
-        };
-        let b = nif::nodes::add_node(&broken_leaf(), &switch).unwrap().bytes;
+    let switch = nif::nodes::NewNode {
+        kind: "NiSwitchNode",
+        name: b"Switch",
+        under: b"",
+        at: [0.0; 3],
+        holds: &[b"Door", b"Post"],
+    };
+    let switched = nif::nodes::add_node(&broken_leaf(), &switch).unwrap().bytes;
+    // Its index is the last number of the last block, before the footer's two.
+    let showing = |index: u32| {
+        let mut b = switched.clone();
+        let at = b.len() - 12;
+        b[at..at + 4].copy_from_slice(&index.to_le_bytes());
         std::fs::write(&file, b).unwrap();
         let out = tempfile::tempdir().unwrap();
         let r = run(std::slice::from_ref(&file), &small(), out.path());
         (r.done.failed, picture(&r.rows[0]).clone())
     };
-    // The first of them is shown; the leaf is below "Door".
-    let (failed, p) = under(&[b"Post", b"Door"]);
+    // The children keep their order: "Door", which the leaf is below, then "Post".
+    let (failed, p) = showing(1);
     assert_eq!((failed, p.problems.len()), (0, 0), "{p:?}");
     assert!(noted(&p, &["Leaf", "switch"]), "{p:?}");
-    let (failed, p) = under(&[b"Door", b"Post"]);
+    let (failed, p) = showing(0);
     assert_eq!(failed, 1, "{p:?}");
     assert!(p.problems.iter().any(|w| w.contains("Leaf")), "{p:?}");
 }
