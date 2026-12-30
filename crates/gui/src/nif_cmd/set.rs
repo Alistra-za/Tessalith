@@ -172,7 +172,7 @@ fn one(
     if let Some(why) = lost(&b, &edited.bytes)? {
         return Ok(row(SetState::Refused(why), changes, vec![]));
     }
-    let findings = new_errors(&source, &edited.bytes)?;
+    let findings = new_errors(&source, &b, &edited.bytes)?;
     let state = write(to, &dest, kept, &edited.bytes, !findings.is_empty())?;
     Ok(row(state, changes, findings))
 }
@@ -439,15 +439,15 @@ fn lost(old: &[u8], new: &[u8]) -> Result<Option<String>, String> {
 
 /// The errors of `edited` that `source` doesn't have at the same place. Not `validate::new_errors`, which also blocks
 /// on some errors the source has: here a shape nobody asked to change must not stop the others.
-fn new_errors(source: &NifModel, edited: &[u8]) -> Result<Vec<Finding>, String> {
+fn new_errors(source: &NifModel, b: &[u8], edited: &[u8]) -> Result<Vec<Finding>, String> {
     let m = read_model(edited).map_err(|e| e.to_string())?;
-    let old = validate(source, None);
-    let mut new = validate(&m, None);
-    new.retain(|w| {
-        w.level == Level::Error
-            && !old
-                .iter()
-                .any(|o| o.level == w.level && o.target == w.target && o.text == w.text)
-    });
+    let said = |m: &NifModel, b: &[u8]| {
+        let mut all = validate(m, None);
+        all.extend(nif::check::check(b).into_iter().map(|f| f.warning));
+        all
+    };
+    let old = said(source, b);
+    let mut new = said(&m, edited);
+    new.retain(|w| w.level == Level::Error && !nif::check::had(&old, w));
     Ok(read::warning_rows(edited, &m, &new))
 }

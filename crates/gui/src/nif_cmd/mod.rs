@@ -125,7 +125,8 @@ pub fn check(
         let mut said = validate(&m, None);
         let h = Header::parse(b).map_err(|e| e.to_string())?;
         said.extend(nif::edit::clips::check(&h, b, &m));
-        let findings = read::findings(b, &m, &said);
+        let mut findings = read::findings(b, &m, &said);
+        findings.extend(read::found_rows(b, &m, nif::check::check(b)));
         errors |= findings.iter().any(|f| f.error);
         Ok(Row::Check { path, findings })
     })?;

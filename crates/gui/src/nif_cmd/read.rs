@@ -1,6 +1,7 @@
 //! The rows of the commands that only read.
 use super::rows::*;
 use crate::model::meshes::nif_edit::op_label;
+use nif::check::Found;
 use nif::diff::{Change, NifDiff};
 use nif::edit::assign::{object_fields, parse};
 use nif::edit::validate::{ctrl_title, Level, Target, Warning};
@@ -172,6 +173,16 @@ fn unread(b: &[u8], m: &NifModel) -> Vec<String> {
         v.extend(s.problems.into_iter().filter(|p| !m.problems.contains(p)));
     }
     v
+}
+
+/// What `nif::check` found in the geometry and the tree, as rows.
+pub(super) fn found_rows(b: &[u8], m: &NifModel, found: Vec<Found>) -> Vec<Finding> {
+    let (warnings, fixes): (Vec<_>, Vec<_>) = found.into_iter().map(|f| (f.warning, f.fix)).unzip();
+    let mut rows = warning_rows(b, m, &warnings);
+    for (row, fix) in rows.iter_mut().zip(fixes) {
+        row.fix = fix;
+    }
+    rows
 }
 
 /// The parts of the file that don't read, each an error, then the editor's own warnings.

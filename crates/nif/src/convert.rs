@@ -125,14 +125,14 @@ fn data(h: &Header, b: &[u8], block: i64) -> Result<Option<Data>, String> {
 }
 
 /// A partition of an LE file.
-struct Part {
+pub(crate) struct Part {
     /// From the numbers it counts to its bones.
     head: Vec<u8>,
     bones: Vec<u16>,
-    map: Vec<u16>,
+    pub(crate) map: Vec<u16>,
     /// Weights to a vertex.
-    wide: usize,
-    weights: Vec<u8>,
+    pub(crate) wide: usize,
+    pub(crate) weights: Vec<u8>,
     indices: Vec<u8>,
     /// Numbers of the shape's vertices.
     triangles: Vec<[u16; 3]>,
@@ -140,7 +140,7 @@ struct Part {
     tail: Vec<u8>,
 }
 
-fn parts(h: &Header, b: &[u8], block: usize) -> Result<Vec<Part>, String> {
+pub(crate) fn parts(h: &Header, b: &[u8], block: usize) -> Result<Vec<Part>, String> {
     let bad = |e: crate::NifError| format!("its skin partition can't be read: {e}");
     let without = |what: &str| format!("its skin partition has no {what}");
     let mut c = block_cursor(h, b, block).map_err(bad)?;

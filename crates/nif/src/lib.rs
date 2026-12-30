@@ -4,6 +4,7 @@
 pub mod anim;
 pub mod arrays;
 pub mod blocks;
+pub mod check;
 pub mod clipfile;
 pub mod clips;
 pub mod collision;
@@ -30,6 +31,7 @@ pub mod rename;
 pub mod scan;
 pub mod schema;
 pub mod shape_head;
+pub mod stored;
 pub mod text;
 pub mod write;
 

@@ -296,6 +296,7 @@ pub(super) fn more_errors(old: &[u8], new: &[u8]) -> Result<Vec<Finding>, String
     let errors = |b: &[u8]| {
         let m = read_model(b).map_err(|e| e.to_string())?;
         let mut f = read::findings(b, &m, &validate(&m, None));
+        f.extend(read::found_rows(b, &m, nif::check::check(b)));
         f.retain(|f| f.error);
         Ok::<_, String>(f)
     };

@@ -1,0 +1,239 @@
+//! What `check`, `export`, `diff`, `info` and `set --npz` tell about a mesh's geometry and tree (Note OY).
+#[path = "../../nif/tests/builder/mod.rs"]
+mod builder;
+
+use builder::{scenes, Nif, W};
+use engine::api::CancelToken;
+use sdc_gui::nif_cmd::rows::*;
+use sdc_gui::nif_cmd::{self, set, Lookup, SetRequest, WriteTo};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+/// One quad with its shader, and what is wrong with it.
+#[derive(Clone)]
+struct Quad {
+    name: &'static str,
+    at: [[f32; 3]; 4],
+    uvs: [[f32; 2]; 4],
+    normal: [u8; 3],
+    triangles: Vec<[u16; 3]>,
+    sphere: [f32; 4],
+    scale: f32,
+    shader_type: u32,
+    threshold: Option<u8>,
+}
+
+impl Default for Quad {
+    fn default() -> Quad {
+        Quad {
+            name: "Quad",
+            at: [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]],
+            uvs: [[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
+            normal: [128, 128, 255],
+            triangles: vec![[0, 1, 2], [0, 2, 3]],
+            sphere: [0.5, 0.5, 0., 0.75],
+            scale: 1.0,
+            shader_type: 0,
+            threshold: None,
+        }
+    }
+}
+
+/// Root (0), then for each quad a shape, its shader, texture set and alpha.
+fn mesh(quads: &[Quad]) -> Vec<u8> {
+    let mut n = Nif::new(100);
+    let root = n.string("Root");
+    let children: Vec<i32> = (0..quads.len()).map(|i| 1 + 4 * i as i32).collect();
+    n.block("NiNode", scenes::node(root, &[], &children));
+    for (q, at) in quads.iter().zip(&children) {
+        let name = n.string(q.name);
+        let desc = 6u64 | (0xB << 44);
+        let size = 4 * 24 + 6 * q.triangles.len() as u32;
+        let mut w = W::default()
+            .i32(name)
+            .u32(0)
+            .i32(-1)
+            .u32(14)
+            .fs(&[0.0; 3])
+            .fs(&[1., 0., 0., 0., 1., 0., 0., 0., 1.])
+            .f(q.scale)
+            .i32(-1)
+            .fs(&q.sphere)
+            .i32(-1)
+            .i32(at + 1)
+            .i32(q.threshold.map_or(-1, |_| at + 3))
+            .u64(desc)
+            .u16(q.triangles.len() as u16)
+            .u16(4)
+            .u32(size);
+        for (p, uv) in q.at.iter().zip(q.uvs) {
+            // Half floats of 0 and 1.
+            let half = |v: f32| if v == 0.0 { 0u16 } else { 0x3C00 };
+            w = w.fs(p).f(0.0).u16(half(uv[0])).u16(half(uv[1]));
+            w = w.raw(&q.normal).u8(128);
+        }
+        for t in &q.triangles {
+            w = w.u16(t[0]).u16(t[1]).u16(t[2]);
+        }
+        n.block("BSTriShape", w.u32(0).0);
+        let trailer: &[f32] = if q.shader_type == 1 { &[1.0] } else { &[] };
+        let mut shader = scenes::lsp(q.shader_type, at + 2);
+        shader.extend(trailer.iter().flat_map(|v| v.to_le_bytes()));
+        n.block("BSLightingShaderProperty", shader);
+        n.block(
+            "BSShaderTextureSet",
+            scenes::texset(&["textures\\a.dds", "textures\\a_n.dds"]),
+        );
+        let alpha = scenes::net(-1).u16(1 << 9).u8(q.threshold.unwrap_or(0));
+        n.block("NiAlphaProperty", alpha.0);
+    }
+    n.bytes()
+}
+
+fn quad(f: impl FnOnce(&mut Quad)) -> Vec<u8> {
+    let mut q = Quad::default();
+    f(&mut q);
+    mesh(&[q])
+}
+
+fn put(dir: &Path, rel: &str, b: &[u8]) -> PathBuf {
+    let p = dir.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(&p, b).unwrap();
+    p
+}
+
+fn rows(f: impl FnOnce(&mut dyn FnMut(Row)) -> Result<Done, Usage>) -> (Done, Value) {
+    let mut out = vec![];
+    let done = f(&mut |r| out.push(serde_json::to_value(r).unwrap())).unwrap();
+    (done, Value::Array(out))
+}
+
+/// The findings of `check` of `b`, and the exit code.
+fn check(b: &[u8]) -> (i32, Vec<Value>) {
+    let d = tempfile::tempdir().unwrap();
+    let p = [put(d.path(), "a.nif", b)];
+    let (done, r) = rows(|row| {
+        let c = CancelToken::default();
+        nif_cmd::check(&p, false, &Lookup::default(), &c, row)
+    });
+    (done.exit_code, r[0]["findings"].as_array().unwrap().clone())
+}
+
+fn has(findings: &[Value], error: bool, text: &str) -> bool {
+    findings
+        .iter()
+        .any(|f| f["error"] == error && f["text"].as_str().unwrap().contains(text))
+}
+
+#[test]
+fn check_tells_what_is_wrong_with_the_geometry_and_the_tree() {
+    assert_eq!(check(&mesh(&[Quad::default()])), (0, vec![]));
+    let found = |b: &[u8], code: i32, text: &str| {
+        let (exit, f) = check(b);
+        assert!(exit == code && has(&f, code == 4, text), "{text}: {f:?}");
+        f
+    };
+    let f = found(
+        &quad(|q| q.triangles[1] = [0, 2, 9]),
+        4,
+        "1 triangle corners are past the 4 vertices",
+    );
+    assert_eq!(f[0]["shape"], "Quad");
+    found(&quad(|q| q.at[2][0] = f32::NAN), 4, "no number");
+    let f = found(&quad(|q| q.sphere = [0.; 4]), 0, "radius 0");
+    let fix = f[0]["fix"].as_str().unwrap();
+    assert!(
+        fix.contains("set --block 1 \"Bounding Sphere.Center=0.5,0.5,0\""),
+        "{fix}"
+    );
+    found(
+        &quad(|q| q.at[2] = [40., 1., 0.]),
+        0,
+        "doesn't hold the vertices",
+    );
+    found(&quad(|q| q.scale = 0.0), 0, "Scale 0");
+    found(&quad(|q| q.threshold = Some(255)), 0, "threshold 255");
+    assert_eq!(
+        check(&quad(|q| q.threshold = Some(128))).1,
+        Vec::<Value>::new()
+    );
+    found(
+        &quad(|q| q.shader_type = 3),
+        0,
+        "Parallax without a height map",
+    );
+    found(
+        &quad(|q| q.normal = [128; 3]),
+        0,
+        "4 normals have no length",
+    );
+    found(
+        &quad(|q| q.uvs = [[1., 1.]; 4]),
+        0,
+        "UVs are all in one point",
+    );
+    let four = vec![[0, 2, 1], [0, 3, 2], [0, 2, 1], [0, 3, 2]];
+    found(&quad(|q| q.triangles = four), 0, "inside out");
+
+    // The root lists itself, and a child twice.
+    let mut b = mesh(&[Quad::default()]);
+    let h = nif::header::Header::parse(&b).unwrap();
+    let child = h.offsets()[0] + h.sizes[0] as usize - 8;
+    b[child..child + 4].copy_from_slice(&0i32.to_le_bytes());
+    let (exit, f) = check(&b);
+    assert!(exit == 4 && has(&f, true, "its own ancestor"), "{f:?}");
+}
+
+#[test]
+fn check_tells_of_collision_without_the_havok_bit() {
+    let of = |bsx: u32| {
+        let mut n = Nif::new(100);
+        let (root, name) = (n.string("Root"), n.string("BSX"));
+        let mut node = scenes::node(root, &[1], &[]);
+        // The collision object, the last field of NiAVObject.
+        let at = node.len() - 12;
+        node[at..at + 4].copy_from_slice(&2i32.to_le_bytes());
+        n.block("BSFadeNode", node);
+        n.block("BSXFlags", W::default().i32(name).u32(bsx).0);
+        n.block("bhkCollisionObject", W::default().i32(0).u16(1).i32(-1).0);
+        n.bytes()
+    };
+    assert_eq!(check(&of(194 | 2)).1, Vec::<Value>::new());
+    let (exit, f) = check(&of(192));
+    assert!(exit == 0 && has(&f, false, "lack the Havok bit"), "{f:?}");
+}
+
+#[test]
+fn a_change_that_adds_an_error_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let file = put(d.path(), "a.nif", &mesh(&[Quad::default()]));
+    let run = |value: &str, allow_errors: bool| {
+        let req = SetRequest {
+            inputs: vec![file.clone()],
+            block: Some(1),
+            assignments: vec![value.into()],
+            out: d.path().join("out"),
+            dry_run: true,
+            allow_errors,
+            ..SetRequest::default()
+        };
+        rows(|row| set(&req, &CancelToken::default(), row))
+    };
+    let (done, r) = run("Triangles[0]=0,1,9", false);
+    assert_eq!(done.exit_code, 1, "{r}");
+    assert!(r[0]["state"]["refused"].is_string(), "{r}");
+    assert!(r.to_string().contains("past the 4 vertices"), "{r}");
+    let (done, r) = run("Triangles[0]=0,1,9", true);
+    assert_eq!((done.exit_code, &r[0]["state"]), (0, &json!("would_write")));
+    // A warning refuses nothing.
+    let (done, r) = run("Bounding Sphere.Radius=0", false);
+    assert_eq!(done.exit_code, 0, "{r}");
+
+    // An error the source has refuses nothing, and one more of the same does.
+    std::fs::write(&file, quad(|q| q.triangles[1] = [0, 2, 9])).unwrap();
+    let (done, r) = run("Bounding Sphere.Radius=2", false);
+    assert_eq!(done.exit_code, 0, "{r}");
+    let (done, r) = run("Triangles[0]=0,1,9", false);
+    assert_eq!(done.exit_code, 1, "{r}");
+}

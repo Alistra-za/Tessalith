@@ -242,6 +242,8 @@ mod nif_npz;
 mod nif_run;
 #[path = "../nif_sources.rs"]
 mod nif_sources;
+#[path = "../nif_tells.rs"]
+mod nif_tells;
 #[path = "../no_codes.rs"]
 mod no_codes;
 #[path = "../no_rnm_ui.rs"]
