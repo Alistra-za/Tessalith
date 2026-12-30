@@ -970,12 +970,14 @@ pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<(Format, String)> {
         .filter_map(|k| m.item(k))
         .filter_map(|i| {
             let j = i.job.as_ref()?;
-            l16 |= super::fields::offers_l16(&j.profile, i.source.as_ref());
             let mut formats: Vec<Format> = vec![];
             for (f, _) in super::format_rule::allowed(j.profile.subtype, target) {
                 if !formats.contains(&f) {
                     formats.push(f);
                 }
+            }
+            if formats.contains(&Format::L16) {
+                l16 |= super::fields::offers_l16(&j.profile, i.source.as_ref());
             }
             Some(formats)
         })

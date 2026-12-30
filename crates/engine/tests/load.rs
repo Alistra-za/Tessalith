@@ -558,7 +558,7 @@ fn a_kra_source_is_reported_not_skipped() {
     }
 }
 
-/// Note FM38: the legacy layouts load as 8-bit sources. An A8L8 file is grey with alpha, so it reports four channels
+/// Notes FM38, VW4: only L16 needs a fresh read of these legacy layouts. An A8L8 file is grey with alpha, so it reports four channels
 /// and an alpha: `analyse` takes `channels == 2` for a two-channel (Z-less) normal source, which a grey map is not.
 #[test]
 fn legacy_uncompressed_layouts_load_with_the_source_info_of_what_they_hold() {
@@ -627,6 +627,7 @@ fn legacy_uncompressed_layouts_load_with_the_source_info_of_what_they_hold() {
             want,
             "case {i}"
         );
+        assert_eq!(info.reread, masks[0] == 0xffff, "case {i}");
         if depth == 16 {
             let v = 0x1234 as f32 / 65535.0;
             assert_eq!(img.at(0, 0), [v, v, v, 1.0]);

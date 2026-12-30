@@ -49,6 +49,43 @@ fn opened_with(dir: &Path, sdc_toml: Option<&str>) -> AppModel {
 }
 
 #[test]
+fn l16_bulk_depth_must_come_from_a_type_that_can_use_it() {
+    use sdc_gui::model::bulk::bulk_encodings;
+    let d = tempfile::tempdir().unwrap();
+    let root = support::mod_folder(d.path());
+    let height = "landscape/hill_p.png";
+    image::ImageBuffer::from_fn(16, 16, |x, y| image::Luma([(x + y) as u8]))
+        .save(root.join(height))
+        .unwrap();
+    image::ImageBuffer::from_fn(16, 16, |x, y| {
+        image::Rgb([32768u16 + x as u16, 32768 + y as u16, 65535])
+    })
+    .save(root.join(NORMAL))
+    .unwrap();
+    std::fs::write(
+        root.join("sdc.toml"),
+        format!("[files.\"{NORMAL}\"]\nsubtype = \"pbr_normal\"\n[files.\"{height}\"]\nsubtype = \"height\"\n"),
+    )
+    .unwrap();
+    let mut m = AppModel::new(GuiSettings::default(), None, support::session());
+    m.open_folder(root);
+    idle(&mut m);
+    for (k, st, bits) in [
+        (NORMAL, Subtype::PbrNormal, 16),
+        (height, Subtype::Height, 8),
+    ] {
+        assert_eq!(pair(&m, k).0, st);
+        assert_eq!(m.item(k).unwrap().source.as_ref().unwrap().bit_depth, bits);
+    }
+    let choices = bulk_encodings(&m, &[NORMAL.into(), height.into()]);
+    assert!(choices.iter().any(|(f, _)| *f == Format::R8));
+    assert!(
+        !choices.iter().any(|(f, _)| *f == Format::L16),
+        "{choices:?}"
+    );
+}
+
+#[test]
 fn l16_is_offered_by_depth_or_current_choice_and_for_a_mixed_selection() {
     use sdc_gui::model::{bulk::bulk_encodings, fields::texture_encodings};
     let d = tempfile::tempdir().unwrap();

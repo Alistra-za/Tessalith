@@ -1182,7 +1182,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "encoder.bc1_search" => "How long the encoder searches. On BC1 it sets the colour search: Fast takes a fraction of the time and is a little less exact; use it for previews.",
         "encoder.rdo" => RDO_HELP,
         BC3_SEARCH => "How long the encoder searches. On BC3 it sets both the BC1 colour search and the BC4 alpha radius. Fast uses both fast searches. Max also tries every alpha endpoint pair near the block's values.",
-        "header" => "The form of the DDS header. Auto writes a legacy header for BC1, BC3 and RGBA8 without the _SRGB tag, and the DX10 header for everything else.",
+        "header" => "RGB8 and L16 always use a legacy header. Auto also writes a legacy header for BC1, BC3 and RGBA8 without the _SRGB tag. It writes DX10 for the rest.",
         "resize" => "Halves both sides once, twice or three times, while the longer side stays at or above the size floor.",
         "resize_relative_to" => "What Resize is measured from: this texture's own size, or the size of the set's map in a texture-set slot.",
         "resize_floor" => "The longer side Resize never halves below.",

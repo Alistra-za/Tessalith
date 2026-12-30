@@ -426,7 +426,7 @@ fn dds_source_info(f: crate::dds::DdsPixelFormat) -> SourceInfo {
         is_float,
         // P4 (Note NC3): half floats a texture stored. RGBA32F is taken as linear light, as a float image is.
         stored_half: matches!(f, Bc6hUf16 | Bc6hSf16 | Rgba16f),
-        reread: false,
+        reread: matches!(f, R16),
     }
 }
 

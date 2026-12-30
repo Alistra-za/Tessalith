@@ -262,6 +262,8 @@ fn size_is_a_group_and_header_stays_in_compression() {
         assert_eq!(panel_group(f), Some(PanelGroup::Size), "{f}");
     }
     assert_eq!(panel_group("header"), Some(PanelGroup::Compression));
+    let help = field_help("header").unwrap();
+    assert!(help.contains("RGB8") && help.contains("L16"), "{help}");
     assert_eq!(panel_group("mips.levels"), Some(PanelGroup::Mipmaps));
     assert_eq!(panel_group("mips.coverage"), Some(PanelGroup::Alpha));
     assert_eq!(

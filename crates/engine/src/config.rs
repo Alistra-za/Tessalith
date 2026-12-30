@@ -1318,9 +1318,9 @@ pub struct Profile {
     /// what the scanned meshes say about this output's clamp mode, read by `mips.edge = auto` (Note NR9).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge_evidence: Option<crate::edge_evidence::EdgeEvidence>,
-    /// Written by the planner, not a setting (left out of the config and preset schemas; a config value is refused): a
-    /// source loads with other pixels than in 3.6 (turned by its orientation tag, or divided by its associated alpha).
-    /// It moves this output's profile hash and no other, so `if-changed` writes it again (Note SD2).
+    /// The planner sets this when a source now honours orientation or associated alpha (SD2), or reads both
+    /// bytes of L16 DDS samples (VW4). The changed profile hash prevents keeping or copying an old output.
+    /// Configs and presets cannot set it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub source_reread: bool,
     pub encoder: EncoderSpec,
