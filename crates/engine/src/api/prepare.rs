@@ -498,8 +498,10 @@ impl Engine {
             counts,
         );
         let dup_idx: BTreeSet<usize> = dups.iter().chain(&details).flatten().copied().collect();
+        let mut req = req.clone();
+        req.use_installed_id(rules.as_deref());
         Ok(Prepared {
-            req: req.clone(),
+            req,
             registry: Arc::new(registry),
             user_config: user_config.map(Arc::new),
             project_config,

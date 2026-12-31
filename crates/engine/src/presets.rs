@@ -477,10 +477,13 @@ pub(crate) fn config_text(path: &Path) -> Result<String, PresetError> {
         .map_err(|e| PresetError::Parse(format!("{}: {e}", path.display())))
 }
 
+pub(crate) fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// A config file's text as TOML, BOM stripped. `origin` names it in the error.
 pub(crate) fn config_table(text: &str, origin: &str) -> Result<toml::Table, PresetError> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    toml::from_str(text).map_err(|e| PresetError::Parse(format!("{origin}: {e}")))
+    toml::from_str(without_bom(text)).map_err(|e| PresetError::Parse(format!("{origin}: {e}")))
 }
 
 /// A skip reason without the `preset parse error: ` lead-in of `PresetError::Parse` and the `<file>: ` that `add_file`
@@ -1191,8 +1194,7 @@ impl PresetRegistry {
     }
 
     fn insert_toml(&mut self, text: &str, source: Source) -> Result<String, PresetError> {
-        // Review Focus 1: a Windows editor's BOM (CRLF is valid TOML).
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let text = without_bom(text);
         let raw: toml::Table =
             toml::from_str(text).map_err(|e| PresetError::Parse(e.to_string()))?;
         let id = raw.get("id").and_then(toml::Value::as_str);

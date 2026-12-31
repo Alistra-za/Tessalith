@@ -555,9 +555,10 @@ impl Engine {
 
     /// [`Engine::preflight`]'s checks of `req`, kept for [`Engine::plan_checked`]: a caller that needs the config before
     /// the plan ([`Checked::export`]) has it checked once.
-    pub fn check(&self, req: BatchRequest) -> Result<Checked, EngineError> {
+    pub fn check(&self, mut req: BatchRequest) -> Result<Checked, EngineError> {
         req.check_prefixes()?;
         let setup = self.setup(&req)?;
+        req.use_installed_id(setup.rules.as_deref());
         Ok(Checked { req, setup })
     }
 

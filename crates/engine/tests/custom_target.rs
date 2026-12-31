@@ -45,6 +45,29 @@ fn png(d: &Path, name: &str) {
         .unwrap();
 }
 
+#[test]
+fn checked_and_planned_requests_keep_the_file_name_across_case_changes() {
+    use engine::events::{NullSink, Reporter};
+    use engine::session::Session;
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "stone.png");
+    let mut req = request(d, LIMIT, &["subtype=diffuse"]);
+    req.target_id = Some("TeST".parse().unwrap());
+    let session = Session::new().unwrap();
+    let checked = session.engine().check(req.clone()).unwrap();
+    let installed = |r: &BatchRequest| assert_eq!(r.target_id.as_ref().unwrap().as_str(), "test");
+    installed(checked.request());
+    let rep = Reporter::new(std::sync::Arc::new(NullSink), "test");
+    let cancel = CancelToken::default();
+    let plan = session.plan_and_keep(req.clone(), &rep, &cancel).unwrap();
+    installed(&plan.request);
+    assert_eq!(plan.request.sig_without_files(), req.sig_without_files());
+    req.target_id = Some("TEST".parse().unwrap());
+    let partial = session.replan_sets(&req, &[], &rep, &cancel).unwrap();
+    installed(&partial.plan.request);
+}
+
 fn job<'a>(p: &'a Plan, name: &str) -> &'a ResolvedJob {
     p.jobs
         .iter()

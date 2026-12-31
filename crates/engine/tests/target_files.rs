@@ -20,6 +20,115 @@ fn id(name: &str) -> TargetId {
     name.parse().unwrap()
 }
 
+#[test]
+fn lookup_folds_case_but_saves_the_installed_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Élite-Sky.toml");
+    fs::write(&path, CLASSIC).unwrap();
+    let targets = Targets::load(Some(dir.path()));
+    let Chosen::Custom(rules) = targets.choose(&id("éLITE-Sky")).unwrap() else {
+        panic!()
+    };
+    assert_eq!(rules.id.as_str(), "Élite-Sky");
+    assert_eq!(serde_json::to_string(&rules.id).unwrap(), r#""Élite-Sky""#);
+    assert!(Arc::ptr_eq(&rules, &targets.rules[&id("Élite-Sky")]));
+}
+
+#[test]
+fn wrong_case_still_reports_the_broken_file_and_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Élite-Sky.toml");
+    fs::write(&path, CLASSIC.replace("name =", "title =")).unwrap();
+    let targets = Targets::load(Some(dir.path()));
+    let Err(TargetProblem::Broken(e)) = targets.choose(&id("éLITE-sKY")) else {
+        panic!("{targets:?}")
+    };
+    assert_eq!(e.id, "Élite-Sky");
+    assert_eq!(e.file, path);
+    assert_eq!(e.line, Some(2));
+}
+
+#[test]
+fn builtin_names_always_win_and_are_saved_in_lowercase() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("VANILLA.toml"), CLASSIC).unwrap();
+    let t = Targets::load(Some(dir.path()));
+    for (name, canonical, base) in [
+        ("CS", "cs", Target::Cs),
+        ("VANILLA", "vanilla", Target::Vanilla),
+    ] {
+        let key = id(name);
+        assert!(matches!(t.choose(&key), Ok(Chosen::Builtin(t)) if t == base));
+        assert_eq!(key.as_str(), canonical);
+        let read: TargetId = serde_json::from_value(serde_json::json!(name)).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), canonical);
+    }
+    fs::write(
+        dir.path().join("other.toml"),
+        CLASSIC.replace("vanilla", "Vanilla"),
+    )
+    .unwrap();
+    assert_eq!(
+        Targets::load(Some(dir.path())).rules[&id("other")].base,
+        Target::Vanilla
+    );
+}
+
+#[test]
+fn windows_bom_preserves_the_first_key_and_error_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = format!("\u{feff}{}", CLASSIC.replace('\n', "\r\n"));
+    fs::write(dir.path().join("trial.toml"), &text).unwrap();
+    let targets = Targets::load(Some(dir.path()));
+    assert!(targets.choose(&id("trial")).is_ok(), "{targets:?}");
+    broken(&text.replace("name =", "title ="), 2, &["title"]);
+    broken(
+        &text.replace("bc4 = \"r8\"", "bc4 = \"bc1\""),
+        12,
+        &["gray"],
+    );
+}
+
+#[test]
+fn a_dangling_targets_folder_is_broken() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("targets");
+    let dest = dir.path().join("moved");
+    fs::create_dir(&dest).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&path)
+            .arg(&dest)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&dest, &path).unwrap();
+    fs::remove_dir(dest).unwrap();
+    let targets = Targets::load(Some(&path));
+    let Err(TargetProblem::Broken(e)) = targets.choose(&id("trial")) else {
+        panic!("{targets:?}");
+    };
+    assert_eq!(e.file, path);
+    assert_eq!(e.line, None);
+    assert!(e.reason.contains("folder"));
+}
+
+#[test]
+fn no_usable_type_names_the_format_and_base() {
+    for list in [r#""bc6h_uf16""#, r#""rgba16f", "bc6h_uf16""#] {
+        let text = format!("schema_version=1\nname='Test'\nbased_on='vanilla'\ndx10_header=true\n[formats]\nallow=[\n{list}]");
+        broken(
+            &text,
+            7,
+            &[list.split('"').nth(1).unwrap(), "vanilla", "allow"],
+        );
+    }
+}
+
 fn broken(text: &str, line: usize, words: &[&str]) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trial.toml");
@@ -155,10 +264,68 @@ fn wrong_types_give_examples_in_file_terms() {
     );
 }
 
+/// Apply the edit printed in the error and check the whole file, including the other
+/// types that take this replacement.
+fn repair(text: &str, old: &str, expected: &str, add: Option<&str>) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("trial.toml");
+    fs::write(&file, text).unwrap();
+    let targets = Targets::load(Some(dir.path()));
+    let reason = &targets.broken[0].reason;
+    assert!(reason.contains(expected), "{reason}");
+    assert!(!reason.contains("dx10_header"), "{reason}");
+    let mut fixed = text.replace(old, expected);
+    if let Some(format) = add {
+        assert!(
+            reason.contains(&format!("Add {format} to allow")),
+            "{reason}"
+        );
+        fixed = fixed.replace("allow = [", &format!("allow = [\"{format}\", "));
+    }
+    fs::write(&file, &fixed).unwrap();
+    let targets = Targets::load(Some(dir.path()));
+    assert!(
+        targets.choose(&id("trial")).is_ok(),
+        "{reason}\n{fixed}\n{targets:?}"
+    );
+}
+
 #[test]
-fn legacy_only_repair_suggests_formats_the_header_can_store() {
+fn gray_needs_one_format_instead_of_an_alpha_arm() {
+    let pair = r#"bc4 = { opaque = "r8", alpha = "bc3" }"#;
+    let single = r#"bc4 = "r8""#;
+    let text = CLASSIC.replace(single, pair);
+    repair(&text, pair, single, None);
+    repair(&text.replace("false", "true"), pair, single, None);
+    let cs = text
+        .replace("false", "true")
+        .replace("vanilla", "cs")
+        .replace("allow = [", "allow = [\"bc6h_uf16\", ")
+        .replace(
+            "bc7 = { opaque = \"bc1\", alpha = \"bc3\" }",
+            "bc7 = \"rgba8\"",
+        );
+    repair(&cs, pair, single, None);
+}
+
+#[test]
+fn a_single_repair_must_fit_both_diffuse_and_hair_flow() {
+    let text = CLASSIC
+        .replace("false", "true")
+        .replace("vanilla", "cs")
+        .replace("allow = [", "allow = [\"bc6h_uf16\", ")
+        .replace(
+            "bc7 = { opaque = \"bc1\", alpha = \"bc3\" }",
+            "bc7 = \"bc1\"",
+        );
+    repair(&text, "bc7 = \"bc1\"", "bc7 = \"rgba8\"", None);
+}
+
+#[test]
+fn a_legacy_target_without_an_alpha_format_can_use_the_recommended_edit() {
     let text = "schema_version = 1\nname = 'Test'\nbased_on = 'vanilla'\ndx10_header = false\n[formats]\nallow = ['bc1','bc4','bc5']\n[formats.replace]\nbc7 = 'bc1'";
     broken(text, 8, &["diffuse", "alpha", "bc3", "allow"]);
+    repair(text, "bc7 = 'bc1'", "bc7 = \"bc3\"", Some("bc3"));
 }
 
 #[test]

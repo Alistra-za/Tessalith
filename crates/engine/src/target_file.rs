@@ -16,6 +16,18 @@ use toml::Spanned;
 #[serde(transparent)]
 pub struct TargetId(#[serde(deserialize_with = "read_id")] String);
 
+fn fold(name: &str) -> String {
+    name.to_lowercase()
+}
+
+fn builtin(key: &str) -> Option<Target> {
+    match key {
+        "cs" => Some(Target::Cs),
+        "vanilla" => Some(Target::Vanilla),
+        _ => None,
+    }
+}
+
 fn read_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     String::deserialize(d)?
         .parse::<TargetId>()
@@ -30,17 +42,22 @@ impl FromStr for TargetId {
         if !presets::plain_name(id) || presets::device_name(id) {
             return Err("Use a plain Windows file name without a path, trailing dot or space.");
         }
-        Ok(Self(id.into()))
+        let key = fold(id);
+        Ok(Self(if builtin(&key).is_some() {
+            key
+        } else {
+            id.into()
+        }))
     }
 }
 
 impl TargetId {
     pub fn builtin(&self) -> Option<Target> {
-        match self.as_str() {
-            "cs" => Some(Target::Cs),
-            "vanilla" => Some(Target::Vanilla),
-            _ => None,
-        }
+        builtin(self.as_str())
+    }
+
+    pub(crate) fn key(&self) -> String {
+        fold(self.as_str())
     }
 
     pub fn as_str(&self) -> &str {
@@ -113,7 +130,14 @@ impl Targets {
         };
         let Some(dir) = folder else { return targets };
         let entries = match fs::read_dir(dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return targets,
+            // read_dir follows a junction. Only a missing entry is an empty installation.
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    && fs::symlink_metadata(dir)
+                        .is_err_and(|m| m.kind() == io::ErrorKind::NotFound) =>
+            {
+                return targets
+            }
             result => {
                 result.and_then(|entries| entries.map(|e| e.map(|entry| entry.path())).collect())
             }
@@ -140,15 +164,12 @@ impl Targets {
                 continue;
             }
             let id = name[..name.len() - 5].to_owned();
-            groups
-                .entry(id.to_lowercase())
-                .or_default()
-                .push((id, path));
+            groups.entry(fold(&id)).or_default().push((id, path));
         }
         for (key, files) in groups {
             let duplicate = files.len() > 1;
             for (id, file) in files {
-                let result = if matches!(key.as_str(), "cs" | "vanilla") {
+                let result = if builtin(&key).is_some() {
                     Err((None, format!("Rename this file. {key} is built in.")))
                 } else if duplicate {
                     Err((None, format!("Rename the files named {key}.toml so their names differ by more than case.")))
@@ -177,13 +198,14 @@ impl Targets {
         if let Some(t) = id.builtin() {
             return Ok(Chosen::Builtin(t));
         }
-        if let Some(rules) = self.rules.get(id) {
+        let key = id.key();
+        if let Some(rules) = self.rules.values().find(|r| r.id.key() == key) {
             return Ok(Chosen::Custom(Arc::clone(rules)));
         }
         if let Some(e) = self
             .broken
             .iter()
-            .find(|e| e.id == id.0 || self.folder.as_ref() == Some(&e.file))
+            .find(|e| fold(&e.id) == key || self.folder.as_ref() == Some(&e.file))
         {
             return Err(TargetProblem::Broken(e.clone()));
         }
@@ -213,7 +235,7 @@ fn read(path: &Path, stem: &str) -> Result<TargetRules, Problem> {
             format!("Check that you can read this file and save it as UTF-8 ({e})."),
         )
     })?;
-    parse(id, &text)
+    parse(id, presets::without_bom(&text))
 }
 
 #[derive(Deserialize)]
@@ -354,16 +376,12 @@ fn parse(id: TargetId, text: &str) -> Result<TargetRules, Problem> {
             "Give name some text to show in the target menu.".into(),
         ));
     }
-    let base = match raw.based_on.get_ref().as_str() {
-        "cs" => Target::Cs,
-        "vanilla" => Target::Vanilla,
-        _ => {
-            return Err(at(
-                raw.based_on.span(),
-                "Set based_on to \"cs\" or \"vanilla\".".into(),
-            ))
-        }
-    };
+    let base = builtin(&fold(raw.based_on.get_ref())).ok_or_else(|| {
+        at(
+            raw.based_on.span(),
+            "Set based_on to \"cs\" or \"vanilla\".".into(),
+        )
+    })?;
     let legacy_only = !raw.dx10_header.get_ref();
     if legacy_only && base == Target::Cs {
         return Err(at(raw.dx10_header.span(), "Set dx10_header = true for cs because PBR colour needs an sRGB tag, or set based_on = \"vanilla\".".into()));
@@ -470,38 +488,83 @@ fn check_presets(
         })
         .collect();
 
+    // One replacement applies to every preset and type that asks for the source.
+    // A repair for the first failure must work for the others too.
+    let mut types = Vec::new();
     for st in Subtype::ALL {
-        let pairs = allowed_encodings(st, rules.base);
-        let legal = |f: Format| pairs.iter().any(|&(format, _)| format == f);
-        if !rules.allow.iter().copied().any(legal) {
+        let legal: BTreeSet<_> = allowed_encodings(st, rules.base)
+            .into_iter()
+            .map(|(f, _)| f)
+            .collect();
+        if rules.allow.is_disjoint(&legal) {
             continue; // No legal output makes this type unavailable (e.g. complex_grass).
         }
-        for from in chains.iter().flat_map(|chain| preset_formats(chain, st)) {
+        let sources: Vec<_> = chains
+            .iter()
+            .flat_map(|chain| preset_formats(chain, st))
+            .collect();
+        types.push((st, legal, sources));
+    }
+    if types.is_empty() {
+        let first = &formats.allow.get_ref()[0]; // Empty lists are refused before the preset check.
+        let base = match rules.base {
+            Target::Cs => "cs",
+            Target::Vanilla => "vanilla",
+        };
+        return Err((first.span(), format!(
+            "No texture type can use {} or any other format listed in allow under {base}. Change allow to include formats supported by {base}.",
+            first.get_ref()
+        )));
+    }
+
+    let repair = |from: Format| {
+        let fits = |f: &Format| {
+            types
+                .iter()
+                .filter(|(_, _, sources)| sources.contains(&from))
+                .all(|(_, legal, _)| {
+                    legal.contains(f)
+                        && (!full_alpha(from) || !legal.contains(&from) || full_alpha(*f))
+                })
+        };
+        let source = from.id();
+        let choice = rules
+            .allow
+            .iter()
+            .chain(&Format::ALL)
+            .copied()
+            .find(fits)
+            .unwrap_or(from);
+        if choice == from {
+            return format!("Add {source} to allow instead of replacing it.");
+        }
+        let edit = format!("{source} = \"{}\"", choice.id());
+        if rules.allow.contains(&choice) {
+            format!("Use {edit} under [formats.replace].")
+        } else {
+            format!(
+                "Add {} to allow and use {edit} under [formats.replace].",
+                choice.id()
+            )
+        }
+    };
+    for (st, legal, sources) in &types {
+        for &from in sources {
             if rules.allow.contains(&from) {
                 continue;
             }
             let name = st.id();
             let source = from.id();
             let check = |f: Format, alpha: bool| {
-                let fits = |f| legal(f) && (!alpha || full_alpha(f));
-                if fits(f) {
+                if legal.contains(&f) && (!alpha || full_alpha(f)) {
                     return Ok(());
                 }
-                let need = if alpha {
+                let need = if alpha && legal.iter().copied().any(full_alpha) {
                     " Keep the full alpha channel."
                 } else {
                     ""
                 };
-                let fix = if let Some(choice) = rules.allow.iter().copied().find(|&f| fits(f)) {
-                    format!("Try {}.", choice.id())
-                } else if let Some(choice) = Format::ALL
-                    .into_iter()
-                    .find(|&f| fits(f) && (!rules.legacy_only || has_legacy_header(f)))
-                {
-                    format!("Add {} to allow and use it here.", choice.id())
-                } else {
-                    format!("Enable dx10_header and add {source} to allow.")
-                };
+                let fix = repair(from);
                 let value = &formats.replace[source];
                 let span = match value.get_ref() {
                     Replacement::One(_) => value.span(),
@@ -514,10 +577,16 @@ fn check_presets(
                 ))
             };
             match rules.replace.get(&from) {
-                None => return Err((formats.allow.span(), format!(
-                    "A built-in preset uses {source} for {name}. Set {source} under [formats.replace] to a format from allow."
-                ))),
-                Some(&Swap::One(f)) => check(f, full_alpha(from) && legal(from))?,
+                None => {
+                    return Err((
+                        formats.allow.span(),
+                        format!(
+                            "A built-in preset uses {source} for {name}. {}",
+                            repair(from)
+                        ),
+                    ))
+                }
+                Some(&Swap::One(f)) => check(f, full_alpha(from) && legal.contains(&from))?,
                 Some(&Swap::ByAlpha { opaque, alpha }) => {
                     check(opaque, false)?;
                     check(alpha, true)?;
@@ -533,12 +602,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_leading_bom_is_removed_before_toml_and_line_counting() {
+        let body = "name = 'A\u{feff}B'\r\n";
+        assert_eq!(presets::without_bom(&format!("\u{feff}{body}")), body);
+        assert_eq!(presets::without_bom(body), body);
+    }
+
+    #[test]
     fn both_case_twins_are_broken() {
         // Windows usually cannot create both spellings in one folder.
         let mut t = Targets::default();
         t.load_files(vec!["Trial.toml".into(), "trial.TOML".into()]);
         assert!(t.rules.is_empty());
         assert_eq!(t.broken.len(), 2);
+        assert!(matches!(
+            t.choose(&"TRIAL".parse().unwrap()),
+            Err(TargetProblem::Broken(e)) if e.reason.contains("case")
+        ));
         for e in t.broken {
             assert_eq!(e.line, None);
             assert!(e.reason.contains("Rename") && e.reason.contains("case"));

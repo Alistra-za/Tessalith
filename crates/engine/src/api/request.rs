@@ -288,6 +288,13 @@ pub struct PlanProgress {
 }
 
 impl BatchRequest {
+    /// Keep the installed spelling for display and saving, even when the request used another case.
+    pub(super) fn use_installed_id(&mut self, rules: Option<&crate::target_file::TargetRules>) {
+        if let Some(rules) = rules {
+            self.target_id = Some(rules.id.clone());
+        }
+    }
+
     /// `export` is the export folder; the request plans under `set_export`'s output root inside it (Note HQ1).
     pub fn new(inputs: Vec<PathBuf>, export: PathBuf, target: Target) -> Self {
         let mut r = BatchRequest {
@@ -511,11 +518,12 @@ impl BatchRequest {
         if let Some(mode) = manual {
             let _ = write!(h, "{mode:?};");
         }
+        let target_key = target_id.as_ref().map(crate::target_file::TargetId::key);
         let fields: [&dyn std::fmt::Debug; 45] = [
             inputs,
             output_root,
             target,
-            target_id,
+            &target_key,
             targets_dir,
             preset,
             preset_files,
