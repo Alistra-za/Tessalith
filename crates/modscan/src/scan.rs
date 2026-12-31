@@ -204,7 +204,7 @@ fn scan_body(
         Source::Mo2(inst) => {
             let (l, missing) = loose_origins(inst).map_err(not_started)?;
             report.missing_mods = missing;
-            let (b, notes) = active_bsas(inst, &l);
+            let (b, notes) = active_bsas(inst, &l).map_err(|e| not_started(e.into()))?;
             report.notes = notes;
             (l, b)
         }

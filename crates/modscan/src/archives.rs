@@ -32,11 +32,15 @@ pub struct ActivePlugin {
 }
 
 /// The active load order (esp spec §2.2): the five base masters, `Skyrim.ccc` entries absent from plugins.txt, then
-/// plugins.txt `*` entries; each name once, at its first place.
-pub fn active_plugins(inst: &Instance) -> Vec<ActivePlugin> {
+/// plugins.txt `*` entries; each name once, at its first place. A plugins.txt that is not there lists nothing; one that
+/// can't be read is an error, because without it a plugin's archive loses to another file.
+pub fn active_plugins(inst: &Instance) -> std::io::Result<Vec<ActivePlugin>> {
     let game = game_dir(inst);
-    let plugins =
-        read_text(&inst.profiles.join(&inst.profile).join("plugins.txt")).unwrap_or_default();
+    let path = inst.profiles.join(&inst.profile).join("plugins.txt");
+    let plugins = match crate::read_text(&path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        r => r.map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))?,
+    };
     let listed: std::collections::HashSet<String> = plugins
         .lines()
         .map(|l| l.trim().trim_start_matches('*').trim().to_ascii_lowercase())
@@ -49,7 +53,7 @@ pub fn active_plugins(inst: &Instance) -> Vec<ActivePlugin> {
         .filter(|l| !l.is_empty() && !listed.contains(l))
         .collect();
     let mut seen = std::collections::HashSet::new();
-    IMPLICIT
+    Ok(IMPLICIT
         .iter()
         .map(|s| (s.to_string(), false))
         .chain(ccc.into_iter().map(|s| (s, true)))
@@ -61,7 +65,7 @@ pub fn active_plugins(inst: &Instance) -> Vec<ActivePlugin> {
         )
         .filter(|(n, _)| !n.is_empty() && seen.insert(n.clone()))
         .map(|(name, optional)| ActivePlugin { name, optional })
-        .collect()
+        .collect())
 }
 
 /// Default SSE order of the vanilla archives (lowercase). Other `skyrim - *.bsa` follow alphabetically.
@@ -186,7 +190,10 @@ fn documents_dir() -> Option<PathBuf> {
 }
 
 /// Active BSAs with the INI folder of [`ini_dir`]. Returns the archives and informational notes.
-pub fn active_bsas(inst: &Instance, loose: &[LooseOrigin]) -> (Vec<ActiveBsa>, Vec<String>) {
+pub fn active_bsas(
+    inst: &Instance,
+    loose: &[LooseOrigin],
+) -> std::io::Result<(Vec<ActiveBsa>, Vec<String>)> {
     active_bsas_with(inst, loose, ini_dir(inst).as_deref())
 }
 
@@ -197,7 +204,7 @@ pub fn active_bsas_with(
     inst: &Instance,
     loose: &[LooseOrigin],
     ini_dir: Option<&Path>,
-) -> (Vec<ActiveBsa>, Vec<String>) {
+) -> std::io::Result<(Vec<ActiveBsa>, Vec<String>)> {
     // `.bsa` files in the game Data origin, lowercase.
     let mut data = vec![];
     let idx = top_level_files(loose, &[".bsa"], |o, low| {
@@ -256,7 +263,7 @@ pub fn active_bsas_with(
     // 3. Plugin-attached archives: base masters, Skyrim.ccc entries absent from plugins.txt, plugins.txt.
     // Only a plugin that is on disk is loaded, and attaches its archives.
     let plugins = crate::plugins::plugin_files(loose);
-    for p in active_plugins(inst)
+    for p in active_plugins(inst)?
         .into_iter()
         .filter(|p| plugins.contains_key(&p.name))
     {
@@ -268,7 +275,7 @@ pub fn active_bsas_with(
         push(&format!("{stem}.bsa"), &mut out);
         push(&format!("{stem} - textures.bsa"), &mut out);
     }
-    (out, notes)
+    Ok((out, notes))
 }
 
 #[cfg(test)]

@@ -39,7 +39,7 @@ fn active_plugins_in_game_order() {
     );
     let inst = Instance::load(r, None).unwrap();
     assert_eq!(
-        active_plugins(&inst),
+        active_plugins(&inst).unwrap(),
         [
             ap("skyrim.esm", false),
             ap("update.esm", false),
@@ -863,7 +863,7 @@ fn active_plugins_survive_an_ansi_byte_and_a_bom_in_plugins_txt() {
         b"\xEF\xBB\xBF# Caf\xE9 list\n*A.esp\n",
     );
     let inst = Instance::load(r, None).unwrap();
-    assert!(active_plugins(&inst).contains(&ap("a.esp", false)));
+    assert!(active_plugins(&inst).unwrap().contains(&ap("a.esp", false)));
 }
 
 /// MATO preview (Note GG): a stored plugin's path by name, ASCII case-insensitive; an unknown name is `None`.
@@ -957,4 +957,39 @@ fn a_failed_drop_of_unseen_copies_leaves_no_old_record_winners() {
         .unwrap();
     assert!(matches!(go(&mut s), Err(ScanError::Db(_))));
     assert_eq!(record_winners(&s), 0);
+}
+
+/// bug-257: only "not there" is an empty list. Any other read error stops the scan before it touches the store.
+#[test]
+fn an_unreadable_plugins_txt_is_not_an_empty_list() {
+    let d = load_order(ORDER);
+    let mut store = Store::open(&d.path().join("scan.db")).unwrap();
+    let inst = Instance::load(d.path(), None).unwrap();
+    let scan = |store: &mut Store| {
+        let src = Source::Mo2(inst.clone());
+        run(&src, store, &AtomicBool::new(false), &|_| {}, &|| vec![])
+    };
+    scan(&mut store).unwrap();
+    let before = one_i64(&store, "SELECT count(*) FROM rec_winner", []);
+    assert!(before > 0);
+    // A folder where the file belongs reads as "access denied", as a locked file does.
+    let p = d.path().join("profiles/Default/plugins.txt");
+    fs::remove_file(&p).unwrap();
+    fs::create_dir(&p).unwrap();
+    let r = scan(&mut store);
+    let Err(ScanError::NotStarted(e)) = r else {
+        panic!("{r:?}")
+    };
+    assert!(e.to_string().contains("plugins.txt"), "{e}");
+    assert_eq!(
+        one_i64(&store, "SELECT count(*) FROM rec_winner", []),
+        before
+    );
+    assert!(!store.plugins_unread().unwrap());
+    fs::remove_dir(&p).unwrap();
+    assert_eq!(
+        scan(&mut store).unwrap().plugins.unwrap().n,
+        1,
+        "only Skyrim.esm"
+    );
 }

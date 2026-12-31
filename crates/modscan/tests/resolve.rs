@@ -144,7 +144,7 @@ fn an_archive_without_its_plugin_on_disk_is_not_active() {
 fn bsas(r: &std::path::Path, ini_dir: Option<&std::path::Path>) -> (Vec<ActiveBsa>, Vec<String>) {
     let inst = Instance::load(r, None).unwrap();
     let (loose, _) = loose_origins(&inst).unwrap();
-    active_bsas_with(&inst, &loose, ini_dir)
+    active_bsas_with(&inst, &loose, ini_dir).unwrap()
 }
 
 #[test]

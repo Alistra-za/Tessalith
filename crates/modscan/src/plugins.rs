@@ -132,7 +132,7 @@ pub fn scan_plugins(
     let mut st = PluginStats::default();
     let files = plugin_files(loose);
     let mut active: Vec<Found> = vec![];
-    for p in active_plugins(inst) {
+    for p in active_plugins(inst)? {
         let Some((path, name)) = files.get(&p.name) else {
             if !p.optional {
                 st.problems.push((
