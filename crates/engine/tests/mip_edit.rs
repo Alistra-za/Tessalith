@@ -6,6 +6,7 @@ use engine::mip_edit::{
 use mip::{fixture, formats, put};
 use texcore::dds::{full_chain_len, read_dds, read_dds_header, DdsPixelFormat as P};
 use texcore::decode::decode_level_rgba;
+use texcore::image::code8;
 
 #[test]
 fn preview_and_refusals() {
@@ -51,28 +52,14 @@ fn replace_keeps_level_zero_and_builds_from_it_in_every_encodable_layout() {
         let output = replace(&input, Linear).unwrap();
         assert_eq!(output, add(&top, Linear).unwrap(), "{p:?}");
         let offset = read_dds(&top).unwrap().payload_offset();
-        let before = &top[offset..];
-        let after = &output[offset..top.len()];
-        if let P::Bc2 { srgb } = p {
-            assert_eq!(read_dds(&output).unwrap().format, P::Bc3 { srgb });
-            for (a, b) in before
-                .as_chunks::<16>()
-                .0
-                .iter()
-                .zip(after.as_chunks::<16>().0)
-            {
-                assert_eq!(&a[8..], &b[8..]);
-            }
-        } else {
-            assert_eq!(before, after, "{p:?}");
-        }
+        assert_eq!(&top[offset..], &output[offset..top.len()], "{p:?}");
     }
 }
 
 #[test]
 fn fills_only_missing_levels_in_every_encodable_layout() {
     for (p, dx) in formats() {
-        if matches!(p, P::Bc2 { .. } | P::Bc6hSf16 | P::La8 | P::Rgba32f) {
+        if matches!(p, P::Bc6hSf16 | P::La8 | P::Rgba32f) {
             continue;
         }
         for (w, h, n) in [(9, 7, 1), (22, 10, 2)] {
@@ -372,170 +359,154 @@ fn signed_half_nonfinite_samples_are_sanitized_before_filtering() {
 }
 
 #[test]
-fn bc2_converts_only_old_alpha_and_format_when_adding_mips() {
-    for (fourcc, new_code, dxgi) in [
-        (*b"DXT2", *b"DXT4", 0),
-        (*b"DXT3", *b"DXT5", 0),
-        (*b"DX10", *b"DX10", 74),
-        (*b"DX10", *b"DX10", 75),
-    ] {
+fn bc2_keeps_the_header_and_retained_blocks() {
+    for (tag, dxgi) in [(*b"DXT2", 0), (*b"DXT3", 0), (*b"DX10", 74), (*b"DX10", 75)] {
         let p = P::Bc2 { srgb: dxgi == 75 };
-        let mut b = fixture(p, dxgi != 0, false, 23, 11, 2);
-        b[84..88].copy_from_slice(&fourcc);
-        let old = read_dds(&b).unwrap();
-        let off = old.payload_offset();
-        assert_eq!(levels_to_add(&old).unwrap(), 3);
-        b[off..off + 8].fill(0);
-        b[off + 16..off + 24].fill(255);
-        let mut expected = b[..off].to_vec();
-        put(&mut expected, 28, 5);
-        expected[84..88].copy_from_slice(&new_code);
-        if dxgi != 0 {
-            put(&mut expected, 128, dxgi + 3);
+        for (w, h, n) in [(3, 2, 1), (23, 11, 1), (23, 11, 2)] {
+            let make = |levels| {
+                let mut b = fixture(p, dxgi != 0, false, w, h, levels);
+                b[84..88].copy_from_slice(&tag);
+                b
+            };
+            let src = make(n);
+            let top = make(1);
+            let full = make(full_chain_len(w, h));
+            let added = add(&src, Colour(Blend)).unwrap();
+            let replaced = replace(&src, Colour(Blend)).unwrap();
+            assert_eq!(&added[..src.len()], &full[..src.len()]);
+            assert_eq!(&replaced[..top.len()], &full[..top.len()]);
+            assert_eq!(replaced, add(&top, Colour(Blend)).unwrap());
+            for bytes in [added, replaced] {
+                assert_eq!(bytes.len(), full.len());
+                assert_eq!(read_dds(&bytes).unwrap().format, p);
+            }
         }
-        let out = add(&b, Linear).unwrap();
-        assert_eq!(&out[..off], expected);
-        let new = read_dds(&out).unwrap();
-        assert_eq!(new.format, P::Bc3 { srgb: dxgi == 75 });
-        assert_eq!(new.levels[..2], old.levels);
-        assert_eq!(new.levels.len(), 5);
-        for (i, (a, c)) in b[off..]
+    }
+}
+
+#[test]
+fn bc2_blend_decodes_all_sixteen_nibbles_in_texel_order() {
+    let p = P::Bc2 { srgb: false };
+    let mut src = fixture(p, false, false, 8, 8, 1);
+    // Each 2x2 square becomes one texel of the first new block.
+    for (block, start) in src[128..]
+        .as_chunks_mut::<16>()
+        .0
+        .iter_mut()
+        .zip([0, 2, 8, 10])
+    {
+        for (row, values) in block[..8].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let first = start + (row / 2) as u8 * 4;
+            values.copy_from_slice(&[first * 17, (first + 1) * 17]);
+        }
+    }
+    let bytes = add(&src, Colour(Blend)).unwrap();
+    let block = &bytes[src.len()..src.len() + 16];
+    assert_eq!(block[..8], [0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe]);
+    let decoded = decode_level_rgba(p, 4, 4, block).unwrap();
+    for (i, px) in decoded.iter().enumerate() {
+        assert_eq!(code8(px[3]), i as u8 * 17);
+    }
+    // Halfway between two nibbles rounds up at the 8-bit quantizer.
+    let mut pair = fixture(p, false, false, 2, 1, 1);
+    pair[128] = 0x10;
+    let tail = add(&pair, Colour(Blend)).unwrap();
+    assert_eq!(&tail[pair.len()..pair.len() + 8], &[0x11; 8]);
+}
+
+#[test]
+fn bc2_colour_matches_the_best_bc3_colour_including_partial_blocks() {
+    let mut src = fixture(P::Bc2 { srgb: false }, false, false, 23, 11, 1);
+    let mut other = fixture(P::Bc3 { srgb: false }, false, false, 23, 11, 1);
+    for b in [&mut src, &mut other] {
+        for block in b[128..].as_chunks_mut::<16>().0 {
+            block[..8].fill(255);
+        }
+    }
+    for content in [Colour(Blend), Linear, Normal, ModelSpaceNormal] {
+        let bc2 = add(&src, content).unwrap();
+        let bc3 = add(&other, content).unwrap();
+        assert_eq!(&bc2[84..88], b"DXT3");
+        assert_eq!(bc2.len(), bc3.len());
+        for (a, b) in bc2[src.len()..]
             .as_chunks::<16>()
             .0
             .iter()
-            .zip(new.data.as_chunks::<16>().0.iter())
-            .enumerate()
+            .zip(bc3[other.len()..].as_chunks::<16>().0)
         {
-            assert_eq!(&a[8..], &c[8..]);
-            let px = decode_level_rgba(new.format, 4, 4, c).unwrap();
-            if i < 2 {
-                assert!(px.iter().all(|v| v[3] == i as f32));
-            }
+            assert_eq!(&a[8..], &b[8..], "{content:?}");
         }
-        let mut full = fixture(p, dxgi != 0, false, 23, 11, 5);
-        full[84..88].copy_from_slice(&fourcc);
-        assert!(matches!(add(&full, Linear), Err(Refused::NothingToDo)));
     }
 }
 
 #[test]
-fn bc2_filters_original_alpha_and_fits_to_the_top() {
+fn bc2_rounds_to_the_nearest_code_on_the_fitted_side() {
     let p = P::Bc2 { srgb: false };
-    let mut b = fixture(p, false, false, 2, 1, 1);
-    b[128..136].copy_from_slice(&[0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe]);
-    let bc3 = P::Bc3 { srgb: false };
-    for content in [Linear, Colour(Cutout { threshold: 255 })] {
-        let out = add(&b, content).unwrap();
-        let last = decode_level_rgba(bc3, 1, 1, &out[b.len()..]).unwrap();
-        assert_eq!(texcore::image::code8(last[0][3]), 9);
-    }
-    let mut b = fixture(p, false, false, 8, 8, 2);
-    b[128..176].fill(255);
-    b[176..192].fill(0);
-    b[192..].fill(0x44);
-    let out = add(&b, Colour(Cutout { threshold: 100 })).unwrap();
-    let px = decode_level_rgba(bc3, 2, 2, &out[b.len()..]).unwrap();
-    assert_eq!(
-        px.iter()
-            .filter(|v| texcore::image::code8(v[3]) > 100)
-            .count(),
-        3
-    );
-}
-
-#[test]
-fn bc2_default_cut_and_disabled_cut() {
-    let mut b = fixture(P::Bc2 { srgb: false }, false, false, 4, 4, 1);
-    let unpack =
-        |a: &[u8]| std::array::from_fn::<_, 16, _>(|i| ((a[i / 2] >> (4 * (i % 2))) & 15) * 17);
-    // Raw encoding crosses 128 on this block.
-    b[128..136].copy_from_slice(&[119, 109, 216, 148, 130, 115, 244, 198]);
-    for content in [Colour(Blend), Linear] {
-        let out = add(&b, content).unwrap();
-        let px = decode_level_rgba(P::Bc3 { srgb: false }, 4, 4, &out[128..144]).unwrap();
-        for (before, p) in unpack(&b[128..]).into_iter().zip(px) {
-            let after = texcore::image::code8(p[3]);
-            assert_eq!(before < 128, after < 128, "{content:?} {before} -> {after}");
-            assert!(before.abs_diff(after) <= 17);
-        }
-    }
-    // A cut at 255 would trigger fallback, but threshold 255 disables the guard.
-    b[128..136].copy_from_slice(&[240, 254, 240, 254, 160, 45, 217, 8]);
-    let out = add(&b, Colour(Cutout { threshold: 255 })).unwrap();
-    assert_eq!(
-        &out[128..136],
-        bcenc::bc4_encode_alpha_max(&unpack(&b[128..]), 128)
-    );
-}
-
-#[test]
-fn bc2_old_alpha_stays_on_its_side_of_every_cut() {
-    let mut seed = 42u32;
-    let mut rand = || {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        (seed >> 28) as u8
-    };
-    for hard in [false, true] {
-        let (mut bad_blocks, mut flips, mut peak) = (0, 0, 0);
-        for cut in 1..=255u8 {
-            let mut b = fixture(P::Bc2 { srgb: false }, false, false, 32, 32, 4);
-            b[128..].fill(0);
-            for block in b[128..].as_chunks_mut::<16>().0.iter_mut().take(64) {
-                for byte in &mut block[..8] {
-                    *byte = rand() | rand() << 4;
-                }
-                if hard {
-                    let lo = (cut - 1) / 17;
-                    block[..4].copy_from_slice(&[
-                        240,
-                        lo | ((lo + 1) << 4),
-                        240,
-                        lo | ((lo + 1) << 4),
-                    ]);
-                }
+    // Half the top passes. The smaller level forces the fit to move texels
+    // within two codes of the cut, less than half a BC2 step.
+    for low in [true, false] {
+        let mut src = fixture(p, false, false, 16, 16, 2);
+        let mut rgba = fixture(P::Rgba8 { srgb: false }, true, false, 16, 16, 2);
+        for (i, block) in src[128..].as_chunks_mut::<16>().0.iter_mut().enumerate() {
+            if i < 16 {
+                block[..8].fill(0xf0);
+            } else if low {
+                block[..8].copy_from_slice(&[1, 1, 0, 0, 1, 1, 0, 0]);
+            } else {
+                block[..8].fill(255);
             }
-            let out = add(&b, Colour(Cutout { threshold: cut - 1 })).unwrap();
-            for (a, c) in b[128..]
-                .as_chunks::<16>()
+        }
+        let before = read_dds(&src).unwrap();
+        let mut dst = rgba[148..].as_chunks_mut::<4>().0.iter_mut();
+        for (w, h, r) in &before.levels {
+            for px in decode_level_rgba(p, *w, *h, &before.data[r.clone()]).unwrap() {
+                dst.next().unwrap()[3] = code8(px[3]);
+            }
+        }
+        for alpha in [
+            Blend,
+            Cutout { threshold: 0 },
+            Cutout { threshold: 1 },
+            Cutout { threshold: 127 },
+            Cutout { threshold: 128 },
+            Cutout { threshold: 254 },
+            Cutout { threshold: 255 },
+        ] {
+            let encoded = add(&src, Colour(alpha)).unwrap();
+            let fitted = add(&rgba, Colour(alpha)).unwrap();
+            let mut reference = fitted[rgba.len()..]
+                .as_chunks::<4>()
                 .0
                 .iter()
-                .zip(out[128..].as_chunks::<16>().0.iter())
-                .take(64)
-            {
-                let alpha = std::array::from_fn(|i| ((a[i / 2] >> (4 * (i % 2))) & 15) * 17);
-                let mut raw = *a;
-                raw[..8].copy_from_slice(&bcenc::bc4_encode_alpha_max(&alpha, cut));
-                let decode =
-                    |block: &[u8]| decode_level_rgba(P::Bc3 { srgb: false }, 4, 4, block).unwrap();
-                let count = alpha
-                    .iter()
-                    .zip(decode(&raw))
-                    .filter(|(x, p)| (**x < cut) != (texcore::image::code8(p[3]) < cut))
-                    .count();
-                if count == 0 {
-                    assert_eq!(c, &raw);
-                } else {
-                    bad_blocks += 1;
-                    flips += count;
-                }
-                for (before, p) in alpha.into_iter().zip(decode(c)) {
-                    let after = texcore::image::code8(p[3]);
-                    assert_eq!(before < cut, after < cut, "{cut} {before} -> {after}");
-                    let error = before.abs_diff(after);
-                    assert!(error <= if count == 0 { 26 } else { 17 });
-                    peak = peak.max(error);
+                .map(|px| px[3]);
+            let result = read_dds(&encoded).unwrap();
+            for (w, h, r) in &result.levels[2..] {
+                let decoded = decode_level_rgba(p, *w, *h, &result.data[r.clone()]).unwrap();
+                let passes = |a: u8| matches!(alpha, Cutout { threshold } if a > threshold);
+                let fit: Vec<_> = reference.by_ref().take(decoded.len()).collect();
+                let count = decoded.iter().filter(|px| passes(code8(px[3]))).count();
+                assert_eq!(
+                    count,
+                    fit.iter().filter(|&&a| passes(a)).count(),
+                    "{alpha:?} {w}x{h}"
+                );
+                for (px, a) in decoded.iter().zip(fit) {
+                    let nearest = (0..=15)
+                        .map(|n| n * 17u8)
+                        .filter(|&c| passes(c) == passes(a))
+                        .min_by_key(|&c| c.abs_diff(a))
+                        .unwrap();
+                    assert_eq!(code8(px[3]), nearest, "{alpha:?} {w}x{h} alpha {a}");
                 }
             }
+            assert!(reference.next().is_none());
         }
-        println!(
-            "hard={hard} raw bad blocks={bad_blocks}/16320 raw flips={flips} final peak={peak}"
-        );
     }
 }
 
 #[test]
 fn resize_and_add_commute_on_shared_mips() {
-    for p in [P::Bc3 { srgb: false }, P::R8] {
+    for p in [P::Bc2 { srgb: false }, P::Bc3 { srgb: false }, P::R8] {
         let b = fixture(p, true, false, 32, 16, 3);
         let a = resize(&add(&b, Linear).unwrap(), 16).unwrap();
         let c = resize(&b, 16).unwrap();

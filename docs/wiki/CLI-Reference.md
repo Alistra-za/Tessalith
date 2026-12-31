@@ -832,14 +832,14 @@ Runs the post-encode checks that need no source on DDS files that already exist,
 | `--exact-opaque` | off | Hold BC7 files under `remove` to Tessalith's own guarantee with channel guard A on: opaque alpha decodes as exactly 255. Off by default because other encoders don't promise it. |
 | `--json` | off | One JSON object per file on stdout; the human report moves to stderr. |
 
-The format and `_SRGB` tag are taken from the file, so third-party files are judged on header and alpha rules, not on Tessalith's preferred format. A format Tessalith never writes has only its header checked and is reported as not judged.
+The format and `_SRGB` tag are taken from the file, so third-party files are judged on header and alpha rules, not on Tessalith's preferred format. For formats outside the export profiles, such as BC2, Tessalith checks only the header and reports the file as not judged.
 
 ```text
 ok    C:/out/rock.dds (diffuse, alpha remove)
 FAIL  C:/out/rock_n.dds (normal)
   error VAL-HEADER ...
 skip  C:/out/old.dds (diffuse)
-  note: not judged: format not produced by sdc (Bc2)
+  note: not judged: format not produced by sdc export (Bc2)
 validated 3: 1 ok, 1 failed validation, 0 unreadable, 1 not judged
 ```
 
@@ -948,7 +948,7 @@ sdc mip replace textures\rock_n.dds --kind normal
 
 The first command writes `textures\armor\iron.dds` to `smaller\armor\iron.dds` if it needs resizing. `resize` drops whole levels, so you can only use sizes the file already holds. For block compression both sides of the new top level must be multiples of 4. Cubemaps support resize only. All three commands refuse arrays. <!-- D:XC1 -->
 
-`add` builds the missing mips from the smallest level in the file. `replace` keeps level 0 and rebuilds everything below it. Both go down to 1×1. On BC2, both write BC3 and re-encode only the alpha of the levels they keep. They refuse signed BC6H, A8L8 and RGBA32F because Tessalith has no encoder for them. <!-- D:XC2 -->
+`add` builds the missing mips from the smallest level in the file. `replace` keeps level 0 and rebuilds everything below it. Both go down to 1×1. The format stays the same and every retained level is byte for byte identical. BC2 (DXT3) stays BC2. Its new levels use four bits per texel for alpha. With `cutout`, rounding keeps each texel on its side of the threshold. They refuse signed BC6H, A8L8 and RGBA32F because Tessalith has no encoder for them. <!-- D:XC2 -->
 
 | Argument | Meaning |
 |---|---|
@@ -960,9 +960,9 @@ The first command writes `textures\armor\iron.dds` to `smaller\armor\iron.dds` i
 | `--threshold` | With `--alpha cutout` only. Alpha above this value passes. Default 127, range 0–255. |
 | `--out <dir>` | Keep the tree below the folder you name. For a glob the tree starts at the last folder before the first `*` or `?`. A single file goes directly in `<dir>`. Without `--out`, copies go beside each input in `resized` for resize or `mips` for add and replace. |
 | `--overwrite` | Replace existing outputs. No output can replace an input or another output of this run. |
-| `--dry-run` | Print the same sizes, mip counts and BC2 conversions without writing. |
+| `--dry-run` | Print the same sizes and mip counts without writing. |
 
-If `--out` lies below the pattern root, searches skip that output tree so you can run the command again. To keep copies inside `--out`, Tessalith refuses `..` after a wildcard and links in the folders it mirrors below `--out`. <!-- D:XC4 -->
+Searches starting outside `--out` skip that tree, even through folder links. A file link found outside `--out` still protects its target from `--overwrite`. To keep copies inside `--out`, Tessalith refuses `..` after a wildcard and links in the folders it mirrors below `--out`. <!-- D:XC4 -->
 
 Exit 0 includes a DDS that already fits or needs no more levels. It gets a line and no copy. Exit 1 means a file was refused or kept, a folder couldn't be read or some patterns missed. Exit 2 means bad arguments or no DDS matches at all. A write failure gives exit 3. <!-- D:XC3 -->
 
