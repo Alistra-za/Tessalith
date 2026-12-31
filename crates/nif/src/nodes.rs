@@ -502,8 +502,8 @@ impl Tree<'_> {
     }
 }
 
-/// Whether what a clip sets, in the numbers of the old parent `was`, gives something else below `is`.
-fn reads_otherwise(sets: [bool; 3], was: &World, is: &World) -> bool {
+/// Whether a place, turn and scale in the numbers of the old parent `was` give something else below `is`.
+fn reads_otherwise(was: &World, is: &World) -> [bool; 3] {
     // A number that is none counts as different.
     let same = |a: f64, b: f64| (a - b).abs() <= 1e-5 * a.abs().max(1.0);
     let turn = (0..9).all(|k| {
@@ -513,8 +513,9 @@ fn reads_otherwise(sets: [bool; 3], was: &World, is: &World) -> bool {
         )
     });
     let scale = same(was.scale, is.scale);
-    let place = turn && scale && (0..3).all(|i| same(was.at[i], is.at[i]));
-    sets[0] && !place || sets[1] && !turn || sets[2] && !scale
+    // A distance, however far from the origin it is.
+    let place = turn && scale && (0..3).all(|i| (was.at[i] - is.at[i]).abs() <= 1e-4);
+    [!place, !turn, !scale]
 }
 
 /// The nodes above `block`.
@@ -705,10 +706,11 @@ pub fn rearrange(
         }
         if let Some(d) = driven.get(&child).filter(|d| d.sets != [false; 3]) {
             let (was, is) = (tree.world(from)?, tree.world(under)?);
-            if reads_otherwise(d.sets, &was, &is) {
+            let otherwise = reads_otherwise(&was, &is);
+            if let Some(i) = (0..3).find(|&i| d.sets[i] && otherwise[i]) {
                 told(format!(
                     "{name}: a clip or controller (block {}) sets its place, turn or scale, by numbers from its old parent",
-                    d.by
+                    d.by[i]
                 ));
             }
         }
@@ -751,19 +753,19 @@ pub fn rearrange(
                 let of = tree.label(node);
                 if d.moves {
                     told(match into {
-                        true => format!("{name}: moves with {of} in a clip or controller now"),
+                        true => format!("{name}: can move with {of} in a clip or controller"),
                         false => {
-                            format!("{name}: no longer moves with {of} in a clip or controller")
+                            format!("{name}: can no longer move with {of} in a clip or controller")
                         }
                     });
                 }
                 if d.shows {
                     told(match into {
                         true => {
-                            format!("{name}: shows and hides with {of} in a clip or controller now")
+                            format!("{name}: can show and hide with {of} in a clip or controller")
                         }
                         false => format!(
-                            "{name}: no longer shows and hides with {of} in a clip or controller"
+                            "{name}: can no longer show and hide with {of} in a clip or controller"
                         ),
                     });
                 }

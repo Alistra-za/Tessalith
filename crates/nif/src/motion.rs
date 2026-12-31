@@ -242,6 +242,8 @@ struct File<'a> {
     m: &'a NifModel,
     /// Every node, shape and particle system by its name: the one a palette names, else the first of two.
     names: HashMap<Cow<'a, [u8]>, u32>,
+    /// With several managers, what each one's palette names, which goes before `names`.
+    own: HashMap<i32, HashMap<Vec<u8>, u32>>,
     read: Read,
     out: Motion,
     left: BTreeSet<String>,
@@ -252,16 +254,41 @@ fn at_i32(h: &Header, b: &[u8], block: usize, at: usize) -> Option<i32> {
     Some(i32::from_le_bytes(d.try_into().ok()?))
 }
 
+/// The nodes and shapes that the palette in block `i` names.
+fn palette_names<'h>(
+    h: &'h Header,
+    b: &[u8],
+    i: usize,
+) -> impl Iterator<Item = (Vec<u8>, u32)> + use<'h> {
+    let names = read_palette(h, b, i).map_or(vec![], |p| p.1);
+    names.into_iter().filter_map(|(name, to)| {
+        let to = usize::try_from(to).ok();
+        let to = to.filter(|t| *t < h.sizes.len() && is_a(h.kind(*t), "NiAVObject"))?;
+        Some((name, to as u32))
+    })
+}
+
 impl<'a> File<'a> {
     fn new(h: &'a Header, b: &'a [u8], m: &'a NifModel) -> Self {
         let mut names = HashMap::new();
         let palettes = (0..h.sizes.len()).filter(|i| h.kind(*i) == b"NiDefaultAVObjectPalette");
-        for (name, to) in palettes.flat_map(|i| read_palette(h, b, i).map_or(vec![], |p| p.1)) {
-            let to = usize::try_from(to).ok();
-            let to = to.filter(|t| *t < h.sizes.len() && is_a(h.kind(*t), "NiAVObject"));
-            if let Some(to) = to {
-                names.entry(name.into()).or_insert(to as u32);
+        for (name, to) in palettes.flat_map(|i| palette_names(h, b, i)) {
+            names.entry(name.into()).or_insert(to);
+        }
+        let managers = (0..h.sizes.len()).filter(|i| h.kind(*i) == b"NiControllerManager");
+        let managers: Vec<usize> = managers.collect();
+        let mut own = HashMap::new();
+        // One manager: as the file's names have it.
+        for &i in managers.iter().filter(|_| managers.len() > 1) {
+            let palette = read_manager(h, b, i).ok().map(|g| g.palette);
+            let Some(palette) = palette.and_then(|p| usize::try_from(p).ok()) else {
+                continue;
+            };
+            let mut named = HashMap::new();
+            for (name, to) in palette_names(h, b, palette) {
+                named.entry(name).or_insert(to);
             }
+            own.insert(i as i32, named);
         }
         for i in (0..h.sizes.len()).filter(|i| is_a(h.kind(*i), "NiAVObject")) {
             let name = at_i32(h, b, i, 0).and_then(|n| h.string(n));
@@ -274,10 +301,17 @@ impl<'a> File<'a> {
             b,
             m,
             names,
+            own,
             read: Read::default(),
             out: Motion::default(),
             left: BTreeSet::new(),
         }
+    }
+
+    /// The node that a track of `manager` means by `name`.
+    fn named(&self, manager: i32, name: &[u8]) -> Option<u32> {
+        let own = self.own.get(&manager).and_then(|p| p.get(name));
+        own.or_else(|| self.names.get(name)).copied()
     }
 
     fn kind(&self, block: i32) -> Option<&'a [u8]> {
@@ -470,9 +504,9 @@ impl<'a> File<'a> {
     }
 
     /// One track of a clip. The materials' tracks are `anim`'s.
-    fn track(&mut self, cb: &CtrlBlock, timing: Timing) {
+    fn track(&mut self, cb: &CtrlBlock, manager: i32, timing: Timing) {
         let named = cb.node.as_deref();
-        let node = named.and_then(|n| self.names.get(n).copied());
+        let node = named.and_then(|n| self.named(manager, n));
         let kind = cb.ctrl_type.as_deref().unwrap_or_default();
         let name = String::from_utf8_lossy(named.unwrap_or_default());
         let name = crate::text::label(&name).into_owned();
@@ -512,7 +546,7 @@ impl<'a> File<'a> {
             stop: s.stop,
         };
         for cb in &s.blocks {
-            self.track(cb, timing);
+            self.track(cb, s.manager, timing);
         }
     }
 
@@ -577,8 +611,8 @@ fn every_track(f: &mut File) -> Vec<(u32, i32, u32, bool)> {
                 continue;
             }
             let node = cb.node.as_deref().and_then(|n| {
-                let seen = asked.entry(n.as_ptr());
-                *seen.or_insert_with(|| f.names.get(n).copied())
+                let seen = asked.entry((s.manager, n.as_ptr()));
+                *seen.or_insert_with(|| f.named(s.manager, n))
             });
             let ctrl = usize::try_from(cb.controller).ok();
             let ctrl = ctrl.filter(|_| vis && f.kind(cb.controller) == Some(b"NiVisController"));
@@ -611,8 +645,8 @@ pub fn placed(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, u32> {
 /// What clips and controllers do to a node or shape.
 #[derive(Debug, Default)]
 pub struct Driven {
-    /// The last block that sets its place, turn or scale.
-    pub by: u32,
+    /// The last block that sets its place, and turn, and scale: each counts only where `sets` says so.
+    pub by: [u32; 3],
     /// Which of the three are set.
     pub sets: [bool; 3],
     /// It can leave where it is at rest, and take what is below with it.
@@ -627,14 +661,17 @@ pub fn driven(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, Driven> {
     let mut out: BTreeMap<u32, Driven> = BTreeMap::new();
     for (node, interp, by, vis) in every_track(&mut f) {
         if vis {
-            out.entry(node).or_default().shows = true;
+            // No interpolator plays nothing, and a blend is filled by a sequence, whose own track is read.
+            if f.kind(interp).is_some_and(|k| !k.starts_with(b"NiBlend")) {
+                out.entry(node).or_default().shows = true;
+            }
             continue;
         }
         let sets = f.sets(interp);
         if sets != [false; 3] {
             let moves = f.takes_away(interp, node);
             let d = out.entry(node).or_default();
-            d.by = by;
+            d.by = [0, 1, 2].map(|i| if sets[i] { by } else { d.by[i] });
             d.sets = [0, 1, 2].map(|i| d.sets[i] || sets[i]);
             d.moves |= moves;
         }

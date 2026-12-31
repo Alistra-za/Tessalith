@@ -1107,11 +1107,11 @@ fn leaving_and_coming_under_a_node_that_a_clip_moves_is_noted() {
     let mut n = family();
     controller(&mut n, 1, AWAY);
     let b = n.bytes();
-    let left = ["A: no longer moves with M in a clip or controller"];
+    let left = ["A: can no longer move with M in a clip or controller"];
     assert_eq!(carried(&b, b"A", b"Still"), left);
     assert_eq!(
         carried(&b, b"Still", b"In"),
-        ["Still: moves with M in a clip or controller now"]
+        ["Still: can move with M in a clip or controller"]
     );
     // Below the same moving node, before and after.
     assert_eq!(carried(&b, b"A", b"M"), Vec::<String>::new());
@@ -1122,8 +1122,8 @@ fn leaving_and_coming_under_a_node_that_a_clip_moves_is_noted() {
     assert_eq!(
         carried(&n.bytes(), b"A", b"N"),
         [
-            "A: moves with N in a clip or controller now",
-            "A: no longer moves with M in a clip or controller"
+            "A: can move with N in a clip or controller",
+            "A: can no longer move with M in a clip or controller"
         ]
     );
 }
@@ -1140,6 +1140,128 @@ fn a_controller_that_holds_a_node_where_it_is_carries_nothing() {
         },
     );
     assert_eq!(carried(&n.bytes(), b"A", b"Still"), Vec::<String>::new());
+    // A held scale that is not the node's own does carry.
+    let grown = TransformInterp {
+        scale: 2.0,
+        ..STILL
+    };
+    let mut n = family();
+    controller(&mut n, 1, grown);
+    assert_eq!(
+        carried(&n.bytes(), b"A", b"Still"),
+        ["A: can no longer move with M in a clip or controller"]
+    );
+}
+
+#[test]
+fn a_moving_node_three_levels_up_is_noted() {
+    let mut n = Nif::new(100);
+    let [root, m, mid, low, a, still] =
+        ["Root", "M", "Mid", "Low", "A", "Still"].map(|s| n.string(s));
+    n.block("BSFadeNode", scenes::node(root, &[], &[1, 5]));
+    n.block("NiNode", scenes::node(m, &[], &[2]));
+    n.block("NiNode", scenes::node(mid, &[], &[3]));
+    n.block("NiNode", scenes::node(low, &[], &[4]));
+    n.block("BSTriShape", shape(a, [1.0; 3], -1));
+    n.block("NiNode", scenes::node(still, &[], &[]));
+    controller(&mut n, 1, AWAY);
+    assert_eq!(
+        carried(&n.bytes(), b"A", b"Still"),
+        ["A: can no longer move with M in a clip or controller"]
+    );
+}
+
+/// A sequence `name` of `manager` with one track: `interp` moves the node `node`.
+fn sequence(n: &mut Nif, name: &str, manager: i32, node: &str, own: TransformInterp) -> i32 {
+    let i = n.block("NiTransformInterpolator", encode_transform_interp(&own));
+    let [name, node, kind] = [name, node, "NiTransformController"].map(|s| n.string(s));
+    let w = W::default().i32(name).u32(1).u32(1);
+    let w = w.i32(i).i32(-1).u8(0).i32(node).i32(-1);
+    let w = w.i32(kind).i32(-1).i32(-1);
+    let w = w.f(1.0).i32(-1).u32(0).f(1.0).f(0.0).f(1.0);
+    n.block("NiControllerSequence", w.i32(manager).i32(-1).u16(0).0)
+}
+
+/// Of two clips, the one whose channel reads otherwise below the new parent is named.
+#[test]
+fn the_note_names_a_clip_whose_channel_differs() {
+    let turned = TransformInterp {
+        rotation: [1.0, 0.0, 0.0, 0.0],
+        ..STILL
+    };
+    for turn_first in [false, true] {
+        let mut n = Nif::new(100);
+        let [root, a, off] = ["Root", "A", "Off"].map(|s| n.string(s));
+        n.block("BSFadeNode", scenes::node(root, &[], &[1, 2]));
+        n.block("BSTriShape", shape(a, [1.0; 3], -1));
+        n.block(
+            "NiNode",
+            list(av(off, [0.0, 0.0, 9.0], PLAIN, 1.0, -1), &[]),
+        );
+        let mut clips = [AWAY, turned];
+        if turn_first {
+            clips.reverse();
+        }
+        let [first, second] = clips.map(|own| sequence(&mut n, "Open", -1, "A", own));
+        let places = if turn_first { second } else { first };
+        let said = carried(&n.bytes(), b"A", b"Off").join("\n");
+        assert!(said.contains(&format!("(block {places})")), "{said}");
+    }
+}
+
+/// Root (0) > "Door" (1), "Door" (2) > shape "A" (3); Root > "Still" (4). Each of `palettes` names "Door" its own way.
+fn two_doors(palettes: &[i32]) -> Nif {
+    let mut n = Nif::new(100);
+    let [root, door, a, still] = ["Root", "Door", "A", "Still"].map(|s| n.string(s));
+    n.block("BSFadeNode", scenes::node(root, &[], &[1, 2, 4]));
+    n.block("NiNode", scenes::node(door, &[], &[]));
+    n.block("NiNode", scenes::node(door, &[], &[3]));
+    n.block("BSTriShape", shape(a, [1.0; 3], -1));
+    n.block("NiNode", scenes::node(still, &[], &[]));
+    for &to in palettes {
+        let names = [(b"Door".to_vec(), to)];
+        let body = nif::clips::encode_palette(0, &names).unwrap();
+        n.block("NiDefaultAVObjectPalette", body);
+    }
+    n
+}
+
+/// A manager listing `sequence`, with its palette in block `palette`.
+fn manager(n: &mut Nif, sequence: i32, palette: i32) {
+    let tail = W::default().u8(0).u32(1).i32(sequence).i32(palette);
+    n.block("NiControllerManager", scenes::ctrl_body(-1, 0x4C, 0, tail));
+}
+
+/// The node the clip in block `sequence` moves.
+fn played(b: &[u8], sequence: i32) -> Vec<u32> {
+    let m = read_model(b).unwrap();
+    let motion = nif::motion::clip(&header(b), b, &m, sequence as u32);
+    motion.tracks.iter().map(|t| t.node).collect()
+}
+
+#[test]
+fn with_two_managers_each_clip_goes_by_its_own_palette() {
+    // Palettes 5 and 6; interpolator 7, sequence 8, then 9 and 10; managers 11 and 12.
+    let mut n = two_doors(&[1, 2]);
+    let one = sequence(&mut n, "One", 11, "Door", STILL);
+    let two = sequence(&mut n, "Two", 12, "Door", AWAY);
+    manager(&mut n, one, 5);
+    manager(&mut n, two, 6);
+    let b = n.bytes();
+    assert_eq!(played(&b, two), [2]);
+    assert_eq!(
+        carried(&b, b"A", b"Still"),
+        ["A: can no longer move with Door in a clip or controller"]
+    );
+}
+
+/// As before: with one manager a name is what the first palette of the file says.
+#[test]
+fn with_one_manager_a_clip_plays_as_before() {
+    let mut n = two_doors(&[1, 2]);
+    let one = sequence(&mut n, "One", 9, "Door", AWAY);
+    manager(&mut n, one, 6);
+    assert_eq!(played(&n.bytes(), one), [1]);
 }
 
 #[test]
@@ -1152,13 +1274,19 @@ fn a_clip_of_a_sequence_and_a_visibility_controller_carry_too() {
     let w = w.i32(kind).i32(-1).i32(-1);
     let w = w.f(1.0).i32(-1).u32(0).f(1.0).f(0.0).f(1.0);
     n.block("NiControllerSequence", w.i32(-1).i32(-1).u16(0).0);
+    let mut empty = family();
     let vis = scenes::ctrl_body(-1, 0x68, 5, W::default().i32(-1));
+    empty.block("NiVisController", vis);
+    assert_eq!(carried(&empty.bytes(), b"A", b"N"), Vec::<String>::new());
+    // Hidden by its value, with no keys.
+    let i = n.block("NiBoolInterpolator", W::default().u8(0).i32(-1).0);
+    let vis = scenes::ctrl_body(-1, 0x68, 5, W::default().i32(i));
     n.block("NiVisController", vis);
     assert_eq!(
         carried(&n.bytes(), b"A", b"N"),
         [
-            "A: shows and hides with N in a clip or controller now",
-            "A: no longer moves with M in a clip or controller"
+            "A: can show and hide with N in a clip or controller",
+            "A: can no longer move with M in a clip or controller"
         ]
     );
 }
