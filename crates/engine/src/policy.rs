@@ -3424,18 +3424,6 @@ fn check_profile_with(
     }
     // S-mips-7: the DIM checks read the size Preprocess writes. DIM-RESIZED is pushed after the last `add` (ruling F3).
     let (ow, oh) = crate::resize::target_dims((a.width, a.height), p);
-    if p.mips.coverage_target == CoverageTarget::Sampled
-        && (!p.coverage_enabled()
-            || st == Subtype::Cubemap
-            || ((ow, oh) == (a.width, a.height)
-                && crate::mips::level_count(ow, oh, &p.mips.levels) == 1))
-    {
-        add(
-            CfgKeyIgnored,
-            "mips.coverage_target has no effect because no level is fitted for alpha coverage"
-                .into(),
-        );
-    }
     let mut resized = resized_warning((a.width, a.height), (ow, oh), p);
     // A cube's source size is not its face size: its checks read the face (DECISIONS DS7). With no layout the
     // planner marks the file unclear, so no DIM-* here. Only a `mips.levels = "none"` texture keeps an odd size.
@@ -3546,6 +3534,7 @@ fn check_profile_with(
     for c in contradictions(p, f) {
         add(SugContradiction, c);
     }
+    refresh_coverage_notice(&mut w, (a.width, a.height), (ow, oh), p);
     w.extend(resized);
     // DECISIONS S9: the count Preprocess will replace: R, G, B always, A only when the alpha is kept. RGB as the
     // conversion reads it (Note NC17): a straight-alpha EXR's stored counts, as `rgb_peak` reads them.
@@ -3583,6 +3572,27 @@ fn check_profile_with(
         });
     }
     w
+}
+
+/// A slot reference can turn a one-level resize into a copy, or vice versa.
+pub(crate) fn refresh_coverage_notice(
+    warnings: &mut Vec<Warning>,
+    from: (u32, u32),
+    to: (u32, u32),
+    p: &Profile,
+) {
+    if p.mips.coverage_target != CoverageTarget::Sampled {
+        return;
+    }
+    const MESSAGE: &str =
+        "mips.coverage_target has no effect because no level is fitted for alpha coverage";
+    warnings.retain(|w| w.code != Code::CfgKeyIgnored || w.message != MESSAGE);
+    if !p.coverage_enabled()
+        || p.subtype == Subtype::Cubemap
+        || (from == to && crate::mips::level_count(to.0, to.1, &p.mips.levels) == 1)
+    {
+        warnings.push(Warning::new(Code::CfgKeyIgnored, MESSAGE));
+    }
 }
 
 /// DIM-RESIZED when a `from` source is written at `to` (Note FM29): the message names both sizes, and `resize` when it

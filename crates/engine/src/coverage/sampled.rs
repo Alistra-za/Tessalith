@@ -4,9 +4,10 @@ use super::{
     first_passing_code, rank_order, remapped, resample_alpha, unit_alpha, CoverageRank, Profile,
     Rgba32F, EDGE_MARGIN_CODES,
 };
-use crate::config::{CoverageTarget, MipEdge};
+use crate::config::{ColorContent, CoverageTarget, MipEdge};
 use crate::filter::AxisEdge;
 use crate::mips::resolve_edges;
+use crate::ops::{domain_for, srgb_to_linear, Domain};
 use rayon::prelude::*;
 
 pub(crate) type Edges = (AxisEdge, AxisEdge);
@@ -81,14 +82,31 @@ pub(crate) fn decoded_edges(px: &[[u8; 4]], w: u32, h: u32, p: &Profile) -> Edge
     match p.mips.edge {
         MipEdge::Clamp => (AxisEdge::Clamp, AxisEdge::Clamp),
         MipEdge::Wrap => (AxisEdge::Wrap, AxisEdge::Wrap),
-        MipEdge::Auto => resolve_edges(
-            &Rgba32F {
-                width: w,
-                height: h,
-                px: px.iter().map(|q| q.map(|v| f32::from(v) / 255.)).collect(),
-            },
-            p,
-        ),
+        MipEdge::Auto => {
+            // Match the working RGB domain of preprocess_with before comparing seam differences.
+            let decode = p.color.content == ColorContent::Srgb
+                && matches!(
+                    domain_for(p),
+                    Domain::LinearLight | Domain::Hdr | Domain::HdrSrgb
+                );
+            let working = |q: &[u8; 4]| {
+                let mut pixel = q.map(|v| f32::from(v) / 255.);
+                if decode {
+                    for c in &mut pixel[..3] {
+                        *c = srgb_to_linear(*c);
+                    }
+                }
+                pixel
+            };
+            resolve_edges(
+                &Rgba32F {
+                    width: w,
+                    height: h,
+                    px: px.iter().map(working).collect(),
+                },
+                p,
+            )
+        }
     }
 }
 
@@ -118,10 +136,11 @@ pub(crate) fn reference(level: &Rgba32F, p: &Profile) -> f64 {
 
 pub(super) fn fit(chain: &mut [Rgba32F], p: &Profile, source: Option<f64>) -> Option<f64> {
     let (base, rest) = chain.split_first_mut()?;
-    if rest.is_empty() && source.is_none() {
-        return None;
-    }
+    // Even a lone, unresized mip can drift in the encoder. Validation needs its reference.
     let target = source.unwrap_or_else(|| reference(base, p));
+    if rest.is_empty() && source.is_none() {
+        return Some(target);
+    }
     let edges = resolve_edges(base, p);
     let ranked = p.mips.coverage_rank == CoverageRank::Tent;
     // The tent must see the unfitted base even when HR6 fits mip 0.
@@ -267,14 +286,18 @@ mod tests {
         p.alpha.threshold = 4;
         p.mips.coverage_target = CoverageTarget::Sampled;
         p.mips.edge = MipEdge::Auto;
-        let mut img = Rgba32F::new(2, 1, [0.; 4]);
-        img.px[1][3] = 4. / 255.;
-        for (u, v, want) in [(false, true, 0.375), (true, false, 0.25)] {
+        let mut row = Rgba32F::new(2, 1, [0.; 4]);
+        let mut column = Rgba32F::new(1, 2, [0.; 4]);
+        row.px[1][3] = 4. / 255.;
+        column.px[1][3] = 4. / 255.;
+        for (u, v, horizontal, vertical) in [(false, true, 0.375, 0.25), (true, false, 0.25, 0.375)]
+        {
             p.edge_evidence = Some(crate::edge_evidence::EdgeEvidence {
                 u_wrap: Some(u),
                 v_wrap: Some(v),
             });
-            assert_eq!(reference(&img, &p), want);
+            assert_eq!(reference(&row, &p), horizontal);
+            assert_eq!(reference(&column, &p), vertical);
         }
     }
 
@@ -288,8 +311,21 @@ mod tests {
         let mut chain = [img.clone()];
         fit(&mut chain, &p, Some(0.));
         assert_eq!(chain[0], img);
+        // At 30% texel rounding picks one. Both positives must pass to get
+        // the closest sampled share (25%), with both zeros untouched.
+        fit(&mut chain, &p, Some(0.3));
+        assert_eq!(reference(&chain[0], &p), 0.25);
+        assert_eq!(
+            chain[0].px.iter().map(|q| code8(q[3])).collect::<Vec<_>>(),
+            [0, 130, 130, 0]
+        );
+
+        // At 100% even the two passing texels cannot cover the zeros.
+        // The margin-only candidate covers more than remapping both to 130.
+        img.px[1][3] = 0.9;
+        img.px[2][3] = 0.9;
+        chain[0] = img.clone();
         fit(&mut chain, &p, Some(1.));
-        assert_eq!(chain[0].px[0][3], 0.);
-        assert_eq!(code8(chain[0].px[1][3]), 130);
+        assert_eq!(chain[0], img);
     }
 }

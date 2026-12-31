@@ -630,9 +630,9 @@ No default changed. These are data for the owner's call on the mip defaults.
 
 ## Sampled alpha coverage
 
-**The sampled target lost the render test.** It held the total visible area closer to mip 0, but where that area fell changed. Tile error rose at every level and excess shimmer rose in views 1 to 3. Keep `texels` as the default.
+**The sampled target lost the render test.** It brought the median visible area error down. Mean tile error rose at every measured level and mean excess shimmer rose in views 1 to 3. Keep `texels` as the default.
 
-On 2026-12-31, before conversion, we fixed the rule and chose 60 each of hair, foliage and other from the phase 1 cutout list, in SHA-256 order of the lowercase path without extension within each class. We recovered the paths from the archived box preflight and read 74 T10K PNGs, 60 hair library textures and 46 loose MO2 winners. Two foliage paths had identical source bytes. Dropping either in a sensitivity check left both view 1 intervals crossing zero and four negative class medians. The old mesh overrides were unavailable. Both runs used `cutout` with alpha > 127, wrap, box filtering and box ranking. The existing harness scored all 180 decoded BC7 pairs on grey (release `5132b8bcd42c` with XD, AVX-512). Both errors use the same bilinear reference from mip 0 before encoding.
+On 2026-12-31, before conversion, we fixed the rule and chose 60 each of hair, foliage and other from the phase 1 cutout list, in SHA-256 order of the lowercase path without extension within each class. We recovered the paths from the archived box preflight and read 74 T10K PNGs, 60 hair library textures and 46 loose MO2 winners. Two foliage paths had identical source bytes. Dropping either in a sensitivity check left both view 1 intervals crossing zero and four negative class medians. The archived list lacked the original mesh thresholds. Both runs used `cutout` with alpha > 127, wrap, box filtering and box ranking. The existing harness scored all 180 decoded BC7 pairs on grey (release `5132b8bcd42c` with XD, AVX-512). Both coverage errors use the same bilinear reference from mip 0 before encoding.
 
 Paired SSIMULACRA2 differences, sampled minus texels. Brackets give the 95% t interval for the mean. The rule needed positive medians and intervals above zero in views 1 to 3 for both filters, and no negative class median in any view.
 
@@ -643,11 +643,11 @@ Paired SSIMULACRA2 differences, sampled minus texels. Brackets give the 95% t in
 | 2 | 0 [0.330, 1.808] | 0.0053 [0.209, 1.678] | None |
 | 3 | 0.07755 [0.566, 2.467] | 0.00915 [0.371, 2.219] | Foliage Gaussian −0.00695, other Gaussian −0.0363 |
 
-Hair gained at the smallest scale: in view 3 the median rose by 0.85 (box) and 0.73 (Gaussian), with 38 and 36 of 60 better. The rule did not ask for a per-class gain, so read this as a hint to test, not as a win.
+Hair gained at the smallest scale (view 3). The median rose by 0.85 with the box pixel filter and 0.73 with the Gaussian, with 38 and 36 of 60 better respectively. That makes distant hair worth trying. Foliage in the same view gained 0.03455 with box and lost 0.00695 with Gaussian. Both foliage intervals crossed zero.
 
 Both the mask and coverage tests passed. At levels 1 through 4 the median IoU changes were −0.000066, −0.000350, −0.000667 and −0.001983 (floor −0.005). The mean loss reached 0.01473 at level 4. Median absolute bilinear error fell from 0.06696 to 0.00497 percentage points over 720 pairs, though 54 got worse. Mean foliage PSNR fell in all eight comparisons.
 
-On `soulcairntreebark01` (4096 square, four workers on a Ryzen 7 9800X3D), the median coverage stage over four runs per setting rose from 68.6 to 440.8 ms. The whole conversion took 7.51 and 7.69 s respectively. The sampled fit adds a 56 MiB scratch allowance here.
+We timed `leaf005.dds` (4096 × 4096, source `soulcairntreebark01`) with four workers on a Ryzen 7 9800X3D. Over four runs per setting the median coverage stage took 68.56 ms for `texels` and 440.76 ms for `sampled`. Median whole conversion times were 7.506 s and 7.695 s respectively. The sampled fit adds a 56 MiB scratch allowance here.
 
 ## Kaiser speed
 

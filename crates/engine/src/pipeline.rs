@@ -1259,6 +1259,41 @@ mod tests {
     }
 
     #[test]
+    fn sampled_single_level_validates_encoder_drift_without_fitting() {
+        let d = tempfile::tempdir().unwrap();
+        let input = d.path().join("hair.png");
+        ::image::RgbaImage::from_fn(64, 64, |x, _| {
+            ::image::Rgba([50, 30, 10, 127 + (x % 2) as u8])
+        })
+        .save(&input)
+        .unwrap();
+        let plan = crate::mip_quality::plan(
+            &input,
+            &d.path().join("out"),
+            "subtype=diffuse;alpha.policy=cutout;alpha.threshold=127;alpha.compare=gt;format=rgba8;mips.levels=none;mips.coverage_target=sampled",
+        );
+        let job = &plan.jobs[0];
+        let prep = crate::mip_quality::prepare_job(job).unwrap();
+        let [EncoderInput::Ldr(px)] = prep.inputs.as_slice() else {
+            panic!("expected one LDR level");
+        };
+        assert!(px
+            .iter()
+            .enumerate()
+            .all(|(i, p)| p[3] == 127 + (i % 2) as u8));
+        // Simulate the encoder shifting every 127 to 128, independent of the BC implementation.
+        let desc = dds_desc(&job.profile, 64, 64);
+        let bytes = dds_bytes(&desc, &[[50, 30, 10, 128].repeat(64 * 64)]).unwrap();
+        let report = validate_prepared(&bytes, &job.profile, &prep);
+        assert_eq!(report.summary.coverage, [1.0]);
+        assert_eq!(prep.base_coverage, Some(0.5));
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.code == crate::codes::Code::ValCoverage));
+    }
+
+    #[test]
     fn sampled_coverage_uses_the_source_before_resize() {
         let mut p = cutout_profile();
         p.resize = ResizeMode::Half;
@@ -1383,18 +1418,20 @@ mod tests {
         }
         assert!(moved > 0, "a BC1 one-bit blend was not ranked");
         p.mips.coverage_target = crate::config::CoverageTarget::Sampled;
+        // A centred threshold makes 130/125 interpolate like 255/0. Here both
+        // the source reference and the choice of k depend on one-bit storage.
+        p.alpha.threshold = 170;
         let mut src = uneven_tiled(32, 8);
         for (i, q) in src.px.iter_mut().enumerate() {
             q[3] = if i % 2 == 0 && i / 32 % 2 == 0 {
-                1.0
+                0.9
             } else {
-                0.0
+                0.4
             };
         }
         let work = preprocess_with(src, &p, SourceTransfer::Stored);
         let mut fitted = build_chain_with(&work, &p, None);
         let target = apply_coverage(&mut fitted, &p, true, None).unwrap();
-        assert_ne!(target, 0.25);
         let codes = |l: &Rgba32F| {
             let EncoderInput::Ldr(px) = crate::quantize::to_encoder_input(l, &work, &p) else {
                 panic!()
@@ -1408,8 +1445,15 @@ mod tests {
                 p.alpha.compare,
             )
         };
-        assert_eq!(target, codes(&fitted[0]));
-        assert!((target - codes(&fitted[1])).abs() < 0.03);
+        let base = codes(&fitted[0]);
+        assert_eq!(base, 1. / 16.);
+        assert_eq!((target, codes(&fitted[1])), (base, base));
+
+        // A wrong reference and wrong trial codes can cancel. Also test the
+        // lower level with the binary reference supplied independently (HR6).
+        let mut resized = build_chain_with(&work, &p, None);
+        apply_coverage(&mut resized, &p, true, Some(base));
+        assert_eq!(codes(&resized[1]), base);
     }
 
     /// A folder under `root` deep enough that a file in it has a full path over MAX_PATH (260 characters), built

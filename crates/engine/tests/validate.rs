@@ -253,6 +253,38 @@ fn mip_count_mismatch_and_unreadable_files_are_header_errors() {
 }
 
 #[test]
+fn sampled_auto_edges_judge_srgb_in_linear_light() {
+    let mut p = profile(Subtype::Diffuse);
+    p.format = Format::Rgba8;
+    p.alpha.policy = AlphaPolicy::Cutout;
+    p.alpha.threshold = 254;
+    p.alpha.compare = AlphaCompare::Gt;
+    p.mips.coverage_target = CoverageTarget::Sampled;
+    p.mips.edge = MipEdge::Auto;
+    // The seam ratio is 1.81 in linear light but 2.19 in stored codes. Only a clamped
+    // last column can contribute a sample at 255.
+    let pixels = (0..256)
+        .map(|i| {
+            let x = i % 16;
+            let c = match x {
+                0 => 0,
+                14 => 255,
+                15 => 200,
+                _ => 128,
+            };
+            [c, c, c, if x == 15 { 255 } else { 0 }]
+        })
+        .collect::<Vec<_>>();
+    for (content, share) in [(ColorContent::Srgb, 0.), (ColorContent::Linear, 1. / 32.)] {
+        p.color.content = content;
+        let (b, inputs) = dds(&p, &[(16, 16, pixels.clone())]);
+        let checked = run(&b, &p, Some(&inputs), Some(0.), Some(1));
+        assert_eq!(checked.summary.coverage, [share], "{content:?}");
+        assert_eq!(codes(&checked).contains(&Code::ValCoverage), share > 0.);
+    }
+}
+
+#[test]
 fn sampled_coverage_checks_the_decoded_bilinear_share() {
     let mut p = profile(Subtype::Diffuse);
     p.format = Format::Rgba8;

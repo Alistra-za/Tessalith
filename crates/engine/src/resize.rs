@@ -171,11 +171,10 @@ pub(crate) fn plan_references(
         }
         if let Some(src) = source(j) {
             j.warnings.retain(|w| w.code != Code::DimResized);
-            j.warnings.extend(crate::policy::resized_warning(
-                src,
-                target_dims(src, &j.profile),
-                &j.profile,
-            ));
+            let to = target_dims(src, &j.profile);
+            crate::policy::refresh_coverage_notice(&mut j.warnings, src, to, &j.profile);
+            j.warnings
+                .extend(crate::policy::resized_warning(src, to, &j.profile));
         }
     }
 }
@@ -427,6 +426,40 @@ mod tests {
             .collect();
         assert_eq!(dim.len(), 1);
         assert_ne!(dim[0].message, "from check_profile");
+    }
+
+    #[test]
+    fn sampled_warning_tracks_the_final_relative_size() {
+        use crate::codes::{Code, Warning};
+        let mut jobs = [
+            relative_job("hair", Subtype::Diffuse, ResizeRelativeTo::Slot2),
+            relative_job("hair", Subtype::Normal, ResizeRelativeTo::Own),
+        ];
+        let p = &mut jobs[0].profile;
+        p.alpha.policy = AlphaPolicy::Cutout;
+        p.mips.levels = MipLevels::Keyword(MipKeyword::None);
+        p.mips.coverage_target = CoverageTarget::Sampled;
+        let other = Warning::new(Code::CfgKeyIgnored, "other key");
+        jobs[0].warnings.push(other.clone());
+        for size in [1024, 1024, 512] {
+            plan_references(&mut jobs, [], |j| {
+                let n = if j.profile.subtype == Subtype::Normal {
+                    size
+                } else {
+                    512
+                };
+                Some((n, n))
+            });
+            assert!(jobs[0].warnings.contains(&other));
+            let count = jobs[0]
+                .warnings
+                .iter()
+                .filter(|w| {
+                    w.code == Code::CfgKeyIgnored && w.message.contains("mips.coverage_target")
+                })
+                .count();
+            assert_eq!(count, usize::from(size == 1024));
+        }
     }
 
     #[test]

@@ -172,8 +172,12 @@ impl Counts {
         if p.examples.iter().any(same) {
             return;
         }
-        let says =
-            label != Label::Message && (p.examples.is_empty() || w.severity == Severity::Error);
+        // A batch-wide anti_ringing notice can precede the first file's coverage_target reason.
+        let first_ignored_file = w.code == Code::CfgKeyIgnored
+            && label == Label::File
+            && !p.examples.iter().any(|e| e.label == Label::File);
+        let says = label != Label::Message
+            && (p.examples.is_empty() || w.severity == Severity::Error || first_ignored_file);
         p.examples.push(Example {
             label,
             name: name.to_string(),
@@ -1314,6 +1318,25 @@ mod tests {
             t.contains("CFG-KEY-IGNORED") && !t.contains("delete it"),
             "{t}"
         );
+    }
+
+    #[test]
+    fn ignored_batch_key_does_not_hide_the_first_file_reason() {
+        let s = new();
+        for (path, reason) in [
+            (None, "mips.anti_ringing is ignored"),
+            (Some("rock.png"), "mips.coverage_target has no effect"),
+            (Some("wall.png"), "mips.coverage_target has no effect"),
+        ] {
+            s.emit(&event(path, None, warning(Code::CfgKeyIgnored, reason)));
+        }
+        let t = text(&s, &BatchSummary::default(), &[]);
+        assert!(t.contains("mips.anti_ringing is ignored"), "{t}");
+        assert!(
+            t.contains("rock.png: mips.coverage_target has no effect"),
+            "{t}"
+        );
+        assert_eq!(t.matches("mips.coverage_target").count(), 1, "{t}");
     }
 
     #[test]

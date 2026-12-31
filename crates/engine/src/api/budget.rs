@@ -472,11 +472,7 @@ pub(super) fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
             } else {
                 0
             };
-            if largest == 0 {
-                0
-            } else {
-                (14 * largest).max(base).max(texels)
-            }
+            (14 * largest).max(base).max(texels)
         } else {
             0
         };
@@ -1348,7 +1344,7 @@ mod tests {
         };
         assert_eq!(delta(&mut j), 32 * 16 * 14);
         j.profile.mips.levels = MipLevels::Keyword(MipKeyword::None);
-        assert_eq!(delta(&mut j), 0);
+        assert_eq!(delta(&mut j), 64 * 32);
         j.profile.resize = ResizeMode::Half;
         j.profile.resize_floor = 1;
         assert_eq!(delta(&mut j), 32 * 16 * 14);
