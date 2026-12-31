@@ -229,6 +229,8 @@ fn quaternion(g: &KeyGroup<[f32; 4]>, t: f32) -> Option<Turn> {
 /// Keys, and the names of the channels left out.
 type Kept = (Arc<TransformKeys>, Vec<&'static str>);
 
+type Shown = (Option<bool>, i32, Option<Arc<KeyData>>);
+
 /// The key data that was read, by block: a small file can name a large one from many places.
 #[derive(Default)]
 struct Read {
@@ -476,29 +478,40 @@ impl<'a> File<'a> {
         at || far(own.scale, rest.scale)
             || turn.is_some_and(|r| (0..9).any(|i| (r[i] - rest.rotation[i]).abs() > 1e-4))
     }
-    /// Interpolator `interp` shows and hides `target`.
-    fn shows(&mut self, interp: i32, target: u32, timing: Timing) {
+    /// The held value, data block and keys of a visibility interpolator; None when it can't be read.
+    fn shown_by(&mut self, interp: i32) -> Option<Shown> {
         let of = [&b"NiBoolInterpolator"[..], b"NiBoolTimelineInterpolator"];
-        let known = self.kind(interp).filter(|k| of.contains(k));
-        let d = known.and_then(|_| body(self.h, self.b, interp as usize).ok());
-        let Some((value, data)) = d.and_then(|d| Some((*d.first()?, d.get(1..5)?))) else {
-            let name = self.label(target);
-            return self.leave(format!("{name}: when it shows can't be read"));
-        };
-        let data = i32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+        self.kind(interp).filter(|k| of.contains(k))?;
+        let d = body(self.h, self.b, interp as usize).ok()?;
+        let value = [false, true].get(usize::from(*d.first()?)).copied();
+        let data = i32::from_le_bytes(d.get(1..5)?.try_into().ok()?);
         let (h, b) = (self.h, self.b);
         let read = || {
             let k = read_data(h, b, usize::try_from(data).ok()?).ok()?;
-            matches!(&k, KeyData::Bool(g) if !g.keys.is_empty()).then(|| Arc::new(k))
+            matches!(&k, KeyData::Bool(_)).then(|| Arc::new(k))
         };
         let keys = self.read.bools.entry(data).or_insert_with(read).clone();
+        Some((value, data, keys))
+    }
+
+    /// Whether the interpolator is read and has neither a held value nor a key.
+    fn holds_nothing(&mut self, interp: i32) -> bool {
+        let Some((None, data, keys)) = self.shown_by(interp) else {
+            return false;
+        };
+        data < 0 || matches!(keys.as_deref(), Some(KeyData::Bool(g)) if g.keys.is_empty())
+    }
+
+    /// Interpolator `interp` shows and hides `target`.
+    fn shows(&mut self, interp: i32, target: u32, timing: Timing) {
+        let Some((value, _, keys)) = self.shown_by(interp) else {
+            let name = self.label(target);
+            return self.leave(format!("{name}: when it shows can't be read"));
+        };
         self.out.visible.push(VisTrack {
             target,
             timing,
-            value: [Some(false), Some(true)]
-                .get(usize::from(value))
-                .copied()
-                .flatten(),
+            value,
             keys,
         });
     }
@@ -662,7 +675,8 @@ pub fn driven(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, Driven> {
     for (node, interp, by, vis) in every_track(&mut f) {
         if vis {
             // No interpolator plays nothing, and a blend is filled by a sequence, whose own track is read.
-            if f.kind(interp).is_some_and(|k| !k.starts_with(b"NiBlend")) {
+            let plays = f.kind(interp).is_some_and(|k| !k.starts_with(b"NiBlend"));
+            if plays && !f.holds_nothing(interp) {
                 out.entry(node).or_default().shows = true;
             }
             continue;

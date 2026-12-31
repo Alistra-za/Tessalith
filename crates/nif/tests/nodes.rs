@@ -1291,6 +1291,28 @@ fn a_clip_of_a_sequence_and_a_visibility_controller_carry_too() {
     );
 }
 
+/// bug-254: a held value of 2 is none; without keys such a track plays nothing. One that can't be read counts.
+#[test]
+fn a_visibility_interpolator_without_a_value_or_keys_is_not_noted() {
+    let said = |value: u8, data: Option<(&str, Vec<u8>)>| {
+        let mut n = family();
+        let data = data.map_or(-1, |(kind, body)| n.block(kind, body) as i32);
+        let i = n.block("NiBoolInterpolator", W::default().u8(value).i32(data).0);
+        let vis = scenes::ctrl_body(-1, 0x68, 5, W::default().i32(i as i32));
+        n.block("NiVisController", vis);
+        !carried(&n.bytes(), b"A", b"N").is_empty()
+    };
+    let keys = || ("NiBoolData", W::default().u32(1).u32(5).f(0.0).u8(0).0);
+    let none = || ("NiBoolData", W::default().u32(0).0);
+    assert!(!said(2, None));
+    assert!(!said(2, Some(none())));
+    assert!(said(2, Some(keys())));
+    let other = ("NiFloatData", W::default().u32(0).0);
+    assert!(said(2, Some(other)), "data that is no bool data");
+    assert!(said(0, None));
+    assert!(said(1, Some(none())));
+}
+
 /// The block's own controller: what it sets reads the parent's place, turn or scale.
 #[test]
 fn a_clip_of_the_block_is_noted_only_where_the_parents_differ_in_what_it_sets() {
