@@ -6952,13 +6952,13 @@ fn a_folder_choice_thrown_away_for_a_job_is_told() {
     }
 }
 
-/// Note QG3: each choice thrown away is told, whichever look answers first.
+/// Note QG3: each choice thrown away is told, whichever look answers first, and when one poll takes both answers.
 #[test]
 fn every_folder_choice_thrown_away_is_told_in_either_order() {
     use sdc_gui::model::archives::PageTab;
     use std::sync::{Arc, Mutex};
     let d = tempfile::tempdir().unwrap();
-    for first in [0, 1] {
+    for first in [Some(0), Some(1), None] {
         let mut h = app_harness::plain_harness(model());
         app_harness::settle(&mut h, 1);
         let gates: [Arc<Mutex<()>>; 2] = Default::default();
@@ -6982,13 +6982,23 @@ fn every_folder_choice_thrown_away_is_told_in_either_order() {
             m.look_gate = Some(Arc::new(move || drop(gate.lock())));
             m.drop_folders(&[d.path().to_path_buf()]);
         }
-        for i in [first, 1 - first] {
-            held[i] = None;
-            app_harness::settle(&mut h, 10);
+        match first {
+            Some(first) => {
+                for i in [first, 1 - first] {
+                    held[i] = None;
+                    app_harness::settle(&mut h, 10);
+                }
+            }
+            None => {
+                held = [None, None];
+                // Both answers are in before the next frame polls.
+                std::thread::sleep(Duration::from_millis(500));
+                app_harness::settle(&mut h, 10);
+            }
         }
         let said = (h.state().model.messages.entries())
             .filter(|e| e.text.contains("folder choice was not used"))
             .count();
-        assert_eq!(said, 2, "look {first} first");
+        assert_eq!(said, 2, "first look {first:?}");
     }
 }

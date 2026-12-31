@@ -1248,6 +1248,7 @@ fn with_two_managers_each_clip_goes_by_its_own_palette() {
     manager(&mut n, one, 5);
     manager(&mut n, two, 6);
     let b = n.bytes();
+    assert_eq!(played(&b, one), [1]);
     assert_eq!(played(&b, two), [2]);
     assert_eq!(
         carried(&b, b"A", b"Still"),
@@ -1323,6 +1324,27 @@ fn a_visibility_interpolator_without_a_value_or_keys_is_not_noted() {
     assert!(said(2, Some(other)), "data that is no bool data");
     assert!(said(0, None));
     assert!(said(1, Some(none())));
+}
+
+/// Note QG: a place is a distance, so parents one unit apart differ however far from the origin they are.
+#[test]
+fn a_parent_one_unit_away_differs_far_from_the_origin() {
+    let note = |x: f32| {
+        let mut n = Nif::new(100);
+        let [root, was, a, is] = ["Root", "Was", "A", "Is"].map(|s| n.string(s));
+        n.block("BSFadeNode", scenes::node(root, &[], &[1, 3]));
+        let at = |name, x| list(av(name, [x, 0.0, 0.0], PLAIN, 1.0, -1), &[]);
+        n.block(
+            "NiNode",
+            list(av(was, [100000.0, 0.0, 0.0], PLAIN, 1.0, -1), &[2]),
+        );
+        n.block("BSTriShape", shape(a, [1.0; 3], -1));
+        n.block("NiNode", at(is, x));
+        controller(&mut n, 2, AWAY);
+        !carried(&n.bytes(), b"A", b"Is").is_empty()
+    };
+    assert!(!note(100000.0));
+    assert!(note(100001.0));
 }
 
 /// The block's own controller: what it sets reads the parent's place, turn or scale.
