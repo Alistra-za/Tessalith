@@ -1,7 +1,7 @@
 //! esp scanner spec §2.2: the active load order, MO2 resolution of plugin files, and load-order FormIDs.
 mod common;
 use common::{instance_fixture, put};
-use modscan::archives::{active_plugins, ActivePlugin};
+use modscan::archives::{active_bsas, active_bsas_with, active_plugins, ActivePlugin};
 use modscan::mo2::{loose_origins, Instance};
 use modscan::plugins::{clamp_local, is_light, plugin_files, prefixes};
 use std::fs;
@@ -1047,4 +1047,45 @@ fn a_scan_reads_the_load_order_once() {
     assert!(list.is_dir(), "premise: the step was seen");
     assert_eq!(r.plugins.unwrap().n, 5);
     assert!(!store.plugins_unread().unwrap());
+}
+
+/// bug-257: the other files of the lookup, the same: only "not there" is empty, and only a file that is needed counts.
+#[test]
+fn an_unreadable_ccc_or_ini_is_not_an_empty_one() {
+    let d = load_order(ORDER);
+    let r = d.path();
+    let inst = Instance::load(r, None).unwrap();
+    let (loose, _) = loose_origins(&inst).unwrap();
+    let inis = r.join("inis");
+    let error = || {
+        let e = active_bsas_with(&inst, &loose, Some(&inis)).err();
+        e.map(|e| e.to_string()).unwrap_or_default()
+    };
+    assert_eq!(error(), "", "none of them is there");
+    for file in [
+        "Game/Skyrim.ccc",
+        "inis/Skyrim.ini",
+        "inis/SkyrimCustom.ini",
+        "Game/Skyrim_Default.ini",
+    ] {
+        fs::create_dir_all(r.join(file)).unwrap();
+        let name = file.rsplit('/').next().unwrap();
+        let said = error().to_ascii_lowercase();
+        assert!(said.contains(&name.to_ascii_lowercase()), "{file}: {said}");
+        fs::remove_dir(r.join(file)).unwrap();
+    }
+    put(
+        r,
+        "inis/Skyrim.ini",
+        b"[Archive]\nsResourceArchiveList=A.bsa\n",
+    );
+    fs::create_dir(r.join("Game/Skyrim_Default.ini")).unwrap();
+    assert_eq!(error(), "", "not needed");
+    let _ = fs::remove_file(r.join("profiles/Default/settings.ini"));
+    fs::create_dir(r.join("profiles/Default/settings.ini")).unwrap();
+    let e = active_bsas(&inst, &loose).err().map(|e| e.to_string());
+    assert!(
+        e.as_ref().is_some_and(|e| e.contains("settings.ini")),
+        "{e:?}"
+    );
 }

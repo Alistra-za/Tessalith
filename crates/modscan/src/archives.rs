@@ -36,17 +36,14 @@ pub struct ActivePlugin {
 /// can't be read is an error, because without it a plugin's archive loses to another file.
 pub fn active_plugins(inst: &Instance) -> std::io::Result<Vec<ActivePlugin>> {
     let game = game_dir(inst);
-    let path = inst.profiles.join(&inst.profile).join("plugins.txt");
-    let plugins = match crate::read_text(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        r => r.map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))?,
-    };
+    let plugins =
+        read_text(&inst.profiles.join(&inst.profile).join("plugins.txt"))?.unwrap_or_default();
     let listed: std::collections::HashSet<String> = plugins
         .lines()
         .map(|l| l.trim().trim_start_matches('*').trim().to_ascii_lowercase())
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .collect();
-    let ccc: Vec<String> = read_text(&game.join("Skyrim.ccc"))
+    let ccc: Vec<String> = read_text(&game.join("Skyrim.ccc"))?
         .unwrap_or_default()
         .lines()
         .map(|l| l.trim().to_ascii_lowercase())
@@ -120,23 +117,29 @@ pub(crate) fn top_level_files<'a>(
     best
 }
 
-fn read_ini(p: &Path) -> Option<Ini> {
-    read_text(p).map(|t| Ini::parse(&t))
+fn read_ini(p: &Path) -> std::io::Result<Option<Ini>> {
+    Ok(read_text(p)?.map(|t| Ini::parse(&t)))
 }
 
-/// `None` when the file cannot be read; decoding is `crate::read_text`.
-fn read_text(p: &Path) -> Option<String> {
-    crate::read_text(p).ok()
+/// `None` only when the file is not there. Any other failure is an error that names it: taken for empty, another
+/// file could win. Decoding is `crate::read_text`.
+fn read_text(p: &Path) -> std::io::Result<Option<String>> {
+    match crate::read_text(p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        r => r
+            .map(Some)
+            .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", p.display()))),
+    }
 }
 
 /// Archive-list entries of `Skyrim.ini` + `SkyrimCustom.ini` in `dir` (later file wins per key); `None` when no
 /// file there defines either key.
-fn ini_lists_in(dir: &Path) -> Option<Vec<String>> {
-    let inis: Vec<Ini> = ["skyrim.ini", "skyrimcustom.ini"]
-        .iter()
-        .filter_map(|f| read_ini(&dir.join(f)))
-        .collect();
-    lists_of(&inis)
+fn ini_lists_in(dir: &Path) -> std::io::Result<Option<Vec<String>>> {
+    let mut inis = vec![];
+    for f in ["skyrim.ini", "skyrimcustom.ini"] {
+        inis.extend(read_ini(&dir.join(f))?);
+    }
+    Ok(lists_of(&inis))
 }
 
 fn lists_of(inis: &[Ini]) -> Option<Vec<String>> {
@@ -168,15 +171,15 @@ fn game_dir(inst: &Instance) -> PathBuf {
 
 /// The folder holding the game INIs for this profile: the profile itself with `LocalSettings=true`, else
 /// `<Documents>\My Games\Skyrim Special Edition` (Documents from the shell, so a OneDrive-redirected folder works).
-pub fn ini_dir(inst: &Instance) -> Option<PathBuf> {
+pub fn ini_dir(inst: &Instance) -> std::io::Result<Option<PathBuf>> {
     let prof = inst.profiles.join(&inst.profile);
-    let local = read_ini(&prof.join("settings.ini"))
+    let local = read_ini(&prof.join("settings.ini"))?
         .and_then(|i| i.get("General", "LocalSettings"))
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     if local {
-        return Some(prof);
+        return Ok(Some(prof));
     }
-    documents_dir().map(|d| d.join("My Games").join("Skyrim Special Edition"))
+    Ok(documents_dir().map(|d| d.join("My Games").join("Skyrim Special Edition")))
 }
 
 #[cfg(windows)]
@@ -195,7 +198,7 @@ pub type Active = (Vec<ActiveBsa>, Vec<String>, Vec<ActivePlugin>);
 
 /// [`Active`] with the INI folder of [`ini_dir`].
 pub fn active_bsas(inst: &Instance, loose: &[LooseOrigin]) -> std::io::Result<Active> {
-    active_bsas_with(inst, loose, ini_dir(inst).as_deref())
+    active_bsas_with(inst, loose, ini_dir(inst)?.as_deref())
 }
 
 /// Active BSAs, reading the game INIs from `ini_dir` (`None`: no INI folder). If neither INI there defines an
@@ -246,9 +249,10 @@ pub fn active_bsas_with(
 
     // 2. INI archive lists add further archives in their listed order.
     let game = game_dir(inst);
-    let lists = ini_dir
-        .and_then(ini_lists_in)
-        .or_else(|| read_ini(&game.join("Skyrim_Default.ini")).and_then(|i| lists_of(&[i])));
+    let lists = match ini_dir.map(ini_lists_in).transpose()?.flatten() {
+        Some(l) => Some(l),
+        None => read_ini(&game.join("Skyrim_Default.ini"))?.and_then(|i| lists_of(&[i])),
+    };
     match lists {
         Some(l) => {
             for f in l {
@@ -290,6 +294,6 @@ mod tests {
             b"\xEF\xBB\xBF[Archive]\nsResourceArchiveList=A.bsa, B.bsa\n[Other]\nsName=Caf\xE9\n",
         )
         .unwrap();
-        assert_eq!(ini_lists_in(d.path()).unwrap(), ["A.bsa", "B.bsa"]);
+        assert_eq!(ini_lists_in(d.path()).unwrap().unwrap(), ["A.bsa", "B.bsa"]);
     }
 }

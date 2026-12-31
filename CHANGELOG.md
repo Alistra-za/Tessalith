@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Fixed: A scan and `sdc nif` stop with the reason when the profile's `plugins.txt` can't be read, for example while another program has it locked. Before, the plugins' archives were left out without a word, so another file could win.
+- Fixed: A scan and `sdc nif` stop with the reason when `plugins.txt`, `Skyrim.ccc` or a game INI can't be read, for example while another program has it locked. Before, archives were left out without a word, so another file could win.
 - Fixed: Review no longer asks you to press Export again just because a skipped NIF's draft was saved or its hidden file details changed.
 - Fixed: The Archives page says when a dropped or linked Mod folder is not used because an archive job is running.
 - Fixed: Pack keeps a loader plugin while its archive stays under other capitals, in a folder that tells upper and lower case apart.
