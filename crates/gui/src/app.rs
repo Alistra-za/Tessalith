@@ -495,7 +495,7 @@ impl SdcApp {
 
     /// Pack starts once the Archives page has let go of its destination (Note OP1).
     fn start_released_pack(&mut self) {
-        if self.archives.take_choice_dropped() {
+        for _ in 0..self.archives.take_choice_dropped() {
             self.model.messages.notify(
                 crate::model::messages::Severity::Warning,
                 crate::model::archives::CHOICE_DROPPED.to_owned(),
