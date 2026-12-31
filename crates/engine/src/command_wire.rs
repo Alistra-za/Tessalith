@@ -135,9 +135,23 @@ pub struct RunSettings {
     pub set: Vec<String>,
 }
 
+fn if_changed(mode: &crate::api::OnExisting) -> bool {
+    *mode == crate::api::OnExisting::IfChanged
+}
+
 /// What the flags of one run change. The default changes nothing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RunFlags {
+    #[serde(skip_serializing_if = "if_changed")]
+    pub on_existing: crate::api::OnExisting,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accept: Option<crate::policy::AcceptSuggestions>,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub allow: std::collections::BTreeSet<crate::codes::Code>,
+    /// Absolute paths, loaded even after reopening for --save.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub preset_files: Vec<PathBuf>,
     /// Zero uses all cores.
     pub jobs: usize,
     /// Bytes. Zero uses half of RAM.

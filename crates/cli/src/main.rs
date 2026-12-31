@@ -155,19 +155,10 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         .transpose()
         .map_err(EngineError::Usage)?
         .unwrap_or(0);
-    req.on_existing = a.on_existing.into();
-    // Note JA7: clap's `requires` can't refuse `--ev` with a mode that has a default, so the check is here.
-    if a.ev && !matches!(a.on_existing, OnExistingArg::IfChanged) {
-        return Err(EngineError::Usage(
-            "--ev applies only with --on-existing if-changed".into(),
-        ));
-    }
-    // The same check for `--overwrite-foreign`: only `if-changed` reads the scope.
-    if a.overwrite_foreign && !matches!(a.on_existing, OnExistingArg::IfChanged) {
-        return Err(EngineError::Usage(
-            "--overwrite-foreign applies only with --on-existing if-changed".into(),
-        ));
-    }
+    req.on_existing = a
+        .on_existing
+        .checked(a.ev, a.overwrite_foreign)
+        .map_err(EngineError::Usage)?;
     if a.overwrite_foreign {
         req.overwrite = OverwriteScope::Foreign;
     }

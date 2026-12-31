@@ -1475,18 +1475,19 @@ fn dep_ok_with(
     exists: &dyn Fn(&Path) -> bool,
 ) -> Result<(), String> {
     if let Some(state) = ran.0.get(&folded_key(key)) {
-        if !matches!(
-            state,
+        // An intentional skip can supply a dependency only while the file is actually there.
+        match state {
+            RowState::Skipped(engine::events::SkipKind::OnExistingSkip, _) => {}
             RowState::Done { .. }
-                | RowState::Copied(_)
-                | RowState::UpToDate
-                | RowState::CheckFailed
-                | RowState::Kept
-        ) {
-            return Err(state.label());
-        }
-        if slot_file.is_none() {
-            return Ok(());
+            | RowState::Copied(_)
+            | RowState::UpToDate
+            | RowState::CheckFailed
+            | RowState::Kept => {
+                if slot_file.is_none() {
+                    return Ok(());
+                }
+            }
+            _ => return Err(state.label()),
         }
     } else if !p.leaves_sets_out {
         return Err("not exported".into());

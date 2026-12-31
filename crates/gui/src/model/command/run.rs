@@ -12,11 +12,9 @@ use crate::project::ProjectDoc;
 use crate::sets_doc::SetsDoc;
 use engine::api::{BatchSummary, CancelToken, EvScope, CHECKED_IN_PLACE_FAILED};
 use engine::command_wire::{
-    ExportRequest, ExportResult, FromProgram, PlannedFile, RunPhase, RunTotals, ScanState,
-    RESULT_SCHEMA,
+    ExportRequest, ExportResult, FromProgram, RunPhase, RunTotals, ScanState, RESULT_SCHEMA,
 };
 use engine::events::{EngineEvent, EventKind, SkipKind};
-use engine::inventory::OutputState;
 use engine::manifest::output_key;
 use engine::outcome::{FileKind, FileOutcome, FileState};
 use engine::overrides::Scope;
@@ -106,12 +104,17 @@ fn result(
             return r;
         }
     };
+    m.accept = req
+        .flags
+        .accept
+        .unwrap_or(engine::policy::AcceptSuggestions::High);
     let (to, events) = channel();
     m.export_mode = Some(ExportMode {
         out: req.out.clone(),
         cancel: cancel.clone(),
         events: Some(to),
-        foreign: req.overwrite_foreign,
+        foreign: req.overwrite_foreign
+            || req.flags.on_existing == engine::api::OnExisting::Overwrite,
         ev,
         settings: match ExportSettings::try_from(&req.settings) {
             Ok(mut settings) => {
@@ -704,6 +707,11 @@ impl Export<'_> {
     ) -> Result<bool, Stop> {
         self.review(preview)?;
         let seen = inspect(self.m, self.cancel).map_err(|_| Stop::Cancelled)?;
+        if let Some(mode) = self.m.export_mode.as_mut().filter(|mode| mode.foreign) {
+            mode.approvals = approvals(&seen);
+            self.m.review_json_cache.take();
+            self.m.review_writes_cache.take();
+        }
         self.check(r, &seen)?;
         if self.req.dry_run {
             self.plan(r, &seen)?;
@@ -720,7 +728,7 @@ impl Export<'_> {
             return Err(Stop::Changed);
         }
         let skipped = self.m.undecided() > 0;
-        self.press(&seen)?;
+        self.press()?;
         // The worker has the command's token, so a cancel ends the run itself and what it wrote is recorded.
         loop {
             self.progress(match self.m.export.detail {
@@ -828,10 +836,6 @@ impl Export<'_> {
         (r.planned, r.entries) = ready::plan(m, seen, &stopped).ok_or(Stop::Cancelled)?;
         r.notes
             .extend(m.unreadable.iter().map(|w| w.message.clone()));
-        let stays = |f: &PlannedFile| {
-            use OutputState::{Current, DecidedByRun, WillWrite};
-            !matches!(f.state, WillWrite { .. } | Current | DecidedByRun(_))
-        };
         let open = !r.questions.is_empty() && !self.req.accept_questions;
         if open {
             let why = "Questions are open. Answer them, or pass --accept-questions";
@@ -839,15 +843,12 @@ impl Export<'_> {
         }
         let lacks = r.entries.iter().any(|e| e.failed);
         let short = lacks || !m.unreadable.is_empty() || m.undecided() > 0;
-        r.exit_code = i32::from(open || short || r.planned.iter().any(stays));
+        r.exit_code = i32::from(open || short || r.planned.iter().any(|f| !f.state.succeeds()));
         Ok(())
     }
 
     /// Review's Export. `Ok`: the run has started.
-    fn press(&mut self, seen: &Inspected) -> Result<(), Stop> {
-        if let Some(mode) = self.m.export_mode.as_mut().filter(|mode| mode.foreign) {
-            mode.approvals = approvals(seen);
-        }
+    fn press(&mut self) -> Result<(), Stop> {
         self.m.export_from_review();
         if self.m.export.running.is_some() {
             return Ok(());
@@ -904,11 +905,13 @@ fn ended(r: &mut ExportResult, m: &mut AppModel, skipped: bool, cancel: &CancelT
             .filter(|said| r.message.as_ref() != Some(said)),
     );
     r.run = totals(detail);
-    let lacks = r.files.iter().any(|f| f.state.is_failure())
-        || r.omissions.iter().any(|o| o.failure)
-        || !r.record_failures.is_empty()
-        || skipped
-        || unread;
+    let lacks =
+        r.files.iter().any(|f| {
+            f.state.is_failure() && f.why.as_deref() != Some(engine::api::SKIPPED_EXISTING)
+        }) || r.omissions.iter().any(|o| o.failure)
+            || !r.record_failures.is_empty()
+            || skipped
+            || unread;
     // Read last: neither the engine nor the finishers know of a cancel that came after their part.
     let cancelled = cancel.is_cancelled();
     if cancelled && r.message.is_none() {
@@ -1020,6 +1023,7 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutco
                 unread = true;
                 continue;
             }
+            Why::LeftOut if u.reason == engine::api::SKIPPED_EXISTING => FileState::Kept,
             Why::NotConverted | Why::LeftOut => continue,
         };
         if let Some(path) = &u.output {

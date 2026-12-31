@@ -253,6 +253,9 @@ fn row_state(state: &OutputState) -> RowState {
             RowState::Done { passed: true }
         }
         OutputState::Current => RowState::UpToDate,
+        OutputState::Kept(why) if why == engine::api::SKIPPED_EXISTING => {
+            RowState::Skipped(SkipKind::OnExistingSkip, why.clone())
+        }
         OutputState::Kept(why) => RowState::Skipped(SkipKind::UnknownExisting, why.clone()),
         OutputState::NotMade {
             failed: false,

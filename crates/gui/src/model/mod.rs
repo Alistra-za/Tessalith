@@ -2976,9 +2976,15 @@ impl AppModel {
         req.own_exports = self.own_exports();
         if let Some(mode) = &self.export_mode {
             req.jobs = mode.flags.jobs;
+            req.allow.clone_from(&mode.flags.allow);
             req.mem_budget = mode.flags.mem_budget;
-            req.preset_files
-                .extend(mode.settings.preset_file.iter().cloned());
+            req.preset_files.extend(
+                mode.settings
+                    .preset_file
+                    .iter()
+                    .chain(&mode.flags.preset_files)
+                    .cloned(),
+            );
             req.overrides.clone_from(&mode.settings.set);
             if !req.overrides.is_empty() {
                 req.override_files.clone_from(&mode.settings.files);
@@ -2990,7 +2996,13 @@ impl AppModel {
         if self.also_root().is_some() {
             req.skip_root = Some(self.also_location());
         }
-        req.target = None;
+        // Explicit replacement runs carry the caller's target provenance in job events.
+        // The default export keeps the project's provenance for compatibility.
+        req.target = self
+            .export_mode
+            .as_ref()
+            .filter(|m| m.flags.on_existing != engine::api::OnExisting::IfChanged)
+            .and_then(|m| m.settings.target);
         req.recursive = true;
         req.accept = self.accept;
         req.project_config_inline = Some(project.config().ok()?);
@@ -5785,6 +5797,7 @@ impl AppModel {
         req.write_only = self.write_only();
         req.validate = self.settings.validate_exports;
         if let Some(mode) = &self.export_mode {
+            req.on_existing = mode.flags.on_existing;
             req.ev.clone_from(&mode.ev);
             req.validate |= mode.flags.validate;
         }

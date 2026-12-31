@@ -1619,6 +1619,391 @@ fn selected_run(at: &Path, inputs: &[&str], to: &str, flags: &[&str]) -> ExportR
     )
 }
 
+const MODES: [&str; 3] = ["if-changed", "skip", "overwrite"];
+
+fn locked(path: &Path) -> std::fs::File {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(path)
+        .unwrap()
+}
+
+#[test]
+fn gaps_json_and_borrowed_copy_ownership() {
+    for c in CASES {
+        let p = Pair::new(case(c.kind));
+        for mode in MODES {
+            let dir = p.at.join("h").join(mode);
+            let run = |dry| {
+                let mut flags = vec!["-o", mode, "--accept-questions", "--on-existing", mode];
+                if dry {
+                    flags.push("--dry-run");
+                }
+                p.export(&flags)
+            };
+            let dry = run(true);
+            let paths: Vec<_> = dry
+                .planned
+                .iter()
+                .filter(|f| f.kind == c.kind)
+                .map(|f| f.output.clone())
+                .collect();
+            assert!(!paths.is_empty(), "{mode} {:?}: {dry:?}", c.kind);
+            assert!(!dir.exists());
+            let check = |r: &ExportResult, state| {
+                for path in &paths {
+                    assert!(
+                        r.files.iter().any(|f| f.path == *path && f.state == state),
+                        "{path:?} wanted {state:?}: {r:?}"
+                    );
+                }
+            };
+            check(&run(false), FileState::Created);
+            let read = || {
+                paths
+                    .iter()
+                    .map(|p| std::fs::read(p).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            let ours = read();
+            check(&run(false), FileState::Current);
+            for path in &paths {
+                std::fs::write(path, br#"{"mine":true}"#).unwrap();
+            }
+            let locks: Vec<_> = paths.iter().map(|p| locked(p)).collect();
+            let blocked = run(false);
+            assert_eq!(blocked.exit_code, 1, "{blocked:?}");
+            if blocked.blocks.is_empty() {
+                check(&blocked, FileState::Kept);
+            } else {
+                assert!(
+                    blocked.blocks.iter().any(|b| b.text.contains("can't read")
+                        && paths
+                            .iter()
+                            .any(|p| b.text.contains(p.file_name().unwrap().to_str().unwrap()))),
+                    "{blocked:?}"
+                );
+            }
+            drop(locks);
+            let edited = read();
+            assert!(edited.iter().all(|bytes| bytes == br#"{"mine":true}"#));
+            for recorded in [true, false] {
+                if !recorded {
+                    std::fs::remove_file(p.root("h").join("_sdc/generated.json")).unwrap();
+                    for path in &paths {
+                        std::fs::write(path, br#"{"mine":true}"#).unwrap();
+                    }
+                }
+                let replace = mode == "overwrite";
+                let dry = run(true);
+                for path in &paths {
+                    let row = dry
+                        .planned
+                        .iter()
+                        .find(|f| f.output == *path)
+                        .unwrap_or_else(|| panic!("{mode} {path:?}: {dry:?}"));
+                    assert!(
+                        matches!(row.state, OutputState::DecidedByRun(_))
+                            || matches!(row.state, OutputState::Kept(_)) != replace,
+                        "{mode} {row:?}"
+                    );
+                }
+                assert!(read() == edited);
+                check(
+                    &run(false),
+                    if replace {
+                        FileState::Replaced
+                    } else {
+                        FileState::Kept
+                    },
+                );
+                assert!(
+                    read()
+                        == if replace {
+                            ours.clone()
+                        } else {
+                            edited.clone()
+                        }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn gaps_dds_and_also_copy_ownership() {
+    for flags in [&[][..], &["--manual"], &["--target", "cs"]] {
+        let also = flags.contains(&"--target");
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        let src = at.join(if also {
+            "Mod/textures/a/cup_n.png"
+        } else {
+            "Mod/textures/a/cup.png"
+        });
+        support::colour(&src, 73);
+        if also {
+            std::fs::write(at.join("Mod/sdc.toml"), "[export]\nalso=['vanilla']\n").unwrap();
+        }
+        for mode in MODES {
+            let export = |to, dry| {
+                let mut args = [flags, &["--on-existing", mode]].concat();
+                if dry {
+                    args.push("--dry-run");
+                }
+                selected_run(&at, &["Mod"], to, &args)
+            };
+            let path = |to: &str| {
+                at.join(to).join(if also {
+                    "Mod Vanilla/textures/a/cup_n.dds"
+                } else {
+                    "textures/a/cup.dds"
+                })
+            };
+            let test = |to, kept, code| {
+                let dry = export(to, true);
+                let row = dry
+                    .planned
+                    .iter()
+                    .find(|f| f.output == path(to))
+                    .unwrap_or_else(|| panic!("{dry:?}"));
+                // A new PBR source leaves the Vanilla copy to the run (PX17).
+                let deferred = also && mode == "if-changed" && to != mode;
+                if deferred {
+                    assert!(matches!(row.state, OutputState::DecidedByRun(_)), "{row:?}");
+                }
+                assert_eq!(
+                    matches!(row.state, OutputState::Kept(_)),
+                    kept && !deferred,
+                    "{mode} {flags:?} {row:?}"
+                );
+                let real = export(to, false);
+                assert_eq!(
+                    (dry.exit_code, real.exit_code),
+                    (if deferred { 0 } else { code }, code),
+                    "{mode} {flags:?} {row:?} {:?}",
+                    real.files
+                );
+                let f = real
+                    .files
+                    .iter()
+                    .find(|f| f.path == path(to))
+                    .unwrap_or_else(|| panic!("{real:?}"));
+                assert_eq!(f.state == FileState::Kept, kept, "{f:?}");
+            };
+            support::colour(&src, 73);
+            test(mode, false, 0);
+            let file = path(mode);
+            let old = std::fs::read(&file).unwrap();
+            if also {
+                assert!(
+                    records(&at.join(mode))
+                        .iter()
+                        .any(|(_, v, p)| *p == file && !v["copied_from"].is_null()),
+                    "{mode} {file:?}"
+                );
+                support::flat(&src);
+            } else {
+                support::colour(&src, 186);
+            }
+            test(mode, mode == "skip", 0);
+            assert_eq!(std::fs::read(&file).unwrap() == old, mode == "skip");
+            for to in [mode, &format!("{mode}-foreign")] {
+                let file = path(to);
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(&file, b"foreign").unwrap();
+                let lock = locked(&file);
+                if mode == "skip" {
+                    test(to, true, 0);
+                } else {
+                    for dry in [true, false] {
+                        let r = export(to, dry);
+                        if flags.contains(&"--manual") {
+                            assert_eq!(r.exit_code, 1, "{r:?}");
+                            assert!(
+                                r.planned
+                                    .iter()
+                                    .any(|f| matches!(f.state, OutputState::Failed(_)))
+                                    || r.files.iter().any(|f| f.state == FileState::Kept),
+                                "{r:?}"
+                            );
+                        } else {
+                            assert_eq!(r.exit_code, 1, "{r:?}");
+                            assert!(
+                                r.blocks.iter().any(|b| b
+                                    .text
+                                    .contains(file.file_name().unwrap().to_str().unwrap())
+                                    && b.text.contains("could not be read")),
+                                "{r:?}"
+                            );
+                        }
+                    }
+                }
+                drop(lock);
+                assert_eq!(std::fs::read(&file).unwrap(), b"foreign");
+                test(to, mode != "overwrite", i32::from(mode == "if-changed"));
+                assert_eq!(
+                    std::fs::read(&file).unwrap() == b"foreign",
+                    mode != "overwrite"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn gaps_suggestions_wait_even_for_high_names() {
+    for also in ["", "[export]\nalso=['vanilla']"] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        support::colour(&at.join(STEEL_PNG), 129);
+        std::fs::write(at.join("Mod/sdc.toml"), also).unwrap();
+        for level in ["none", "high"] {
+            for dry in [true, false] {
+                let mut args = vec!["--accept-suggestions", level];
+                if dry {
+                    args.push("--dry-run");
+                }
+                let r = selected_run(&at, &["Mod"], "out", &args);
+                assert_eq!(r.exit_code, i32::from(level == "none"), "{r:?}");
+                assert_eq!(r.questions.is_empty(), level == "high", "{r:?}");
+                assert_eq!(at.join("out").exists(), level == "high" && !dry);
+            }
+        }
+    }
+}
+
+#[test]
+fn gaps_allow_and_preset_files() {
+    for (config, extra) in [
+        ("", &[][..]),
+        ("[export]\nalso=['vanilla']", &[]),
+        ("", &["--manual"]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        let wall = at.join("Mod/textures/a/wall_ultra.png");
+        std::fs::create_dir_all(wall.parent().unwrap()).unwrap();
+        image::RgbImage::from_pixel(2, 2, image::Rgb([128, 128, 255]))
+            .save(wall)
+            .unwrap();
+        std::fs::write(at.join("Mod/sdc.toml"), config).unwrap();
+        for (id, suffix) in [("first", "ultra"), ("second", "extra")] {
+            std::fs::write(at.join(format!("{id}.toml")),format!("schema_version=1\nid='{id}'\nversion='1.0.0'\nbase='cs-quality'\n[suffix_aliases]\n{suffix}='n'\n[subtypes.normal]\nmips={{levels=1}}\n")).unwrap();
+        }
+        if extra.is_empty() {
+            support::colour(&at.join("Mod/textures/a/rock_i.png"), 92);
+        }
+        let mut args = [
+            extra,
+            &[
+                "--preset-file",
+                "first.toml",
+                "--preset-file",
+                "second.toml",
+                "--allow",
+                "SUG-LOW-CONFIDENCE",
+                "--allow",
+                "DIM-SMALL",
+            ],
+        ]
+        .concat();
+        if extra.is_empty() {
+            args.extend([
+                "--save",
+                "--target",
+                "cs",
+                "--on-existing",
+                "skip",
+                "--accept-suggestions",
+                "high",
+            ]);
+        }
+        for dry in [true, false] {
+            let mut flags = args.clone();
+            if dry {
+                flags.push("--dry-run");
+            }
+            let r = selected_run(&at, &["Mod"], "out", &flags);
+            assert_eq!(r.exit_code, 0, "{r:?}");
+            let root = if config.is_empty() {
+                "out"
+            } else {
+                "out/Mod PBR"
+            };
+            let out = at.join(root).join("textures/a");
+            let names: &[&str] = if extra.is_empty() {
+                &["wall_n.dds", "rock_i.dds"]
+            } else {
+                &["wall_ultra.dds"]
+            };
+            for name in names {
+                let p = out.join(name);
+                assert_eq!(r.planned.iter().any(|f| f.output == p), dry, "{p:?} {r:?}");
+                assert_eq!(p.is_file(), !dry, "{r:?}");
+            }
+            let text = std::fs::read_to_string(at.join("Mod/sdc.toml")).unwrap();
+            assert!(
+                ["allow", "first", "skip", "high"]
+                    .iter()
+                    .all(|s| !text.contains(s)),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn gaps_facegen_composer_jobs_and_bytes() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("faces/head.png"), 81);
+    let run = |verb| {
+        let o = sdc(
+            &at,
+            &at.join("app"),
+            &[
+                verb,
+                at.join("faces").to_str().unwrap(),
+                "-o",
+                at.join("out").to_str().unwrap(),
+                "--target",
+                "cs",
+                "--on-existing",
+                "overwrite",
+                "--json",
+                "--set",
+                "file:head.png.subtype=diffuse",
+            ],
+        )
+        .output()
+        .unwrap();
+        let (code, out, err) = ended(o);
+        assert_eq!(code, 0, "{err}");
+        let jobs: Vec<Value> = out
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap())
+            .filter(|e| e["job_key"].is_string())
+            .map(|mut e| {
+                for field in ["seq", "batch", "ts"] {
+                    e.as_object_mut().unwrap().remove(field);
+                }
+                e
+            })
+            .collect();
+        assert!(jobs.iter().any(|e| e["kind"] == "file_planned"));
+        assert!(jobs.iter().any(|e| e["kind"] == "file_done"));
+        (jobs, std::fs::read(at.join("out/head.dds")).unwrap())
+    };
+    let (jobs, dds) = run("convert");
+    std::fs::write(at.join("out/head.dds"), b"other").unwrap();
+    let (actual, bytes) = run("export");
+    assert_eq!(actual, jobs);
+    assert!(bytes == dds);
+}
+
 fn metal(at: &Path) {
     let dir = at.join("Mod/textures/a");
     for name in ["steel", "iron"] {
@@ -1787,6 +2172,8 @@ fn the_other_sets_entries_stay() {
     for flags in [
         &[][..],
         &["--set", "format=bc7"],
+        &["--on-existing", "overwrite"],
+        &["--on-existing", "skip"],
         &["--preset", "cs-compact"],
         &["--target", "vanilla"],
         &["--target", "cs"],
@@ -3405,6 +3792,8 @@ fn manual_spares_an_input_even_with_overwrite_foreign() {
         for flags in [
             &["--overwrite-foreign", "--dry-run"][..],
             &["--overwrite-foreign"],
+            &["--on-existing", "overwrite", "--dry-run"],
+            &["--on-existing", "overwrite"],
         ] {
             let r = manual(&at, &["dir1/a.png", "dir2/a.dds"], out, flags);
             assert!(

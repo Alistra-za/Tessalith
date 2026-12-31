@@ -1,9 +1,10 @@
 //! `sdc export` (Note PX): the window's Export of a whole project, done by the hidden `tessalith.exe`.
-use crate::args::ExportArgs;
+use crate::args::{ExportArgs, OnExistingArg};
 use crate::hidden::HiddenError;
 use crate::human::{done_line, skip_line, HumanSink};
 use crate::summary::{below, plural, Outcome, Progress, Summary, LIST_MAX, MORE};
 use crate::{also_outcome, also_totals, cancel, closing_text, errors, hidden, not_written};
+use clap::ValueEnum;
 use engine::also::{AlsoSummary, NOT_WRITTEN, NO_PBR_SETS};
 use engine::api::{BatchSummary, CancelToken, EngineError};
 use engine::codes::Code;
@@ -138,6 +139,13 @@ fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
 
 /// The request, with whole paths: the program has a working folder of its own.
 fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
+    let on_existing = a
+        .on_existing
+        .unwrap_or(OnExistingArg::IfChanged)
+        .checked(a.ev, a.overwrite_foreign)?;
+    if a.manual && a.accept_suggestions.is_some() {
+        return Err("--accept-suggestions cannot be used with --manual".into());
+    }
     if a.ignore_suffixes && !a.manual {
         return Err("--ignore-suffixes needs --manual".into());
     }
@@ -167,6 +175,7 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
     };
     let mut bad = vec![];
     let settings = crate::args::overrides(&a.set, &mut bad);
+    let allow = a.warnings.codes(&mut bad);
     if !bad.is_empty() {
         return Err(errors::explain(&bad.join("\n")));
     }
@@ -179,10 +188,16 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
             &files,
         )?;
     }
+    let preset_files = a
+        .extra
+        .preset_file
+        .iter()
+        .map(|p| whole("--preset-file", p))
+        .collect::<Result<Vec<_>, _>>()?;
     let preset = a
         .preset
         .as_deref()
-        .map(checked_preset)
+        .map(|p| checked_preset(p, &a.extra.preset_file))
         .transpose()
         .map_err(|why| errors::explain(&why))?;
     let out = a.output.as_deref();
@@ -202,6 +217,10 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
             set: a.set.clone(),
         },
         flags: RunFlags {
+            on_existing,
+            accept: a.accept_suggestions.map(Into::into),
+            allow,
+            preset_files,
             jobs: a.jobs.unwrap_or_default(),
             mem_budget: a
                 .mem_budget
@@ -216,16 +235,18 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
 }
 
 /// Check the selected id against the same user presets the hidden program will load.
-fn checked_preset(p: &str) -> Result<String, String> {
+fn checked_preset(p: &str, extra: &[PathBuf]) -> Result<String, String> {
     use engine::presets::preset_file_id;
-    let (id, files) = if p.to_ascii_lowercase().ends_with(".toml") {
+    let (id, mut files) = if p.to_ascii_lowercase().ends_with(".toml") {
         (preset_file_id(p)?, vec![PathBuf::from(p)])
     } else {
         (Some(p.to_string()), vec![])
     };
+    let selected = files.first().cloned();
+    files.extend_from_slice(extra);
     crate::args::check_selected_preset(p, id.as_deref(), &files)?;
-    match files.first() {
-        Some(path) => Ok(whole("--preset", path)?.display().to_string()),
+    match selected {
+        Some(path) => Ok(whole("--preset", &path)?.display().to_string()),
         None => Ok(p.into()),
     }
 }
@@ -357,6 +378,26 @@ fn report<W: Write + Send>(
     }
     r.settings
         .extend(a.set.iter().map(|s| format!("--set {s}")));
+    r.settings.extend(
+        a.extra
+            .preset_file
+            .iter()
+            .map(|p| format!("--preset-file {}", p.display())),
+    );
+    r.settings
+        .extend(a.warnings.allow.iter().map(|c| format!("--allow {c}")));
+    if let Some(level) = a.accept_suggestions {
+        r.settings.push(format!(
+            "--accept-suggestions {}",
+            level.to_possible_value().unwrap().get_name()
+        ));
+    }
+    if let Some(mode) = a.on_existing {
+        r.settings.push(format!(
+            "--on-existing {}",
+            mode.to_possible_value().unwrap().get_name()
+        ));
+    }
     if let Some(jobs) = a.jobs {
         r.settings.push(format!("--jobs {jobs}"));
     }
@@ -671,9 +712,12 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
     if !r.settings.is_empty() {
         t.line(&format!("Settings of this run: {}", r.settings.join(" ")));
     }
-    let hint = match a.overwrite_foreign {
-        true => STILL_KEPT_HINT,
-        false => KEPT_HINT,
+    let hint = match a.on_existing {
+        Some(mode @ (OnExistingArg::Skip | OnExistingArg::Overwrite)) => {
+            not_written::convert_hint(mode)
+        }
+        _ if a.overwrite_foreign => STILL_KEPT_HINT,
+        _ => KEPT_HINT,
     };
     t.list("Blocks", r.blocks.iter().map(|i| issue(i, true)), "");
     let (title, fix) = match a.accept_questions {

@@ -9,7 +9,7 @@ use engine::command_wire::{
     ExportRequest, ExportResult, FromProgram, Manual, PlannedFile, RunTotals,
 };
 use engine::events::{new_batch_id, EngineEvent, EventKind, EventSink, Reporter, SkipKind};
-use engine::inventory::{inventory, OutputState};
+use engine::inventory::inventory;
 use engine::outcome::{FileKind, FileOutcome, FileState};
 use engine::session::AnalysisCache;
 use engine::unmade::Why;
@@ -36,6 +36,11 @@ fn request(req: &ExportRequest, mode: Manual) -> Result<BatchRequest, String> {
     batch.target = s.target;
     batch.preset = s.preset;
     batch.preset_files.extend(s.preset_file);
+    batch
+        .preset_files
+        .extend_from_slice(&req.flags.preset_files);
+    batch.allow.clone_from(&req.flags.allow);
+    batch.on_existing = req.flags.on_existing;
     batch.overrides = s.set;
     batch.recursive = true;
     batch.validate = req.flags.validate;
@@ -72,12 +77,7 @@ pub fn manual(
             r.notes = list.notices;
             r.notes.extend(list.unread);
             for row in list.outputs {
-                short |= !matches!(
-                    row.state,
-                    OutputState::WillWrite { .. }
-                        | OutputState::Current
-                        | OutputState::DecidedByRun(_)
-                );
+                short |= !row.state.succeeds();
                 r.planned.push(PlannedFile {
                     kind: FileKind::Dds,
                     phase: row.phase,
@@ -155,6 +155,10 @@ pub fn manual(
             if u.why == Why::Unreadable {
                 r.notes.push(u.reason.clone());
                 r.exit_code = 1;
+            } else if u.reason == engine::api::SKIPPED_EXISTING {
+                if let Some(path) = &u.output {
+                    row(path, FileState::Kept, u.reason.clone());
+                }
             } else if matches!(u.why, Why::Failed | Why::NotRun | Why::Recipe) {
                 let Some(path) = &u.output else {
                     continue;

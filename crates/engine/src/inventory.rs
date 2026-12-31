@@ -65,6 +65,16 @@ pub enum OutputState {
     Failed(String),
 }
 
+impl OutputState {
+    /// An intentional skip leaves the export complete, unlike an ownership refusal.
+    pub fn succeeds(&self) -> bool {
+        matches!(
+            self,
+            Self::WillWrite { .. } | Self::Current | Self::DecidedByRun(_)
+        ) || matches!(self, Self::Kept(why) if why == SKIPPED_EXISTING)
+    }
+}
+
 /// Another owner of a path or a detail slot, named by the one that lost it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Owner {
