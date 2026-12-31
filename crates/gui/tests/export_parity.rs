@@ -3519,7 +3519,7 @@ fn manual_accepts_a_single_strip_as_a_cube() {
     assert_eq!(caps & 0xfe00, 0xfe00);
 }
 
-fn named_project(at: &Path, names: &str, config: &str, sets: &str) {
+pub(crate) fn named_project(at: &Path, names: &str, config: &str, sets: &str) {
     for n in names.split_whitespace() {
         let path = at.join(format!("Mod/textures/pbr/a/{n}.png"));
         if n.ends_with("_n") {

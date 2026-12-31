@@ -469,38 +469,8 @@ fn checked_property(s: &str) -> Result<String, String> {
     Ok(s.to_owned())
 }
 
-#[derive(Args)]
-pub struct StatusArgs {
-    pub folder: PathBuf,
-    /// List every problem and show the full lists.
-    #[arg(long, conflicts_with = "json")]
-    pub verbose: bool,
-    /// Print one JSON object.
-    #[arg(long)]
-    pub json: bool,
-}
-
-#[derive(Args)]
-pub struct ExportArgs {
-    /// One project folder, or files in the same project. Files select whole sets and their lenders.
-    /// With --manual, any mix of files and folders, including their subfolders.
-    #[arg(required = true, value_name = "INPUT")]
-    pub inputs: Vec<PathBuf>,
-    /// Compress files and folders one image at a time. Requires -o. Ignores projects and sets.
-    #[arg(long)]
-    pub manual: bool,
-    /// With --manual, ignore types and conventions from names and folders. Give a type with --set.
-    #[arg(long)]
-    pub ignore_suffixes: bool,
-    /// Save --set, --target and --preset (id only) in the project before exporting.
-    /// They stay saved even if a question or block stops export. --dry-run only previews the edit.
-    /// --on-existing, --allow, --preset-file and --accept-suggestions apply only to this run and are never saved.
-    #[arg(long)]
-    pub save: bool,
-    /// Export folder for this run (default: export_folder in sdc-project.toml). With `[export] also` in `sdc.toml`, the
-    /// folder the PBR, Vanilla and CM folders go in (default: also_location, else export_folder).
-    #[arg(short = 'o', long)]
-    pub output: Option<PathBuf>,
+#[derive(Args, Default)]
+pub struct ProjectArgs {
     /// Target (default: from the configs or the selected preset, finally `cs`).
     #[arg(long, value_enum)]
     pub target: Option<TargetArg>,
@@ -520,16 +490,58 @@ pub struct ExportArgs {
     #[arg(long = "set")]
     pub set: Vec<String>,
     /// Use this file in place of the project's sdc.toml for this run. A file with [files] entries
-    /// must be in the project folder. Unavailable with --save and --manual.
+    /// must be in the project folder.
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
     #[command(flatten)]
     pub extra: ExtraPresets,
     #[command(flatten)]
     pub warnings: AllowedWarnings,
-    /// Accept High-confidence types (default high), or leave all suggested types waiting (none). Unavailable with --manual.
+    /// Accept High-confidence types (default high), or leave all suggested types waiting (none).
     #[arg(long, value_enum)]
     pub accept_suggestions: Option<AcceptArg>,
+}
+
+#[derive(Args)]
+pub struct StatusArgs {
+    /// One folder, or files. Images select whole sets and their lenders in one project.
+    /// Named DDS files get header and mip statistics. A folder gets a count and header problems.
+    #[arg(required = true, value_name = "INPUT")]
+    pub inputs: Vec<PathBuf>,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+    /// Show each texture, every problem and the full lists.
+    #[arg(long, conflicts_with = "json")]
+    pub verbose: bool,
+    /// Print one JSON object.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Default)]
+pub struct ExportArgs {
+    /// One project folder, or files in the same project. Files select whole sets and their lenders.
+    /// With --manual, any mix of files and folders, including their subfolders.
+    #[arg(required = true, value_name = "INPUT")]
+    pub inputs: Vec<PathBuf>,
+    /// Compress files and folders one image at a time. Requires -o. Ignores projects and sets.
+    /// Unavailable with --config and --accept-suggestions.
+    #[arg(long)]
+    pub manual: bool,
+    /// With --manual, ignore types and conventions from names and folders. Give a type with --set.
+    #[arg(long)]
+    pub ignore_suffixes: bool,
+    /// Save --set, --target and --preset (id only) in the project before exporting. Unavailable with --config.
+    /// They stay saved even if a question or block stops export. --dry-run only previews the edit.
+    /// --on-existing, --allow, --preset-file and --accept-suggestions apply only to this run and are never saved.
+    #[arg(long)]
+    pub save: bool,
+    /// Export folder for this run (default: export_folder in sdc-project.toml). With `[export] also` in `sdc.toml`, the
+    /// folder the PBR, Vanilla and CM folders go in (default: also_location, else export_folder).
+    #[arg(short = 'o', long)]
+    pub output: Option<PathBuf>,
+    #[command(flatten)]
+    pub project: ProjectArgs,
     /// Default if-changed. Skip keeps existing DDS outputs and Also copies. Overwrite re-encodes every DDS
     /// and permits replacing edited and foreign outputs, including JSON and borrowed copies.
     #[arg(long, value_enum)]

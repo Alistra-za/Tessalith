@@ -34,21 +34,7 @@ pub fn run(a: &ExportArgs) -> Result<i32, EngineError> {
         );
     }
     let request = request(a).map_err(EngineError::Usage)?;
-    use engine::command_wire::{write_frame, ToProgram, MAX_REQUEST, PROTOCOL};
-    let mut line = Vec::new();
-    write_frame(
-        &mut line,
-        &ToProgram::Request {
-            protocol: PROTOCOL,
-            command: Command::Export(Box::new(request.clone())),
-        },
-    )
-    .map_err(|e| EngineError::Usage(e.to_string()))?;
-    if line.len() > MAX_REQUEST {
-        return Err(EngineError::Usage(
-            "The export request is too long. Give fewer files or settings".into(),
-        ));
-    }
+    check_size("export", Command::Export(Box::new(request.clone())))?;
     let program = hidden::find().map_err(EngineError::Usage)?;
     report(
         a,
@@ -57,6 +43,25 @@ pub fn run(a: &ExportArgs) -> Result<i32, EngineError> {
         std::io::stderr(),
         |command, on| hidden::run(program, command, &cancel, on),
     )
+}
+
+pub(super) fn check_size(name: &str, command: Command) -> Result<(), EngineError> {
+    use engine::command_wire::{write_frame, ToProgram, MAX_REQUEST, PROTOCOL};
+    let mut line = Vec::new();
+    write_frame(
+        &mut line,
+        &ToProgram::Request {
+            protocol: PROTOCOL,
+            command,
+        },
+    )
+    .map_err(|e| EngineError::Usage(e.to_string()))?;
+    if line.len() > MAX_REQUEST {
+        return Err(EngineError::Usage(format!(
+            "The {name} request is too long. Give fewer files or settings"
+        )));
+    }
+    Ok(())
 }
 
 fn project_above(
@@ -138,8 +143,8 @@ fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
 }
 
 /// The request, with whole paths: the program has a working folder of its own.
-fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
-    if a.config.is_some() {
+pub(super) fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
+    if a.project.config.is_some() {
         if a.manual {
             return Err("--config cannot be used with --manual".into());
         }
@@ -151,17 +156,18 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         .on_existing
         .unwrap_or(OnExistingArg::IfChanged)
         .checked(a.ev, a.overwrite_foreign)?;
-    if a.manual && a.accept_suggestions.is_some() {
+    if a.manual && a.project.accept_suggestions.is_some() {
         return Err("--accept-suggestions cannot be used with --manual".into());
     }
     if a.ignore_suffixes && !a.manual {
         return Err("--ignore-suffixes needs --manual".into());
     }
     if a.save && !a.manual {
-        if a.set.is_empty() && a.target.is_none() && a.preset.is_none() {
+        if a.project.set.is_empty() && a.project.target.is_none() && a.project.preset.is_none() {
             return Err("--save needs --set, --target or --preset".into());
         }
-        if a.preset
+        if a.project
+            .preset
             .as_ref()
             .is_some_and(|p| p.to_ascii_lowercase().ends_with(".toml"))
         {
@@ -182,8 +188,8 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         inputs(&a.inputs)?
     };
     let mut bad = vec![];
-    let settings = crate::args::overrides(&a.set, &mut bad);
-    let allow = a.warnings.codes(&mut bad);
+    let settings = crate::args::overrides(&a.project.set, &mut bad);
+    let allow = a.project.warnings.codes(&mut bad);
     if !bad.is_empty() {
         return Err(errors::explain(&bad.join("\n")));
     }
@@ -197,15 +203,17 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         )?;
     }
     let preset_files = a
+        .project
         .extra
         .preset_file
         .iter()
         .map(|p| whole("--preset-file", p))
         .collect::<Result<Vec<_>, _>>()?;
     let preset = a
+        .project
         .preset
         .as_deref()
-        .map(|p| checked_preset(p, &a.extra.preset_file))
+        .map(|p| checked_preset(p, &a.project.extra.preset_file))
         .transpose()
         .map_err(|why| errors::explain(&why))?;
     let out = a.output.as_deref();
@@ -220,18 +228,19 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         overwrite_foreign: a.overwrite_foreign,
         ev: a.ev,
         settings: RunSettings {
-            target: a.target.map(Into::into),
+            target: a.project.target.map(Into::into),
             preset,
-            set: a.set.clone(),
+            set: a.project.set.clone(),
         },
         flags: RunFlags {
             config: a
+                .project
                 .config
                 .as_deref()
                 .map(|p| whole("--config", p))
                 .transpose()?,
             on_existing,
-            accept: a.accept_suggestions.map(Into::into),
+            accept: a.project.accept_suggestions.map(Into::into),
             allow,
             preset_files,
             jobs: a.jobs.unwrap_or_default(),
@@ -321,7 +330,7 @@ fn report<W: Write + Send>(
         } else {
             manual_words
         })
-    } else if a.config.is_some() {
+    } else if a.project.config.is_some() {
         Summary::new(std::slice::from_ref(&request.folder), true).for_export(config_words)
     } else {
         summary_of(&request.folder)
@@ -329,7 +338,7 @@ fn report<W: Write + Send>(
     let each = a.verbose.then(|| {
         if a.manual {
             HumanSink::new().wording(manual_words)
-        } else if a.config.is_some() {
+        } else if a.project.config.is_some() {
             HumanSink::new().wording(config_words)
         } else {
             each_line()
@@ -383,30 +392,36 @@ fn report<W: Write + Send>(
     if a.save {
         r.settings.push("--save".into());
     }
-    if let Some(target) = a.target {
+    if let Some(target) = a.project.target {
         let name = match target {
             crate::args::TargetArg::Cs => "cs",
             crate::args::TargetArg::Vanilla => "vanilla",
         };
         r.settings.push(format!("--target {name}"));
     }
-    if let Some(p) = &a.preset {
+    if let Some(p) = &a.project.preset {
         r.settings.push(format!("--preset {p}"));
     }
     r.settings
-        .extend(a.set.iter().map(|s| format!("--set {s}")));
+        .extend(a.project.set.iter().map(|s| format!("--set {s}")));
     r.settings.extend(
-        a.extra
+        a.project
+            .extra
             .preset_file
             .iter()
             .map(|p| format!("--preset-file {}", p.display())),
     );
-    r.settings
-        .extend(a.warnings.allow.iter().map(|c| format!("--allow {c}")));
-    if let Some(path) = &a.config {
+    r.settings.extend(
+        a.project
+            .warnings
+            .allow
+            .iter()
+            .map(|c| format!("--allow {c}")),
+    );
+    if let Some(path) = &a.project.config {
         r.settings.push(format!("--config {}", path.display()));
     }
-    if let Some(level) = a.accept_suggestions {
+    if let Some(level) = a.project.accept_suggestions {
         r.settings.push(format!(
             "--accept-suggestions {}",
             level.to_possible_value().unwrap().get_name()
@@ -629,7 +644,7 @@ fn plan_state(state: &OutputState, args: Option<&ExportArgs>) -> (&'static str, 
         OutputState::NotMade { code, reason, .. } => {
             let words: crate::human::Words = if manual {
                 manual_words
-            } else if args.is_some_and(|a| a.config.is_some()) {
+            } else if args.is_some_and(|a| a.project.config.is_some()) {
                 config_words
             } else {
                 words
@@ -771,7 +786,7 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
         issue_with(
             i,
             fix,
-            if a.config.is_some() {
+            if a.project.config.is_some() {
                 config_words
             } else {
                 words

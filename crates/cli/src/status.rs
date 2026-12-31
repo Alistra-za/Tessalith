@@ -17,14 +17,46 @@ pub fn run(a: StatusArgs) -> Result<i32, EngineError> {
             "warning: could not install the Ctrl-C handler ({e}); Ctrl-C will end sdc immediately"
         );
     }
-    let folder = whole("The project folder", &a.folder).map_err(EngineError::Usage)?;
+    let (dds, inputs): (Vec<_>, Vec<_>) = a
+        .inputs
+        .into_iter()
+        .partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds")) && !p.is_dir());
+    if !dds.is_empty() && inputs.iter().any(|p| p.is_dir()) {
+        return Err(EngineError::Usage("Give one folder or files".into()));
+    }
+    // Keep the single missing folder's status result, including its project path.
+    let mut req = if inputs.is_empty() {
+        StatusRequest::default()
+    } else if inputs.len() == 1 && !inputs[0].exists() {
+        StatusRequest {
+            folder: whole("The project folder", &inputs[0]).map_err(EngineError::Usage)?,
+            ..Default::default()
+        }
+    } else {
+        let req = crate::export::request(&crate::args::ExportArgs {
+            inputs,
+            project: a.project,
+            dry_run: true,
+            ..Default::default()
+        })
+        .map_err(EngineError::Usage)?;
+        StatusRequest {
+            folder: req.folder,
+            files: req.files,
+            settings: req.settings,
+            flags: req.flags,
+            ..Default::default()
+        }
+    };
+    req.dds = dds
+        .iter()
+        .map(|p| whole("DDS file", p))
+        .collect::<Result<_, _>>()
+        .map_err(EngineError::Usage)?;
+    let command = Command::Status(Box::new(req));
+    crate::export::check_size("status", command.clone())?;
     let program = hidden::find().map_err(EngineError::Usage)?;
-    let r = match hidden::run(
-        program,
-        Command::Status(StatusRequest { folder }),
-        &cancel,
-        &mut |_| {},
-    ) {
+    let r = match hidden::run(program, command, &cancel, &mut |_| {}) {
         Ok(CommandResult::Status(r)) => r,
         Ok(other) => {
             return Err(EngineError::Fatal(
@@ -62,6 +94,13 @@ fn text(r: &StatusResult, verbose: bool) -> String {
         t: String::new(),
         max: if verbose { usize::MAX } else { LIST_MAX },
     };
+    for report in &r.dds {
+        t.t.push_str(&crate::verbs::dds_text(report));
+    }
+    if r.project.as_os_str().is_empty() {
+        return t.t;
+    }
+    t.t.push_str(&crate::summary::dds_files_text(&r.dds_in_folders, t.max));
     t.line(&format!(
         "{} ({}, {})",
         r.project.display(),
@@ -89,9 +128,44 @@ fn text(r: &StatusResult, verbose: bool) -> String {
     let waits = textures.clone().filter(|i| i.waits).count();
     t.line(&format!(
         "Textures {} ({} loose, {waits} waiting)",
-        textures.count(),
+        textures.clone().count(),
         r.loose.len()
     ));
+    if verbose {
+        use crate::verbs::tag;
+        for i in textures {
+            if i.subtype.is_none()
+                && std::path::Path::new(&i.key)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
+            {
+                continue;
+            }
+            t.line(&i.key);
+            match &i.suggestion {
+                Some(g) => t.line(&format!(
+                    "  suggested {} ({} confidence: {})",
+                    g.subtype.id(),
+                    tag!(&g.confidence),
+                    g.reason
+                )),
+                None => t.line("  no suggestion"),
+            }
+            t.line(&format!(
+                "  type {}  format {}  tag {}  alpha {}  output {}",
+                i.subtype.as_deref().unwrap_or("-"),
+                i.format.as_deref().unwrap_or("-"),
+                tag!(&i.color_tag),
+                tag!(&i.alpha_policy),
+                i.output
+                    .as_ref()
+                    .map_or_else(|| "-".into(), |p| p.display().to_string())
+            ));
+            for w in &i.warnings {
+                t.line(&format!("  {}", crate::human::warning_line(None, w)));
+            }
+        }
+    }
     for (title, rows) in [
         ("Blocks", &r.blocks),
         ("Questions for sdc export", &r.questions),

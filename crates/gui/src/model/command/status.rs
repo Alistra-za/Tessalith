@@ -1,7 +1,7 @@
 //! Read the settled project and Review, without starting a run.
 use super::super::{
     bottom::{self, At, Level, Problem},
-    items::ItemStatus,
+    items::{ItemKind, ItemStatus},
     sets, AppModel, TextureItem,
 };
 use super::{check, inventory, ready, run};
@@ -13,10 +13,18 @@ use std::collections::HashSet;
 
 pub fn status_error(req: &StatusRequest, exit_code: i32, message: String) -> StatusResult {
     StatusResult {
-        schema: RESULT_SCHEMA,
-        command: "status".into(),
         exit_code,
         message: Some(message),
+        ..empty(req)
+    }
+}
+
+fn empty(req: &StatusRequest) -> StatusResult {
+    StatusResult {
+        schema: RESULT_SCHEMA,
+        command: "status".into(),
+        exit_code: 0,
+        message: None,
         project: req.folder.clone(),
         target: engine::config::Target::Cs,
         preset: String::new(),
@@ -32,16 +40,24 @@ pub fn status_error(req: &StatusRequest, exit_code: i32, message: String) -> Sta
         nif_drafts: vec![],
         scan: ScanState::None,
         notes: vec![],
+        dds: vec![],
+        dds_in_folders: Default::default(),
     }
 }
 
 fn texture(i: &TextureItem) -> TextureStatus {
-    let profile = i.job.as_ref().filter(|_| !i.waiting).map(|j| &j.profile);
+    let job = i.job.as_ref();
+    let profile = job.filter(|_| !i.waiting).map(|j| &j.profile);
     TextureStatus {
         key: i.key.clone(),
         subtype: profile.map(|p| p.subtype.id().into()),
         format: profile.map(|p| p.format.id().into()),
         waits: i.status == ItemStatus::NeedsDecision,
+        suggestion: job.and_then(|j| j.suggestions.first()).cloned(),
+        color_tag: profile.map(|p| p.color.tag),
+        alpha_policy: profile.map(|p| p.alpha.policy),
+        output: job.map(|j| j.output.clone()),
+        warnings: i.warnings.clone(),
     }
 }
 
@@ -88,6 +104,47 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
     if cancel.is_cancelled() {
         return cancelled();
     }
+    let mut r = if req.folder.as_os_str().is_empty() && !req.dds.is_empty() {
+        empty(req)
+    } else {
+        project_status(m, req, cancel)
+    };
+    if r.message.is_some() {
+        return r;
+    }
+    for path in &req.dds {
+        if cancel.is_cancelled() {
+            return cancelled();
+        }
+        let info = engine::dds_report::dds_info(path);
+        if matches!(info, engine::reports::DdsInfo::Unreadable(_)) {
+            r.exit_code = 1;
+        }
+        r.dds.push(info);
+    }
+    if req.files.is_empty() && req.dds.is_empty() {
+        for item in m.items.iter().filter(|i| i.kind == ItemKind::Dds) {
+            if cancel.is_cancelled() {
+                return cancelled();
+            }
+            r.dds_in_folders.add(
+                || item.key.clone(),
+                engine::dds_report::dds_issues(&item.input),
+            );
+        }
+        r.dds_in_folders.rows.sort();
+        if r.dds_in_folders.unreadable > 0 {
+            r.exit_code = 1;
+        }
+    }
+    if cancel.is_cancelled() {
+        return cancelled();
+    }
+    r
+}
+
+fn project_status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> StatusResult {
+    let cancelled = || status_error(req, 1, "Status cancelled".into());
     if !req.folder.is_dir() {
         return status_error(
             req,
@@ -95,7 +152,7 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
             format!("There is no folder {}", req.folder.display()),
         );
     }
-    if let Err((code, why)) = run::open_for_status(m, &req.folder, cancel) {
+    if let Err((code, why)) = run::open_for_status(m, req, cancel) {
         return status_error(req, code, why);
     }
     let destination = m.export_folder_ref().is_some();
@@ -104,6 +161,9 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
         Err(_) if cancel.is_cancelled() => return cancelled(),
         Err(why) => return status_error(req, 2, why),
     };
+    if let Err(why) = run::check_config(&req.flags, &seen) {
+        return status_error(req, 2, why);
+    }
     let mut checked = check::checked(m, &seen, destination);
     if cancel.is_cancelled() {
         return cancelled();
@@ -121,6 +181,11 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
             .map_or("Planning failed", |b| &b.text);
         return status_error(req, m.plan_exit_code.unwrap_or(3), why.into());
     }
+    if !m.items.is_empty() && m.items.iter().all(TextureItem::kept_dds) {
+        checked
+            .blocks
+            .retain(|b| b.text != super::super::review::REVIEW_NOTHING);
+    }
     for issue in &mut checked.blocks {
         if issue.fix.contains(check::WHERE) {
             issue.fix = advice(&issue.fix);
@@ -134,11 +199,15 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
     } else {
         None
     };
+    let scoped = m.export_scope().is_some();
     let mut sets = vec![];
     let mut members = HashSet::new();
     for v in sets::views(m).iter() {
         if cancel.is_cancelled() {
             return cancelled();
+        }
+        if scoped && !m.view_in_run(v) {
+            continue;
         }
         let textures = v
             .members
@@ -166,10 +235,19 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
         .items
         .iter()
         .filter(|i| !members.contains(i.key.as_str()))
+        .filter(|i| !scoped || i.set_key.as_deref().is_some_and(|k| m.in_run(k)))
         .map(texture)
         .collect();
     let rows = bottom::problems(m);
-    let problems = rows.iter().filter_map(problem).collect();
+    let mut rows = rows.iter().filter(|p| {
+        !scoped
+            || match &p.at {
+                At::Set { id, .. } => m.in_run_id(id),
+                At::Texture(k) => m.item(k).is_some_and(|i| m.item_in_run(i)),
+                _ => true,
+            }
+    });
+    let problems = rows.clone().filter_map(problem).collect();
     let mut notes = checked.notes;
     if !destination {
         notes.push(
@@ -186,7 +264,7 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
     );
     let waits = !checked.blocks.is_empty()
         || !checked.questions.is_empty()
-        || rows.iter().any(|p| p.level == Level::Blocks);
+        || rows.any(|p| p.level == Level::Blocks);
     if cancel.is_cancelled() {
         return cancelled();
     }
@@ -204,11 +282,13 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
         questions: checked.questions,
         problems,
         outputs,
-        choices: m.choices_made(),
+        choices: run::choices(m),
         skipped_settings: check::skipped_settings(m),
         recovery: checked.recovery,
         nif_drafts: checked.nif_drafts,
         scan: checked.scan,
+        dds: vec![],
+        dds_in_folders: Default::default(),
         notes,
     }
 }

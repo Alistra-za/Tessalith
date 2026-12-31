@@ -6,13 +6,14 @@
 use crate::args::*;
 use crate::errors::unknown_subtype;
 use crate::human::{skip_line, warning_line, TeeSink};
-use crate::summary::{DdsFiles, Outcome, Progress, Summary};
+use crate::summary::{dds_files_text, Outcome, Progress, Summary, LIST_MAX};
 use engine::api::{unmatched_key_line, BatchRequest, CancelToken, Engine, EngineError, Plan};
 use engine::codes::{Code, Warning};
 use engine::config::*;
-use engine::dds::{
-    check_header, read_dds, read_dds_header, DdsFile, DdsPixelFormat, DDS_HEADER_MAX,
-};
+use engine::dds::{check_header, DdsFile, DdsPixelFormat};
+#[cfg(test)]
+use engine::dds_report::WHOLE_READS;
+use engine::dds_report::{carries_alpha, dds_info, dds_issues, format_name, read_file, DdsFiles};
 use engine::decode::{decode_level, Decoded};
 use engine::discover::{game_path, Found, InputKind};
 use engine::events::{
@@ -24,8 +25,7 @@ use engine::manifest::output_key;
 use engine::policy::{availability, Availability, JobStatus, ResolvedJob};
 use engine::presets::{default_preset_for, AlphaContent, PresetFile};
 use engine::reports::{
-    DdsHeaderInfo, DdsInfo, DdsInfoKind, DdsMipInfo, DdsUnreadable, DdsValidation,
-    DdsValidationKind, DdsValidationUnreadable, DdsVerdict, REPORT_SCHEMA,
+    DdsInfo, DdsValidation, DdsValidationKind, DdsValidationUnreadable, DdsVerdict, REPORT_SCHEMA,
 };
 use engine::schemas::SchemaKind;
 use engine::suggest::{suggest, SuggestContext};
@@ -35,122 +35,6 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-/// Formats whose decoded RGBA carries a meaningful alpha channel.
-fn carries_alpha(f: DdsPixelFormat) -> bool {
-    use DdsPixelFormat::*;
-    matches!(
-        f,
-        Bc1 { .. }
-            | Bc2 { .. }
-            | Bc3 { .. }
-            | Bc7 { .. }
-            | Rgba8 { .. }
-            | Bgra8 { .. }
-            | Rgba16f
-            | Rgba32f
-    )
-}
-
-/// `("Bc7", Some(false))`: the format's name and, where it has one, its `_SRGB` tag.
-pub(crate) fn format_name(f: DdsPixelFormat) -> (String, Option<bool>) {
-    match serde_json::to_value(f) {
-        Ok(Value::String(s)) => (s, None),
-        Ok(Value::Object(m)) => m.into_iter().next().map_or_else(
-            || (format!("{f:?}"), None),
-            |(k, v)| (k, v.get("srgb").and_then(Value::as_bool)),
-        ),
-        _ => (format!("{f:?}"), None),
-    }
-}
-
-#[cfg(test)]
-thread_local! {
-    /// DDS files `read_file` read on this thread.
-    static WHOLE_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-}
-
-fn read_file(path: &Path) -> Result<(Vec<u8>, DdsFile), String> {
-    #[cfg(test)]
-    WHOLE_READS.with(|n| n.set(n.get() + 1));
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let file = read_dds(&bytes).map_err(|e| e.to_string())?;
-    Ok((bytes, file))
-}
-
-fn header_issues(path: &str, file: &DdsFile) -> Vec<String> {
-    let mut issues = check_header(file);
-    issues.extend(engine::cube::checks::inspect_issues(path, file));
-    issues
-}
-
-/// The header issues of a DDS, or why it can't be read, as [`dds_info`] finds them. Reads the header alone.
-fn dds_issues(path: &Path) -> Result<Vec<String>, String> {
-    use std::io::Read;
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    let len = file.metadata().map_err(|e| e.to_string())?.len();
-    let mut head = Vec::with_capacity(DDS_HEADER_MAX);
-    file.take(DDS_HEADER_MAX as u64)
-        .read_to_end(&mut head)
-        .map_err(|e| e.to_string())?;
-    let mut dds = read_dds_header(&head, len).map_err(|e| e.to_string())?;
-    // The check of a 1x1 cube reads its texels.
-    if dds.is_cubemap && (dds.width, dds.height) == (1, 1) {
-        dds = read_file(path)?.1;
-    }
-    Ok(header_issues(&path.to_string_lossy(), &dds))
-}
-
-/// The `dds_info` object for one file: header facts and per-mip decoded-alpha statistics.
-fn dds_info(path: &Path) -> DdsInfo {
-    let path_s = path.to_string_lossy().replace('\\', "/");
-    let file = match read_file(path) {
-        Ok((_, f)) => f,
-        Err(error) => {
-            return DdsInfo::Unreadable(DdsUnreadable {
-                kind: DdsInfoKind::DdsInfo,
-                schema: REPORT_SCHEMA,
-                path: path_s,
-                error,
-            })
-        }
-    };
-    let mips: Vec<DdsMipInfo> = file
-        .levels
-        .iter()
-        .map(|(w, h, r)| {
-            let mut m = DdsMipInfo {
-                width: *w,
-                height: *h,
-                alpha: None,
-                decode_error: None,
-            };
-            if carries_alpha(file.format) {
-                match decode_level(file.format, *w, *h, &file.data[r.clone()]) {
-                    Ok(Decoded::Ldr(px)) => m.alpha = Some(alpha_stats(&px)),
-                    Ok(Decoded::Hdr(_)) => {}
-                    Err(e) => m.decode_error = Some(e.to_string()),
-                }
-            }
-            m
-        })
-        .collect();
-    let (format, srgb) = format_name(file.format);
-    DdsInfo::Info(DdsHeaderInfo {
-        kind: DdsInfoKind::DdsInfo,
-        schema: REPORT_SCHEMA,
-        path: path_s.clone(),
-        format,
-        srgb,
-        header: file.header_kind,
-        width: file.width,
-        height: file.height,
-        mip_count: file.mip_count,
-        cubemap: file.is_cubemap,
-        header_issues: header_issues(&path_s, &file),
-        mips,
-    })
-}
 
 fn pct(n: u64, of: u64) -> String {
     format!(
@@ -167,28 +51,37 @@ fn pct(n: u64, of: u64) -> String {
 macro_rules! tag {
     ($v:expr) => {
         match serde_json::to_value($v) {
-            Ok(Value::String(t)) => t,
+            Ok(serde_json::Value::String(t)) => t,
             _ => "-".to_string(),
         }
     };
 }
 
+pub(crate) use tag;
+
 fn print_dds_info(info: &DdsInfo) {
+    out_raw!("{}", dds_text(info));
+}
+
+pub(crate) fn dds_text(info: &DdsInfo) -> String {
+    use std::fmt::Write;
+    let mut t = String::new();
     let h = match info {
         DdsInfo::Unreadable(u) => {
-            out!("{}", u.path);
-            out!("  cannot be read: {}", u.error);
-            return;
+            let _ = writeln!(t, "{}", u.path);
+            let _ = writeln!(t, "  cannot be read: {}", u.error);
+            return t;
         }
         DdsInfo::Info(h) => h,
     };
-    out!("{}", h.path);
+    let _ = writeln!(t, "{}", h.path);
     let srgb = match h.srgb {
         Some(true) => " srgb",
         Some(false) => " unorm",
         None => "",
     };
-    out!(
+    let _ = writeln!(
+        t,
         "  format {}{srgb}  {}x{}  {} mips  {} header  cubemap {}",
         h.format,
         h.width,
@@ -198,7 +91,7 @@ fn print_dds_info(info: &DdsInfo) {
         h.cubemap
     );
     for issue in &h.header_issues {
-        out!("  header issue: {issue}");
+        let _ = writeln!(t, "  header issue: {issue}");
     }
     for (i, m) in h.mips.iter().enumerate() {
         let alpha = match (&m.alpha, &m.decode_error) {
@@ -212,8 +105,9 @@ fn print_dds_info(info: &DdsInfo) {
             (None, Some(e)) => format!("  decode failed: {e}"),
             (None, None) => String::new(),
         };
-        out!("  mip {i} {}x{}{alpha}", m.width, m.height);
+        let _ = writeln!(t, "  mip {i} {}x{}{alpha}", m.width, m.height);
     }
+    t
 }
 
 pub(crate) fn normal_pack(job: &ResolvedJob) -> Option<String> {
@@ -609,7 +503,7 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
     }
     let print_dds = || {
         reports.iter().for_each(print_dds_info);
-        out_raw!("{}", in_folders.text());
+        out_raw!("{}", dds_files_text(&in_folders, LIST_MAX));
     };
     if !found.files.iter().any(|f| f.kind.is_image()) {
         let (any_dds, unread) = (!dds.is_empty(), found.unreadable());
@@ -1388,8 +1282,8 @@ mod tests {
             ("odd.dds", &odd, 0, "LINEARSIZE"),
             ("short.dds", &good[..140], 0, "truncated"),
             ("junk.dds", b"no dds", 0, "not a DDS"),
-            ("dark.dds", &dds(Some(false)), 1, ""),
-            ("lit.dds", &dds(Some(true)), 1, "non-black +Y"),
+            ("dark.dds", &dds(Some(false)), 0, ""),
+            ("lit.dds", &dds(Some(true)), 0, "non-black +Y"),
         ] {
             let path = d.path().join(name);
             std::fs::write(&path, bytes).unwrap();

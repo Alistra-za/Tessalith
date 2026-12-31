@@ -90,6 +90,33 @@ pub(super) fn ev_scope(req: &ExportRequest) -> Result<EvScope, String> {
     EvScope::matching(groups)
 }
 
+fn configure(
+    m: &mut AppModel,
+    req: &ExportRequest,
+    cancel: &CancelToken,
+    events: Option<std::sync::mpsc::Sender<EngineEvent>>,
+) -> Result<(), String> {
+    let ev = ev_scope(req)?;
+    let mut settings = ExportSettings::try_from(&req.settings)?;
+    settings.files = req.files.iter().map(|p| path_key(p)).collect();
+    m.accept = req
+        .flags
+        .accept
+        .unwrap_or(engine::policy::AcceptSuggestions::High);
+    m.export_mode = Some(ExportMode {
+        out: req.out.clone(),
+        cancel: cancel.clone(),
+        events,
+        foreign: req.overwrite_foreign
+            || req.flags.on_existing == engine::api::OnExisting::Overwrite,
+        ev,
+        settings,
+        flags: req.flags.clone(),
+        approvals: Approvals::new(),
+    });
+    Ok(())
+}
+
 fn result(
     m: &mut AppModel,
     req: &ExportRequest,
@@ -108,40 +135,12 @@ fn result(
         (r.exit_code, r.message) = (code, Some(why));
         return r;
     }
-    let ev = match ev_scope(req) {
-        Ok(ev) => ev,
-        Err(why) => {
-            r.exit_code = 2;
-            r.message = Some(why);
-            return r;
-        }
-    };
-    m.accept = req
-        .flags
-        .accept
-        .unwrap_or(engine::policy::AcceptSuggestions::High);
     let (to, events) = channel();
-    m.export_mode = Some(ExportMode {
-        out: req.out.clone(),
-        cancel: cancel.clone(),
-        events: Some(to),
-        foreign: req.overwrite_foreign
-            || req.flags.on_existing == engine::api::OnExisting::Overwrite,
-        ev,
-        settings: match ExportSettings::try_from(&req.settings) {
-            Ok(mut settings) => {
-                settings.files = req.files.iter().map(|p| path_key(p)).collect();
-                settings
-            }
-            Err(why) => {
-                r.exit_code = 2;
-                r.message = Some(why);
-                return r;
-            }
-        },
-        flags: req.flags.clone(),
-        approvals: Approvals::new(),
-    });
+    if let Err(why) = configure(m, req, &cancel, Some(to)) {
+        r.exit_code = 2;
+        r.message = Some(why);
+        return r;
+    }
     let mut c = Export {
         m,
         req,
@@ -560,21 +559,53 @@ struct Export<'a> {
     said: Option<(RunPhase, usize, usize)>,
 }
 
-/// Open exactly as for a whole-project dry run, without any run options or progress stream.
+pub(super) fn check_config(
+    flags: &engine::command_wire::RunFlags,
+    seen: &Inspected,
+) -> Result<(), String> {
+    if let Some(config) = &flags.config {
+        let dds = seen.outputs.iter().map(|o| &o.output);
+        let other = seen.json.iter().map(|f| &f.path);
+        let real = std::fs::canonicalize(config).unwrap_or_else(|_| config.clone());
+        let overlaps = dds.chain(other).any(|path| {
+            path.file_name()
+                .zip(real.file_name())
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                && engine::publish::same_file(path, config).unwrap_or(false)
+        });
+        if overlaps {
+            return Err(format!(
+                "--config {} is also an output. Choose a different output folder",
+                config.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn choices(m: &AppModel) -> Vec<engine::command_wire::Choice> {
+    let mut choices = m.choices_made();
+    if m.export_scope().is_some() {
+        choices.retain(|choice| m.item(&choice.key).is_some_and(|i| m.item_in_run(i)));
+    }
+    choices
+}
+
+/// The same settings, project and selection as a dry run, without a progress stream.
 pub(super) fn open_for_status(
     m: &mut AppModel,
-    folder: &Path,
+    status: &engine::command_wire::StatusRequest,
     cancel: &CancelToken,
 ) -> Result<(), (i32, String)> {
-    m.export_mode = Some(ExportMode {
-        cancel: cancel.clone(),
-        ..Default::default()
-    });
     let req = ExportRequest {
-        folder: folder.into(),
+        folder: status.folder.clone(),
+        files: status.files.clone(),
+        flags: status.flags.clone(),
+        settings: status.settings.clone(),
         dry_run: true,
         ..Default::default()
     };
+    configure(m, &req, cancel, None).map_err(|why| (2, why))?;
     let mut c = Export {
         m,
         req: &req,
@@ -831,35 +862,12 @@ impl Export<'_> {
     /// What the settled model says of the project, and whether that stops the export.
     fn check(&mut self, r: &mut ExportResult, seen: &Inspected) -> Result<(), Stop> {
         let m = &*self.m;
-        if let Some(config) = &self.req.flags.config {
-            let dds = seen.outputs.iter().map(|o| &o.output);
-            let other = seen.json.iter().map(|f| &f.path);
-            let real = std::fs::canonicalize(config).unwrap_or_else(|_| config.clone());
-            let overlaps = dds.chain(other).any(|path| {
-                path.file_name()
-                    .zip(real.file_name())
-                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-                    && engine::publish::same_file(path, config).unwrap_or(false)
-            });
-            if overlaps {
-                return Err(Stop::Refused(
-                    2,
-                    format!(
-                        "--config {} is also an output. Choose a different output folder",
-                        config.display()
-                    ),
-                ));
-            }
-        }
+        check_config(&self.req.flags, seen).map_err(|why| Stop::Refused(2, why))?;
         let checked = check(m, seen);
         // A cancelled check has a part of its lists.
         self.go_on()?;
         r.roots = written(m);
-        r.choices = m.choices_made();
-        if m.export_scope().is_some() {
-            r.choices
-                .retain(|choice| m.item(&choice.key).is_some_and(|i| m.item_in_run(i)));
-        }
+        r.choices = choices(m);
         r.skipped_settings = super::check::skipped_settings(m);
         r.blocks = checked.blocks;
         r.questions = checked.questions;

@@ -616,60 +616,29 @@ impl Summary {
     }
 }
 
-/// The DDS files `inspect` found in a folder.
-#[derive(Default)]
-pub struct DdsFiles {
-    count: usize,
-    unreadable: usize,
-    issues: usize,
-    /// One for each file with a problem.
-    rows: Vec<String>,
-}
-
-impl DdsFiles {
-    /// One more: its header issues, or why it can't be read. Runs once for each file: `name` only for one with a problem.
-    pub fn add(&mut self, name: impl Fn() -> String, issues: Result<Vec<String>, String>) {
-        self.count += 1;
-        match issues {
-            Err(error) => {
-                self.unreadable += 1;
-                self.rows
-                    .push(format!("{}: cannot be read: {error}", name()));
-            }
-            Ok(issues) if !issues.is_empty() => {
-                self.issues += 1;
-                let issues = issues.join("; ");
-                self.rows
-                    .push(format!("{}: header issue: {issues}", name()));
-            }
-            Ok(_) => {}
-        }
+/// Nothing without a file, else the block with an empty line after it.
+pub fn dds_files_text(files: &engine::dds_report::DdsFiles, max: usize) -> String {
+    if files.count == 0 {
+        return String::new();
     }
-
-    /// Nothing without a file, else the block with an empty line after it.
-    pub fn text(self) -> String {
-        if self.count == 0 {
-            return String::new();
-        }
-        let bad: Vec<String> = [
-            (self.unreadable, "unreadable"),
-            (self.issues, "with header issues"),
-        ]
-        .iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, what)| format!("{n} {what}"))
-        .collect();
-        let mut t = format!("DDS files: {}", self.count);
-        if !bad.is_empty() {
-            let _ = write!(t, " ({})", bad.join(", "));
-        }
-        t.push('\n');
-        for line in capped(self.rows.into_iter(), LIST_MAX) {
-            let _ = writeln!(t, "  {line}");
-        }
-        t.push('\n');
-        t
+    let bad: Vec<String> = [
+        (files.unreadable, "unreadable"),
+        (files.issues, "with header issues"),
+    ]
+    .iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, what)| format!("{n} {what}"))
+    .collect();
+    let mut t = format!("DDS files: {}", files.count);
+    if !bad.is_empty() {
+        let _ = write!(t, " ({})", bad.join(", "));
     }
+    t.push('\n');
+    for line in capped(files.rows.iter().cloned(), max) {
+        let _ = writeln!(t, "  {line}");
+    }
+    t.push('\n');
+    t
 }
 
 /// Says every so often that a run still works, from a thread of its own: planning sends no events for minutes (Note PT).
