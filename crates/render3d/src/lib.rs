@@ -3398,7 +3398,7 @@ impl Renderer {
                 };
                 effect::points(&s.mesh, world, bones)
             });
-        effect::around(points)
+        effect::around_once(points)
     }
 
     /// The bounds of the shapes that draw, where they are now.
@@ -3418,11 +3418,13 @@ impl Renderer {
         }
         let layer = self.projected.is_some();
         let mut hidden = false;
+        let mut shapes_moved = was != self.moved;
         for (id, s) in &mut self.shapes {
             hidden |= s.stand.hidden;
             if !s.stand.take(by.get(id).copied()) {
                 continue;
             }
+            shapes_moved = true;
             hidden |= s.stand.hidden;
             if let Some(d) = s.draw.as_mut() {
                 let up = layer && projected_eligible(&d.built);
@@ -3459,10 +3461,12 @@ impl Renderer {
         if hidden {
             self.sort_draw_order();
         }
-        self.scene_bounds = match self.moved {
-            true => self.moved_bounds(),
-            false => self.rest_bounds,
-        };
+        if shapes_moved {
+            self.scene_bounds = match self.moved {
+                true => self.moved_bounds(),
+                false => self.rest_bounds,
+            };
+        }
     }
 
     /// Everything back to where it was loaded.
