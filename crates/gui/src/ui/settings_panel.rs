@@ -1078,6 +1078,7 @@ pub(super) fn reach_combo(
 /// The checkbox fields, each with its hover (`None` inside: a row with no hover); `None` for any other field.
 fn checkbox_hover(field: &str) -> Option<Option<&'static str>> {
     Some(match field {
+        "alpha.keep_hidden_color" => field_help(field),
         "alpha.parallax" => Some(PARALLAX_HOVER),
         "encoder.bc1_alpha" => Some(BC1_ALPHA_HOVER),
         "alpha.exr_straight" => Some(EXR_STRAIGHT_HOVER),
@@ -1574,9 +1575,9 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
     push_edit(actions, f.field, edit);
 }
 
-/// The strip has no hint column, so a cubemap's idle Filter and Edge say it on the control.
+/// The strip has no hint column, so idle settings say why on the control.
 fn strip_idle(cx: &Ctx, field: &str, r: egui::Response) -> egui::Response {
-    match crate::model::fields::cube_idle(&cx.job.profile, field).filter(|_| cx.compact) {
+    match crate::model::fields::no_effect_reason(&cx.job.profile, field).filter(|_| cx.compact) {
         Some(why) => r.on_hover_text(why),
         None => r,
     }

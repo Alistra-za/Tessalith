@@ -614,16 +614,22 @@ fn copy_settings_writes_a_field_that_another_copied_field_unlocks() {
     m.set_field(LEAF, "alpha.policy", json!("cutout"));
     idle_long(&mut m);
     m.set_field(LEAF, "alpha.threshold", json!(100));
+    m.set_field(LEAF, "alpha.keep_hidden_color", json!(true));
     idle_long(&mut m);
     let steps = m.history.undo.len();
     m.apply_copy_settings(
         LEAF,
         &strings(&[ROCK]),
-        &["alpha.policy".into(), "alpha.threshold".into()],
+        &[
+            "alpha.policy".into(),
+            "alpha.threshold".into(),
+            "alpha.keep_hidden_color".into(),
+        ],
     );
     idle_long(&mut m);
     assert_eq!(file(&m, ROCK, "alpha.policy"), Some(json!("cutout")));
     assert_eq!(file(&m, ROCK, "alpha.threshold"), Some(json!(100)));
+    assert_eq!(file(&m, ROCK, "alpha.keep_hidden_color"), Some(json!(true)));
     let report = m.bulk.report.clone().unwrap();
     assert!(!report.contains("locked"), "{report}");
     assert_eq!(m.history.undo.len(), steps + 1, "one undo step");

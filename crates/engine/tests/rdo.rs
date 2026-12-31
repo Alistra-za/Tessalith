@@ -891,6 +891,115 @@ fn bc7_remove_alpha_keeps_the_unguarded_rdo_bytes() {
 }
 
 #[test]
+fn hidden_colour_survives_export_mips_and_resize_without_tinting_edges() {
+    let visible = [32, 176, 65, 255];
+    let fixture = Fixture::new(&RgbaImage::from_fn(128, 64, |x, y| {
+        Rgba(if x < 63 {
+            visible
+        } else {
+            [if (x + y) % 2 == 0 { 0 } else { 255 }, 48, 210, 0]
+        })
+    }));
+    for (filter, policy) in [
+        ("box", "blend"),
+        ("tent", "cutout"),
+        ("kaiser", "cutout_blend"),
+    ] {
+        let config = file_config(
+            "diffuse",
+            "rgba8",
+            "off",
+            &format!("alpha.policy = '{policy}'\nmips.filter = '{filter}'\n"),
+        );
+        let export = |name: &str, extra: &str| {
+            fixture.export(fixture.plan(
+                &format!("{filter}-{name}"),
+                &format!("{config}{extra}"),
+                1,
+            ))
+        };
+        let off = export("default", "");
+        assert_eq!(off, export("off", "alpha.keep_hidden_color = false"));
+        let off = decode(&off);
+        assert_eq!(off[0].2[96], [32, 176, 65, 0]);
+        let keep = "alpha.keep_hidden_color = true\n";
+        let on = decode(&export("on", keep));
+        assert_eq!(on[0].2[96], [0, 48, 210, 0]);
+        assert_eq!(on[0].2[97], [255, 48, 210, 0]);
+        for (a, b) in on[0].2.iter().zip(&off[0].2) {
+            if b[3] != 0 {
+                assert_eq!(a, b);
+            }
+        }
+        let half = decode(&export(
+            "half",
+            &format!("{keep}resize = 'half'\nresize_floor = 1"),
+        ));
+        for (w, _, px) in [&on[1], &half[0]] {
+            assert_eq!(*w, 64);
+            assert_eq!(px[48], [188, 48, 210, 0], "{filter}");
+            assert_eq!(&px[31][..3], &visible[..3], "{filter}");
+        }
+    }
+}
+
+#[test]
+fn hidden_colour_is_scored_in_bc3_and_bc7_with_rdo() {
+    install_table();
+    let mut image = repeated(128, 128);
+    for (x, _, px) in image.enumerate_pixels_mut() {
+        if x >= 64 {
+            px[3] = 0;
+            px[0] = 144 + px[0] / 3;
+            px[1] /= 3;
+            px[2] = 48 + px[2] / 3;
+        }
+    }
+    let fixture = Fixture::new(&image);
+    for format in ["bc3", "bc7"] {
+        let plan = |level, keep| {
+            let alpha = format!(
+                "alpha.policy = 'blend'\nalpha.keep_hidden_color = {keep}\nencoder.perceptual = false"
+            );
+            let config = file_config("diffuse", format, level, &alpha);
+            fixture.plan(&format!("{format}-{level}-{keep}"), &config, 1)
+        };
+        let filled = fixture.export(plan("off", false));
+        let off = fixture.export(plan("off", true));
+        // The visible half ends on a block boundary. Both formats use 16 bytes per 4x4 block.
+        let row = 128 / 4 * 16;
+        for (a, b) in payload(&off)[0]
+            .chunks_exact(row)
+            .zip(payload(&filled)[0].chunks_exact(row))
+        {
+            assert_eq!(&a[..row / 2], &b[..row / 2], "{format}");
+        }
+        let strong = plan("strong", true);
+        let preview = fixture
+            .session
+            .preview(&strong.jobs[0], 128, &CancelToken::default())
+            .unwrap();
+        let on = fixture.export(strong);
+        assert_ne!(
+            payload(&on)[0],
+            payload(&off)[0],
+            "{format} must exercise RDO"
+        );
+        assert_eq!(preview.levels[0], payload(&on)[0]);
+        for bytes in [&off, &on] {
+            for (px, src) in decode(bytes)[0].2.iter().zip(image.pixels()) {
+                if src[3] == 0 {
+                    assert!(
+                        (0..3).all(|c| px[c].abs_diff(src[c]) <= 12),
+                        "{format} {px:?} vs {src:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn cut_guard_holds_at_coverage_off() {
     install_table();
     let mut image = repeated(128, 128);

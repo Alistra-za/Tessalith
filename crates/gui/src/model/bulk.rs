@@ -921,7 +921,7 @@ pub(crate) fn copy_value(
         return None;
     }
     if !is_weighting(f) {
-        if f == "encoder.bc1_alpha" {
+        if matches!(f, "encoder.bc1_alpha" | "alpha.keep_hidden_color") {
             job.filter(|j| hidden_reason(&j.profile, f).is_none())?;
         }
         return row_value(p, job, k, f);
@@ -1379,6 +1379,8 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
     // A texture of a selection that is all cubemaps, for the rows that change none of their pixels.
     let mut cube = None;
     let mut all_cubes = true;
+    let mut any_weighted = false;
+    let mut hidden_reason_bc1 = None;
     let target = m.type_target();
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
@@ -1386,6 +1388,11 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
             .map(|j| &j.profile)
             .filter(|p| p.subtype == Subtype::Cubemap);
         all_cubes &= cube.is_some();
+        if let Some(j) = job.filter(|j| j.profile.alpha_weighted_mips()) {
+            any_weighted = true;
+            hidden_reason_bc1 = hidden_reason_bc1
+                .or_else(|| no_effect_reason(&j.profile, "alpha.keep_hidden_color"));
+        }
         let type_wait = m.type_wait(&dirty, k);
         if type_wait.is_some() {
             // A texture that becomes a receiver shows the rows at once, with the reason they wait. With no type of its
@@ -1493,6 +1500,11 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
             row.hover.push('\n');
             row.hover.push_str(&row.skipped_text());
         }
+        if row.field == "alpha.keep_hidden_color" {
+            if let Some(why) = hidden_reason_bc1 {
+                row.hover = format!("{why} · {}", row.hover);
+            }
+        }
         if row.field == "resize" {
             row.floor_stop = match floor {
                 None => None,
@@ -1524,6 +1536,9 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
     // Notes PS4, PU: no bake rows over textures no bake can write; a receiver in a locked slot keeps them.
     if !receives_variance {
         rows.retain(|r| ![VARIANCE_BAKE, BAKE_LIMIT].contains(&r.field));
+    }
+    if !any_weighted {
+        rows.retain(|r| r.field != "alpha.keep_hidden_color");
     }
     (rows, idle.flatten())
 }

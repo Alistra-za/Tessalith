@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- New: **Keep hidden colour** keeps the paint under alpha 0 for meshes or shapes that use the same texture without transparency.
 - Fixed: Review no longer asks you to press Export again just because a skipped NIF's draft was saved or its hidden file details changed.
 - Fixed: The Archives page says when a dropped or linked Mod folder is not used because an archive job is running.
 - Fixed: Pack keeps a loader plugin while its archive stays under other capitals, in a folder that tells upper and lower case apart.

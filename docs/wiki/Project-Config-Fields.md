@@ -19,6 +19,7 @@ Every field works in `[defaults]`, `[subtypes.<id>]`, a rule's `overrides` and a
 | Field | Values | Default | Notes |
 |---|---|---|---|
 | `alpha.policy` | `remove`, `cutout`, `blend`, `cutout_blend`, `data` | `remove`; `data` for packed and data maps | `remove` stores opaque alpha. `cutout` is alpha testing, `blend` alpha blending, `cutout_blend` both. `data` keeps alpha as numbers with no visual meaning. |
+| `alpha.keep_hidden_color` | boolean | `false` | With `cutout`, `blend` or `cutout_blend`, Tessalith fills fully transparent areas with nearby colour to prevent fringes. Set this to `true` to keep the painted colour instead. Alpha-weighted mipmaps and resizes average hidden colours only where every sample is transparent. BC1 with 1-bit alpha stores transparent pixels as black. <!-- D:XB1 --> |
 | `alpha.threshold` | 1 to 254 | 127 | The alpha-test threshold the mesh uses. Used for coverage preservation. |
 | `alpha.compare` | `gt`, `ge` | `gt` | Greater than, or greater than or equal, as the mesh tests. |
 | `alpha.exact_opaque` | `true`, `false` | `false`; `true` for `envmask`, `complex_material`, `pbr_subsurface` and `pbr_fuzz` | The BC7 channel guard's **A**, also written `encoder.channel_guard.a`. Fully opaque 4x4 blocks decode alpha as exactly 255, and blocks whose alpha is 0 throughout as exactly 0; where only part of a block is 0 or 255, the encoder keeps it when it can, ahead of R, G and B. Avoid turning it off on a BC7 `_m`: `ALPHA-EXACT-OFF-M`. <!-- D:LR8,LR17,NC7 --> |

@@ -20,13 +20,14 @@ pub(crate) const BC3_STORAGE_LABEL: &str = "BC1 (from BC3)";
 
 /// The editable fields, with the label each row shows (Note JI3: the drawer's DDS header and Size rows included). The
 /// panel draws them by group (`panel_groups::panel_group`, in `PanelGroup::ALL` order), in this order within a group.
-pub const FIELDS: [(&str, &str); 23] = [
+pub const FIELDS: [(&str, &str); 24] = [
     ("subtype", "Texture type"),
     // Note IA2: shown only for `msn` (`hidden_reason`).
     (MSN_SOURCE, "Baked in"),
     ("alpha.policy", "Alpha"),
     ("alpha.threshold", "Threshold"),
     ("alpha.compare", "Comparison"),
+    ("alpha.keep_hidden_color", "Keep hidden colour"),
     ("mips.coverage", "Coverage"),
     // Note FM: shown only for BC1 (`hidden_reason`).
     ("encoder.bc1_alpha", "1-bit alpha"),
@@ -854,6 +855,9 @@ pub fn field_hidden(p: &Profile, field: &str) -> bool {
 /// Why `field_hidden` leaves `field` out, per field (bulk reports it as the skip reason), or `None`.
 pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
     match field {
+        "alpha.keep_hidden_color" if !p.alpha_weighted_mips() => {
+            Some("used only by cutout, blend and cutout + blend")
+        }
         "mips.coverage" if !is_cutout(p) => Some("used only by cutout and cutout + blend"),
         MSN_SOURCE if p.subtype != Subtype::Msn => Some("model-space normal (msn) only"),
         VARIANCE_BAKE | BAKE_LIMIT if !p.subtype.receives_variance() => {
@@ -954,6 +958,9 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
 /// are never locked, so Copy settings still carries them (Note FM44).
 pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
     match field {
+        "alpha.keep_hidden_color" if p.bc1_one_bit_alpha() => {
+            Some("BC1 with 1-bit alpha cannot store colour in transparent texels")
+        }
         "encoder.rdo" => engine::rdo::no_level_reason(p),
         "resize" | "resize_relative_to" | "resize_floor" if p.subtype == Subtype::Cubemap => {
             Some("no effect on a cubemap: Face size sizes it")
@@ -1015,6 +1022,8 @@ pub fn bake_limit_idle(job: &ResolvedJob, field: &str, mips: Option<u32>) -> Opt
 
 /// Hover text of the "Enable parallax" check box (DECISIONS AH2).
 pub const PARALLAX_HOVER: &str = "Off writes alpha 0: complex material on, parallax off";
+
+pub const KEEP_HIDDEN_HOVER: &str = "Keep the colour in fully transparent areas when another mesh or shape uses them without transparency. Pale or dark edges can show at a distance.";
 
 /// Hover text of the "1-bit alpha" check box (Note FM).
 pub const BC1_ALPHA_HOVER: &str =
@@ -1187,6 +1196,7 @@ pub fn field_help(field: &str) -> Option<&'static str> {
         "resize_relative_to" => "What Resize is measured from: this texture's own size, or the size of the set's map in a texture-set slot.",
         "resize_floor" => "The longer side Resize never halves below.",
         "encoder.bc1_alpha" => BC1_ALPHA_HOVER,
+        "alpha.keep_hidden_color" => KEEP_HIDDEN_HOVER,
         "alpha.parallax" => PARALLAX_HOVER,
         "alpha.exr_straight" => EXR_STRAIGHT_HOVER,
         // Note NS11: the cube section's rows.
@@ -1321,7 +1331,7 @@ pub(crate) fn unset_default(field: &str) -> Value {
         "resize" => Value::from("none"),
         "resize_relative_to" => Value::from("self"),
         "resize_floor" => Value::from(DEFAULT_RESIZE_FLOOR),
-        "encoder.bc1_alpha" => Value::from(false),
+        "alpha.keep_hidden_color" | "encoder.bc1_alpha" => Value::from(false),
         // Task 6g: the profile serialises a guarded channel only when it is on.
         "encoder.channel_guard.r" | "encoder.channel_guard.g" | "encoder.channel_guard.b" => {
             Value::from(false)
