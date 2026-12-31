@@ -1082,6 +1082,12 @@ impl MeshesModel {
         self.cancel.is_some()
     }
 
+    /// Tests: a scan ends with `r`, for the failures no fixture can bring about.
+    #[cfg(feature = "test-hooks")]
+    pub fn finish_scan_for_test(&mut self, r: Result<Report, ScanError>) {
+        self.finished(r);
+    }
+
     /// Tests: show or hide the running-scan state without a scan thread racing the frame.
     #[cfg(feature = "test-hooks")]
     pub fn set_scanning_for_test(&mut self, on: bool) {
@@ -1308,6 +1314,14 @@ impl MeshesModel {
             }
             Err(e) => {
                 self.store_untouched = matches!(e, ScanError::NotStarted(_));
+                // Else the scan may have replaced the meshes and taken the records with them.
+                if !self.store_untouched {
+                    self.plugin_uses.clear();
+                    self.plugins_unread = true;
+                    if let Some(r) = &mut self.report {
+                        r.plugins = None;
+                    }
+                }
                 self.status.clear();
                 self.error = Some(format!("Scan failed: {e}"));
             }

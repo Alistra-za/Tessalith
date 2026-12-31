@@ -4131,3 +4131,18 @@ fn the_mo2_question_answers_enter_and_both_folder_buttons() {
         }
     }
 }
+
+/// bug-257: a scan that fails after it began may have saved new meshes without records, so the plugin results on screen
+/// are not its own; one that never began leaves them.
+#[test]
+fn a_failed_scan_takes_the_plugin_results_off_the_screen() {
+    use modscan::ScanError;
+    let failed = || ScanError::Io(std::io::Error::other("disk"));
+    let (_d, mut m) = scanned();
+    let has = |m: &MeshesModel| m.report.as_ref().is_some_and(|r| r.plugins.is_some());
+    assert!(has(&m) && !m.plugins_unread, "premise");
+    m.finish_scan_for_test(Err(ScanError::NotStarted(Box::new(failed()))));
+    assert!(has(&m) && !m.plugins_unread);
+    m.finish_scan_for_test(Err(failed()));
+    assert!(!has(&m) && m.plugins_unread && m.plugin_uses.is_empty());
+}
