@@ -1,0 +1,32 @@
+[package]
+name = "smp-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true # Tessalith's own files; vendor/fsmp is GPL-3.0 and vendor/bullet3 zlib (THIRD_PARTY_NOTICES.md)
+publish.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+
+[features]
+# The whole crate: it compiles Bullet and the plugin's files (C++, AVX2). Off, so that a workspace build has none of it;
+# `sdc-gui/physics` turns it on (Note QF).
+native = ["dep:cc", "dep:nif", "dep:roxmltree"]
+
+[dependencies]
+nif = { path = "../nif", optional = true }
+roxmltree = { version = "0.21", optional = true }
+
+[build-dependencies]
+cc = { workspace = true, features = ["parallel"], optional = true }
+
+[dev-dependencies]
+sha2.workspace = true
+hex.workspace = true
+
+[[test]]
+name = "physics"
+path = "tests/physics/main.rs"
+required-features = ["native"]
+
+[lints]
+workspace = true

@@ -9,3 +9,4 @@ crates/gui/assets/*.json text eol=lf
 .claude/workflows/golden-capture* text eol=lf
 .githooks/* text eol=lf
 crates/lz4f/vendor/** -text
+crates/smp-sim/vendor/** -text

@@ -51,4 +51,6 @@ Tessalith uses the system fonts at run time (on Windows: Segoe UI, Segoe UI Symb
 
 - `crates/nif/tests/fixtures/*.nif`: test NIF files from nifly (https://github.com/ousnius/nifly, `tests/expected`), GPL-3.0 per `crates/nif/tests/fixtures/README.md`. Only tests read them; no shipped code embeds them.
 - The `nif`, `pgpsim` and `render3d` sources cite nifly and PGPatcher source files and behaviour in comments as the reference they follow.
+- `crates/smp-sim/vendor/fsmp`: collision and joints of Faster HDT-SMP (https://github.com/DaymareOn/hdtSMP64, commit 30e8653), GPL-3.0 with the exceptions in its `EXCEPTIONS`. `crates/smp-sim/cpp/shim.cpp` follows the same code. Only a build with `--features physics` contains them.
+- `crates/smp-sim/vendor/bullet3`: part of Bullet 3.25 (https://github.com/bulletphysics/bullet3), zlib licence, with the change to `btGeneric6DofSpring2Constraint` that Faster HDT-SMP makes; `btMiniSDF.cpp` is MIT, Copyright (c) 2017 Dan Koschier. Only a build with `--features physics` contains it.
 - The projects credited in `docs/CREDITS.md` for ideas only (AlphaBloom, TruePBR-Manager) contribute no code or files.
