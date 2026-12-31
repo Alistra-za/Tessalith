@@ -468,6 +468,7 @@ impl Listing {
         if !copies.is_empty() || judged.iter().any(needs_record) {
             let manifest = Manifest::for_request(req);
             if let Err(e) = manifest.check_appendable() {
+                self.unreadable = true;
                 let text = format!("manifest {}: {e}", manifest.path().display());
                 for &index in &copies {
                     self.rows[index].state = OutputState::Failed(text.clone());

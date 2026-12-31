@@ -377,6 +377,42 @@ fn unreadable_manifest_without_ready_jobs() {
     unreadable_manifest(false);
 }
 
+fn blocked_manifest_lock(settings: &str, folder: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = small(&at, settings, &destination(&at, true));
+    std::fs::create_dir_all(at.join(folder).join("_sdc/manifest.lock")).unwrap();
+    let why = "manifest.lock: is a folder";
+    let dry = crate::export_parity::result(
+        sdc(&at, &at.join("app"), &["export", "--dry-run", "--json"])
+            .arg(&root)
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(dry.exit_code, 1, "{dry:?}");
+    assert!(dry.planned.is_empty(), "{dry:?}");
+    assert!(dry.blocks[0].text.contains(why), "{dry:?}");
+
+    let r = status(&root, 1);
+    assert_eq!(r["blocks"][0]["text"], dry.blocks[0].text);
+    assert_eq!(r.get("outputs"), Some(&Value::Null), "{r}");
+    let brief = String::from_utf8(call(&root, &[]).stderr).unwrap();
+    assert!(
+        brief.contains("Outputs not compared") && brief.contains(why),
+        "{brief}"
+    );
+}
+
+#[test]
+fn blocked_manifest_lock_in_plain_export() {
+    blocked_manifest_lock("", "out");
+}
+
+#[test]
+fn blocked_manifest_lock_in_also_export() {
+    blocked_manifest_lock("[export]\nalso = ['vanilla']\n", "out/Mod PBR");
+}
+
 #[test]
 fn an_unusable_folder_names_the_project_setting() {
     let d = tempfile::tempdir().unwrap();
