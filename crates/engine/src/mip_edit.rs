@@ -15,7 +15,7 @@ use crate::{
     quantize::{to_encoder_input, EncoderInput},
 };
 use texcore::{
-    dds::{DdsPixelFormat, Format, DDSCAPS_COMPLEX, DDSCAPS_MIPMAP, DDSD_MIPMAPCOUNT},
+    dds::{DdsPixelFormat, Format, DDPF_FOURCC, DDSCAPS_COMPLEX, DDSCAPS_MIPMAP, DDSD_MIPMAPCOUNT},
     decode::decode_input_level_rgba,
     image::{code8, Rgba32F},
 };
@@ -57,6 +57,15 @@ fn encoder(format: DdsPixelFormat) -> Result<Format, Refused> {
 /// How many mips are missing down to 1x1. Header only.
 pub fn levels_to_add(dds: &DdsFile) -> Result<usize, Refused> {
     check_shape(dds)?;
+    // DXT2 and DXT4 share their block layouts with DXT3 and DXT5, but the
+    // filter expects straight colour and would weight their RGB twice.
+    if dds.pf_flags & DDPF_FOURCC != 0 {
+        match &dds.fourcc {
+            b"DXT2" => return Err(Refused::Premultiplied("DXT2")),
+            b"DXT4" => return Err(Refused::Premultiplied("DXT4")),
+            _ => {}
+        }
+    }
     if dds.is_cubemap {
         return Err(Refused::Cube);
     }
