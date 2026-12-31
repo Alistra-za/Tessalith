@@ -1,5 +1,6 @@
 //! Build missing DDS levels or rebuild everything below level zero (Note XC).
 
+use rayon::prelude::*;
 use std::sync::LazyLock;
 
 use crate::{
@@ -11,7 +12,7 @@ use crate::{
     mips,
     ops::{preprocess, Domain},
     presets::PresetRegistry,
-    quantize::to_encoder_input,
+    quantize::{to_encoder_input, EncoderInput},
 };
 use texcore::{
     dds::{DdsPixelFormat, Format, DDSCAPS_COMPLEX, DDSCAPS_MIPMAP, DDSD_MIPMAPCOUNT},
@@ -44,6 +45,7 @@ fn encoder(format: DdsPixelFormat) -> Result<Format, Refused> {
     use DdsPixelFormat::*;
     match format {
         Rgba8 { .. } | Bgrx8 => Ok(Format::Rgba8),
+        // BC2 shares BC3's filtering and four-colour search. Only new blocks need packing.
         Bc2 { .. } => Ok(Format::Bc3),
         Bc6hSf16 => Err(Refused::Unsupported("signed BC6H")),
         La8 => Err(Refused::Unsupported("A8L8")),
@@ -53,7 +55,6 @@ fn encoder(format: DdsPixelFormat) -> Result<Format, Refused> {
 }
 
 /// How many mips are missing down to 1x1. Header only.
-/// A nonzero result for BC2 means adding levels will convert the file to BC3.
 pub fn levels_to_add(dds: &DdsFile) -> Result<usize, Refused> {
     check_shape(dds)?;
     if dds.is_cubemap {
@@ -129,68 +130,53 @@ fn preserve_coverage(level: &mut Rgba32F, target: f64, threshold: u8) {
     }
 }
 
-// Texcore's BC3 interpolator adds one before division. bcenc's BC4 palette rounds instead.
-fn palette(a: u8, b: u8) -> [u8; 8] {
-    let mut p = [a, b, 0, 0, 0, 0, 0, 255];
-    let steps = if a > b { 7 } else { 5 };
-    for i in 1..steps {
-        p[i + 1] = (((steps - i) * a as usize + i * b as usize + 1) / steps) as u8;
+// The coverage fit leaves two codes of room, but adjacent BC2 values are 17
+// apart. Clamp the nearest nibble to the fitted side of the strict cut.
+fn bc2_alpha(a: u8, threshold: Option<u8>) -> u8 {
+    let nearest = ((u16::from(a) + 8) / 17) as u8;
+    match threshold {
+        Some(t) if a > t => nearest.max(t / 17 + 1),
+        Some(t) => nearest.min(t / 17),
+        None => nearest,
     }
-    p
 }
 
-fn bc3_alpha(alpha: &[u8; 16], cut: Option<u8>) -> [u8; 8] {
-    let bytes = bcenc::bc4_encode_alpha_max(alpha, cut.unwrap_or(128));
-    let Some(cut) = cut else { return bytes };
-    let p = palette(bytes[0], bytes[1]);
-    let bits = u64::from_le_bytes(bytes);
-    let same_side = |a: u8, b: u8| (a < cut) == (b < cut);
-    if alpha
-        .iter()
-        .enumerate()
-        .all(|(i, &a)| same_side(a, p[(bits >> (16 + 3 * i)) as usize & 7]))
-    {
-        return bytes;
-    }
-
-    // The guard only compares flip counts. Retry the 16x16 source endpoints
-    // with nearest same-side selectors. (238,0) covers every cut within 17
-    // except cuts above 238, where (255,17) does.
-    let mut best = bcenc::bc4::Best::new();
-    for e0 in (0..=255).step_by(17) {
-        'pair: for e1 in (0..=255).step_by(17) {
-            let p = palette(e0, e1);
-            let mut err = 0;
-            let mut sels = [0; 16];
-            for (i, &a) in alpha.iter().enumerate() {
-                let Some((j, &b)) = p
-                    .iter()
-                    .enumerate()
-                    .filter(|&(_, &b)| same_side(a, b))
-                    .min_by_key(|&(_, &b)| a.abs_diff(b))
-                else {
-                    continue 'pair;
-                };
-                let delta = a.abs_diff(b);
-                err += u32::from(delta).pow(2);
-                if delta > 17 || err >= best.err {
-                    continue 'pair;
-                }
-                sels[i] = j as u8;
+fn append_bc2(out: &mut Vec<u8>, input: &EncoderInput, w: u32, h: u32, p: &Profile) {
+    let EncoderInput::Ldr(px) = input else {
+        unreachable!("BC2 needs RGBA8 input")
+    };
+    let threshold = (p.alpha.policy == AlphaPolicy::Cutout).then_some(p.alpha.threshold);
+    let channel = p.bc1_channel_applies();
+    let gathered = encoders_sys::gather_blocks(px, w, h);
+    let blocks = gathered.as_chunks::<16>().0;
+    let start = out.len();
+    out.resize(start + blocks.len() * 16, 0);
+    out[start..]
+        .as_chunks_mut::<16>()
+        .0
+        .par_iter_mut()
+        .zip_eq(blocks)
+        .for_each(|(dst, src)| {
+            for (byte, pair) in dst[..8].iter_mut().zip(src.as_chunks::<2>().0) {
+                *byte = bc2_alpha(pair[0][3], threshold) | (bc2_alpha(pair[1][3], threshold) << 4);
             }
-            best = bcenc::bc4::Best { e0, e1, sels, err };
-        }
-    }
-    best.bytes()
+            // Both paths are the colour half of Max BC3, without searching for alpha endpoints.
+            let colour = if channel {
+                bcenc::bc1_encode_block_channel_four_with(src, bcenc::Bc1Search::Default)
+            } else {
+                bcenc::bc1_encode_block(src, false, p.encoder.perceptual)
+            };
+            dst[8..].copy_from_slice(&colour);
+        });
 }
 
 /// Add mips down to 1x1, returning [`Refused::NothingToDo`] for a full chain.
-/// Adding mips to BC2 converts the whole file to BC3, preserving old colour blocks.
+/// Retain every existing level byte for byte.
 pub fn add(bytes: &[u8], content: Content) -> Result<Vec<u8>, Refused> {
     build(bytes, read_dds_header(bytes, bytes.len() as u64)?, content)
 }
 
-/// Keep level zero and rebuild all smaller levels. As with [add], BC2 becomes BC3.
+/// Keep level zero and rebuild all smaller levels.
 /// A 1x1 texture returns [Refused::NothingToDo].
 pub fn replace(bytes: &[u8], content: Content) -> Result<Vec<u8>, Refused> {
     let mut dds = read_dds_header(bytes, bytes.len() as u64)?;
@@ -281,21 +267,6 @@ fn build(bytes: &[u8], dds: DdsFile, content: Content) -> Result<Vec<u8>, Refuse
     patch(&mut out, 8, dds.flags | DDSD_MIPMAPCOUNT);
     patch(&mut out, 28, (dds.levels.len() + missing) as u32);
     patch(&mut out, 108, dds.caps | DDSCAPS_COMPLEX | DDSCAPS_MIPMAP);
-    if let DdsPixelFormat::Bc2 { srgb } = dds.format {
-        if dds.dx10.is_some() {
-            patch(&mut out, 128, if srgb { 78 } else { 77 });
-        } else {
-            out[87] += 2; // DXT2 and DXT4 both signal premultiplied alpha.
-        }
-        let cut = match content {
-            Content::Colour(Alpha::Cutout { threshold }) => threshold.checked_add(1),
-            _ => Some(128),
-        };
-        for block in out[offset..].as_chunks_mut::<16>().0 {
-            let alpha = std::array::from_fn(|i| ((block[i / 2] >> (4 * (i % 2))) & 15) * 17);
-            block[..8].copy_from_slice(&bc3_alpha(&alpha, cut));
-        }
-    }
     for mut level in chain.into_iter().skip(1) {
         if let Some(target) = coverage {
             preserve_coverage(&mut level, target, p.alpha.threshold);
@@ -311,6 +282,10 @@ fn build(bytes: &[u8], dds: DdsFile, content: Content) -> Result<Vec<u8>, Refuse
             }
         }
         let input = to_encoder_input(&level, &work, &p);
+        if matches!(dds.format, DdsPixelFormat::Bc2 { .. }) {
+            append_bc2(&mut out, &input, level.width, level.height, &p);
+            continue;
+        }
         let mut data = encode_level(&input, level.width, level.height, &p, &EncodeCtx::default())
             .expect("no cancellation token");
         for i in negative {

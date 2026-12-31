@@ -374,3 +374,37 @@ fn a_link_below_out_cannot_redirect_a_mip_write() {
     assert_eq!(out.lines().count(), 1);
     assert!(root.join("source/out/tex/armor/x.dds").exists());
 }
+
+#[test]
+fn bc2_reports_only_sizes_and_levels_in_previews_and_writes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut src = dds(8, 4, Format::Bc3, &[vec![0x77; 32]]);
+    src[128..132].copy_from_slice(&74u32.to_le_bytes());
+    fs::write(d.path().join("leaf.dds"), &src).unwrap();
+    for verb in ["add", "replace"] {
+        let mut args = vec![
+            verb,
+            "leaf.dds",
+            "--kind",
+            "colour",
+            "--alpha",
+            "blend",
+            "--out",
+            verb,
+            "--dry-run",
+        ];
+        let preview = run(d.path(), &args, 0);
+        args.pop();
+        assert_eq!(run(d.path(), &args, 0), preview);
+        let dest = Path::new(verb).join("leaf.dds");
+        assert_eq!(
+            preview.0.trim(),
+            format!(
+                "leaf.dds: 8x4 (1 mip) -> 8x4 (4 mips) -> {}",
+                dest.display()
+            )
+        );
+        let result = fs::read(d.path().join(dest)).unwrap();
+        assert_eq!(result[128..src.len()], src[128..]);
+    }
+}

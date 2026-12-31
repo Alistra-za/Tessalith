@@ -4,7 +4,7 @@ use crate::files::{dds_inputs, image_dest, stem_of};
 use crate::not_written::{print, OVERWRITE_HINT};
 use clap::{Args, Subcommand, ValueEnum};
 use engine::api::EngineError;
-use engine::dds::{read_dds_header, DdsFile, DdsPixelFormat};
+use engine::dds::{read_dds_header, DdsFile};
 use engine::decode::decode_input_level_rgba;
 use engine::mip_edit::{self, Alpha, Content};
 use std::path::{Path, PathBuf};
@@ -22,10 +22,10 @@ pub enum Mip {
         #[arg(long, value_name = "pixels", value_parser = clap::value_parser!(u32).range(1..))]
         max: u32,
     },
-    /// Build missing levels from the smallest one in the DDS. BC2 becomes BC3.
+    /// Build missing levels from the smallest one in the DDS.
     #[command(after_help = "Example  sdc mip add leaves.dds --kind colour --alpha cutout")]
     Add(Build),
-    /// Keep level 0 and rebuild all smaller levels. BC2 becomes BC3.
+    /// Keep level 0 and rebuild all smaller levels.
     #[command(after_help = "Example  sdc mip replace rock_n.dds --kind normal")]
     Replace(Build),
 }
@@ -176,28 +176,22 @@ fn edit(
     let bytes = std::fs::read(src).map_err(|e| e.to_string())?;
     let dds = read_dds_header(&bytes, bytes.len() as u64).map_err(|e| e.to_string())?;
     let old = dds.levels.len();
-    let (drop, count, unchanged, bc2) = match command {
+    let (drop, count, unchanged) = match command {
         Mip::Resize { max, .. } => {
             let n = mip_edit::levels_to_drop(&dds, *max).map_err(|e| e.to_string())?;
-            (n, old - n, (n == 0).then_some("already fits"), false)
+            (n, old - n, (n == 0).then_some("already fits"))
         }
         Mip::Add(_) | Mip::Replace(_) => {
             let missing = mip_edit::levels_to_add(&dds).map_err(|e| e.to_string())?;
             let full = old + missing;
             let done = full == 1 || (missing == 0 && matches!(command, Mip::Add(_)));
-            (
-                0,
-                full,
-                done.then_some("already complete"),
-                !done && matches!(dds.format, DdsPixelFormat::Bc2 { .. }),
-            )
+            (0, full, done.then_some("already complete"))
         }
     };
     let (w, h, _) = dds.levels[drop];
-    let change = if bc2 { ", BC2 became BC3" } else { "" };
     let unit = |n| if n == 1 { "mip" } else { "mips" };
     let sizes = format!(
-        "{}x{} ({old} {}) -> {w}x{h} ({count} {}){change}",
+        "{}x{} ({old} {}) -> {w}x{h} ({count} {})",
         dds.width,
         dds.height,
         unit(old),

@@ -5374,6 +5374,6 @@ The rules are agent rulings within the owner's approved plan. The numbers are th
 ## Note XC - Mip editing in texcore and engine (owner, 2026-12-31)
 
 - **XC1** Keep resize encoder-free in `texcore::mip_edit`. Drop whole levels on 2D textures or all six cube faces. Refuse arrays and a new compressed top with either side off the four-pixel grid.
-- **XC2** `engine::mip_edit` adds from the smallest level or replaces from level 0, 2D only. Keep MippRs filtering, cutout tie order and bytes so either app can use it. Only BC2 changes retained blocks, converting their alpha to BC3 and keeping the colour.
+- **XC2** `engine::mip_edit` adds from the smallest level or replaces from level 0, 2D only. Keep the format, all retained levels byte for byte, and MippRs filtering and cutout tie order. Only the mip editor writes new BC2 blocks. Pair the best BC3 four-colour search with explicit four-bit alpha. Round to the nearest code on the fitted side of the cut, without dithering.
 - **XC3** `sdc mip` writes copies under dilate’s overwrite and input guards. Require a kind for `add` and `replace`. When building colour levels, require an alpha choice for alpha below 255 or NaN at level 0 or, for `add`, at the smallest existing level. Name the level and what was found.
 - **XC4** Mirror folders below the first matching pattern’s root in `--out` as `sdc png` does so a mod keeps its paths. Refuse `..` after a wildcard and links below the output root. Skip a nested output tree on discovery to keep copies out of reruns. Dilate stays flat.

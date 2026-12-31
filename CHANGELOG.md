@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- New: `sdc mip` can resize a DDS using its existing levels, add missing mips or rebuild the smaller levels in a copy.
+- New: `sdc mip` can resize a DDS using its existing levels, add missing mips or rebuild the smaller levels in a copy that keeps the original format.
 
 ## 3.8.0
 
