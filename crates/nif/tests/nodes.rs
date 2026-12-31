@@ -1255,6 +1255,18 @@ fn with_two_managers_each_clip_goes_by_its_own_palette() {
     );
 }
 
+#[test]
+fn managers_that_share_a_palette_each_go_by_it() {
+    // Palettes 5 and 6; interpolator 7, sequence 8, then 9 and 10; managers 11 and 12, both with 6.
+    let mut n = two_doors(&[1, 2]);
+    let one = sequence(&mut n, "One", 11, "Door", AWAY);
+    let two = sequence(&mut n, "Two", 12, "Door", AWAY);
+    manager(&mut n, one, 6);
+    manager(&mut n, two, 6);
+    let b = n.bytes();
+    assert_eq!((played(&b, one), played(&b, two)), (vec![2], vec![2]));
+}
+
 /// As before: with one manager a name is what the first palette of the file says.
 #[test]
 fn with_one_manager_a_clip_plays_as_before() {

@@ -244,8 +244,10 @@ struct File<'a> {
     m: &'a NifModel,
     /// Every node, shape and particle system by its name: the one a palette names, else the first of two.
     names: HashMap<Cow<'a, [u8]>, u32>,
-    /// With several managers, what each one's palette names, which goes before `names`.
-    own: HashMap<i32, HashMap<Vec<u8>, u32>>,
+    /// With several managers, the palette block of each.
+    own: HashMap<i32, usize>,
+    /// What each of those palettes names, which goes before `names`: by block, as managers share one.
+    palettes: HashMap<usize, HashMap<Vec<u8>, u32>>,
     read: Read,
     out: Motion,
     left: BTreeSet<String>,
@@ -280,17 +282,21 @@ impl<'a> File<'a> {
         let managers = (0..h.sizes.len()).filter(|i| h.kind(*i) == b"NiControllerManager");
         let managers: Vec<usize> = managers.collect();
         let mut own = HashMap::new();
+        let mut of = HashMap::new();
         // One manager: as the file's names have it.
         for &i in managers.iter().filter(|_| managers.len() > 1) {
             let palette = read_manager(h, b, i).ok().map(|g| g.palette);
             let Some(palette) = palette.and_then(|p| usize::try_from(p).ok()) else {
                 continue;
             };
-            let mut named = HashMap::new();
-            for (name, to) in palette_names(h, b, palette) {
-                named.entry(name).or_insert(to);
-            }
-            own.insert(i as i32, named);
+            of.entry(palette).or_insert_with(|| {
+                let mut named = HashMap::new();
+                for (name, to) in palette_names(h, b, palette) {
+                    named.entry(name).or_insert(to);
+                }
+                named
+            });
+            own.insert(i as i32, palette);
         }
         for i in (0..h.sizes.len()).filter(|i| is_a(h.kind(*i), "NiAVObject")) {
             let name = at_i32(h, b, i, 0).and_then(|n| h.string(n));
@@ -304,6 +310,7 @@ impl<'a> File<'a> {
             m,
             names,
             own,
+            palettes: of,
             read: Read::default(),
             out: Motion::default(),
             left: BTreeSet::new(),
@@ -312,7 +319,8 @@ impl<'a> File<'a> {
 
     /// The node that a track of `manager` means by `name`.
     fn named(&self, manager: i32, name: &[u8]) -> Option<u32> {
-        let own = self.own.get(&manager).and_then(|p| p.get(name));
+        let palette = self.own.get(&manager).and_then(|p| self.palettes.get(p));
+        let own = palette.and_then(|p| p.get(name));
         own.or_else(|| self.names.get(name)).copied()
     }
 
