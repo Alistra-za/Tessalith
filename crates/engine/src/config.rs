@@ -1416,7 +1416,8 @@ impl Profile {
         self.format == Format::Bc1 && self.encoder.bc1_alpha
     }
     pub(crate) fn dilates_under_zero_alpha(&self) -> bool {
-        self.alpha_weighted_mips() && !self.alpha.keep_hidden_color
+        self.alpha_weighted_mips()
+            && (self.subtype == Subtype::Cubemap || !self.alpha.keep_hidden_color)
     }
     pub fn alpha_weighted_mips(&self) -> bool {
         matches!(

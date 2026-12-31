@@ -1078,7 +1078,8 @@ pub(super) fn reach_combo(
 /// The checkbox fields, each with its hover (`None` inside: a row with no hover); `None` for any other field.
 fn checkbox_hover(field: &str) -> Option<Option<&'static str>> {
     Some(match field {
-        "alpha.keep_hidden_color" => field_help(field),
+        // The bulk editor's job is just one texture. The panel supplies the applicable help after linking.
+        "alpha.keep_hidden_color" => None,
         "alpha.parallax" => Some(PARALLAX_HOVER),
         "encoder.bc1_alpha" => Some(BC1_ALPHA_HOVER),
         "alpha.exr_straight" => Some(EXR_STRAIGHT_HOVER),
@@ -1502,6 +1503,8 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
     let help = if f.field == VARIANCE_BAKE {
         let own_bumps = cx.job.profile.subtype == Subtype::CoatNormal;
         Some(variance_bake_help(own_bumps))
+    } else if f.field == "alpha.keep_hidden_color" {
+        Some(crate::model::fields::keep_hidden_hover(&cx.job.profile))
     } else {
         field_help(f.field)
     };
@@ -1577,20 +1580,22 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
 
 /// The strip has no hint column, so idle settings say why on the control.
 fn strip_idle(cx: &Ctx, field: &str, r: egui::Response) -> egui::Response {
-    match crate::model::fields::no_effect_reason(&cx.job.profile, field).filter(|_| cx.compact) {
+    if !cx.compact || field == "alpha.keep_hidden_color" {
+        return r;
+    }
+    match crate::model::fields::no_effect_reason(&cx.job.profile, field) {
         Some(why) => r.on_hover_text(why),
         None => r,
     }
 }
 
-/// The Variance bake combo shows its row's help too, on both panels (Note PU); any other control keeps the hover its
-/// editor gave it. Call it after the control is linked to its label: egui names an unnamed one after its hover.
+/// Link the control to its label first: egui names an unnamed one after its hover.
 pub(super) fn switch_hover(
     r: egui::Response,
     field: &str,
     help: Option<&'static str>,
 ) -> egui::Response {
-    match help.filter(|_| field == VARIANCE_BAKE) {
+    match help.filter(|_| matches!(field, VARIANCE_BAKE | "alpha.keep_hidden_color")) {
         Some(t) => r.on_hover_ui(|ui| {
             ui.label(t);
         }),

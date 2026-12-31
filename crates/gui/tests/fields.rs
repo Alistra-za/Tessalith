@@ -43,6 +43,9 @@ fn locks_say_why() {
     assert!(!field_hidden(&b, keep));
     assert!(no_effect_reason(&b, keep).unwrap().contains("BC1"));
     assert!(no_effect_reason(&p, keep).is_none());
+    let mut cube = b.clone();
+    cube.subtype = Subtype::Cubemap;
+    assert!(hidden_reason(&cube, keep).unwrap().contains("cubemap"));
     b.encoder.bc1_alpha = false;
     assert!(field_hidden(&b, "mips.coverage"));
     b.alpha.policy = AlphaPolicy::Data;
