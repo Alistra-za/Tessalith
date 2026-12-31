@@ -3424,6 +3424,18 @@ fn check_profile_with(
     }
     // S-mips-7: the DIM checks read the size Preprocess writes. DIM-RESIZED is pushed after the last `add` (ruling F3).
     let (ow, oh) = crate::resize::target_dims((a.width, a.height), p);
+    if p.mips.coverage_target == CoverageTarget::Sampled
+        && (!p.coverage_enabled()
+            || st == Subtype::Cubemap
+            || ((ow, oh) == (a.width, a.height)
+                && crate::mips::level_count(ow, oh, &p.mips.levels) == 1))
+    {
+        add(
+            CfgKeyIgnored,
+            "mips.coverage_target has no effect because no level is fitted for alpha coverage"
+                .into(),
+        );
+    }
     let mut resized = resized_warning((a.width, a.height), (ow, oh), p);
     // A cube's source size is not its face size: its checks read the face (DECISIONS DS7). With no layout the
     // planner marks the file unclear, so no DIM-* here. Only a `mips.levels = "none"` texture keeps an odd size.
@@ -4940,6 +4952,12 @@ mod tests {
                 .iter()
                 .any(|w| w.code == code && w.message.contains(text))
         };
+        let mut cutout = registry.base_profile(Target::Cs, Diffuse);
+        cutout.alpha.policy = AlphaPolicy::Cutout;
+        cutout.mips.coverage_target = CoverageTarget::Sampled;
+        assert!(!says(&cutout, Code::CfgKeyIgnored, "mips.coverage_target"));
+        cutout.mips.coverage = CoverageMode::Off;
+        assert!(says(&cutout, Code::CfgKeyIgnored, "mips.coverage_target"));
         let packed = [Rmaos, SkinRfaos];
         for st in Subtype::ALL {
             let removes = matches!(

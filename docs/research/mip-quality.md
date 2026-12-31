@@ -622,11 +622,32 @@ No default changed. These are data for the owner's call on the mip defaults.
 ### C2, tent coverage ranking
 
 - Worse than box ranking on 500 cutouts, by IoU and by the alpha-tested render, with box and with tent RGB.
-- The bilinear-k step of C2 (setting the passing count from a 4x4 bilinear supersample) was not tried.
+- For the follow-up that chooses the passing count from bilinear samples see [Sampled alpha coverage](#sampled-alpha-coverage).
 
 ### Not measured
 
 - C6 and C7 have no shading metric in this run, so these numbers cannot decide C6; it also needs the meshes' glossiness.
+
+## Sampled alpha coverage
+
+**The sampled target lost the render test.** It held the total visible area closer to mip 0, but where that area fell changed. Tile error rose at every level and excess shimmer rose in views 1 to 3. Keep `texels` as the default.
+
+On 2026-12-31, before conversion, we fixed the rule and chose 60 each of hair, foliage and other from the phase 1 cutout list, in SHA-256 order of the lowercase path without extension within each class. We recovered the paths from the archived box preflight and read 74 T10K PNGs, 60 hair library textures and 46 loose MO2 winners. Two foliage paths had identical source bytes. Dropping either in a sensitivity check left both view 1 intervals crossing zero and four negative class medians. The old mesh overrides were unavailable. Both runs used `cutout` with alpha > 127, wrap, box filtering and box ranking. The existing harness scored all 180 decoded BC7 pairs on grey (release `5132b8bcd42c` with XD, AVX-512). Both errors use the same bilinear reference from mip 0 before encoding.
+
+Paired SSIMULACRA2 differences, sampled minus texels. Brackets give the 95% t interval for the mean. The rule needed positive medians and intervals above zero in views 1 to 3 for both filters, and no negative class median in any view.
+
+| View | Box median [interval] | Gaussian median [interval] | Negative class medians |
+|---|---|---|---|
+| 0 | 0 [−0.036, 0.142] | 0 [−0.067, 0.065] | None |
+| 1 | 0.0004 [−0.028, 0.496] | −0.0057 [−0.137, 0.344] | Hair box −0.0031, hair Gaussian −0.0078, foliage Gaussian −0.00825 |
+| 2 | 0 [0.330, 1.808] | 0.0053 [0.209, 1.678] | None |
+| 3 | 0.07755 [0.566, 2.467] | 0.00915 [0.371, 2.219] | Foliage Gaussian −0.00695, other Gaussian −0.0363 |
+
+Hair gained at the smallest scale: in view 3 the median rose by 0.85 (box) and 0.73 (Gaussian), with 38 and 36 of 60 better. The rule did not ask for a per-class gain, so read this as a hint to test, not as a win.
+
+Both the mask and coverage tests passed. At levels 1 through 4 the median IoU changes were −0.000066, −0.000350, −0.000667 and −0.001983 (floor −0.005). The mean loss reached 0.01473 at level 4. Median absolute bilinear error fell from 0.06696 to 0.00497 percentage points over 720 pairs, though 54 got worse. Mean foliage PSNR fell in all eight comparisons.
+
+On `soulcairntreebark01` (4096 square, four workers on a Ryzen 7 9800X3D), the median coverage stage over four runs per setting rose from 68.6 to 440.8 ms. The whole conversion took 7.51 and 7.69 s respectively. The sampled fit adds a 56 MiB scratch allowance here.
 
 ## Kaiser speed
 

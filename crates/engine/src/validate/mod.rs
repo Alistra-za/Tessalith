@@ -189,6 +189,13 @@ fn finish(mut summary: ValidationSummary, warnings: Vec<Warning>) -> ValidationR
 /// `encoder_input` is a contract with the caller: its level count and per-level texel counts must match the
 /// file. A mismatch (level count, texel count, or LDR/HDR kind) is a caller bug; it is reported as `VAL-HEADER`.
 pub fn validate(inp: &ValidationInput) -> ValidationReport {
+    validate_with_edges(inp, None)
+}
+
+pub(crate) fn validate_with_edges(
+    inp: &ValidationInput,
+    edges: Option<crate::coverage::Edges>,
+) -> ValidationReport {
     let p = inp.profile;
     let v = &p.validation;
     let mut s = ValidationSummary::default();
@@ -418,12 +425,24 @@ pub fn validate(inp: &ValidationInput) -> ValidationReport {
 
         if p.coverage_enabled() {
             if let Some(base) = inp.base_coverage {
+                let edges = if p.mips.coverage_target == CoverageTarget::Sampled {
+                    edges.or_else(|| {
+                        ldr.first()
+                            .map(|&(w, h, px)| crate::coverage::decoded_edges(px, w, h, p))
+                    })
+                } else {
+                    None
+                };
                 for (l, (lw, lh, px)) in ldr.iter().enumerate() {
-                    let c = coverage_fraction(
-                        px.iter().map(|q| q[3] as f32 / 255.0),
-                        p.alpha.threshold,
-                        p.alpha.compare,
-                    );
+                    let c = if let Some(edges) = edges {
+                        crate::coverage::decoded_fraction(px, *lw, p, edges)
+                    } else {
+                        coverage_fraction(
+                            px.iter().map(|q| q[3] as f32 / 255.0),
+                            p.alpha.threshold,
+                            p.alpha.compare,
+                        )
+                    };
                     s.coverage.push(c);
                     if u64::from(*lw) * u64::from(*lh) >= u64::from(COVERAGE_MIN_TEXELS)
                         && (c - base).abs() * 100.0 > COVERAGE_TOLERANCE_PTS + COVERAGE_EPS

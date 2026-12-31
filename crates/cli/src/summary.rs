@@ -436,7 +436,13 @@ impl Summary {
         });
         let mut t = String::new();
         for ((severity, code), p) in groups {
-            let fix = fix_sentence(*code);
+            let fix = if *code == Code::CfgKeyIgnored
+                && p.examples.iter().any(|e| e.label == Label::File)
+            {
+                Cow::Borrowed("A setting has no effect on these textures - check where it applies")
+            } else {
+                fix_sentence(*code)
+            };
             let words = |text| (self.words)(Some(*code), text);
             let _ = writeln!(
                 t,
@@ -1288,6 +1294,24 @@ mod tests {
         );
         assert!(
             t.contains("\n  0.png: message 0\n  1.png\n  2.png\n\n"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn a_setting_ignored_on_one_texture_can_apply_to_others() {
+        let s = new();
+        s.emit(&event(
+            Some("leaf.png"),
+            None,
+            warning(
+                Code::CfgKeyIgnored,
+                "mips.coverage_target has no effect here",
+            ),
+        ));
+        let t = text(&s, &BatchSummary::default(), &[]);
+        assert!(
+            t.contains("CFG-KEY-IGNORED") && !t.contains("delete it"),
             "{t}"
         );
     }

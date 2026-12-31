@@ -6,6 +6,27 @@ use serde_json::json;
 use std::path::{Path, PathBuf};
 
 #[test]
+fn sampled_target_survives_preset_inheritance() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "sampled.toml",
+        r#"schema_version = 1
+id = "sampled"
+version = "1"
+base = "cs-quality"
+[categories.color]
+mips.coverage_target = "sampled"
+"#,
+    );
+    let mut r = PresetRegistry::builtin().unwrap();
+    let skipped = r.add_dir(dir.path());
+    assert!(skipped.is_empty(), "{skipped:?}");
+    let p = r.profile("sampled", Target::Cs, Subtype::Diffuse).unwrap();
+    assert_eq!(p.mips.coverage_target, CoverageTarget::Sampled);
+}
+
+#[test]
 fn effort_aliases_resolve_and_serialize_to_canonical_tokens() {
     let registry = PresetRegistry::builtin().unwrap();
     let mut profile = serde_json::to_value(

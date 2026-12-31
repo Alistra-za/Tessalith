@@ -92,7 +92,7 @@ fn offered(schema: &serde_json::Value, name: &str) -> BTreeSet<String> {
 }
 
 /// A value each setting takes, as TOML.
-const VALID: [(&str, &str); 83] = [
+const VALID: [(&str, &str); 84] = [
     ("allow", "[\"DIM-NPOT\"]"),
     ("subtype", "\"glow\""),
     ("reencode", "true"),
@@ -122,6 +122,7 @@ const VALID: [(&str, &str); 83] = [
     ("mips.variance_bake", "true"),
     ("mips.coverage", "\"off\""),
     ("mips.coverage_rank", "\"tent\""),
+    ("mips.coverage_target", "\"sampled\""),
     ("mips.alpha_filter.cutout", "\"mitchell\""),
     ("mips.alpha_filter.blend", "\"kaiser\""),
     ("mips.alpha_filter.cutout_blend", "\"box\""),

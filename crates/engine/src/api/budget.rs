@@ -396,6 +396,7 @@ fn bc6h_scratch_bytes(p: &Profile, (w, h): (u32, u32), workers: usize) -> u64 {
 /// plus, for a Kaiser job (Note NQ3), the footprint bounds of its largest step ([`footprint_bytes`]),
 /// plus, for Kaiser on alpha-weighted colour, the guarded resample's two extra images (Note NQ7),
 /// plus, with `mips.coverage_rank = tent` where coverage preservation applies, the ranked fit's peak ([`rank_bytes`]),
+/// plus sampled coverage scratch on the largest fitted level or its reference, whichever is larger (Note XD),
 /// plus, for a complex `_m`, the r² chain of its gloss, 24 B a texel of mip 1 (Note PS3),
 /// plus the RDO search scratch and the Max BC6H refine's ([`bc6h_scratch_bytes`]) for eligible encodes. Checks pass
 /// zero search workers.
@@ -454,6 +455,28 @@ pub(super) fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
         {
             let levels = crate::mips::level_count(to.0, to.1, &p.mips.levels);
             rank_bytes(to, levels, to != (w, h))
+        } else {
+            0
+        };
+        // Note XD: alpha, indices, pass flags and trial codes coexist on the largest fitted level.
+        // Reference and decoded codes each live alone. Tent scratch is charged separately above.
+        let sampled = if job.cube.is_none()
+            && p.coverage_enabled()
+            && p.mips.coverage_target == CoverageTarget::Sampled
+        {
+            let base = u64::from(to.0) * u64::from(to.1);
+            let largest = if to != (w, h) {
+                base
+            } else if crate::mips::level_count(to.0, to.1, &p.mips.levels) > 1 {
+                u64::from((to.0 / 2).max(1)) * u64::from((to.1 / 2).max(1))
+            } else {
+                0
+            };
+            if largest == 0 {
+                0
+            } else {
+                (14 * largest).max(base).max(texels)
+            }
         } else {
             0
         };
@@ -517,6 +540,7 @@ pub(super) fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
             + ringing
             + weighted
             + rank
+            + sampled
             + bc6h
             + rdo
     });
@@ -1309,6 +1333,27 @@ mod tests {
                 "{dims:?}"
             );
         }
+    }
+
+    #[test]
+    fn job_bytes_counts_sampled_scratch_on_the_largest_fit() {
+        let d = tempfile::tempdir().unwrap();
+        let mut j = png_job(d.path(), "sampled.png", (64, 32), Subtype::Diffuse);
+        j.profile.alpha.policy = AlphaPolicy::Cutout;
+        let delta = |j: &mut ResolvedJob| {
+            j.profile.mips.coverage_target = CoverageTarget::Texels;
+            let base = job_bytes(j);
+            j.profile.mips.coverage_target = CoverageTarget::Sampled;
+            job_bytes(j) - base
+        };
+        assert_eq!(delta(&mut j), 32 * 16 * 14);
+        j.profile.mips.levels = MipLevels::Keyword(MipKeyword::None);
+        assert_eq!(delta(&mut j), 0);
+        j.profile.resize = ResizeMode::Half;
+        j.profile.resize_floor = 1;
+        assert_eq!(delta(&mut j), 32 * 16 * 14);
+        j.profile.mips.coverage = CoverageMode::Off;
+        assert_eq!(delta(&mut j), 0);
     }
 
     /// Note LX6: with `mips.coverage_rank = tent` on a coverage-preserving job, `job_bytes` adds the larger of the rank

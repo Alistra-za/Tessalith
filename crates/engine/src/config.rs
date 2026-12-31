@@ -315,6 +315,15 @@ cfg_enum!(#[derive(Default)] CoverageRank, "lowercase" {
     // a tent filter of mip 0's alpha, for ranking only (Note LX6)
     Tent
 });
+cfg_enum!(#[derive(Default)] CoverageTarget, "lowercase" {
+    #[default] Texels,
+    Sampled
+});
+impl CoverageTarget {
+    fn is_texels(&self) -> bool {
+        *self == Self::Texels
+    }
+}
 impl CoverageRank {
     pub fn is_box(&self) -> bool {
         *self == CoverageRank::Box
@@ -1090,6 +1099,9 @@ pub struct MipSpec {
     /// replaces `mips.filter`, unless a later layer sets `mips.filter`. For presets and config tables.
     #[serde(default, skip_serializing_if = "AlphaFilters::is_empty")]
     pub alpha_filter: AlphaFilters,
+    /// Match the share passing the alpha test at texel centres (texels) or on a 4x4 bilinear grid per texel (sampled).
+    #[serde(default, skip_serializing_if = "CoverageTarget::is_texels")]
+    pub coverage_target: CoverageTarget,
 }
 
 /// `mips.alpha_filter` (Note NQ5): one optional filter for each alpha policy that keeps alpha.

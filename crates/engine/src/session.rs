@@ -22,7 +22,7 @@ use crate::policy::{content_from_layer, ResolvedJob, SourceStamp};
 use crate::quantize::stored_rgb;
 use crate::skeleton::Skeleton;
 use crate::sources::Sources;
-use crate::validate::{validate, ValidationInput, ValidationSummary};
+use crate::validate::{validate_with_edges, ValidationInput, ValidationSummary};
 use rayon::prelude::*;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -781,14 +781,17 @@ impl Session {
         }
         .map_err(|e| FileError::Failed(Stage::Write, e.to_string()))?;
         let per_face = levels.len() as u32 / u32::from(faces);
-        let report = validate(&ValidationInput {
-            bytes: &bytes,
-            profile: p,
-            encoder_input: Some(&prep.inputs),
-            base_coverage: prep.base_coverage,
-            source_peak: prep.source_peak,
-            expected_levels: Some(per_face),
-        });
+        let report = validate_with_edges(
+            &ValidationInput {
+                bytes: &bytes,
+                profile: p,
+                encoder_input: Some(&prep.inputs),
+                base_coverage: prep.base_coverage,
+                source_peak: prep.source_peak,
+                expected_levels: Some(per_face),
+            },
+            prep.coverage_edges,
+        );
         // A dual-vector normal's blue is its second vector, not Z (Note PQ3).
         let normal_len = if matches!(
             p.subtype.normal_family(),
