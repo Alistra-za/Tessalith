@@ -201,6 +201,22 @@ fn enabled_scan_roots_are_enabled_mod_and_overwrite_origins() {
 }
 
 #[test]
+fn the_load_order_is_the_latest_runs_with_the_winner_first() {
+    let f = Fx::new();
+    f.x("INSERT INTO origin(id, kind, name, root, priority, enabled) VALUES
+         (5, 4, 'a.bsa', 'r/a.bsa', 0, 1), (6, 4, 'b.bsa', 'r/b.bsa', 7, 1), (7, 4, 'c.bsa', 'r/c.bsa', 9, 0)");
+    let (folders, archives) = f.s.load_order().unwrap();
+    assert_eq!(
+        folders,
+        ["r/ow", "r/on", "r/data"].map(std::path::PathBuf::from)
+    );
+    assert_eq!(
+        archives,
+        ["r/b.bsa", "r/a.bsa"].map(std::path::PathBuf::from)
+    );
+}
+
+#[test]
 fn winner_and_source_copies_of_a_copy() {
     let f = Fx::new();
     f.texset(1, &[Some(TEX)]);

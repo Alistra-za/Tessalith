@@ -1,7 +1,6 @@
 //! The files that a worn mesh's physics needs, found as the game finds them (Note QF). No command of `sdc nif` uses it.
 use super::files::{any_file, Input};
 use super::sources::Sources;
-use super::Lookup;
 use std::path::{Path, PathBuf};
 
 pub struct File {
@@ -16,9 +15,9 @@ pub struct Worn {
 }
 
 impl Worn {
-    /// `mesh`: on disk, or `X.bsa\inner\path`.
-    pub fn new(mesh: &Path, lookup: &Lookup) -> Result<Worn, String> {
-        let sources = Sources::new(lookup).map_err(|e| e.text)?;
+    /// `mesh`: on disk, or `X.bsa\inner\path`. `order`: the mod folders and the archives, each with the one that wins first.
+    pub fn new(mesh: &Path, order: (Vec<PathBuf>, Vec<PathBuf>)) -> Result<Worn, String> {
+        let sources = Sources::ordered(order);
         let mesh = any_file(mesh, &sources).map_err(|e| e.text)?;
         Ok(Worn { mesh, sources })
     }

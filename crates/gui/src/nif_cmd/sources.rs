@@ -84,6 +84,16 @@ impl Sources {
         Ok(t)
     }
 
+    /// A load order that is known, each part with the one that wins first.
+    #[cfg(feature = "physics")]
+    pub fn ordered((roots, archives): (Vec<PathBuf>, Vec<PathBuf>)) -> Sources {
+        Sources {
+            roots,
+            archives: archives.into_iter().map(Archive::at).collect(),
+            ..Sources::default()
+        }
+    }
+
     /// Whether a load order was named.
     pub fn any(&self) -> bool {
         !self.own

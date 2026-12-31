@@ -2,11 +2,10 @@
 //! and reads the files and runs the physics. The thread owns all of it, because neither Bullet's world nor the file
 //! finder may leave the thread that made it. It ends when `Physics` is dropped.
 use super::nif_edit::next_key;
-use super::{MeshesModel, ScanTarget};
+use super::MeshesModel;
 use crate::model::picker::{Picker, PickerKind, PickerPurpose, PickerSpec};
 use crate::model::viewport3d::{read_file, Content, FileSource, MeshSpec, V3State};
 use crate::nif_cmd::worn::Worn;
-use crate::nif_cmd::Lookup;
 use eframe::egui;
 use nif::graph::{mul, world, Mat3x4};
 use nif::header::Header;
@@ -210,19 +209,8 @@ impl MeshesModel {
         };
         let job = Job {
             mesh: mesh.clone(),
-            // Not `target`: that may be chosen since, and the mesh is of the scan.
-            lookup: match &self.scanned {
-                Some(ScanTarget::Mo2 { root, profile }) => Lookup {
-                    mo2: Some(root.clone()),
-                    profile: Some(profile.clone()),
-                    ..Lookup::default()
-                },
-                Some(ScanTarget::Folder(f)) => Lookup {
-                    data: vec![f.clone()],
-                    ..Lookup::default()
-                },
-                None => Lookup::default(),
-            },
+            // Not the profile's now: the mesh and its textures are those of the scan.
+            order: self.scanned.clone(),
             setup: self.physics_setup.clone(),
         };
         let mesh = job.mesh.clone();
@@ -355,7 +343,7 @@ impl MeshesModel {
 
 struct Job {
     mesh: Arc<MeshSpec>,
-    lookup: Lookup,
+    order: (Vec<PathBuf>, Vec<PathBuf>),
     setup: Setup,
 }
 
@@ -380,7 +368,7 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
         other => return Err(format!("{other:?} is no file")),
     };
     let bytes = read_file(&job.mesh.nif)?;
-    let worn = Worn::new(&on_disk, &job.lookup)?;
+    let worn = Worn::new(&on_disk, job.order.clone())?;
     let read = |role: Role, game: &str| -> Result<(PathBuf, Vec<u8>), String> {
         let (path, bytes) = match &job.setup.picks[role as usize] {
             Some(p) => {

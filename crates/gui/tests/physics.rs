@@ -182,21 +182,28 @@ impl Stand {
         put("A", PATTERNS, Some(b"no pattern"));
         put("C", PATTERNS, Some(JOINT.as_bytes()));
         change(&put);
-        let db = Some(d.path().join("scan.db"));
-        let mut m = MeshesModel::new(db, MeshesSettings::default());
+        let mut m = Stand::program(&d, MeshesSettings::default());
+        m.use_instance(d.path().to_path_buf(), "Default".into());
+        scan(&mut m);
+        Stand::with(d, m)
+    }
+
+    fn program(d: &tempfile::TempDir, settings: MeshesSettings) -> MeshesModel {
+        let mut m = MeshesModel::new(Some(d.path().join("scan.db")), settings);
         m.procs = sdc_gui::model::meshes::no_procs;
         m.activate_with(None);
-        m.use_instance(d.path().to_path_buf(), "Default".into());
-        m.request_scan();
-        assert!(m.take_request());
-        m.start();
-        let t = Instant::now();
-        m.poll();
-        while m.scanning() || m.poll_card_ctrls() {
-            assert!(t.elapsed() < Duration::from_secs(60), "scan did not end");
-            std::thread::sleep(Duration::from_millis(5));
-            m.poll();
-        }
+        m
+    }
+
+    /// The program is closed and started again: it has the same scan, and the settings as they were left.
+    fn started_again(mut self) -> Stand {
+        let settings = self.m.take_settings().expect("changed settings");
+        let m = Stand::program(&self.d, settings);
+        Stand::with(self.d, m)
+    }
+
+    /// With the hair picked in the list.
+    fn with(d: tempfile::TempDir, mut m: MeshesModel) -> Stand {
         let a = m.mods.iter().find(|r| r.name == "A").unwrap().id;
         m.select_mod(a);
         let hair = m.nifs.iter().find(|n| n.path.ends_with("hair.nif"));
@@ -287,15 +294,37 @@ impl Stand {
 
     /// Plays so many frames and pauses; the farthest that the tip was from its start.
     fn played(&mut self, frames: usize) -> f32 {
+        self.played_from(TIP, frames, |_| {})
+    }
+
+    /// The same from another start. `soon`: what happens after ten frames, while it plays.
+    fn played_from(
+        &mut self,
+        start: [f32; 3],
+        frames: usize,
+        soon: impl Fn(&mut MeshesModel),
+    ) -> f32 {
         self.play();
         let mut tips = vec![];
-        for _ in 0..frames {
+        for n in 0..frames {
+            if n == 10 {
+                soon(&mut self.m);
+            }
             tips.extend(self.frame(1.0 / 60.0));
             std::thread::sleep(Duration::from_millis(1));
         }
         self.m.physics.as_mut().unwrap().playing = false;
         tips.extend(self.settle());
-        tips.iter().map(|t| off(*t)).fold(0.0, f32::max)
+        tips.iter().map(|t| off(*t, start)).fold(0.0, f32::max)
+    }
+
+    /// The skeleton that the physics took is that of the mod `of`.
+    fn has_the_skeleton_of(&self, of: &str) {
+        assert_eq!(self.error(), "");
+        let p = self.m.physics.as_ref().unwrap();
+        let found = p.files[Role::Skeleton as usize].as_deref().unwrap();
+        let own = self.own(of, &format!("{FEMALE}.nif"));
+        assert!(same(found, &own), "{found:?}");
     }
 
     fn own(&self, of: &str, rel: &str) -> PathBuf {
@@ -303,9 +332,22 @@ impl Stand {
     }
 }
 
-fn off(tip: [f32; 3]) -> f32 {
+fn scan(m: &mut MeshesModel) {
+    m.request_scan();
+    assert!(m.take_request());
+    m.start();
+    let t = Instant::now();
+    m.poll();
+    while m.scanning() || m.poll_card_ctrls() {
+        assert!(t.elapsed() < Duration::from_secs(60), "scan did not end");
+        std::thread::sleep(Duration::from_millis(5));
+        m.poll();
+    }
+}
+
+fn off(tip: [f32; 3], start: [f32; 3]) -> f32 {
     (0..3)
-        .map(|k| (tip[k] - TIP[k]).powi(2))
+        .map(|k| (tip[k] - start[k]).powi(2))
         .sum::<f32>()
         .sqrt()
 }
@@ -333,7 +375,7 @@ fn each_file_is_the_one_that_the_game_loads() {
         "{:?}",
         p.notes
     );
-    assert!(tips.len() == 1 && off(tips[0]) < 0.01, "{tips:?}");
+    assert!(tips.len() == 1 && off(tips[0], TIP) < 0.01, "{tips:?}");
     // The rest pose, not the skeleton's .nif, says where the bones are.
     assert!((s.ear - (120.0 + UP)).abs() < 0.01, "{}", s.ear);
 }
@@ -369,36 +411,90 @@ fn time_stands_still_until_the_view_has_loaded() {
     assert!(s.played(120) > 2.0);
 }
 
-/// Another profile is chosen and not scanned yet: the mesh on screen is still one of the old.
+/// Shaders that are still compiled leave the picture from before on screen.
+#[test]
+fn time_stands_still_behind_the_old_picture() {
+    let (mut s, _) = Stand::open(|_| {});
+    let frame = sdc_gui::model::viewport3d::Frame {
+        width: 1,
+        height: 1,
+        rgba: vec![0; 4],
+        id: s.m.v3.render_sent_for_test(),
+    };
+    s.m.v3.handle(V3Reply::Frame {
+        frame: Arc::new(frame),
+        timing: Default::default(),
+    });
+    s.slow = true;
+    s.m.set_physics_actor(false);
+    // The mesh as it was is loaded first.
+    while !s.m.physics.as_ref().unwrap().ready() {
+        s.frame(0.0);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    s.m.v3.handle(V3Reply::Loaded {
+        id: s.loading.take().unwrap(),
+        report: render3d::LoadReport {
+            shapes: 1,
+            pending: 1,
+            ..Default::default()
+        },
+        bounds: Some(([0.0; 3], 1.0)),
+    });
+    assert_eq!(s.played(120), 0.0);
+    s.m.v3.handle(V3Reply::Effects {
+        drawing: 1,
+        waiting: 0,
+    });
+    s.m.v3.handle(V3Reply::Shapes(vec![]));
+    assert!(s.played(120) > 2.0);
+}
+
+/// Another profile is chosen or the mods are put in another order, and not scanned yet: the mesh on screen is still one
+/// of the old. It stays so when the program starts again.
 #[test]
 fn the_files_come_from_the_load_order_of_the_scan() {
     let mut s = Stand::new(|put| {
         put("..", "profiles/Other/modlist.txt", Some(b"+A\n"));
     });
     s.frame(0.0);
+    let default = s.d.path().join("profiles/Default/modlist.txt");
+    std::fs::write(default, "+A\n+C\n").unwrap();
+    s.m.open_physics();
+    s.settle();
+    s.has_the_skeleton_of("B");
     s.m.use_instance(s.d.path().to_path_buf(), "Other".into());
     s.m.open_physics();
     s.settle();
-    assert_eq!(s.error(), "");
-    let p = s.m.physics.as_ref().unwrap();
-    let found = p.files[Role::Skeleton as usize].as_deref().unwrap();
-    assert!(
-        same(found, &s.own("B", &format!("{FEMALE}.nif"))),
-        "{found:?}"
-    );
+    s.has_the_skeleton_of("B");
+    let mut s = s.started_again();
+    assert!(s.m.source_text().ends_with("profile Other"));
+    s.frame(0.0);
+    s.m.open_physics();
+    s.settle();
+    s.has_the_skeleton_of("B");
+    // From the next scan on it is the other one, whose only mod has no rest pose.
+    scan(&mut s.m);
+    let mut s = Stand::with(s.d, s.m);
+    s.frame(0.0);
+    s.m.open_physics();
+    s.settle();
+    let gone = "skeleton_female.hkx isn't found";
+    assert!(s.error().contains(gone), "{}", s.error());
 }
 
 #[test]
 fn wind_blows_the_strand() {
     let (mut s, _) = Stand::open(|_| {});
     let calm = s.played(50);
-    // Not the other way round: a restart takes the wind along by itself.
     s.restart();
     s.settle();
-    s.m.physics_setup.wind = 1.0;
-    let setup = s.m.physics_setup.clone();
-    s.m.physics.as_mut().unwrap().set_wind(&setup);
-    let windy = s.played(50);
+    // While it plays: a restart would take the wind along by itself.
+    let windy = s.played_from(TIP, 50, |m| {
+        m.physics_setup.wind = 1.0;
+        let setup = m.physics_setup.clone();
+        m.physics.as_mut().unwrap().set_wind(&setup);
+    });
     assert!((calm - windy).abs() > 0.5, "{calm} {windy}");
 }
 
@@ -428,13 +524,9 @@ fn a_mesh_without_the_bone_it_hangs_on_moves_too() {
     let (mut s, tips) = Stand::open(|put| put("A", "meshes/hair.nif", Some(&hair(true, "Wig"))));
     assert_eq!(s.error(), "");
     // The wig is a node of its own, so its size counts here: one and a half times as far from the head.
-    let from = |t: &[f32; 3]| {
-        (0..3)
-            .map(|k| (t[k] - [0.0, -7.5, 93.0][k]).abs())
-            .sum::<f32>()
-    };
-    assert!(tips.len() == 1 && from(&tips[0]) < 0.01, "{tips:?}");
-    assert!(s.played(120) > 2.0);
+    let start = [0.0, -7.5, 93.0];
+    assert!(tips.len() == 1 && off(tips[0], start) < 0.01, "{tips:?}");
+    assert!(s.played_from(start, 120, |_| {}) > 2.0);
 }
 
 /// An Edit that can't open leaves the mesh as it was before the physics, not read anew.
@@ -581,22 +673,33 @@ fn a_missing_file_can_be_chosen() {
         "{}",
         s.error()
     );
-    // An answer for the actor who was there before the switch.
-    let p = s.m.physics.as_ref().unwrap();
-    p.picker
-        .set_backend(Arc::new(Answer(mine.join("rest.hkx"))));
-    p.pick(&egui::Context::default(), Role::Pose, true);
-    s.m.set_physics_actor(false);
-    let t = Instant::now();
-    while s.m.physics.as_ref().unwrap().picker.busy() {
-        assert!(t.elapsed() < Duration::from_secs(60), "no answer");
-        std::thread::sleep(Duration::from_millis(1));
-    }
-    s.settle();
+    // Answers that come after a switch: the other actor's bones don't count, the physics file does.
     let gone = hkx.replace('/', "\\");
-    assert!(s.error().contains(&gone), "{}", s.error());
+    std::fs::write(mine.join("other.xml"), physics()).unwrap();
+    for (role, file) in [
+        (Role::Skeleton, "rest.hkx"),
+        (Role::Pose, "rest.hkx"),
+        (Role::Physics, "other.xml"),
+    ] {
+        s.m.set_physics_actor(true);
+        s.settle();
+        let p = s.m.physics.as_ref().unwrap();
+        p.picker.set_backend(Arc::new(Answer(mine.join(file))));
+        p.pick(&egui::Context::default(), role, true);
+        s.m.set_physics_actor(false);
+        let t = Instant::now();
+        while s.m.physics.as_ref().unwrap().picker.busy() {
+            assert!(t.elapsed() < Duration::from_secs(60), "no answer");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        s.settle();
+        assert!(s.error().contains(&gone), "{role:?}: {}", s.error());
+    }
     // What was chosen counts until the physics is closed.
     assert_eq!(choose(&mut s, Role::Pose, "rest.hkx"), (1, String::new()));
+    let p = s.m.physics.as_ref().unwrap();
+    let xml = p.files[Role::Physics as usize].as_deref().unwrap();
+    assert!(xml.ends_with("other.xml"), "{xml:?}");
     s.m.close_physics();
     s.m.open_physics();
     s.settle();

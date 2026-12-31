@@ -38,6 +38,11 @@ fn mesh(body: i32, points: &[[f32; 3]], triangles: Option<Vec<[u32; 3]>>) -> Mes
 
 /// Where the point is after two seconds. It starts at 3, and the plate lies at 0.
 fn falls(change: impl Fn(&mut Mesh, &mut Mesh)) -> f32 {
+    way(change)[119]
+}
+
+/// Where it is after each step.
+fn way(change: impl Fn(&mut Mesh, &mut Mesh)) -> Vec<f32> {
     let corners = [[-9.0, -9.0, 0.0], [9.0, -9.0, 0.0], [0.0, 9.0, 0.0]];
     let (mut plate, mut point) = (
         mesh(0, &corners, Some(vec![[0, 1, 2]])),
@@ -66,11 +71,12 @@ fn falls(change: impl Fn(&mut Mesh, &mut Mesh)) -> f32 {
     };
     w.set_state(0, &at(0.0));
     w.set_state(1, &at(3.0));
-    for _ in 0..120 {
+    let step = |_| {
         w.set_force(1, [0.0, 0.0, -50.0], [0.0; 3]);
         w.step(1.0 / 60.0);
-    }
-    w.state(1).at.pos[2]
+        w.state(1).at.pos[2]
+    };
+    (0..120).map(step).collect()
 }
 
 fn word(w: &str) -> Vec<String> {
@@ -194,13 +200,13 @@ fn a_bounce_and_a_rolling_friction_count() {
 /// What one world leaves behind doesn't reach another, beside it or after it.
 #[test]
 fn a_second_world_gives_the_same_numbers() {
-    let first = falls(|_, _| {}).to_bits();
+    let whole = || way(|_, _| {}).into_iter().map(f32::to_bits);
+    // These first: the first world of all sets Bullet up.
     let beside: Vec<_> = (0..4)
-        .map(|_| std::thread::spawn(|| falls(|_, _| {}).to_bits()))
+        .map(|_| std::thread::spawn(move || whole().collect::<Vec<_>>()))
         .collect();
-    let beside: Vec<u32> = beside.into_iter().map(|t| t.join().unwrap()).collect();
-    assert_eq!(
-        (beside, falls(|_, _| {}).to_bits()),
-        (vec![first; 4], first)
-    );
+    let after: Vec<u32> = whole().collect();
+    for t in beside {
+        assert_eq!(t.join().unwrap(), after);
+    }
 }

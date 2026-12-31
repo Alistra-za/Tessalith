@@ -1,4 +1,5 @@
 //! A strand of three bones on a head, made here: what `drive` and `Player` do with a system from files.
+use crate::builder::{scenes::node, Nif, W};
 use nif::nodes::{add_node, file, NewNode};
 use smp_sim::build::{build, System};
 use smp_sim::drive::{drive, seen, wind, Act, Clock, Motion, Player, Shot, Sim, TurnLimit};
@@ -110,7 +111,8 @@ fn a_skinned_shape_becomes_a_surface() {
     let mut tree = Tree::read(&nodes(&[("NPC", [0.0; 3])]), None).unwrap();
     let part = tree.merge(nif).unwrap();
     let xml = "<system><bone name='BoneA'/><bone name='BoneB'><mass>1</mass><inertia x='1' y='1' z='1'/></bone>
-        <per-triangle-shape name='cylinder_1'/><per-vertex-shape name='cylinder_2'/></system>";
+        <per-triangle-shape name='cylinder_1'><margin>3</margin></per-triangle-shape>
+        <per-vertex-shape name='cylinder_2'><margin>3</margin></per-vertex-shape></system>";
     let system = build(&tree, &part, xml.as_bytes(), 1.0).unwrap();
     let names: Vec<_> = system.meshes.iter().map(|m| &m.name[..]).collect();
     assert_eq!(names, ["cylinder_1", "cylinder_2"], "{:?}", system.notes);
@@ -121,17 +123,56 @@ fn a_skinned_shape_becomes_a_surface() {
         .triangles
         .as_ref()
         .is_some_and(|t| !t.is_empty()));
+    // They stand 4 units apart, less than the two margins.
+    let mut world = system.world(&Solver::default());
+    world.step(1.0 / 60.0);
+    assert!(!world.contacts().is_empty());
     let shots = drive(
         &tree,
         &system,
         1.0,
         &Solver::default(),
-        Motion::Run,
+        Motion::Stand,
         1.0,
         60.0,
     )
     .unwrap();
-    assert_eq!(shots.len(), 61);
+    assert!(shots.iter().any(|s| s.touched[1] > 0.0));
+}
+
+/// The root is what the file's end says, not the first node that hangs on nothing. Of its entries the first with a name
+/// and a text counts, in the order of its list.
+#[test]
+fn the_physics_file_is_the_one_on_the_root() {
+    let named = |entries: &[(&str, Option<&str>)], root: i32| {
+        let mut n = Nif::new(100);
+        let names = ["loose", "root"].map(|s| n.string(s));
+        n.block("NiNode", node(names[0], &[2], &[]));
+        let list: Vec<i32> = (3..3 + entries.len() as i32).rev().collect();
+        n.block("NiNode", node(names[1], &list, &[]));
+        // Written back to front, so that the order of the blocks isn't that of the list.
+        let loose = [("HDT Skinned Mesh Physics Object", Some("loose.xml"))];
+        for (name, text) in loose.iter().chain(entries.iter().rev()) {
+            let name = n.string(name);
+            let text = text.map_or(-1, |t| n.string(t));
+            n.block("NiStringExtraData", W::default().i32(name).i32(text).0);
+        }
+        n.roots = vec![root];
+        let mut tree = Tree::read(&nodes(&[("NPC", [0.0; 3])]), None).unwrap();
+        tree.merge(&n.bytes()).unwrap().physics
+    };
+    let hdt = "HDT Skinned Mesh Physics Object";
+    let all = [
+        ("Other", Some("no.xml")),
+        (hdt, None),
+        (hdt, Some("hair.xml")),
+        (hdt, Some("late.xml")),
+    ];
+    assert_eq!(named(&all, 1).as_deref(), Some("hair.xml"));
+    assert_eq!(named(&all, 0).as_deref(), Some("loose.xml"));
+    assert_eq!((named(&[], 1), named(&all, -1)), (None, None));
+    // An entry is no node.
+    assert_eq!(named(&all, 2), None);
 }
 
 /// The strand's bones hang below each other, 6 units long each. `more`: what else the physics file says.

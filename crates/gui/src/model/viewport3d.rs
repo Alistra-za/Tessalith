@@ -1437,10 +1437,11 @@ impl Viewport3d {
 
     /// The render thread, once a load of the current `Parsed`/`Builtin` content has been sent: the guard of every
     /// edit that follows a load.
-    /// Whether the current content can be drawn. With a kept view the old report and picture stand until then.
+    /// Whether the current content is drawn. With a kept view the old report and picture stand until then, also while its
+    /// shaders are compiled.
     #[cfg(feature = "physics")]
     pub(super) fn has_loaded(&self) -> bool {
-        self.loaded.is_some()
+        self.loaded.is_some() && !self.held_frame
     }
 
     fn content_thread(&self) -> Option<Sender<V3Cmd>> {

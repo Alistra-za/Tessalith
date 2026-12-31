@@ -564,11 +564,9 @@ pub struct MeshesModel {
     pub picker: super::picker::Picker,
     pub store_path: Option<PathBuf>,
     pub target: Option<ScanTarget>,
-    /// What the running scan reads, and what the list on screen was scanned from. After a start the settings say it.
+    /// The folders and archives that the list on screen was scanned from, each with the one that wins first.
     #[cfg(feature = "physics")]
-    reading: Option<ScanTarget>,
-    #[cfg(feature = "physics")]
-    scanned: Option<ScanTarget>,
+    scanned: (Vec<PathBuf>, Vec<PathBuf>),
     pub mods: Vec<ModRow>,
     /// What the list names as its scan; filled by `reload`, `None` while `mods` is empty.
     scan_source: Option<(ScanSource, String)>,
@@ -811,9 +809,7 @@ impl MeshesModel {
             mods: vec![],
             scan_source: None,
             #[cfg(feature = "physics")]
-            reading: None,
-            #[cfg(feature = "physics")]
-            scanned: None,
+            scanned: Default::default(),
             selected_mod: None,
             nifs: Arc::default(),
             filter: NifFilter::All,
@@ -955,10 +951,6 @@ impl MeshesModel {
             (_, _, Some(f)) => Some(ScanTarget::Folder(f.clone())),
             _ => None,
         };
-        #[cfg(feature = "physics")]
-        {
-            self.scanned = self.target.clone();
-        }
         if let Some((root, profile)) = detected {
             if s.instance.as_ref() != Some(&root) && s.folder.is_none() {
                 self.dialog = Some(MeshesDialog::Mo2 { root, profile });
@@ -1192,10 +1184,6 @@ impl MeshesModel {
         if self.banner == Some(Banner::PgpRunning) {
             self.banner = None;
         }
-        #[cfg(feature = "physics")]
-        {
-            self.reading = self.target.clone();
-        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         (self.unsettled_before, self.store_unsettled) = (self.store_unsettled, true);
@@ -1298,10 +1286,6 @@ impl MeshesModel {
         self.store_untouched = false;
         match r {
             Ok(report) => {
-                #[cfg(feature = "physics")]
-                {
-                    self.scanned = self.reading.take();
-                }
                 self.scan_rev += 1;
                 self.status = report_summary(&report);
                 let incomplete = report
@@ -1403,6 +1387,13 @@ impl MeshesModel {
         let Some(read) = self.store.as_ref().map(Store::mods) else {
             return;
         };
+        #[cfg(feature = "physics")]
+        let read = read.and_then(|mods| {
+            if let Some(store) = &self.store {
+                self.scanned = store.load_order()?;
+            }
+            Ok(mods)
+        });
         match read {
             Ok(mods) => self.set_mods(mods),
             Err(e) => {

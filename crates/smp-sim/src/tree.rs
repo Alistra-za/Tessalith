@@ -309,7 +309,10 @@ impl<'a> File<'a> {
 
     /// The physics file that the mesh's root names, as `DefaultBBP::scanBBP` looks for it: what another node has isn't seen.
     fn physics(&self) -> Option<String> {
-        let root = *self.below(None).first()?;
+        let root = *self.header.roots(self.bytes).ok()?.first()?;
+        let root = u32::try_from(root).ok()?;
+        // A node, and not any other block with a name.
+        self.graph.local.get(&root)?;
         let net = read_net(&self.header, self.bytes, root as usize).ok()?;
         net.extra.iter().find_map(|e| {
             let e = usize::try_from(*e).ok()?;
@@ -318,7 +321,8 @@ impl<'a> File<'a> {
                 .name?
                 .eq_ignore_ascii_case(b"HDT Skinned Mesh Physics Object");
             match e.value? {
-                ExtraValue::Str(s) if named && &*e.kind == "NiStringExtraData" => {
+                // A string that isn't there reads as an empty one.
+                ExtraValue::Str(s) if named && !s.is_empty() && &*e.kind == "NiStringExtraData" => {
                     Some(s.to_string())
                 }
                 _ => None,
