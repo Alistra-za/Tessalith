@@ -23,6 +23,8 @@ pub enum Refused {
     BlockSize,
     #[error("Cannot add mips to textures in {0} format.")]
     Unsupported(&'static str),
+    #[error("{0} stores premultiplied alpha; sdc mip can only resize it")]
+    Premultiplied(&'static str),
 }
 
 /// Accept a single 2D texture or one cube with six square faces.

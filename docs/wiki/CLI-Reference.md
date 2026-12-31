@@ -946,7 +946,7 @@ sdc mip add textures\leaves.dds --kind colour --alpha cutout
 sdc mip replace textures\rock_n.dds --kind normal
 ```
 
-The first command writes `textures\armor\iron.dds` to `smaller\armor\iron.dds` if it needs resizing. `resize` drops whole levels, so you can only use sizes the file already holds. For block compression both sides of the new top level must be multiples of 4. Cubemaps support resize only. All three commands refuse arrays. <!-- D:XC1 -->
+The first command writes `textures\armor\iron.dds` to `smaller\armor\iron.dds` if it needs resizing. `resize` drops whole levels, so you can only use sizes the file already holds. For block compression both sides of the new top level must be multiples of 4. Only `resize` supports cubemaps and the premultiplied formats DXT2 and DXT4. All three commands refuse arrays. <!-- D:XC1,XC2 -->
 
 `add` builds the missing mips from the smallest level in the file. `replace` keeps level 0 and rebuilds everything below it. Both go down to 1×1. The format stays the same and every retained level is byte for byte identical. BC2 (DXT3) stays BC2. Its new levels use four bits per texel for alpha. With `cutout`, rounding keeps each texel on its side of the threshold. They refuse signed BC6H, A8L8 and RGBA32F because Tessalith has no encoder for them. <!-- D:XC2 -->
 

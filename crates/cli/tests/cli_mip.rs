@@ -460,3 +460,51 @@ fn bc2_reports_only_sizes_and_levels_in_previews_and_writes() {
         assert_eq!(result[128..src.len()], src[128..]);
     }
 }
+
+#[test]
+fn premultiplied_files_are_refused_without_stopping_the_batch() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let desc = DdsDesc {
+        width: 8,
+        height: 8,
+        format: Format::Bc3,
+        srgb: false,
+        header: ResolvedHeader::Legacy,
+    };
+    let mut src = dds_bytes(&desc, &[vec![0x77; 64], vec![0x44; 16]]).unwrap();
+    for tag in ["DXT2", "DXT4", "DXT5"] {
+        src[84..88].copy_from_slice(tag.as_bytes());
+        fs::write(root.join(format!("{tag}.dds")), &src).unwrap();
+    }
+    for verb in ["add", "replace"] {
+        let mut args = vec![
+            verb,
+            ".",
+            "--kind",
+            "colour",
+            "--alpha",
+            "blend",
+            "--out",
+            verb,
+            "--dry-run",
+        ];
+        let preview = run(root, &args, 1);
+        let out = root.join(verb);
+        assert!(!out.exists());
+        args.pop();
+        assert_eq!(run(root, &args, 1), preview);
+        let (stdout, stderr) = preview;
+        assert_eq!(stdout.lines().count(), 1);
+        assert!(out.join("DXT5.dds").is_file());
+        for tag in ["DXT2", "DXT4"] {
+            assert!(
+                stderr.contains(&format!(
+                    "{tag} stores premultiplied alpha; sdc mip can only resize it"
+                )),
+                "{stderr}"
+            );
+            assert!(!out.join(format!("{tag}.dds")).exists());
+        }
+    }
+}

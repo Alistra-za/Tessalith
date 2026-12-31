@@ -359,15 +359,40 @@ fn signed_half_nonfinite_samples_are_sanitized_before_filtering() {
 }
 
 #[test]
+fn premultiplied_fourccs_allow_only_resize() {
+    for (tag, format) in [
+        ("DXT2", P::Bc2 { srgb: false }),
+        ("DXT4", P::Bc3 { srgb: false }),
+    ] {
+        let mut src = fixture(format, false, false, 8, 8, 2);
+        src[84..88].copy_from_slice(tag.as_bytes());
+        let reason = format!("{tag} stores premultiplied alpha; sdc mip can only resize it");
+        let header = read_dds_header(&src[..128], src.len() as u64).unwrap();
+        assert_eq!(levels_to_add(&header).unwrap_err().to_string(), reason);
+        for content in [
+            Colour(Opaque),
+            Colour(Blend),
+            Colour(Cutout { threshold: 127 }),
+            Normal,
+            ModelSpaceNormal,
+            Linear,
+        ] {
+            for edit in [add, replace] {
+                assert_eq!(edit(&src, content).unwrap_err().to_string(), reason);
+            }
+        }
+        let smaller = resize(&src, 4).unwrap();
+        assert_eq!(&smaller[84..88], tag.as_bytes());
+        assert_eq!(&smaller[128..], &src[128 + header.levels[1].2.start..]);
+    }
+}
+
+#[test]
 fn bc2_keeps_the_header_and_retained_blocks() {
-    for (tag, dxgi) in [(*b"DXT2", 0), (*b"DXT3", 0), (*b"DX10", 74), (*b"DX10", 75)] {
-        let p = P::Bc2 { srgb: dxgi == 75 };
+    for (dx10, srgb) in [(false, false), (true, false), (true, true)] {
+        let p = P::Bc2 { srgb };
         for (w, h, n) in [(3, 2, 1), (23, 11, 1), (23, 11, 2)] {
-            let make = |levels| {
-                let mut b = fixture(p, dxgi != 0, false, w, h, levels);
-                b[84..88].copy_from_slice(&tag);
-                b
-            };
+            let make = |levels| fixture(p, dx10, false, w, h, levels);
             let src = make(n);
             let top = make(1);
             let full = make(full_chain_len(w, h));
@@ -412,6 +437,15 @@ fn bc2_blend_decodes_all_sixteen_nibbles_in_texel_order() {
     pair[128] = 0x10;
     let tail = add(&pair, Colour(Blend)).unwrap();
     assert_eq!(&tail[pair.len()..pair.len() + 8], &[0x11; 8]);
+
+    // Fifteen texels at 17 and seventeen at zero average to 255/32.
+    // The 1x1 alpha rounds to code 8, just below the first nonzero nibble.
+    let mut sparse = fixture(p, false, false, 8, 4, 1);
+    sparse[128..136].fill(0x11);
+    sparse[135] = 0x01;
+    sparse[144..152].fill(0);
+    let tail = add(&sparse, Colour(Blend)).unwrap();
+    assert_eq!(&tail[tail.len() - 16..tail.len() - 8], &[0; 8]);
 }
 
 #[test]
@@ -467,8 +501,10 @@ fn bc2_rounds_to_the_nearest_code_on_the_fitted_side() {
             Blend,
             Cutout { threshold: 0 },
             Cutout { threshold: 1 },
+            Cutout { threshold: 119 },
             Cutout { threshold: 127 },
             Cutout { threshold: 128 },
+            Cutout { threshold: 135 },
             Cutout { threshold: 254 },
             Cutout { threshold: 255 },
         ] {
