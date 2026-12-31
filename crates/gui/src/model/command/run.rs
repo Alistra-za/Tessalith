@@ -559,24 +559,37 @@ struct Export<'a> {
     said: Option<(RunPhase, usize, usize)>,
 }
 
-pub(super) fn check_config(
+pub(super) fn check_config(m: &AppModel, seen: &Inspected) -> Result<(), String> {
+    let mode = m
+        .export_mode
+        .as_ref()
+        .expect("export mode set before opening");
+    let dds = seen.outputs.iter().map(|o| &o.output);
+    let other = seen.json.iter().map(|f| &f.path);
+    check_inputs(
+        &mode.flags,
+        mode.settings.preset_file.as_ref(),
+        dds.chain(other),
+    )
+}
+
+/// Compare existing outputs by file identity, including hard links and case aliases.
+/// Without explicit inputs we never visit the outputs.
+pub(super) fn check_inputs<'a>(
     flags: &engine::command_wire::RunFlags,
-    seen: &Inspected,
+    preset: Option<&PathBuf>,
+    outputs: impl Iterator<Item = &'a PathBuf> + Clone,
 ) -> Result<(), String> {
-    if let Some(config) = &flags.config {
-        let dds = seen.outputs.iter().map(|o| &o.output);
-        let other = seen.json.iter().map(|f| &f.path);
-        let real = std::fs::canonicalize(config).unwrap_or_else(|_| config.clone());
-        let overlaps = dds.chain(other).any(|path| {
-            path.file_name()
-                .zip(real.file_name())
-                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-                && engine::publish::same_file(path, config).unwrap_or(false)
-        });
-        if overlaps {
+    let config = flags.config.iter().map(|p| ("--config", p));
+    let files = flags.preset_files.iter().map(|p| ("--preset-file", p));
+    for (flag, input) in config.chain(files).chain(preset.map(|p| ("--preset", p))) {
+        if outputs
+            .clone()
+            .any(|path| path.exists() && engine::publish::same_file(path, input).unwrap_or(false))
+        {
             return Err(format!(
-                "--config {} is also an output. Choose a different output folder",
-                config.display()
+                "{flag} {} is also an output. Choose a different output folder",
+                input.display()
             ));
         }
     }
@@ -862,7 +875,7 @@ impl Export<'_> {
     /// What the settled model says of the project, and whether that stops the export.
     fn check(&mut self, r: &mut ExportResult, seen: &Inspected) -> Result<(), Stop> {
         let m = &*self.m;
-        check_config(&self.req.flags, seen).map_err(|why| Stop::Refused(2, why))?;
+        check_config(m, seen).map_err(|why| Stop::Refused(2, why))?;
         let checked = check(m, seen);
         // A cancelled check has a part of its lists.
         self.go_on()?;
@@ -921,7 +934,8 @@ impl Export<'_> {
         }
         let lacks = r.entries.iter().any(|e| e.failed);
         let short = lacks || !m.unreadable.is_empty() || m.undecided() > 0;
-        r.exit_code = i32::from(open || short || r.planned.iter().any(|f| !f.state.succeeds()));
+        r.exit_code =
+            i32::from(open || short || r.planned.iter().any(|f| !f.state.succeeds(f.kind)));
         Ok(())
     }
 
@@ -983,13 +997,11 @@ fn ended(r: &mut ExportResult, m: &mut AppModel, skipped: bool, cancel: &CancelT
             .filter(|said| r.message.as_ref() != Some(said)),
     );
     r.run = totals(detail);
-    let lacks =
-        r.files.iter().any(|f| {
-            f.state.is_failure() && f.why.as_deref() != Some(engine::api::SKIPPED_EXISTING)
-        }) || r.omissions.iter().any(|o| o.failure)
-            || !r.record_failures.is_empty()
-            || skipped
-            || unread;
+    let lacks = r.files.iter().any(FileOutcome::is_failure)
+        || r.omissions.iter().any(|o| o.failure)
+        || !r.record_failures.is_empty()
+        || skipped
+        || unread;
     // Read last: neither the engine nor the finishers know of a cancel that came after their part.
     let cancelled = cancel.is_cancelled();
     if cancelled && r.message.is_none() {
@@ -1101,7 +1113,9 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutco
                 unread = true;
                 continue;
             }
-            Why::LeftOut if u.reason == engine::api::SKIPPED_EXISTING => FileState::Kept,
+            Why::LeftOut if engine::outcome::ExportRow::Unmade(u).skipped_existing() => {
+                FileState::Kept
+            }
             Why::NotConverted | Why::LeftOut => continue,
         };
         if let Some(path) = &u.output {
@@ -1124,4 +1138,36 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutco
         why,
     };
     (rows.into_iter().map(row).collect(), unread)
+}
+
+#[cfg(test)]
+#[test]
+fn review12_failure_cannot_be_a_requested_skip() {
+    let mut m = AppModel::new(
+        Default::default(),
+        None,
+        std::sync::Arc::new(engine::session::Session::new().unwrap()),
+    );
+    for (kind, state, code) in [
+        (FileKind::Dds, FileState::Kept, 0),
+        (FileKind::Dds, FileState::Failed, 1),
+        (FileKind::Dds, FileState::Cancelled, 1),
+        (FileKind::PgPatcher, FileState::Kept, 1),
+    ] {
+        m.export.detail = Some(
+            RunDetail::Plain {
+                summary: Default::default(),
+                lines: vec![],
+                sources: Default::default(),
+            }
+            .into(),
+        );
+        m.export.files.push(
+            FileOutcome::new(kind, None, Path::new("file"), state)
+                .because(engine::api::SKIPPED_EXISTING),
+        );
+        let mut r = nothing_yet(&ExportRequest::default());
+        ended(&mut r, &mut m, false, &CancelToken::default());
+        assert_eq!(r.exit_code, code, "{kind:?} {state:?}");
+    }
 }

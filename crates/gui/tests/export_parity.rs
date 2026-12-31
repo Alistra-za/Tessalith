@@ -1704,11 +1704,17 @@ fn gaps_json_and_borrowed_copy_ownership() {
                         .iter()
                         .find(|f| f.output == *path)
                         .unwrap_or_else(|| panic!("{mode} {path:?}: {dry:?}"));
-                    assert!(
+                    // Only a copy or a JSON made from bytes about to change needs the run.
+                    let deferred = replace
+                        && matches!(c.kind, FileKind::Copy | FileKind::CsSkin | FileKind::Hair);
+                    let correct = if deferred {
                         matches!(row.state, OutputState::DecidedByRun(_))
-                            || matches!(row.state, OutputState::Kept(_)) != replace,
-                        "{mode} {row:?}"
-                    );
+                    } else if replace {
+                        matches!(row.state, OutputState::WillWrite { exists: true })
+                    } else {
+                        matches!(row.state, OutputState::Kept(_))
+                    };
+                    assert!(correct, "{mode} {row:?}");
                 }
                 assert!(read() == edited);
                 check(
@@ -4425,4 +4431,321 @@ fn named_loose_link_keeps_its_siblings() {
     assert_eq!(r.exit_code, 0, "{r:?}");
     assert_eq!(r.project, at.join("Loose"));
     assert!(at.join("out/steel.dds").is_file() && at.join("out/steel_n.dds").is_file());
+}
+
+fn review12_overlap(flag: &str, manual: bool, json: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let (input, output) = if json {
+        named_project(&at, "steel steel_rmaos", "", "");
+        ("Mod", "out/PBRNIFPatcher/Mod.json")
+    } else {
+        support::colour(&at.join("Mod/textures/a/ü.png"), 83);
+        std::fs::write(at.join("Mod/sdc.toml"), "").unwrap();
+        let input = if manual {
+            "Mod/textures/a/ü.png"
+        } else {
+            "Mod"
+        };
+        (input, "out/textures/a/Ü.dds")
+    };
+    let path = at.join(output);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = if flag == "--config" {
+        "# alternate"
+    } else {
+        "schema_version=1\nid='extra'\nversion='1.0.0'\nbase='cs-quality'\n"
+    };
+    std::fs::write(&path, text).unwrap();
+    let selected = at.join("selected.toml");
+    let name = if flag == "--preset" {
+        std::fs::hard_link(&path, &selected).unwrap();
+        "selected.toml"
+    } else {
+        output
+    };
+    let results = [true, false].map(|dry| {
+        let mut flags = vec![flag, name, "--on-existing", "overwrite"];
+        if manual {
+            flags.push("--manual");
+        }
+        if dry {
+            flags.push("--dry-run");
+        }
+        selected_run(&at, &[input], "out", &flags)
+    });
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        text.as_bytes(),
+        "{flag} manual={manual}"
+    );
+    for r in results {
+        assert_eq!(r.exit_code, 2, "{flag} manual={manual} {r:?}");
+        let why = r.message.unwrap();
+        assert!(
+            why.contains(flag) && why.contains("also an output"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn review12_config_unicode_overlap() {
+    review12_overlap("--config", false, false);
+}
+#[test]
+fn review12_preset_json_overlap() {
+    review12_overlap("--preset-file", false, true);
+}
+#[test]
+fn review12_manual_preset_overlap() {
+    review12_overlap("--preset-file", true, false);
+}
+#[test]
+fn review12_selected_preset_overlap() {
+    for manual in [false, true] {
+        review12_overlap("--preset", manual, false);
+    }
+}
+
+#[test]
+fn review12_config_parent_alias() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    crate::command_check::dir_link(&at.join("Link"), &at.join("Mod"));
+    let settings = "[files.'textures/a/steel.png']\nmips.levels=1\n";
+    let alias = "[inputs.'textures/a/steel.png']\nas='textures/a/brass.png'\n";
+    std::fs::write(at.join("Mod/alt.toml"), format!("{settings}{alias}")).unwrap();
+    let lock = locked(&at.join("Mod/sdc.toml"));
+    let path = at.join("out/textures/a/brass.dds");
+    for input in ["Mod", STEEL_PNG] {
+        let r = selected_run(
+            &at,
+            &[input],
+            "out",
+            &["--dry-run", "--config", "Link/alt.toml"],
+        );
+        assert!(r.planned.iter().any(|f| f.output == path), "{r:?}");
+    }
+    let r = selected_run(&at, &["Mod"], "out", &["--config", "Link/alt.toml"]);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(std::fs::read(path).unwrap()[28..32], 1u32.to_le_bytes());
+    drop(lock);
+}
+
+#[test]
+fn review12_invalid_alias_names_no_default_config() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    std::fs::write(
+        at.join("Mod/alt.toml"),
+        "[inputs.'textures/a/steel.png']\nas='../escape.png'\n",
+    )
+    .unwrap();
+    let o = sdc(
+        &at,
+        &at.join("app"),
+        &[
+            "export",
+            "Mod",
+            "-o",
+            "out",
+            "--config",
+            "Mod/alt.toml",
+            "--verbose",
+        ],
+    )
+    .output()
+    .unwrap();
+    let text = String::from_utf8(o.stderr).unwrap();
+    assert!(
+        text.contains("cannot leave") && !text.contains("sdc.toml"),
+        "{text}"
+    );
+}
+
+#[test]
+fn review12_skipped_coat_normal_needs_blue() {
+    use crate::slot_links::{cape_project, B, E};
+    use sdc_gui::model::sets::SlotCommand;
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = at.join("Mod");
+    let mut m = cape_project(&root, &[(B, &["", "_n"], ""), (E, &["", "_n"], "")]);
+    m.save().unwrap();
+    let first = selected_run(&at, &["Mod"], "out", &[]);
+    assert_eq!(first.exit_code, 0, "{first:?}");
+    let path = at.join("out/textures/pbr/b/cape_n.dds");
+    let old = std::fs::read(&path).unwrap();
+    assert_eq!(
+        engine::dds::read_dds(&old).unwrap().format,
+        engine::dds::DdsPixelFormat::Bc5
+    );
+    m.set_slot_command(E, 7, SlotCommand::Path(r"textures\pbr\b\cape_n.dds".into()))
+        .unwrap();
+    m.set_json_name("coat");
+    saved(m);
+    let preview = selected_run(
+        &at,
+        &["Mod"],
+        "out",
+        &["--on-existing", "skip", "--dry-run"],
+    );
+    let run = selected_run(&at, &["Mod"], "out", &["--on-existing", "skip"]);
+    assert!(
+        preview.entries.iter().any(|e| e.set == E
+            && e.entry.is_none()
+            && e.why.as_deref().is_some_and(|s| s.contains("BC5"))),
+        "{preview:?}"
+    );
+    assert!(
+        run.omissions
+            .iter()
+            .any(|o| o.set == E && o.why.contains("BC5")),
+        "{run:?}"
+    );
+    assert_eq!(std::fs::read(path).unwrap(), old);
+    let json = std::fs::read_to_string(at.join("out/PBRNIFPatcher/coat.json")).unwrap();
+    assert!(!json.contains("slot7"), "{json}");
+}
+
+#[test]
+fn review12_skipped_xpmf_normal_needs_blue() {
+    use crate::xpmf_export::{with_moss, PBR_ID};
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let (mut m, path, named) = with_moss(&at);
+    let root = m.root.clone().unwrap();
+    let project = root.to_str().unwrap();
+    m.save().unwrap();
+    let first = selected_run(&at, &[project], "export", &[]);
+    assert_eq!(first.exit_code, 0, "{first:?}");
+    let old = std::fs::read(&path).unwrap();
+    assert_eq!(
+        engine::dds::read_dds(&old).unwrap().format,
+        engine::dds::DdsPixelFormat::Bc5
+    );
+    m.set_xpmf_on(PBR_ID, true);
+    idle_long(&mut m);
+    m.set_xpmf_value(PBR_ID, "detailNormalTexture", Some(json!(named)));
+    saved(m);
+    let preview = selected_run(
+        &at,
+        &[project],
+        "export",
+        &["--on-existing", "skip", "--dry-run"],
+    );
+    let run = selected_run(&at, &[project], "export", &["--on-existing", "skip"]);
+    assert!(
+        run.files.iter().any(
+            |f| f.kind == FileKind::Xpmf && f.why.as_deref().is_some_and(|s| s.contains("BC5"))
+        ),
+        "{run:?}"
+    );
+    assert!(
+        preview.planned.iter().any(|f| f.kind == FileKind::Xpmf
+            && matches!(&f.state,OutputState::NotMade{reason,..} if reason.contains("BC5"))),
+        "{preview:?}"
+    );
+    assert_eq!(std::fs::read(path).unwrap(), old);
+}
+
+#[test]
+fn review12_second_preset_alias_is_used() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for (file, suffix) in [("first", "ultra"), ("second", "extra")] {
+        support::flat(&at.join(format!("Mod/textures/a/{file}_{suffix}.png")));
+        let preset = format!("schema_version=1\nid='{file}'\nversion='1.0.0'\nbase='cs-quality'\n");
+        let aliases = format!("[suffix_aliases]\n{suffix}='n'\n");
+        std::fs::write(at.join(format!("{file}.toml")), preset + &aliases).unwrap();
+    }
+    let flags = [
+        "--preset-file",
+        "first.toml",
+        "--preset-file",
+        "second.toml",
+    ];
+    let r = selected_run(&at, &["Mod"], "out", &flags);
+    for name in ["first", "second"] {
+        assert!(
+            at.join(format!("out/textures/a/{name}_n.dds")).is_file(),
+            "{name} {r:?}"
+        );
+    }
+}
+
+#[test]
+fn review12_manual_uses_preset_mips() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::flat(&at.join("Mod/rock_n.png"));
+    let preset = "schema_version=1\nid='one'\nversion='1.0.0'\nbase='cs-quality'\n";
+    let mips = "[subtypes.normal]\nmips={levels=1}\n";
+    std::fs::write(at.join("one.toml"), format!("{preset}{mips}")).unwrap();
+    let r = selected_run(
+        &at,
+        &["Mod"],
+        "out",
+        &["--manual", "--preset-file", "one.toml", "--preset", "one"],
+    );
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    let bytes = std::fs::read(at.join("out/rock_n.dds")).unwrap();
+    assert_eq!(engine::dds::read_dds(&bytes).unwrap().mip_count, 1);
+}
+
+#[test]
+fn review12_skip_survives_save() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let path = at.join("out/textures/a/steel.dds");
+    support::bc1_dds(&path);
+    let old = std::fs::read(&path).unwrap();
+    let flags = ["--save", "--target", "vanilla", "--on-existing", "skip"];
+    let r = selected_run(&at, &["Mod"], "out", &flags);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert!(
+        r.files
+            .iter()
+            .any(|f| f.path == path && f.state == FileState::Kept),
+        "{r:?}"
+    );
+    assert!(std::fs::read_to_string(at.join("Mod/sdc.toml"))
+        .unwrap()
+        .contains("vanilla"));
+    assert_eq!(std::fs::read(path).unwrap(), old);
+}
+
+#[test]
+fn review12_overwrite_reencodes_current() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let run = |flags: &[&str]| selected_run(&at, &["Mod"], "out", flags);
+    assert_eq!(run(&[]).exit_code, 0);
+    let path = at.join("out/textures/a/steel.dds");
+    let current = run(&["--dry-run"]);
+    assert!(
+        current
+            .planned
+            .iter()
+            .any(|f| f.output == path && f.state == OutputState::Current),
+        "{current:?}"
+    );
+    let dry = run(&["--on-existing", "overwrite", "--dry-run"]);
+    let real = run(&["--on-existing", "overwrite"]);
+    let replacing = dry
+        .planned
+        .iter()
+        .any(|f| f.output == path && matches!(f.state, OutputState::WillWrite { exists: true }));
+    assert!(replacing, "{dry:?}");
+    assert!(
+        real.files
+            .iter()
+            .any(|f| f.path == path && f.state == FileState::Written),
+        "{real:?}"
+    );
 }

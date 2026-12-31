@@ -61,7 +61,37 @@ pub struct FileOutcome {
     pub why: Option<String>,
 }
 
+/// The three forms of an export row that can report an intentional DDS skip.
+pub enum ExportRow<'a> {
+    Unmade(&'a crate::unmade::Unmade),
+    Planned(FileKind, &'a crate::inventory::OutputState),
+    Finished(&'a FileOutcome),
+}
+
+impl ExportRow<'_> {
+    /// A refusal or failure can carry the same text. Only DDS rows (including Also) can skip.
+    pub fn skipped_existing(self) -> bool {
+        use crate::inventory::OutputState;
+        let reason = match self {
+            Self::Unmade(u) if u.why == crate::unmade::Why::LeftOut => &u.reason,
+            Self::Planned(FileKind::Dds, OutputState::Kept(why)) => why,
+            Self::Finished(FileOutcome {
+                kind: FileKind::Dds,
+                state: FileState::Kept,
+                why: Some(why),
+                ..
+            }) => why,
+            _ => return false,
+        };
+        reason == crate::api::SKIPPED_EXISTING
+    }
+}
+
 impl FileOutcome {
+    pub fn is_failure(&self) -> bool {
+        self.state.is_failure() && !ExportRow::Finished(self).skipped_existing()
+    }
+
     pub fn new(kind: FileKind, set: Option<&str>, path: &Path, state: FileState) -> Self {
         Self {
             kind,

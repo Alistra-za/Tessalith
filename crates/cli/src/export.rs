@@ -541,6 +541,10 @@ fn config_words(code: Option<Code>, text: &str) -> Cow<'_, str> {
         {
             manual_words(code, text)
         }
+        Some(Code::CfgInvalid) => Cow::Owned(crate::human::words(code, text).replace(
+            "fix it in sdc.toml or --set",
+            "fix it in the supplied config or --set",
+        )),
         Some(Code::CfgUnavailable) => crate::human::words(code, text),
         _ if text.contains(ALLOW) || text.contains("--set file:<path>") => {
             crate::human::words(code, text)
@@ -633,9 +637,12 @@ fn state_name(state: FileState) -> &'static str {
 }
 
 /// The word for a planned file, and why it is not simply written.
-fn plan_state(state: &OutputState, args: Option<&ExportArgs>) -> (&'static str, String) {
+fn plan_state(f: &PlannedFile, args: Option<&ExportArgs>) -> (&'static str, String) {
     let manual = args.is_some_and(|a| a.manual);
-    match state {
+    if engine::outcome::ExportRow::Planned(f.kind, &f.state).skipped_existing() {
+        return (SKIPPED, String::new());
+    }
+    match &f.state {
         OutputState::WillWrite { exists: false } => (TO_CREATE, String::new()),
         OutputState::WillWrite { exists: true } => (TO_REPLACE, String::new()),
         OutputState::Current => (UP_TO_DATE, String::new()),
@@ -670,6 +677,7 @@ const BY_RUN: &str = "decided by the run";
 const TO_CREATE: &str = "to create";
 const TO_REPLACE: &str = "to replace";
 const UP_TO_DATE: &str = "up to date";
+const SKIPPED: &str = "skipped";
 const KEPT: &str = "kept";
 const NOT_MADE: &str = "not made";
 const FAILING: &str = "failing";
@@ -920,7 +928,7 @@ fn why(r: &ExportResult) -> Option<String> {
         }
     };
     if r.dry_run {
-        let states = Vec::from_iter(r.planned.iter().map(|f| plan_state(&f.state, None).0));
+        let states = Vec::from_iter(r.planned.iter().map(|f| plan_state(f, None).0));
         for state in [KEPT, NOT_MADE, FAILING] {
             let n = states.iter().filter(|s| **s == state).count();
             count(n, "file", &format!(" {state}"));
@@ -929,7 +937,11 @@ fn why(r: &ExportResult) -> Option<String> {
         count(failed.count(), "set", " without a PGPatcher entry");
     } else {
         for state in [FileState::Kept, FileState::Failed, FileState::Cancelled] {
-            let n = r.files.iter().filter(|f| f.state == state).count();
+            let n = r
+                .files
+                .iter()
+                .filter(|f| f.state == state && f.is_failure())
+                .count();
             count(n, "file", &format!(" {}", state_name(state)));
         }
         let lost = r.omissions.iter().filter(|o| o.failure);
@@ -1082,7 +1094,7 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str, summary: &Su
             r.project.display().to_string()
         }
     ));
-    let files = r.planned.iter().map(|f| (f, plan_state(&f.state, Some(a))));
+    let files = r.planned.iter().map(|f| (f, plan_state(f, Some(a))));
     let files: Vec<(&PlannedFile, (&str, String))> = files.collect();
     let of = |state: &'static str| {
         let files = files.iter().filter(move |(_, (s, _))| *s == state);
@@ -1094,10 +1106,11 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str, summary: &Su
             }
         })
     };
-    const DONE: [(&str, &str); 3] = [
+    const DONE: [(&str, &str); 4] = [
         ("To create", TO_CREATE),
         ("To replace", TO_REPLACE),
         ("Up to date", UP_TO_DATE),
+        ("Skipped by request", SKIPPED),
     ];
     if a.verbose {
         for (title, state) in DONE {
@@ -1180,7 +1193,7 @@ fn notes(a: &ExportArgs, r: &ExportResult) -> Vec<String> {
         all.extend(notes.map(say));
         return all;
     }
-    let stays = || r.files.iter().filter(|f| f.state.is_failure());
+    let stays = || r.files.iter().filter(|f| f.is_failure());
     let listed = stays().map(|f| below(out_folder(r), &f.path).to_lowercase());
     let listed: BTreeSet<String> = listed.collect();
     let copies = r.files.iter().filter(|f| f.kind == FileKind::Copy);
@@ -2093,7 +2106,7 @@ mod tests {
         // Nothing is wrong and nothing hangs on the run, so only the counts are left.
         let mut r = dry();
         r.planned
-            .retain(|f| matches!(plan_state(&f.state, None).0, "to create" | "to replace"));
+            .retain(|f| matches!(plan_state(f, None).0, "to create" | "to replace"));
         r.entries.truncate(1);
         assert_eq!(
             said(&["--dry-run"], &[], &r),
@@ -2710,5 +2723,74 @@ mod tests {
             }
         };
         assert_eq!(project_above(parent, marker).unwrap(), None);
+    }
+
+    #[test]
+    fn review12_only_refusals_count_as_kept() {
+        let skip = engine::api::SKIPPED_EXISTING;
+        let mut r = ran(plain(nine()));
+        r.exit_code = 1;
+        r.files = vec![
+            file(FileKind::Dds, "skip.dds", FileState::Kept).because(skip),
+            file(FileKind::Dds, "bad.dds", FileState::Failed).because(skip),
+            file(FileKind::PgPatcher, "Mod.json", FileState::Kept).because(skip),
+        ];
+        assert_eq!(
+            why(&r).as_deref(),
+            Some("Not everything was exported: 1 file kept, 1 file failed")
+        );
+        r.dry_run = true;
+        r.planned = vec![
+            planned(FileKind::Dds, "skip.dds", OutputState::Kept(skip.into())),
+            planned(
+                FileKind::PgPatcher,
+                "Mod.json",
+                OutputState::Kept(skip.into()),
+            ),
+        ];
+        assert_eq!(
+            why(&r).as_deref(),
+            Some("The export would not be whole: 1 file kept")
+        );
+    }
+
+    #[test]
+    fn review12_skip_has_no_overwrite_hint() {
+        let r = ExportResult {
+            dry_run: true,
+            planned: vec![planned(
+                FileKind::Dds,
+                "skip.dds",
+                OutputState::Kept(engine::api::SKIPPED_EXISTING.into()),
+            )],
+            ..ran(nothing().run)
+        };
+        let t = said(&["--dry-run", "--on-existing", "skip"], &[], &r);
+        assert!(
+            !t.contains("Would be kept") && !t.contains(KEPT_HINT) && t.contains("1 skipped"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn review12_skipped_file_does_not_hide_a_note() {
+        let note = format!("skip.dds: {NOT_WRITTEN}");
+        let r = ExportResult {
+            files: vec![file(FileKind::Dds, "skip.dds", FileState::Kept)
+                .because(engine::api::SKIPPED_EXISTING)],
+            notes: vec![note.clone()],
+            ..ran(plain(nine()))
+        };
+        assert!(notes(&args(&["."]), &r).contains(&note));
+    }
+
+    #[test]
+    fn review12_config_invalid_advice_uses_the_selected_document() {
+        let text = "bad value: fix it in sdc.toml or --set";
+        let said = config_words(Some(Code::CfgInvalid), text);
+        assert!(
+            !said.contains("sdc.toml") && said.contains("--set"),
+            "{said}"
+        );
     }
 }

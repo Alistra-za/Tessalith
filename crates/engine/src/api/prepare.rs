@@ -263,7 +263,15 @@ impl Engine {
             .or_else(|| project_root(req));
         let read_as_warnings = match (&project_config, alias_root) {
             (Some(c), Some(root)) if !c.inputs.is_empty() => {
-                crate::discover::apply_read_as(&mut files, &root, &req.output_root, &c.inputs)
+                // Discovery checks aliases against the spelling of the input folder. A junction
+                // or UNC path to that same folder must use the same spelling too.
+                let project = project_root(req).filter(|p| {
+                    req.project_config_inline.is_some()
+                        && *p != root
+                        && crate::publish::same_file(p, &root).unwrap_or(false)
+                });
+                let root = project.as_deref().unwrap_or(&root);
+                crate::discover::apply_read_as(&mut files, root, &req.output_root, &c.inputs)
             }
             _ => vec![],
         };

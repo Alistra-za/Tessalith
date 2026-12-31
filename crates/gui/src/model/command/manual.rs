@@ -1,6 +1,6 @@
 //! A manual command opens no project or window. The engine owns discovery, inventory and publication.
 use super::super::export_mode::ExportSettings;
-use super::run::{cancelled_dry_run, ev_scope, nothing_yet};
+use super::run::{cancelled_dry_run, check_inputs, ev_scope, nothing_yet};
 use engine::api::{
     BatchRequest, CancelToken, Engine, EngineError, OverwriteScope, Stopped,
     CHECKED_IN_PLACE_FAILED,
@@ -14,9 +14,10 @@ use engine::outcome::{FileKind, FileOutcome, FileState};
 use engine::session::AnalysisCache;
 use engine::unmade::Why;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 
-fn request(req: &ExportRequest, mode: Manual) -> Result<BatchRequest, String> {
+fn request(req: &ExportRequest, mode: Manual) -> Result<(BatchRequest, Option<PathBuf>), String> {
     let s = ExportSettings::try_from(&req.settings)?;
     mode.check(
         req.out.as_deref(),
@@ -35,7 +36,7 @@ fn request(req: &ExportRequest, mode: Manual) -> Result<BatchRequest, String> {
     batch.user_presets = engine::presets::user_presets_dir();
     batch.target = s.target;
     batch.preset = s.preset;
-    batch.preset_files.extend(s.preset_file);
+    batch.preset_files.extend(s.preset_file.iter().cloned());
     batch
         .preset_files
         .extend_from_slice(&req.flags.preset_files);
@@ -50,7 +51,7 @@ fn request(req: &ExportRequest, mode: Manual) -> Result<BatchRequest, String> {
     if req.overwrite_foreign {
         batch.overwrite = OverwriteScope::Foreign;
     }
-    Ok(batch)
+    Ok((batch, s.preset_file))
 }
 
 struct Channel(mpsc::Sender<Box<EngineEvent>>);
@@ -68,16 +69,22 @@ pub fn manual(
 ) -> ExportResult {
     let mut r = nothing_yet(req);
     let mut run = || -> Result<(), Stopped> {
-        let batch = request(req, mode).map_err(EngineError::Usage)?;
+        let (batch, preset) = request(req, mode).map_err(EngineError::Usage)?;
         let engine = Engine::new()?;
         r.roots.push(batch.output_root.clone());
         if req.dry_run {
             let list = inventory(&engine, &AnalysisCache::default(), batch, None, cancel)?;
+            check_inputs(
+                &req.flags,
+                preset.as_ref(),
+                list.outputs.iter().map(|o| &o.output),
+            )
+            .map_err(EngineError::Usage)?;
             let mut short = !list.unread.is_empty();
             r.notes = list.notices;
             r.notes.extend(list.unread);
             for row in list.outputs {
-                short |= !row.state.succeeds();
+                short |= !row.state.succeeds(FileKind::Dds);
                 r.planned.push(PlannedFile {
                     kind: FileKind::Dds,
                     phase: row.phase,
@@ -99,6 +106,12 @@ pub fn manual(
             let worker = s.spawn(move || -> Result<_, Stopped> {
                 let rep = Reporter::new(Arc::new(Channel(tx)), new_batch_id());
                 let mut plan = engine.plan(batch, &rep, cancel)?;
+                check_inputs(
+                    &req.flags,
+                    preset.as_ref(),
+                    plan.jobs.iter().map(|j| &j.output),
+                )
+                .map_err(EngineError::Usage)?;
                 let lines = std::mem::take(&mut plan.notices);
                 Ok((engine.run_listed(plan, &rep, cancel)?, lines))
             });
@@ -155,7 +168,7 @@ pub fn manual(
             if u.why == Why::Unreadable {
                 r.notes.push(u.reason.clone());
                 r.exit_code = 1;
-            } else if u.reason == engine::api::SKIPPED_EXISTING {
+            } else if engine::outcome::ExportRow::Unmade(u).skipped_existing() {
                 if let Some(path) = &u.output {
                     row(path, FileState::Kept, u.reason.clone());
                 }

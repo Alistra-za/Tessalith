@@ -909,7 +909,7 @@ fn another_mods_file_at_the_same_game_path_does_not_stand_in() {
 }
 
 /// An XPMF project with a second set, `pbr/landscape/moss`, and the path of the file its normal is written to.
-fn with_moss(dir: &Path) -> (AppModel, PathBuf, String) {
+pub(crate) fn with_moss(dir: &Path) -> (AppModel, PathBuf, String) {
     use engine::config::{GreenConvention, Subtype};
     use sdc_gui::model::Answer;
     let mut m = opened_pbr_dir_with(dir, |r| {

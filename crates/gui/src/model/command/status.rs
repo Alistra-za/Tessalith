@@ -161,7 +161,7 @@ fn project_status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -
         Err(_) if cancel.is_cancelled() => return cancelled(),
         Err(why) => return status_error(req, 2, why),
     };
-    if let Err(why) = run::check_config(&req.flags, &seen) {
+    if let Err(why) = run::check_config(m, &seen) {
         return status_error(req, 2, why);
     }
     let mut checked = check::checked(m, &seen, destination);

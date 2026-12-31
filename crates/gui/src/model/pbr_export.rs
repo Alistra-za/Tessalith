@@ -1530,14 +1530,19 @@ fn entry_ok(
         }
         let slot_file = d.slot_file.as_deref();
         dep_ok_with(p, ran, &d.job_key, &d.output, slot_file, exists)?;
-        // A file outside the run stays as an earlier export wrote it.
-        let outside = || !ran.0.contains_key(&folded_key(&d.job_key));
         let Some(set) = &d.needs_blue else {
             return Ok(());
         };
-        if holds_two_channels(&d.output)? && outside() {
+        // A requested skip leaves the old header just as a partial export does.
+        if holds_two_channels(&d.output)? {
             let file = file_label(&d.output);
-            return Err(format!("{file} is still BC5: export {set} too"));
+            match ran.0.get(&folded_key(&d.job_key)) {
+                None => return Err(format!("{file} is still BC5: export {set} too")),
+                Some(RowState::Skipped(engine::events::SkipKind::OnExistingSkip, _)) => {
+                    return Err(format!("{file} is still BC5"));
+                }
+                _ => {}
+            }
         }
         Ok(())
     })
