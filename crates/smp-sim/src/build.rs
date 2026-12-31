@@ -1108,6 +1108,7 @@ pub fn build_with(
         .map(|b| tree.depth(b.bone.node) as i32)
         .collect();
     let mut order = vec![0; depth.len()];
+    crate::needs_cpu();
     // SAFETY: both arrays have `depth.len()` numbers, and `sm_order` keeps neither.
     unsafe { sm_order(depth.as_ptr(), depth.len() as i32, order.as_mut_ptr()) }
     let mut new = vec![0; order.len()];

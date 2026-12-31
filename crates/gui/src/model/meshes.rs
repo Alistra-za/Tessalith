@@ -1541,6 +1541,10 @@ impl MeshesModel {
         if !self.drop_edit() {
             return false;
         }
+        #[cfg(feature = "physics")]
+        {
+            self.physics = None;
+        }
         self.selected_nif = None;
         self.selected_info = None;
         self.card_sel = None;

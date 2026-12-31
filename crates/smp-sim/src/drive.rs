@@ -4,7 +4,9 @@ use crate::build::System;
 use crate::place::{around, length, matrix, times, Place, Spot, Turn, NO_TURN, V3};
 use crate::system::{Frame, Solver, State, World};
 use crate::tree::Tree;
-use nif::graph::Mat3x4;
+use nif::graph::{mul, Mat3x4};
+use std::borrow::Cow;
+use std::collections::HashSet;
 
 /// The game's, by length and second.
 pub const GRAVITY: f32 = -9.8 / 0.01425;
@@ -278,6 +280,7 @@ impl TurnLimit {
 
     /// Where the skeleton is `time` later when it should be at `to`.
     pub fn limit(&mut self, mut to: Turn, time: f32) -> Turn {
+        crate::needs_cpu();
         // SAFETY: `last` has as many turns as it says, and `sm_limit_turn` keeps neither pointer.
         unsafe {
             sm_limit_turn(
@@ -435,6 +438,13 @@ pub fn drive<'a>(
         .collect()
 }
 
+fn posed<'a>(tree: &'a Tree, shot: &Shot) -> Cow<'a, Tree> {
+    match shot.pose.is_empty() {
+        true => Cow::Borrowed(tree),
+        false => Cow::Owned(tree.posed(&shot.pose)),
+    }
+}
+
 /// Every node in the world as animated, but those that physics moves from `nodes`. A body that only follows its node may lag
 /// behind it, and the plugin doesn't write such a one back.
 pub fn places(
@@ -444,13 +454,7 @@ pub fn places(
     shot: &Shot,
     simulated: bool,
 ) -> Vec<Place> {
-    let posed;
-    let tree = if shot.pose.is_empty() {
-        tree
-    } else {
-        posed = tree.posed(&shot.pose);
-        &posed
-    };
+    let tree = posed(tree, shot);
     let actor = Place::from(shot.actor);
     let mut at: Vec<Place> = (0..tree.nodes.len())
         .map(|n| actor.then(&tree.place(n, scale)))
@@ -466,16 +470,32 @@ pub fn places(
     at
 }
 
-/// By tree node, where it is as seen from the node `anchor`, in the mesh's own size.
+/// By tree node, where it is as seen from the node `anchor`, in the mesh's own size. A node that physics doesn't move
+/// keeps a stretched turn, as the game keeps it; what the plugin writes has none.
 pub fn seen(tree: &Tree, system: &System, scale: f32, shot: &Shot, anchor: usize) -> Vec<Mat3x4> {
     let at = places(tree, system, scale, shot, true);
     let from = at[anchor].inverse();
-    let of = |n: &Place| {
+    let sized = |n: &Place| {
         let p = from.then(n);
         let mut m = matrix(&p.rigid());
         let turn = m.iter_mut().flat_map(|row| &mut row[..3]);
         turn.for_each(|v| *v *= p.scale);
         m
     };
-    at.iter().map(of).collect()
+    let actor = sized(&Place::from(shot.actor));
+    let moved = system.bones.iter().filter(|b| b.body.kinematic == 0);
+    let moved: HashSet<usize> = moved.map(|b| b.node).collect();
+    let tree = posed(tree, shot);
+    let of = |n: usize| {
+        if n == anchor || moved.contains(&n) {
+            return sized(&at[n]);
+        }
+        let s = tree.spot(n, scale);
+        let row = |i: usize| {
+            let [x, y, z] = times(s.turn[i], s.scale);
+            [x, y, z, s.pos[i]]
+        };
+        mul(&actor, &std::array::from_fn(row))
+    };
+    (0..at.len()).map(of).collect()
 }

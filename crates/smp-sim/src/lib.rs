@@ -13,7 +13,11 @@ pub mod system;
 pub mod touch;
 pub mod tree;
 
-/// Ask this before anything else: all the C++ is built for these, and `World` panics without them.
+/// Ask this before anything else: all the C++ is built for these, and what calls it panics without them.
 pub fn runs_here() -> bool {
     is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")
+}
+
+fn needs_cpu() {
+    assert!(runs_here(), "physics needs a processor with AVX2 and FMA");
 }

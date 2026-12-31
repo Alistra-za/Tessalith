@@ -28,10 +28,15 @@ pub fn shared(folders: &[PathBuf]) -> Res<Vec<Shared>> {
         let told = |e: std::io::Error| format!("{}: {e}", folder.display());
         for file in std::fs::read_dir(folder).map_err(told)? {
             let file = file.map_err(told)?.path();
-            if file.is_file()
-                && file
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
+            let xml = file.extension();
+            if !xml.is_some_and(|e| e.eq_ignore_ascii_case("xml")) {
+                continue;
+            }
+            // Not `is_file`: one that can't be looked at would leave its name to a mod that loses.
+            let known = std::fs::metadata(&file);
+            if known
+                .map_err(|e| format!("{}: {e}", file.display()))?
+                .is_file()
             {
                 let name = file.file_name().unwrap_or_default().to_owned();
                 // Ears.xml takes the place of ears.xml.

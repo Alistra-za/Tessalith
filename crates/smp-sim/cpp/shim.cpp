@@ -276,8 +276,12 @@ struct SmWorld {
 
 extern "C" {
 SmWorld* sm_new() {
-	gDisableDeactivation = true;
-	btSetTaskScheduler(btGetSequentialTaskScheduler());
+	// Both count for the whole process, and Bullet takes a scheduler only from the first thread that asks.
+	[[maybe_unused]] static const bool once = [] {
+		gDisableDeactivation = true;
+		btSetTaskScheduler(btGetSequentialTaskScheduler());
+		return true;
+	}();
 	return new SmWorld;
 }
 void sm_free(SmWorld* w) { delete w; }

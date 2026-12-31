@@ -10,7 +10,7 @@ use builder::hkx::{Pack, REST};
 use builder::scenes::{lsp, net, texset};
 use builder::{scenes, Nif, W};
 use eframe::egui;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use egui_kittest::Harness;
 use sdc_gui::model::meshes::physics::Role;
 use sdc_gui::model::meshes::MeshesModel;
@@ -63,17 +63,18 @@ fn rest_pose() -> Vec<u8> {
 }
 
 /// Head (1) at 120, One (2) to Three (4) and the ear (10) below it, and a triangle (5) with a corner on each of the three.
-fn hair(names_physics: bool) -> Vec<u8> {
+/// Its last one hangs on another node named "three" (11), and a skin takes the first of a name.
+fn hair(names_physics: bool, head: &str) -> Vec<u8> {
     let mut n = Nif::new(100);
     let [root, head, one, two, three, shape] =
-        ["hair.nif", HEAD, "One", "Two", "Three", "Strand"].map(|s| n.string(s));
-    let ear = n.string(EAR);
+        ["hair.nif", head, "One", "Two", "Three", "Strand"].map(|s| n.string(s));
+    let [ear, twin] = [EAR, "three"].map(|s| n.string(s));
     let named = n.string("HDT Skinned Mesh Physics Object");
     let xml = n.string(&XML.replace('/', "\\"));
     let below = [0.0, 0.0, -6.0];
-    let extra: &[i32] = if names_physics { &[11] } else { &[] };
+    let extra: &[i32] = if names_physics { &[12] } else { &[] };
     n.block("NiNode", scenes::node(root, extra, &[1, 5]));
-    n.block("NiNode", placed(head, [0.0, 0.0, 120.0], &[2, 10]));
+    n.block("NiNode", placed(head, [0.0, 0.0, 120.0], &[2, 10, 11]));
     n.block("NiNode", placed(one, [0.0, -5.0, -6.0], &[3]));
     n.block("NiNode", placed(two, below, &[4]));
     n.block("NiNode", placed(three, below, &[]));
@@ -91,7 +92,7 @@ fn hair(names_physics: bool) -> Vec<u8> {
     });
     n.block("BSTriShape", w.u16(0).u16(1).u16(2).u32(0).0);
     let w = W::default().i32(7).i32(-1).i32(0).u32(4);
-    n.block("NiSkinInstance", w.i32(2).i32(3).i32(4).i32(10).0);
+    n.block("NiSkinInstance", w.i32(2).i32(3).i32(11).i32(10).0);
     let still = |w: W| {
         let w = w.fs(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
         w.fs(&[0.0; 3]).f(1.0)
@@ -102,6 +103,7 @@ fn hair(names_physics: bool) -> Vec<u8> {
     n.block("BSLightingShaderProperty", lsp(0, 9));
     n.block("BSShaderTextureSet", texset(&["textures\\red.dds"]));
     n.block("NiNode", placed(ear, [0.0, 0.0, 3.0], &[]));
+    n.block("NiNode", placed(twin, [0.0, 40.0, 0.0], &[]));
     if names_physics {
         n.block("NiStringExtraData", W::default().i32(named).i32(xml).0);
     }
@@ -150,7 +152,7 @@ impl Stand {
                 None => std::fs::remove_file(p).unwrap(),
             }
         };
-        put("A", "meshes/hair.nif", Some(&hair(true)));
+        put("A", "meshes/hair.nif", Some(&hair(true, HEAD)));
         put("A", &format!("{FEMALE}.nif"), Some(b"no mesh"));
         put("B", &format!("{FEMALE}.nif"), Some(&skeleton()));
         put("C", &format!("{FEMALE}.hkx"), Some(&rest_pose()));
@@ -357,6 +359,50 @@ fn closing_or_another_content_ends_it() {
     assert!(s.m.physics.is_none() && s.m.v3.content().is_none());
 }
 
+/// A mesh may hang on a bone that only the skeleton has. It stands where the file has it all the same.
+#[test]
+fn a_mesh_without_the_bone_it_hangs_on_moves_too() {
+    let (mut s, tips) = Stand::open(|put| put("A", "meshes/hair.nif", Some(&hair(true, "Wig"))));
+    assert_eq!(s.error(), "");
+    assert!(tips.len() == 1 && off(tips[0]) < 0.01, "{tips:?}");
+    assert!(s.played(120) > 2.0);
+}
+
+/// An Edit that can't open leaves the mesh as it was before the physics, not read anew.
+#[test]
+fn a_refused_edit_gives_the_mesh_back() {
+    let mut s = Stand::new(|_| {});
+    s.frame(0.0);
+    let before = s.m.v3.content().cloned();
+    s.m.open_physics();
+    s.settle();
+    std::fs::remove_file(s.own("A", "meshes/hair.nif")).unwrap();
+    s.m.open_edit();
+    assert!(s.m.edit.is_none() && s.m.error.is_some() && s.m.physics.is_none());
+    let (Some(Content::Mesh(a)), Some(Content::Mesh(b))) = (&before, s.m.v3.content()) else {
+        panic!("no mesh");
+    };
+    assert!(Arc::ptr_eq(a, b));
+}
+
+/// Another page than Meshes draws nothing here.
+#[test]
+fn a_scan_without_the_mesh_ends_it() {
+    let (mut s, _) = Stand::open(|_| {});
+    std::fs::remove_file(s.own("A", "meshes/hair.nif")).unwrap();
+    s.m.request_scan();
+    assert!(s.m.take_request());
+    s.m.start();
+    let t = Instant::now();
+    s.m.poll();
+    while s.m.scanning() || s.m.selected_nif.is_some() {
+        assert!(t.elapsed() < Duration::from_secs(60), "scan did not end");
+        std::thread::sleep(Duration::from_millis(5));
+        s.m.poll();
+    }
+    assert!(s.m.physics.is_none());
+}
+
 /// A copy that the scan couldn't read has no 3D frame, whose tick would end it.
 #[test]
 fn picking_an_unreadable_mesh_ends_it() {
@@ -404,6 +450,11 @@ fn a_failed_renderer_stops_it() {
     s.settle();
     let p = s.m.physics.as_ref().unwrap();
     assert!(!p.playing && !p.busy());
+    let h = window(s.m, 1400.0);
+    for (name, off) in [("Play", true), ("Restart", true), ("Actor", false)] {
+        let is = h.get_by_label(name).accesskit_node().is_disabled();
+        assert_eq!(is, off, "{name}");
+    }
 }
 
 struct Answer(PathBuf);
@@ -420,7 +471,7 @@ fn a_missing_file_can_be_chosen() {
     let hkx = format!("{FEMALE}.hkx");
     let (mut s, tips) = Stand::open(|put| {
         put("C", &format!("{FEMALE}.hkx"), None);
-        put("A", "meshes/hair.nif", Some(&hair(false)));
+        put("A", "meshes/hair.nif", Some(&hair(false, HEAD)));
     });
     assert!(
         tips.is_empty() && s.error().contains("skeleton_female.hkx isn't found"),

@@ -4069,6 +4069,8 @@ impl MeshesModel {
                 self.edit_checks();
             }
             Err(e) => {
+                #[cfg(feature = "physics")]
+                self.close_physics();
                 // A previous session's Parsed preview would no longer match the error.
                 if !self.v3.is_mesh() {
                     self.load_shapes();

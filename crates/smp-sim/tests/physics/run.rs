@@ -1,7 +1,7 @@
 //! A strand of three bones on a head, made here: what `drive` and `Player` do with a system from files.
 use nif::nodes::{add_node, file, NewNode};
 use smp_sim::build::{build, System};
-use smp_sim::drive::{drive, wind, Act, Clock, Motion, Player, Shot, Sim, TurnLimit};
+use smp_sim::drive::{drive, seen, wind, Act, Clock, Motion, Player, Shot, Sim, TurnLimit};
 use smp_sim::place::{around, length, times, turns};
 use smp_sim::system::{Body, Frame, Solver, World};
 use smp_sim::tree::Tree;
@@ -42,6 +42,34 @@ fn a_block_is_its_own_node() {
     assert_eq!(Some(head), tree.known(HEAD));
     assert_eq!(tree.find(&part, "Socket"), Some(one));
     assert_eq!([one, two].map(|n| tree.nodes[n].local.pos[0]), [1.0, 2.0]);
+}
+
+/// The head is as the file stretches it, though a body follows it.
+#[test]
+fn a_node_that_stands_still_keeps_its_stretch() {
+    let (mut tree, system) = strand("").unwrap();
+    let head = tree.known(HEAD).unwrap();
+    let shots = drive(
+        &tree,
+        &system,
+        1.0,
+        &Solver::default(),
+        Motion::Stand,
+        0.0,
+        60.0,
+    )
+    .unwrap();
+    let plain = seen(&tree, &system, 1.0, &shots[0], 0);
+    tree.nodes[head].local.turn = [[1.2, 0.0, 0.0], [0.0, 1.2, 0.0], [0.0, 0.0, -1.2]];
+    let at = seen(&tree, &system, 1.0, &shots[0], 0);
+    let side = |m: &[[f32; 4]; 3]| [0, 1, 2].map(|i| m[i][i]);
+    assert_eq!(
+        (side(&plain[head]), side(&at[head])),
+        ([1.0; 3], [1.2, 1.2, -1.2])
+    );
+    assert_eq!(at[head][2][3], 120.0);
+    let tip = tree.nodes.len() - 1;
+    assert_eq!(at[tip], plain[tip]);
 }
 
 /// The strand's bones hang below each other, 6 units long each. `more`: what else the physics file says.

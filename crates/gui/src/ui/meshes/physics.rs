@@ -3,7 +3,7 @@ use crate::look::Combo036 as _;
 use crate::model::meshes::physics::{Role, OLD_CPU};
 use crate::model::meshes::MeshesModel;
 use crate::model::picker;
-use crate::model::viewport3d::Content;
+use crate::model::viewport3d::{Content, V3State};
 use crate::ui::viewport3d::MAX_LISTED;
 use eframe::egui;
 use smp_sim::drive::Motion;
@@ -72,9 +72,10 @@ fn controls(ui: &mut egui::Ui, m: &mut MeshesModel) {
             false => m.open_physics(),
         }
     }
+    let drawn = !matches!(m.v3.state, V3State::Error(_));
     let Some(p) = &mut m.physics else { return };
     let setup = &mut m.physics_setup;
-    ui.add_enabled_ui(p.ready(), |ui| {
+    ui.add_enabled_ui(p.ready() && drawn, |ui| {
         if p.playing {
             if ui.button("Pause").clicked() {
                 p.playing = false;

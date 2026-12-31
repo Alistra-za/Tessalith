@@ -320,6 +320,11 @@ impl MeshesModel {
                 }
             }
         }
+        // Nothing is drawn until the view gets new content, and it says so itself.
+        if matches!(self.v3.state, V3State::Error(_)) {
+            p.playing = false;
+            p.places = None;
+        }
         if p.playing {
             p.due += dt;
             let steps = ((p.due * FPS) as u32).min(MOST_STEPS);
@@ -328,11 +333,6 @@ impl MeshesModel {
                 p.waiting = 1;
                 p.due = (p.due - steps as f32 / FPS).min(1.0 / FPS);
             }
-        }
-        // Nothing is drawn until the view gets new content, and it says so itself.
-        if matches!(self.v3.state, V3State::Error(_)) {
-            p.playing = false;
-            p.places = None;
         }
         // False until the view has loaded what `Ready` brought.
         if let Some(places) = &p.places {
@@ -404,10 +404,11 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
     let header = Header::parse(&bytes).map_err(|e| e.to_string())?;
     let parsed = job.mesh.parse(&bytes);
     let rig = Rig::new(&header, &bytes, &parsed);
-    // The mesh's nodes that the actor has, each with its place in the tree. By name what the merge passes over: a skin
-    // finds its bones so.
+    // The mesh's nodes that the actor has, each with its place in the tree. By name what a skin hangs on, as physics
+    // finds it, and what the merge passes over.
+    let skins: BTreeSet<u32> = rig.bones().collect();
     let known = |block: &u32| {
-        if let Some(at) = part.node(*block) {
+        if let Some(at) = part.node(*block).filter(|_| !skins.contains(block)) {
             return Some((*block, at));
         }
         let name = read_net(&header, &bytes, *block as usize).ok()?.name;
@@ -418,15 +419,17 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
     nodes.sort_unstable();
     // All is seen from the bone that most joints hang on, so that the camera stays with the actor.
     let ties = |i: usize| system.ties.iter().filter(|t| t.ends().contains(&i)).count();
-    let (block, anchor) = (0..system.bones.len())
+    let anchor = (0..system.bones.len())
         .filter(|i| system.bones[*i].body.kinematic != 0)
-        .filter_map(|i| {
-            let at = nodes.iter().find(|n| n.1 == system.bones[i].node)?;
-            Some((ties(i), *at))
-        })
-        .max_by_key(|(ties, _)| *ties)
-        .ok_or("This mesh has none of the bones that its physics hangs on.")?
-        .1;
+        .max_by_key(|i| ties(*i))
+        .map(|i| system.bones[i].node)
+        .ok_or("This physics hangs on no bone of the actor.")?;
+    // The mesh need not have that one: any other says where the actor stands in it.
+    let (block, near) = *nodes
+        .iter()
+        .find(|n| n.1 == anchor)
+        .or(nodes.first())
+        .ok_or("This mesh has none of the actor's bones.")?;
     let rest = rig
         .graph
         .local
@@ -448,6 +451,7 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
     let mut strength = job.setup.wind;
     let mut player = start(job.setup.motion, strength);
     let mut steps = 1;
+    let mut base = None;
     if say(Told::Ready { nif, notes }).is_err() {
         return Ok(());
     }
@@ -457,6 +461,11 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
             last = Some(player.step()?);
         }
         if let Some(shot) = last {
+            // From the first one, before anything has moved.
+            let rest = *base.get_or_insert_with(|| match near == anchor {
+                true => rest,
+                false => mul(&rest, &seen(&tree, &system, 1.0, &shot, near)[anchor]),
+            });
             let at = seen(&tree, &system, 1.0, &shot, anchor);
             let mut graph = rig.graph.clone();
             for (block, node) in &nodes {
