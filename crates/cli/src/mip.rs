@@ -1,5 +1,6 @@
 //! Edit the mip chain in a copy of each finished DDS (Note XC).
-use crate::dilate::{discover, expand_except, Batch, Copies, Edit};
+use crate::dilate::{Batch, Edit};
+use crate::files::{dds_inputs, image_dest, stem_of};
 use crate::not_written::{print, OVERWRITE_HINT};
 use clap::{Args, Subcommand, ValueEnum};
 use engine::api::EngineError;
@@ -11,11 +12,13 @@ use std::path::{Path, PathBuf};
 #[derive(Subcommand)]
 pub enum Mip {
     /// Drop larger levels until the DDS fits. The file must already hold that size.
-    #[command(after_help = "Example  sdc mip resize textures --max 1024 --recursive")]
+    #[command(
+        after_help = "Example  sdc mip resize textures --recursive --max 1024 --out smaller"
+    )]
     Resize {
         #[command(flatten)]
         files: Files,
-        /// Maximum length of the longer side in pixels.
+        /// Maximum length of the longer side in pixels (at least 1).
         #[arg(long, value_name = "pixels", value_parser = clap::value_parser!(u32).range(1..))]
         max: u32,
     },
@@ -35,7 +38,10 @@ pub struct Files {
     /// Include subfolders. Skip resized and mips folders below the pattern.
     #[arg(long)]
     recursive: bool,
-    /// Write here instead of beside each input in resized (resize) or mips (add and replace).
+    /// Keep folders below the folder you name. For a glob, start before the first wildcard.
+    /// Skip this output tree if it lies below the input folder.
+    /// Refuse .. after a wildcard and links in the folders below --out.
+    /// By default write beside each input in resized (resize) or mips (add and replace).
     #[arg(long, value_name = "dir")]
     out: Option<PathBuf>,
     /// Replace existing outputs. Inputs are always protected.
@@ -53,7 +59,8 @@ pub struct Build {
     /// What the pixels hold. Use msn for model-space normals and data for masks.
     #[arg(long, value_enum)]
     kind: Kind,
-    /// For colour only. Required if any level 0 alpha is below 255.
+    /// For colour only. Required when building mips if alpha is below 255 or NaN
+    /// at level 0 or, for add, at the smallest existing level.
     #[arg(long, value_enum)]
     alpha: Option<AlphaArg>,
     /// For cutout only. Alpha above this value passes (default 127).
@@ -109,26 +116,20 @@ pub fn run(command: Mip) -> Result<i32, EngineError> {
         Mip::Resize { files, .. } => (files, "resized", None),
         Mip::Add(b) | Mip::Replace(b) => (&b.files, "mips", b.content()?),
     };
-    let copies = Copies {
-        out: files.out.as_deref(),
-        folder,
-        extension: "dds",
-        overwrite: files.overwrite,
-    };
-    let (sources, mut batch) = discover(
-        copies,
+    let sources = dds_inputs(
         &files.patterns,
         files.recursive,
-        |pat, recursive| {
-            expand_except(pat, recursive, &["resized", "mips"], &|p| {
-                p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds"))
-            })
-        },
-        "DDS file",
-        "give DDS files, folders or globs",
+        &["resized", "mips"],
+        files.out.as_deref(),
     )?;
-    for src in sources {
-        if let Err(e) = edit(&command, content, files.dry_run, &src, &mut batch) {
+    let mut batch = Batch::new(
+        files.overwrite,
+        sources.inputs,
+        sources.unread,
+        sources.code,
+    );
+    for (src, root) in sources.found {
+        if let Err(e) = edit(&command, content, files, &src, &root, folder, &mut batch) {
             batch.error(1, format!("{}: {e}", src.display()));
         }
     }
@@ -139,18 +140,24 @@ pub fn run(command: Mip) -> Result<i32, EngineError> {
 
 // Whole block rows keep the decoder's edge clipping and bound the scratch space
 // even when add only needs the last few pixels of a large DDS.
-fn require_opaque(dds: &DdsFile, bytes: &[u8]) -> Result<(), String> {
+fn require_opaque(dds: &DdsFile, bytes: &[u8], level: usize) -> Result<(), String> {
     if !engine::dds_report::carries_alpha(dds.format) {
         return Ok(());
     }
-    let top = &bytes[dds.payload_offset()..][dds.levels[0].2.clone()];
-    let mut remaining = dds.height;
-    for rows in top.chunks(dds.format.level_size(dds.width, 64)) {
+    let (width, mut remaining, ref range) = dds.levels[level];
+    let data = &bytes[dds.payload_offset()..][range.clone()];
+    for rows in data.chunks(dds.format.level_size(width, 64)) {
         let h = remaining.min(64);
-        let px =
-            decode_input_level_rgba(dds.format, dds.width, h, rows).map_err(|e| e.to_string())?;
-        if px.iter().any(|p| p[3] < 1.0) {
-            return Err("level 0 has alpha below 255. Choose --alpha opaque, --alpha blend or --alpha cutout".into());
+        let px = decode_input_level_rgba(dds.format, width, h, rows).map_err(|e| e.to_string())?;
+        if let Some(p) = px.iter().find(|p| p[3].is_nan() || p[3] < 1.0) {
+            let found = if p[3].is_nan() {
+                "NaN alpha"
+            } else {
+                "alpha below 255"
+            };
+            return Err(format!(
+                "level {level} has {found}. Choose --alpha opaque, --alpha blend or --alpha cutout"
+            ));
         }
         remaining -= h;
     }
@@ -160,9 +167,11 @@ fn require_opaque(dds: &DdsFile, bytes: &[u8]) -> Result<(), String> {
 fn edit(
     command: &Mip,
     content: Option<Content>,
-    dry_run: bool,
+    files: &Files,
     src: &Path,
-    batch: &mut Batch<'_>,
+    root: &Path,
+    folder: &str,
+    batch: &mut Batch,
 ) -> Result<(), String> {
     let bytes = std::fs::read(src).map_err(|e| e.to_string())?;
     let dds = read_dds_header(&bytes, bytes.len() as u64).map_err(|e| e.to_string())?;
@@ -174,9 +183,6 @@ fn edit(
         }
         Mip::Add(_) | Mip::Replace(_) => {
             let missing = mip_edit::levels_to_add(&dds).map_err(|e| e.to_string())?;
-            if content.is_none() {
-                require_opaque(&dds, &bytes)?;
-            }
             let full = old + missing;
             let done = full == 1 || (missing == 0 && matches!(command, Mip::Add(_)));
             (
@@ -202,9 +208,17 @@ fn edit(
         out!("{}: {sizes}, {reason}", src.display());
         return Ok(());
     }
-    batch.one(src, |_, dest| {
+    if content.is_none() && !matches!(command, Mip::Resize { .. }) {
+        require_opaque(&dds, &bytes, 0)?;
+        if matches!(command, Mip::Add(_)) && old > 1 {
+            require_opaque(&dds, &bytes, old - 1)?;
+        }
+    }
+    let name = format!("{}.dds", stem_of(src)?);
+    let dest = image_dest(src, root, files.out.as_deref(), folder, &name)?;
+    batch.one(src, &dest, || {
         let line = format!("{}: {sizes} -> {}", src.display(), dest.display());
-        if dry_run {
+        if files.dry_run {
             return Ok(Edit::Preview(line));
         }
         let content = content.unwrap_or(Content::Colour(Alpha::Opaque));

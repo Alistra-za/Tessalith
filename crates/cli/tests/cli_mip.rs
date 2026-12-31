@@ -26,16 +26,25 @@ fn run(root: &Path, args: &[&str], code: i32) -> (String, String) {
 // Only the last texel of level zero distinguishes opaque from translucent.
 // Level one has unrelated colours, so add and replace must disagree.
 fn texture(alpha: u8) -> Vec<u8> {
+    let mut top = [63, 127, 141, 255].repeat(8 * 65);
+    *top.last_mut().unwrap() = alpha;
+    dds(
+        8,
+        65,
+        Format::Rgba8,
+        &[top, [72, 88, 221, 255].repeat(4 * 32)],
+    )
+}
+
+fn dds(width: u32, height: u32, format: Format, levels: &[Vec<u8>]) -> Vec<u8> {
     let desc = DdsDesc {
-        width: 8,
-        height: 65,
-        format: Format::Rgba8,
+        width,
+        height,
+        format,
         srgb: false,
         header: ResolvedHeader::Dx10,
     };
-    let mut top = [63, 127, 141, 255].repeat(8 * 65);
-    *top.last_mut().unwrap() = alpha;
-    dds_bytes(&desc, &[top, [72, 88, 221, 255].repeat(4 * 32)]).unwrap()
+    dds_bytes(&desc, levels).unwrap()
 }
 
 #[test]
@@ -136,6 +145,7 @@ fn invalid_options_are_usage_errors_before_any_write() {
     for args in [
         &["add", "x.dds"][..],
         &["resize", "x.dds"],
+        &["resize", "x.dds", "--max", "0"],
         &["replace", "x.dds", "--kind", "normal", "--alpha", "blend"],
         &["add", "x.dds", "--kind", "colour", "--threshold", "12"],
         &[
@@ -152,4 +162,215 @@ fn invalid_options_are_usage_errors_before_any_write() {
         run(d.path(), args, 2);
     }
     assert!(!d.path().join("mips").exists());
+}
+
+#[test]
+fn complete_colour_needs_no_alpha_choice() {
+    let d = tempfile::tempdir().unwrap();
+    for (verb, size) in [("add", 4u32), ("replace", 1)] {
+        let levels: Vec<_> = (0..=size.ilog2())
+            .map(|i| [37, 62, 191, 128].repeat((size >> i).pow(2) as usize))
+            .collect();
+        let src = dds(size, size, Format::Rgba8, &levels);
+        fs::write(d.path().join("full.dds"), &src).unwrap();
+        let (out, _) = run(d.path(), &[verb, "full.dds", "--kind", "colour"], 0);
+        assert!(out.contains("already complete"));
+        assert!(!d.path().join("mips").exists());
+    }
+}
+
+#[test]
+fn add_checks_the_smallest_level_but_replace_discards_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let mut src = texture(255);
+    *src.last_mut().unwrap() = 128;
+    fs::write(root.join("fade.dds"), &src).unwrap();
+    let mut args = vec!["add", "fade.dds", "--kind", "colour"];
+    let (out, err) = run(root, &args, 1);
+    assert!(
+        out.is_empty() && err.contains("level 1 has alpha below 255") && err.contains("--alpha"),
+        "{err}"
+    );
+    assert!(!root.join("mips").exists());
+    args.push("--dry-run");
+    assert_eq!(run(root, &args, 1).1, err);
+    run(root, &["replace", "fade.dds", "--kind", "colour"], 0);
+    assert_eq!(
+        fs::read(root.join("mips/fade.dds")).unwrap(),
+        replace(&src, Content::Colour(Alpha::Opaque)).unwrap()
+    );
+    run(
+        root,
+        &[
+            "add",
+            "fade.dds",
+            "--kind",
+            "colour",
+            "--alpha",
+            "blend",
+            "--overwrite",
+        ],
+        0,
+    );
+    assert_eq!(
+        fs::read(root.join("mips/fade.dds")).unwrap(),
+        add(&src, Content::Colour(Alpha::Blend)).unwrap()
+    );
+}
+
+#[test]
+fn nan_alpha_is_not_opaque() {
+    let d = tempfile::tempdir().unwrap();
+    let mut top = [0, 60, 0, 56, 0, 52, 0, 60].repeat(4);
+    top[30..].copy_from_slice(&0x7e00u16.to_le_bytes());
+    fs::write(d.path().join("hdr.dds"), dds(2, 2, Format::Rgba16f, &[top])).unwrap();
+    for verb in ["add", "replace"] {
+        let (_, err) = run(d.path(), &[verb, "hdr.dds", "--kind", "colour"], 1);
+        assert!(
+            err.contains("level 0") && err.contains("NaN") && err.contains("--alpha"),
+            "{err}"
+        );
+    }
+    assert!(!d.path().join("mips").exists());
+}
+
+#[test]
+fn out_keeps_the_first_pattern_root_and_matching_names_in_different_folders() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let source = |alpha| {
+        let mut bytes = texture(255);
+        *bytes.last_mut().unwrap() = alpha;
+        bytes
+    };
+    for (folder, alpha) in [("tex/a/iron", 84), ("tex/b/iron", 170)] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+        fs::write(root.join(folder).join("x.dds"), source(alpha)).unwrap();
+    }
+    for (pattern, out) in [("tex", "small"), ("tex/?/iron/*.dds", "glob")] {
+        let args = [
+            "resize",
+            pattern,
+            "tex/a/iron/x.dds",
+            "--recursive",
+            "--max",
+            "32",
+            "--out",
+            out,
+            "--overwrite",
+        ];
+        assert_eq!(run(root, &args, 0).0.lines().count(), 2);
+        for (folder, alpha) in [("a", 84), ("b", 170)] {
+            assert_eq!(
+                fs::read(root.join(out).join(folder).join("iron/x.dds")).unwrap(),
+                resize(&source(alpha), 32).unwrap()
+            );
+        }
+        assert!(!root.join(out).join("x.dds").exists());
+    }
+}
+
+#[test]
+fn a_second_recursive_run_skips_the_nested_output_tree() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir_all(root.join("tex/sub")).unwrap();
+    fs::write(root.join("tex/sub/x.dds"), texture(255)).unwrap();
+    let args = [
+        "replace",
+        "tex",
+        "--recursive",
+        "--kind",
+        "data",
+        "--out",
+        "tex/result",
+        "--overwrite",
+    ];
+    let first = run(root, &args, 0);
+    let second = run(root, &args, 0);
+    assert_eq!(second, first);
+    assert_eq!(second.0.lines().count(), 1);
+    assert!(root.join("tex/result/sub/x.dds").exists());
+    assert!(!root.join("tex/result/result").exists());
+
+    // A junction can put the output below the pattern in spelling only.
+    fs::rename(root.join("tex/result"), root.join("outside")).unwrap();
+    junction(&root.join("tex").join("result"), &root.join("outside"));
+    assert_eq!(run(root, &args, 0), first);
+    assert!(!root.join("outside/result").exists());
+}
+
+#[test]
+fn mip_refuses_parent_steps_after_wildcards() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir_all(root.join("tex/sub")).unwrap();
+    fs::write(root.join("tex/x.dds"), texture(255)).unwrap();
+    let (_, err) = run(
+        root,
+        &["add", "tex/*/../x.dds", "--kind", "data", "--out", "out"],
+        1,
+    );
+    assert!(err.contains(".."));
+    assert!(!root.join("out").exists());
+}
+
+fn junction(link: &Path, target: &Path) {
+    assert!(std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap()
+        .status
+        .success());
+}
+
+#[test]
+fn a_link_below_out_cannot_redirect_a_mip_write() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    for dir in ["source/tex/armor", "source/out", "away"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    fs::write(root.join("source/tex/armor/x.dds"), texture(255)).unwrap();
+    fs::write(root.join("away/x.dds"), b"mine").unwrap();
+    junction(
+        &root.join("source").join("out").join("armor"),
+        &root.join("away"),
+    );
+    let (_, err) = run(
+        root,
+        &[
+            "add",
+            "source/tex",
+            "--recursive",
+            "--kind",
+            "data",
+            "--out",
+            "source/out",
+            "--overwrite",
+        ],
+        1,
+    );
+    assert!(err.contains("link"), "{err}");
+    assert_eq!(fs::read(root.join("away/x.dds")).unwrap(), b"mine");
+    assert!(!root.join("source/out/x.dds").exists());
+
+    // A literal tail after * must not follow that junction out of a nested --out.
+    let (out, _) = run(
+        root,
+        &[
+            "resize",
+            "source/*/armor/x.dds",
+            "--max",
+            "32",
+            "--out",
+            "source/out",
+        ],
+        0,
+    );
+    assert_eq!(out.lines().count(), 1);
+    assert!(root.join("source/out/tex/armor/x.dds").exists());
 }

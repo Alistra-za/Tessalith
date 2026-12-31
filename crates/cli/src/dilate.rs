@@ -9,7 +9,7 @@ use engine::presets::{AlphaContent, PresetRegistry};
 use engine::publish::{self, Claim, NotWritten, Observation, Outcome};
 use engine::suggest::{suggest, SuggestContext};
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 /// How an input's texels are filled.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -20,27 +20,6 @@ enum Kind {
     Normal,
     /// Filled as stored.
     Data,
-}
-
-/// A default output folder below the pattern root. A folder above the root does not count.
-fn in_output(p: &Path, root: &Path, folders: &[&str]) -> bool {
-    let below = p.strip_prefix(root).unwrap_or(p);
-    let dir = below.parent().unwrap_or(Path::new(""));
-    // Read from the end, a `..` takes away the folder before it: what a glob reaches through `dilated\..` is not in it.
-    let mut up = 0;
-    dir.components().rev().any(|c| match c {
-        Component::ParentDir => {
-            up += 1;
-            false
-        }
-        Component::Normal(_) if up > 0 => {
-            up -= 1;
-            false
-        }
-        c => folders
-            .iter()
-            .any(|name| c.as_os_str().eq_ignore_ascii_case(name)),
-    })
 }
 
 fn is_image(p: &Path) -> bool {
@@ -54,28 +33,14 @@ fn is_image(p: &Path) -> bool {
 /// The input images a PATTERN names: a file, a folder, or a glob on disk; skipped names removed.
 /// Returns them and the folders that could not be listed to their end and may hold an input.
 fn expand(pat: &str, recursive: bool) -> (BTreeSet<PathBuf>, files::Unread) {
-    let (mut found, unread) = expand_except(pat, recursive, &["dilated"], &is_image);
-    found.retain(|p| {
+    let mut matches = files::expand(pat, recursive, &["dilated"], None, &is_image);
+    matches.files.retain(|p| {
         let stem = p.file_stem().unwrap_or_default().to_string_lossy();
         !stem.rsplit_once('_').is_some_and(|(_, suffix)| {
             suffix.eq_ignore_ascii_case("matid") || suffix.eq_ignore_ascii_case("uvmask")
         })
     });
-    (found, unread)
-}
-
-/// Skip default output folders even when a glob names a file inside one.
-pub fn expand_except(
-    pat: &str,
-    recursive: bool,
-    folders: &[&str],
-    wanted: &dyn Fn(&Path) -> bool,
-) -> (BTreeSet<PathBuf>, files::Unread) {
-    let enter = |dir: &Path, root: &Path| !in_output(&dir.join("_"), root, folders);
-    let (root, mut found, mut unread) = files::expand(pat, recursive, &enter, wanted);
-    found.retain(|p| !in_output(p, &root, folders));
-    unread.retain(|(dir, _)| enter(dir, &root));
-    (found, unread)
+    (matches.files, matches.unread)
 }
 
 /// The mask beside `src`: `<base>_matid.(png|tga|tif|tiff)`, then `<base>_uvmask.png`, for the stem minus its texture
@@ -174,25 +139,16 @@ fn png_type(channels: u8, depth: u8) -> Result<image::ExtendedColorType, String>
     })
 }
 
-/// One output per input, in a flat --out or a folder beside the input.
-pub struct Copies<'a> {
-    pub out: Option<&'a Path>,
-    pub folder: &'static str,
-    pub extension: &'static str,
-    pub overwrite: bool,
-}
-
-impl Copies<'_> {
-    fn dest_of(&self, src: &Path, stem: &str) -> PathBuf {
-        let name = format!("{stem}.{}", self.extension);
-        match self.out {
-            Some(o) => o.join(name),
-            None => src
-                .parent()
-                .unwrap_or(Path::new("."))
-                .join(self.folder)
-                .join(name),
-        }
+/// Dilate keeps a flat --out even for a recursive search.
+fn dest_of(src: &Path, stem: &str, out: Option<&Path>) -> PathBuf {
+    let name = format!("{stem}.png");
+    match out {
+        Some(o) => o.join(name),
+        None => src
+            .parent()
+            .unwrap_or(Path::new("."))
+            .join("dilated")
+            .join(name),
     }
 }
 
@@ -502,21 +458,7 @@ pub fn run(a: DilateArgs) -> Result<i32, EngineError> {
 }
 
 fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
-    let copies = Copies {
-        out: a.out.as_deref(),
-        folder: "dilated",
-        extension: "png",
-        overwrite: a.overwrite,
-    };
-    let (sources, mut batch) = discover(
-        copies,
-        &a.patterns,
-        a.recursive,
-        expand,
-        "image",
-        "give image files, folders or globs; _matid and _uvmask images and the dilated \
-         folder are never inputs",
-    )?;
+    let (sources, mut batch) = discover(&a)?;
     let reg = PresetRegistry::builtin().map_err(|e| EngineError::Fatal(e.to_string()))?;
     // Each image's mask is picked before the first write, and protected as an input is (Note SF4).
     let images: Vec<(PathBuf, Option<PathBuf>)> = sources
@@ -545,16 +487,22 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
         }
     }
     for (src, mask) in images {
-        batch.one(&src, |stem, dest| {
-            process(&src, stem, dest, mask.as_deref(), &a, &reg)
-        });
+        match files::stem_of(&src) {
+            Ok(stem) => {
+                let dest = dest_of(&src, stem, a.out.as_deref());
+                batch.one(&src, &dest, || {
+                    process(&src, stem, &dest, mask.as_deref(), &a, &reg)
+                });
+            }
+            Err(e) => batch.error(1, e),
+        }
     }
     Ok(batch.finish())
 }
 
 /// The run's input protection and output claims. Pixel buffers live for one edit.
-pub struct Batch<'a> {
-    copies: Copies<'a>,
+pub struct Batch {
+    overwrite: bool,
     inputs: HashSet<PathBuf>,
     unread: Option<PathBuf>,
     reported: HashSet<String>,
@@ -564,27 +512,20 @@ pub struct Batch<'a> {
 }
 
 /// Resolve every input before the first write, including aliases of later inputs.
-pub fn discover<'a>(
-    copies: Copies<'a>,
-    patterns: &[String],
-    recursive: bool,
-    expand: impl Fn(&str, bool) -> (BTreeSet<PathBuf>, files::Unread),
-    what: &str,
-    hint: &str,
-) -> Result<(Vec<PathBuf>, Batch<'a>), EngineError> {
+fn discover(a: &DilateArgs) -> Result<(Vec<PathBuf>, Batch), EngineError> {
     let mut found = vec![];
     let mut spelled = HashSet::new();
     let mut missed = false;
     let mut unread = None;
-    for p in patterns {
-        let (files, unlisted) = expand(p, recursive);
+    for p in &a.patterns {
+        let (files, unlisted) = expand(p, a.recursive);
         for (dir, error) in unlisted {
             err!("{}: {error}", dir.display());
             missed = true;
             unread.get_or_insert(dir);
         }
         if files.is_empty() {
-            err!("{p}: no {what} matches");
+            err!("{p}: no image matches");
             missed = true;
         }
         for f in files {
@@ -602,14 +543,15 @@ pub fn discover<'a>(
             };
             // A name that is not Unicode writes nothing, so its lossy stem only places it.
             let stem = f.file_stem().unwrap_or_default().to_string_lossy();
-            let dest = copies.dest_of(&f, &stem);
+            let dest = dest_of(&f, &stem, a.out.as_deref());
             found.push((f, real, dest));
         }
     }
     if found.is_empty() {
         return Err(EngineError::Usage(format!(
-            "no {what} matches {}: {hint}",
-            patterns.join(" ")
+            "no image matches {}: give image files, folders or globs; _matid and _uvmask images and the dilated \
+             folder are never inputs",
+            a.patterns.join(" ")
         )));
     }
     let inputs: HashSet<PathBuf> = found
@@ -618,19 +560,28 @@ pub fn discover<'a>(
         .collect();
     Ok((
         order(found),
-        Batch {
-            copies,
+        Batch::new(a.overwrite, inputs, unread, i32::from(missed)),
+    ))
+}
+
+impl Batch {
+    pub fn new(
+        overwrite: bool,
+        inputs: HashSet<PathBuf>,
+        unread: Option<PathBuf>,
+        code: i32,
+    ) -> Self {
+        Self {
+            overwrite,
             inputs,
             unread,
             reported: HashSet::new(),
             claims: Claims::default(),
             kept: vec![],
-            code: i32::from(missed),
-        },
-    ))
-}
+            code,
+        }
+    }
 
-impl Batch<'_> {
     pub fn error(&mut self, code: i32, message: String) {
         if !self.reported.contains(&message) {
             err!("{message}");
@@ -641,9 +592,10 @@ impl Batch<'_> {
     pub fn one(
         &mut self,
         src: &Path,
-        edit: impl FnOnce(&str, &Path) -> Result<Edit, (i32, String)>,
+        dest: &Path,
+        edit: impl FnOnce() -> Result<Edit, (i32, String)>,
     ) {
-        if let Err((code, message)) = self.try_one(src, edit) {
+        if let Err((code, message)) = self.try_one(src, dest, edit) {
             self.error(code, message);
         }
     }
@@ -651,28 +603,27 @@ impl Batch<'_> {
     fn try_one(
         &mut self,
         src: &Path,
-        edit: impl FnOnce(&str, &Path) -> Result<Edit, (i32, String)>,
+        dest: &Path,
+        edit: impl FnOnce() -> Result<Edit, (i32, String)>,
     ) -> Result<(), (i32, String)> {
-        let stem = files::stem_of(src).map_err(|e| (1, e))?;
-        let dest = self.copies.dest_of(src, stem);
         // Before the claims, which would list the folder as a file kept.
-        folder_at(&dest)?;
-        if self.claims.skip(src, &dest, &mut self.kept) {
+        folder_at(dest)?;
+        if self.claims.skip(src, dest, &mut self.kept) {
             self.code = self.code.max(1);
             return Ok(());
         }
-        let overwrite = self.copies.overwrite;
+        let overwrite = self.overwrite;
         // Dilate needs neither the image nor its mask for a kept output (Note SF2).
-        if let Some(nw) = kept_at(src, &dest, overwrite, &self.inputs, self.unread.as_deref())? {
+        if let Some(nw) = kept_at(src, dest, overwrite, &self.inputs, self.unread.as_deref())? {
             self.keep(src, nw);
             return Ok(());
         }
-        let first = publish::observe(&dest);
-        let line = match edit(stem, &dest)? {
+        let first = publish::observe(dest);
+        let line = match edit()? {
             Edit::Preview(line) => line,
             Edit::Write(bytes, line) => {
                 if let Some(nw) =
-                    write_output(&dest, &bytes, overwrite, self.unread.is_some(), first)
+                    write_output(dest, &bytes, overwrite, self.unread.is_some(), first)
                         .map_err(|e| (3, e))?
                 {
                     self.keep(src, nw);
@@ -681,7 +632,7 @@ impl Batch<'_> {
                 line
             }
         };
-        self.claims.wrote(&dest, src);
+        self.claims.wrote(dest, src);
         out!("{line}");
         Ok(())
     }
