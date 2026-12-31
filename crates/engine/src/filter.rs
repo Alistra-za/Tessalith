@@ -387,7 +387,8 @@ pub const WEIGHTED_KAISER_TENT_SHARE: f64 = 0.5;
 /// texel whose sum is under max([`WEIGHTED_KAISER_MIN_SUM`], [`WEIGHTED_KAISER_TENT_SHARE`] x the weighted tent's
 /// sum) takes the weighted tent colour ([`resample_rgb_weighted_xy`], bit for bit), or the plain tent where the tent
 /// sum is not positive. Alpha of the result is 0.0; there is no clamping here (the caller clamps overshoot). Note NQ2.
-pub(crate) fn resample_rgb_weighted_kaiser_xy(
+/// With KEEP_HIDDEN, a distant positive lobe cannot replace the plain tent outside visible tent support (XB1).
+pub(crate) fn resample_rgb_weighted_kaiser_xy<const KEEP_HIDDEN: bool>(
     src: &Rgba32F,
     to: (u32, u32),
     kaiser_width: u8,
@@ -400,7 +401,7 @@ pub(crate) fn resample_rgb_weighted_kaiser_xy(
     for (i, o) in out.px.iter_mut().enumerate() {
         let t = tent.px[i];
         let floor = WEIGHTED_KAISER_MIN_SUM.max(WEIGHTED_KAISER_TENT_SHARE * f64::from(t[3]));
-        if f64::from(o[3]) >= floor {
+        if (!KEEP_HIDDEN || t[3] > 0.0) && f64::from(o[3]) >= floor {
             o[3] = 0.0;
             continue;
         }
@@ -1590,8 +1591,13 @@ pub(crate) mod tests {
     fn weighted_kaiser_of_a_constant_colour_is_that_colour() {
         for a in [1.0, 0.5] {
             let src = Rgba32F::new(16, 16, [0.25, 0.5, 0.75, a]);
-            let out =
-                resample_rgb_weighted_kaiser_xy(&src, (8, 8), 3, AxisEdge::Wrap, AxisEdge::Wrap);
+            let out = resample_rgb_weighted_kaiser_xy::<false>(
+                &src,
+                (8, 8),
+                3,
+                AxisEdge::Wrap,
+                AxisEdge::Wrap,
+            );
             for p in &out.px {
                 for (c, want) in [0.25f32, 0.5, 0.75].into_iter().enumerate() {
                     assert!((p[c] - want).abs() < 1e-6, "a={a}: {p:?}");
@@ -1610,7 +1616,7 @@ pub(crate) mod tests {
             }
         }
         let (w, e) = (AxisEdge::Wrap, AxisEdge::Wrap);
-        let got = resample_rgb_weighted_kaiser_xy(&src, (8, 8), 3, w, e);
+        let got = resample_rgb_weighted_kaiser_xy::<false>(&src, (8, 8), 3, w, e);
         let want = resample_rgb_xy(&src, (8, 8), MipFilter::Tent, 3, w, e);
         for (g, t) in got.px.iter().zip(&want.px) {
             assert!(
@@ -1646,7 +1652,8 @@ pub(crate) mod tests {
     fn a_texel_whose_kaiser_sum_collapses_takes_the_weighted_tent_bit_for_bit() {
         let img = seeded(5, 32, |_, _, a| if a < 0.15 { 1.0 } else { 0.0 });
         let (w, e) = (AxisEdge::Wrap, AxisEdge::Wrap);
-        let got = resample_rgb_weighted_kaiser_xy(&img, (16, 16), DEFAULT_KAISER_WIDTH, w, e);
+        let got =
+            resample_rgb_weighted_kaiser_xy::<false>(&img, (16, 16), DEFAULT_KAISER_WIDTH, w, e);
         let tent = resample_rgb_weighted_xy(&img, (16, 16), w, e);
         let (k, t) = (
             weight_sums(&img, MipFilter::Kaiser),
@@ -1674,7 +1681,8 @@ pub(crate) mod tests {
         let img = seeded(11, 32, |_, _, _| 1.0);
         for width in [3u8, 8] {
             for edge in [AxisEdge::Wrap, AxisEdge::Clamp] {
-                let got = resample_rgb_weighted_kaiser_xy(&img, (16, 16), width, edge, edge);
+                let got =
+                    resample_rgb_weighted_kaiser_xy::<false>(&img, (16, 16), width, edge, edge);
                 let want = resample_rgb_xy(&img, (16, 16), MipFilter::Kaiser, width, edge, edge);
                 for (g, p) in got.px.iter().zip(&want.px) {
                     for c in 0..3 {

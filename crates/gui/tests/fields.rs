@@ -39,8 +39,17 @@ fn locks_say_why() {
     (b.format, b.encoder.bc1_alpha) = (Format::Bc1, true);
     assert_eq!(field_lock(Target::Vanilla, &b, "alpha.threshold"), None);
     assert!(!field_hidden(&b, "mips.coverage"));
+    let keep = "alpha.keep_hidden_color";
+    assert!(!field_hidden(&b, keep));
+    assert!(no_effect_reason(&b, keep).unwrap().contains("BC1"));
+    assert!(no_effect_reason(&p, keep).is_none());
+    let mut cube = b.clone();
+    cube.subtype = Subtype::Cubemap;
+    assert!(hidden_reason(&cube, keep).unwrap().contains("cubemap"));
     b.encoder.bc1_alpha = false;
     assert!(field_hidden(&b, "mips.coverage"));
+    b.alpha.policy = AlphaPolicy::Data;
+    assert!(field_hidden(&b, keep));
     p.alpha.policy = AlphaPolicy::Cutout;
     assert_eq!(field_lock(Target::Vanilla, &p, "alpha.threshold"), None);
     let n = REG.base_profile(Target::Cs, Subtype::Normal);

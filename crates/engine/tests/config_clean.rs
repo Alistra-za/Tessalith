@@ -92,7 +92,7 @@ fn offered(schema: &serde_json::Value, name: &str) -> BTreeSet<String> {
 }
 
 /// A value each setting takes, as TOML.
-const VALID: [(&str, &str); 82] = [
+const VALID: [(&str, &str); 83] = [
     ("allow", "[\"DIM-NPOT\"]"),
     ("subtype", "\"glow\""),
     ("reencode", "true"),
@@ -104,6 +104,7 @@ const VALID: [(&str, &str); 82] = [
     ("alpha.exact_opaque", "true"),
     ("alpha.parallax", "true"),
     ("alpha.exr_straight", "true"),
+    ("alpha.keep_hidden_color", "true"),
     ("channels.swizzle", "\"rrr1\""),
     ("channels.flip_green", "true"),
     ("channels.green_convention", "\"opengl\""),

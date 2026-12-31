@@ -219,6 +219,8 @@ pub(crate) fn base_level(work: &Work, p: &Profile, output: Subtype) -> Rgba32F {
 pub(crate) fn weighted_rgb(work: &Work, p: &Profile) -> bool {
     work.alpha_present
         && p.alpha_weighted_mips()
+        // A forced blend or cutout must still average kept data as numbers (XB1).
+        && (!p.alpha.keep_hidden_color || PresetCategory::of(p.subtype) == PresetCategory::Color)
         && work.squared_roughness.is_none()
         && !matches!(
             work.domain,
@@ -241,18 +243,24 @@ pub(crate) fn effective_filter(work: &Work, p: &Profile) -> MipFilter {
 
 /// The non-box RGB of a level or resize from `src` (mip 0): for alpha-weighted colour the guarded weighted Kaiser
 /// ([`crate::filter::resample_rgb_weighted_kaiser_xy`]) or the weighted tent, else the plain polyphase resample, with
-/// Kaiser at half-width `kaiser_width` (`mips.kaiser_width`), with edge `ex` across and `ey` down ([`resolve_edges`]).
+/// Kaiser at `p.mips.kaiser_width`, with edge `ex` across and `ey` down ([`resolve_edges`]).
 /// Alpha of the result is 0.
 pub(crate) fn resample_direct(
     src: &Rgba32F,
     to: (u32, u32),
     filt: MipFilter,
-    kaiser_width: u8,
+    p: &Profile,
     weighted: bool,
     (ex, ey): (AxisEdge, AxisEdge),
 ) -> Rgba32F {
+    let kaiser_width = p.mips.kaiser_width;
     if weighted && filt == MipFilter::Kaiser {
-        crate::filter::resample_rgb_weighted_kaiser_xy(src, to, kaiser_width, ex, ey)
+        use crate::filter::resample_rgb_weighted_kaiser_xy;
+        if p.alpha.keep_hidden_color {
+            resample_rgb_weighted_kaiser_xy::<true>(src, to, kaiser_width, ex, ey)
+        } else {
+            resample_rgb_weighted_kaiser_xy::<false>(src, to, kaiser_width, ex, ey)
+        }
     } else if weighted {
         crate::filter::resample_rgb_weighted_xy(src, to, ex, ey)
     } else {
@@ -390,7 +398,20 @@ fn footprint_span(i: u32, n: u32, m: u32) -> std::ops::Range<usize> {
 /// once (a boundary texel or row shared by two spans is read twice), once per level and down resize of every Kaiser
 /// texture (Note NQ3); both passes run in parallel; it holds the two row-pass images and the two bounds
 /// images (`api::job_bytes` charges them).
-pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba32F) {
+/// For kept hidden colour, only an entirely hidden footprint takes bounds from hidden RGB (XB1).
+pub(crate) fn footprint_bounds(
+    src: &Rgba32F,
+    to: (u32, u32),
+    visible_first: bool,
+) -> (Rgba32F, Rgba32F) {
+    if visible_first {
+        bounds::<true>(src, to)
+    } else {
+        bounds::<false>(src, to)
+    }
+}
+
+fn bounds<const VISIBLE_FIRST: bool>(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba32F) {
     use rayon::prelude::*;
     let (sw, dw) = (src.width as usize, to.0 as usize);
     let xs: Vec<_> = (0..to.0)
@@ -399,12 +420,29 @@ pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba3
     let ys: Vec<_> = (0..to.1)
         .map(|y| footprint_span(y, src.height, to.1))
         .collect();
-    // The identity for a bounds fold; alpha stays 0.
     const EMPTY: ([f32; 4], [f32; 4]) = (
         [f32::INFINITY, f32::INFINITY, f32::INFINITY, 0.0],
         [f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY, 0.0],
     );
-    fn fold(lo: &mut [f32; 4], hi: &mut [f32; 4], l: &[f32; 4], h: &[f32; 4]) {
+    // The row minimum's spare alpha carries visibility into the column pass. A visible span
+    // replaces all earlier hidden bounds, even when those came from a different row.
+    fn fold<const VISIBLE_FIRST: bool>(
+        lo: &mut [f32; 4],
+        hi: &mut [f32; 4],
+        l: &[f32; 4],
+        h: &[f32; 4],
+    ) {
+        if VISIBLE_FIRST {
+            match (lo[3] > 0.0, l[3] > 0.0) {
+                (true, false) => return,
+                (false, true) => {
+                    *lo = *l;
+                    *hi = *h;
+                    return;
+                }
+                _ => {}
+            }
+        }
         for c in 0..3 {
             lo[c] = lo[c].min(l[c]);
             hi[c] = hi[c].max(h[c]);
@@ -421,7 +459,7 @@ pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba3
         for ((l, h), span) in lo.iter_mut().zip(hi.iter_mut()).zip(&xs) {
             (*l, *h) = EMPTY;
             for px in &line[span.clone()] {
-                fold(l, h, px, px);
+                fold::<VISIBLE_FIRST>(l, h, px, px);
             }
         }
     });
@@ -436,7 +474,11 @@ pub(crate) fn footprint_bounds(src: &Rgba32F, to: (u32, u32)) -> (Rgba32F, Rgba3
         for (x, (l, h)) in lo.iter_mut().zip(hi.iter_mut()).enumerate() {
             (*l, *h) = EMPTY;
             for r in span.clone() {
-                fold(l, h, &row_lo.px[r * dw + x], &row_hi.px[r * dw + x]);
+                fold::<VISIBLE_FIRST>(l, h, &row_lo.px[r * dw + x], &row_hi.px[r * dw + x]);
+            }
+            if VISIBLE_FIRST {
+                l[3] = 0.0;
+                h[3] = 0.0;
             }
         }
     });
@@ -676,10 +718,11 @@ pub(crate) fn build_chain_for_output(
         if let Some(edges) = edges {
             // S-mips-3: RGB straight from mip 0 at this level's size; alpha keeps the box value above.
             let size = (next.width, next.height);
-            let direct = resample_direct(&out[0], size, filt, p.mips.kaiser_width, weighted, edges);
+            let direct = resample_direct(&out[0], size, filt, p, weighted, edges);
             // Note LX4: the footprint clamp first, the domain clamp last, so the domain limit always holds.
             if ringing {
-                let (lo, hi) = footprint_bounds(&out[0], size);
+                let (lo, hi) =
+                    footprint_bounds(&out[0], size, weighted && p.alpha.keep_hidden_color);
                 for (i, (px, d)) in fin.px.iter_mut().zip(&direct.px).enumerate() {
                     px[..3].copy_from_slice(&d[..3]);
                     clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
@@ -820,7 +863,7 @@ pub(crate) mod tests {
     /// `raw` with RGB clamped per texel to the footprint bounds of `src` at `raw`'s size (the production Kaiser clamp,
     /// Note NQ3, as a reference); alpha untouched.
     pub(crate) fn footprint_clamped(src: &Rgba32F, mut raw: Rgba32F) -> Rgba32F {
-        let (lo, hi) = footprint_bounds(src, (raw.width, raw.height));
+        let (lo, hi) = footprint_bounds(src, (raw.width, raw.height), false);
         for (i, px) in raw.px.iter_mut().enumerate() {
             clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
         }
@@ -2140,7 +2183,8 @@ pub(crate) mod tests {
             let chain = build_chain(&w, &p);
             let (ex, ey) = resolve_edges(&img, &p);
             let size = (chain[1].width, chain[1].height);
-            let raw = crate::filter::resample_rgb_weighted_kaiser_xy(&img, size, width, ex, ey);
+            let raw =
+                crate::filter::resample_rgb_weighted_kaiser_xy::<false>(&img, size, width, ex, ey);
             let ring = worst_outside(&img, &raw);
             assert!(ring > 1.0 / 255.0, "{width} {edge:?}: premise {ring}");
             for (l, level) in chain.iter().enumerate().skip(1) {
@@ -3286,7 +3330,7 @@ pub(crate) mod tests {
             (&img, (1, 1)),
             (&tall, (64, 64)),
         ] {
-            let (lo, hi) = footprint_bounds(img, to);
+            let (lo, hi) = footprint_bounds(img, to, false);
             let b = crate::mip_metrics::footprint_bounds(img, to);
             assert_eq!(
                 (lo.width, lo.height, hi.width, hi.height),

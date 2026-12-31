@@ -698,6 +698,15 @@ fn tree(
                 if is_cutout(p) {
                     threshold_row(ui, pm, row, p, scope, acts);
                 }
+                if !field_hidden(p, "alpha.keep_hidden_color") {
+                    let tick = Tick {
+                        field: "alpha.keep_hidden_color",
+                        label: "Keep hidden colour",
+                        hover: crate::model::fields::keep_hidden_hover(p),
+                        get: |b| b.alpha.keep_hidden_color,
+                    };
+                    tick_row(ui, pm, row, p, scope, tick, acts);
+                }
                 // Note FM20: the same BC1-only rule as the texture panel's box.
                 if !field_hidden(p, "encoder.bc1_alpha") {
                     bc1_alpha_row(ui, pm, row, p, scope, acts);
@@ -1169,9 +1178,13 @@ fn tick_row(
     if r.changed() {
         acts.push(set(st, scope, t.field, json!(v)));
     }
-    let on_off = |b: &Profile| if (t.get)(b) { "on" } else { "off" }.to_string();
-    let (h, name) = hint_profile(row, scope, t.field);
-    hint(ui, name, h.map(on_off));
+    if let Some(why) = crate::model::fields::no_effect_reason(p, t.field) {
+        ui.add(egui::Label::new(egui::RichText::new(why).weak()).truncate());
+    } else {
+        let on_off = |b: &Profile| if (t.get)(b) { "on" } else { "off" }.to_string();
+        let (h, name) = hint_profile(row, scope, t.field);
+        hint(ui, name, h.map(on_off));
+    }
     // ↺ stays reachable on a locked row, so an own value can always be cleared.
     let edited = own_value(pm, st, scope, t.field);
     reset(ui, (st, scope, t.label), edited, || {

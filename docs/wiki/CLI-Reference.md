@@ -1,6 +1,6 @@
 # CLI reference
 
-For anyone scripting `sdc`: batch conversions, CI, checking a downloaded mod. Everything about the command line is on this page: the quick start, every command and flag, what `sdc` reads and doesn't read from the GUI's files, exit codes, the summary, log lines and error messages. Agents start at [For agents and scripts](#for-agents-and-scripts). The other wiki pages describe the GUI and the concepts; they link here when the command line differs.
+For modders and authors scripting `sdc`, this page covers the commands, flags, output and exit codes. For automation, start with [For agents and scripts](#for-agents-and-scripts).
 
 ## Quick start
 
@@ -8,33 +8,14 @@ For a modder with a folder of source PNGs. It does the iron plate from [Getting 
 
 ### Look first
 
-`sdc inspect` plans the whole run and prints what would happen. It encodes and writes nothing.
+Check the project, then preview the files in your chosen export folder.
 
 ```powershell
-cd C:\Work\IronPlate
-sdc inspect C:\Work\IronPlate --recursive --accept-suggestions high
+sdc status C:\Work\IronPlate
+sdc export C:\Work\IronPlate -o C:\Work\IronPlate-out --dry-run --verbose
 ```
 
-`--recursive` is there because the images sit several folders down. `--accept-suggestions high` applies High-confidence guesses the way the GUI does; the CLI default is `none`, which leaves every guessed file waiting. The output is a summary:
-
-```text
-C:\Work\IronPlate: 5 files, 1 set (1 pbr)
-
-warning PACK-DEFAULTED (1): A packed channel had no input and got a default - add the missing map
-  textures/pbr/armor/ironplate/ironplate_roughness.png: ironplate_rmaos.dds A: no specular source; neutral default 1
-
-plan: 3 ready, 0 skipped (0 on purpose), 0 failed, 0 cancelled
-Add --verbose for a line per file, or --json for every event.
-```
-
-| Look for | It means |
-|---|---|
-| `5 files, 1 set (1 pbr)` | What `sdc` found, and the sets by [shader](Set-Shaders.md). |
-| `warning`, `blocking` or `error`, then a code | A problem, how many times it came up and what to do about it. Look the code up on [Diagnostic codes](Diagnostic-Codes.md). |
-| `Not converted` or `Failed` | Files that won't be converted, each with the reason. |
-| `plan:` | The totals. `ready` counts outputs: here the three raw maps pack into one, so five files make three. |
-
-`--verbose` shows each file's type, format and status instead ([sdc inspect](#sdc-inspect)). The other parts of the summary are under [Reading the log](#reading-the-log).
+Both commands read subfolders and accept High-confidence type suggestions. Check `Blocks` and `Questions for sdc export` first. The [dry run](#dry-run-of-an-export) lists the outputs. For the iron plate, three raw maps pack into one `_rmaos.dds`, so five images make three DDS files.
 
 ### Record decisions in sdc.toml
 
@@ -49,32 +30,19 @@ target = "cs"
 packing.fill.specular = 128
 ```
 
-Notice: a packed output's key has no extension, and `[files]` keys are relative to the folder holding `sdc.toml`. `sdc` reads `sdc.toml` from the first input folder by itself. [Project config](Project-Config.md) has the cutout, OpenGL normal and `subtype` examples.
+A packed output's key has no extension. Give `[files]` paths relative to the folder holding `sdc.toml`. See [Project config](Project-Config.md) for cutout, OpenGL normal and `subtype` examples.
 
-### Convert
+### Export
 
 ```powershell
-sdc convert C:\Work\IronPlate --recursive --accept-suggestions high -o C:\Work\IronPlate-out
+sdc export C:\Work\IronPlate -o C:\Work\IronPlate-out
 ```
 
-The summary goes to stderr. With the `sdc.toml` above in place there is nothing left to warn about:
-
-```text
-C:\Work\IronPlate: 5 files, 1 set (1 pbr)
-
-done: 3 converted, 0 up to date, 0 skipped (0 on purpose), 0 failed, validation off, 0 cancelled
-Add --verbose for a line per file, or --json for every event.
-```
-
-Without `-o`, output goes to `.\sdc-out` ([layout](Validation-and-Output.md#where-the-files-go)). Exit code `0` means that no file failed or waits for you, and no file checked in the run failed its check; the others are under [Exit codes](#exit-codes).
+Check the summary on stderr. [Exit code 0](#exit-codes) means the export finished without a failure or an open question.
 
 ### Run it again
 
-Run the same command and the summary says `Nothing to do: every output is up to date.` `--on-existing if-changed` is the default: it compares each output with its record in `C:\Work\IronPlate-out\_sdc\manifest.jsonl` and re-encodes only what changed. Edit `ironplate_roughness.png` and only the `_rmaos` rebuilds ([what counts as changed](Validation-and-Output.md#re-runs-and-if-changed)).
-
-### A whole mod folder
-
-Check the folder with [`status`](#sdc-status). Follow the fix for each question, then [export the project](#sdc-export).
+Edit `ironplate_roughness.png` and run the same command. Only the `_rmaos` needs rebuilding. The default, `if-changed`, compares each DDS with its record in `C:\Work\IronPlate-out\_sdc\manifest.jsonl` ([what counts as changed](Validation-and-Output.md#re-runs-and-if-changed)).
 
 ## For agents and scripts
 
@@ -100,10 +68,10 @@ sdc export OakBeam --json
 ### What goes wrong most often
 
 - **Few files or none are found by `convert` or `inspect`:** without `--recursive`, only the files directly in the folder are read.
-- **A file stays under `Not converted`:** `--accept-suggestions high` settles only the sure types. The others, such as an unknown suffix, need an entry in `sdc.toml` or a `--set` ([why](#why-you-usually-want---accept-suggestions-high)).
+- **A file still needs a type:** `export` and `status` accept only sure suggestions by default. The others, such as an unknown suffix, need an entry in `sdc.toml` or a `--set` ([why](#why-you-usually-want---accept-suggestions-high)).
 - **A setting has no effect:** the output says `matches no file` or `matches no input file`. `[files]` keys are exact paths; a pattern goes in `[[rules]]` ([messages](#entries-that-match-nothing)).
 - **A DDS file has no details:** the summary checks a DDS it finds in a folder by little more than its header ([what it reads](#sdc-inspect)). Name the file on the command line for the full report.
-- **The set has no PGPatcher JSON:** `sdc convert` writes none. Run [`sdc export`](#sdc-export) on the project.
+- **The set has no PGPatcher JSON:** Use a [project export](#sdc-export). Neither `--manual` nor `convert` writes PGPatcher JSON.
 
 ### Example: export a PBR set with its PGPatcher JSON
 
@@ -200,16 +168,16 @@ C:\Work\OakBeam\textures\pbr\architecture\oakbeam_rmaos.png
    Add --verbose for a line per file, or --json for every event.
    ```
 
-Exit code 0 means nothing failed and no question is open. The JSON is now `C:\Work\OakBeam-out\PBRNIFPatcher\OakBeam.json`: run PGPatcher as usual.
+Exit code 0 means nothing failed and no question is open. Run PGPatcher as usual with `C:\Work\OakBeam-out\PBRNIFPatcher\OakBeam.json`.
 
 ### Read the output from a program
 
 - **Prefer the summary.** Use `--json` when your program needs every event: its output is long.
 - **With `--json`, read stdout and stderr,** both while `sdc` runs. Some warnings are [on stderr only](#json-event-stream).
 - **An error that stops a `--json` command** ends stdout with [one JSON object](#error-messages). A second Ctrl-C ends it without one, so check the exit code.
-- **For one file's type, format and settings,** add `--verbose` to `inspect` and search its output for the name.
+- **For one file's type, format and alpha policy**, add `--verbose` to `status` and search stdout for the file name.
 
-`sdc presets schema config` prints the schema of `sdc.toml`, and `sdc inspect --help` every flag. Next: [the parts of the summary](#reading-the-log).
+`sdc presets schema config` prints the schema of `sdc.toml`, and `sdc export --help` lists the export flags.
 
 ## Commands
 
@@ -231,7 +199,7 @@ Exit code 0 means nothing failed and no question is open. The JSON is now `C:\Wo
 
 - `sdc --version` prints the Tessalith version and the version of each linked encoder. Paste it into bug reports.
 - `sdc --help` and `sdc <command> --help` print the built-in help.
-- `convert` and `export` print their summary on stderr and `inspect` prints one on stdout; with `--verbose` they print a line per file there instead. `validate` and `presets` print their results to stdout; `uv`, `dilate` and `png` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr; `nif` prints what it read, wrote or refused on stdout, and the count of files on stderr. With `--json`, stdout carries only JSON.
+- `export` and `convert` print their summaries on stderr. `status` and `inspect` report on stdout. `--verbose` keeps the same streams. `validate` and `presets` print their results to stdout; `uv`, `dilate` and `png` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr; `nif` prints what it read, wrote or refused on stdout, and the count of files on stderr. With `--json`, stdout carries only JSON.
 
 ## Flags shared by convert and inspect
 
@@ -261,13 +229,13 @@ Not converted (2):
   textures/rock/rock_n.png: SUG-LOW-CONFIDENCE type 'normal' is only suggested (_n, non-PBR set). Accept it with --accept-suggestions high
 ```
 
-A lone file with an unknown suffix (`rock_bump.png`) has no suggestion, so the flag doesn't help: `sdc convert` exits 1 with `unknown suffix: assign a type with --set file:<path>.subtype=<type> or a [files] entry` ([why it waits](Texture-Types.md#how-files-form-a-set)). `--allow SUG-LOW-CONFIDENCE` doesn't convert it either. <!-- D:GY5 --> Give it a type with its path under the input folder:
+An unknown suffix like `rock_bump.png` can leave a file with no suggestion. `--allow SUG-LOW-CONFIDENCE` won't give it a type ([why it waits](Texture-Types.md#how-files-form-a-set)). <!-- D:GY5 --> Give the type with the file's path under the input folder.
 
 ```text
-sdc convert src --recursive --accept-suggestions high --set "file:textures/x/rock_bump.png.subtype=diffuse"
+sdc export src -o out --set "file:textures/x/rock_bump.png.subtype=diffuse"
 ```
 
-The GUI accepts High suggestions and writes each into `sdc.toml` as a `[files]` entry, so a project saved from the GUI converts the same way here without the flag. What `sdc` doesn't read from the GUI (the mesh scan, the environment-map `_m`) is under [Does the CLI use my GUI edits?](#does-the-cli-use-my-gui-edits).
+The GUI records accepted suggestions in `sdc.toml`. See [Does the CLI use my GUI edits?](#does-the-cli-use-my-gui-edits) for set edits and mesh scans.
 
 ### --set syntax
 
@@ -276,9 +244,9 @@ The GUI accepts High suggestions and writes each into `sdc.toml` as a `[files]` 
 | `field=value` | Every file. | `helper.*` |
 | `subtype:<id>.field=value` | Every file of that type (`subtype` in `sdc.toml`). | `subtype`, `reencode`, `helper.*` |
 | `file:<glob>.field=value` | Files matching the glob ([glob rules](Project-Config.md#rules)). One that matches no input file gets [a warning](#entries-that-match-nothing). | |
-| `set:<set id>.shader=<shader>` | A texture set's shader ([shader ids](Set-Shaders.md)). The set id is the set's path below the input folder, as the summary shows it (`inspect --verbose` starts it at `textures/` even when the input folder is inside `textures`). An id with no `/` matches every set with that base name; `/iron` is only the `iron` directly in the input folder. An id that names no set gives `SET-EDIT-STALE`. | Anything but `shader` |
+| `set:<set id>.shader=<shader>` | A texture set's shader ([shader ids](Set-Shaders.md)). Use the `id` from `sdc status --json`. An id with no `/` matches every set with that base name; `/iron` is only the `iron` directly in the input folder. A missing set stops `export` with exit 2. `convert` reports `SET-EDIT-STALE`. | Anything but `shader` |
 
-- Every profile field works with `--set` ([the field list](Project-Config-Fields.md#fields)), except `target`, `category` and `resize_reference`, which the planner alone writes. `subtype` takes the `file:` form only: the type is decided per file.
+- Every profile field works with `--set` ([the field list](Project-Config-Fields.md#fields)), except `target`, `category` and `resize_reference`, which the planner alone writes. Set `subtype` for all inputs or use `file:` to limit it to matching files. A `subtype:` scope can't set the type.
 - `helper.role`, `helper.fills`, `helper.read` and `helper.invert` take only the `file:` form: an unscoped `helper.role=ao` would make every image a helper.
 - Values are TOML literals (`true`, `127`, `0.5`); anything else is a string, so `format=bc1` needs no quotes.
 - A misspelt field or type is an error, never ignored ([messages](#--set-and---allow)).
@@ -287,25 +255,25 @@ The GUI accepts High suggestions and writes each into `sdc.toml` as a `[files]` 
 
 ```powershell
 # Every texture at fast effort
-sdc convert src --recursive --accept-suggestions high --set encoder.effort=fast
+sdc export src -o out --set encoder.effort=fast
 
 # Trade texture quality for smaller BSAs
-sdc convert src --recursive --accept-suggestions high --set encoder.rdo=balanced
+sdc export src -o out --set encoder.rdo=balanced
 
 # All diffuse maps as BC1 (a diffuse that keeps its alpha then raises FMT-BC1-ALPHA)
-sdc convert src --recursive --accept-suggestions high --set subtype:diffuse.format=bc1
+sdc export src -o out --set subtype:diffuse.format=bc1
 
 # Let bumpy normals roughen the smaller _rmaos mips more (the GUI's Bake limit)
-sdc convert src --recursive --accept-suggestions high --set subtype:rmaos.mips.bake_clamp=0.4
+sdc export src -o out --set subtype:rmaos.mips.bake_clamp=0.4
 
 # Bake bumpy normals into complex material gloss too (the GUI's Variance bake)
-sdc convert src --recursive --accept-suggestions high --set subtype:complex_material.mips.variance_bake=true
+sdc export src -o out --set subtype:complex_material.mips.variance_bake=true
 
 # One file is a cutout at threshold 100
-sdc convert src --recursive --accept-suggestions high --set "file:**/fence01.png.alpha.policy=cutout" --set "file:**/fence01.png.alpha.threshold=100"
+sdc export src -o out --set "file:**/fence01.png.alpha.policy=cutout" --set "file:**/fence01.png.alpha.threshold=100"
 
 # Pick a set's shader
-sdc convert src --recursive --accept-suggestions high --set "set:textures/armor/iron/iron.shader=envmap"
+sdc export src -o out --set "set:textures/armor/iron/iron.shader=envmap"
 ```
 
 ### Acknowledging blocking codes
@@ -323,12 +291,14 @@ Each flag is the first thing checked; `sdc.toml`, the user config and the defaul
 - `--target cs|vanilla` beats `target` in `sdc.toml`, the user config and the preset's own target.
 - `--preset <id>` beats `preset` in `sdc.toml`, the user config and the target's default.
 - `--target cpm` and `--preset cpm-quality` are errors ([why](Presets-and-Targets.md#which-target)).
-- A preset named by `sdc.toml` that isn't installed, or whose file can't be used, makes `sdc convert` exit 2. In the GUI the same preset blocks the export.
+- Install the preset named by `sdc.toml` before exporting. If Tessalith can't load it, the preset blocks the export.
 - Load a preset file for one run with `--preset-file <file>` (load only) or `--preset <file.toml>` (load and select); copy it into `%APPDATA%\sdc\presets\` to keep it ([how to write one](Presets-and-Targets.md#writing-a-preset-by-hand)). A file given with `--preset-file` that fails to load is an error.
 - `sdc presets list` shows each preset's suffix aliases, and keeps presets marked `hidden = true` out.
 - `sdc presets --preset-file my-armor.toml show my-armor --subtype diffuse` shows what a preset resolves to for one type, before you convert with it.
 
 ## sdc convert
+
+Tessalith 4.0 will remove `sdc convert`. <!-- D:XA1 --> Use [export](#sdc-export) for a project or [export --manual](#compress-images-one-at-a-time) for single images.
 
 ```text
 sdc convert [OPTIONS] <INPUTS>...
@@ -355,8 +325,8 @@ The GUI always runs with the defaults (all cores, 50% of RAM). These two flags a
 - With `[export] also` in the project `sdc.toml` ([keys](Project-Config.md#export)), `sdc convert` makes `-o` the parent of `<project> PBR`, `<project> Vanilla` and `<project> CM`. `<project>` is the first input folder's name.
 - It needs the `cs` target: `Also export needs the cs mode: the PBR folder is the cs export` (exit 2).
 - An `[export.legacy]` value outside its range or a folder name it can't use is an error (exit 2) on this path only. A legacy value of the wrong kind, such as text for a number, is [skipped](#settings-sdc-cant-use).
-- The CLI reads no mesh scan, so it writes no vanilla environment `_m`.
-- What each folder holds: [Set shaders and Also export](Set-Shaders.md#also-export-as-vanilla-and-cm). The GUI's **Copy CLI command** passes the Also export location as `-o`. Skip sets with `[export] skip`, using the set ids the summary shows.
+- `sdc convert` reads no mesh scan, so it writes no vanilla environment `_m`.
+- What each folder holds: [Set shaders and Also export](Set-Shaders.md#also-export-as-vanilla-and-cm). Skip sets with `[export] skip`, using the set ids the summary shows.
 
 #### The summary of three folders
 
@@ -454,7 +424,7 @@ done: ..., N cancelled, N kept at a higher target
   - A file written this run is still written. The summary lists it under `Failed validation`, `--verbose` prints `ok ... [VALIDATION FAILED]`, and it counts under "failed validation". <!-- D:LG1 -->
   - An up to date file from an earlier run is not written. It is listed under `Failed validation` too, `--verbose` prints `skip ... up to date; checked in place: failed validation`, and it counts under "checked in place (M failed)"; the next `if-changed` run encodes it again. <!-- D:LG10 -->
   - Without `--validate`, the `done` line says `validation off`, or `N failed validation (complex types only)` when a complex material `_m` or complex grass output failed. It names "checked in place" only when N is above 0, as it does for kept counts. <!-- D:LG5,LG10 -->
-- The CLI raises none of the `CHK-` artist checks; the engine measures `CHK-LOW-DETAIL` only when the GUI asks.
+- `sdc convert` skips the `CHK-` artist checks. `sdc export` measures `CHK-LOW-DETAIL` when the window's low detail check is on.
 
 | `done` counter | Counts |
 |---|---|
@@ -472,7 +442,7 @@ done: ..., N cancelled, N kept at a higher target
 
 ### Re-runs and if-changed
 
-`--on-existing` decides what happens to an output that already exists. The rules that make an output "up to date" are on [Validation and output](Validation-and-Output.md#re-runs-and-if-changed).
+For `sdc export`, see [Which files to replace](#which-files-to-replace). This table covers `sdc convert`. The rules that make an output "up to date" are on [Validation and output](Validation-and-Output.md#re-runs-and-if-changed).
 
 | `--on-existing` | Current record | Changed record | Older encode version | Lower target | No record | Not Tessalith's bytes |
 |---|---|---|---|---|---|---|
@@ -492,13 +462,13 @@ done: ..., N cancelled, N kept at a higher target
 
 ```powershell
 # A BC1 encoder change: only BC1 and BC3 outputs
-sdc convert src --recursive --accept-suggestions high --on-existing if-changed --ev --property bc1 --property bc3
+sdc export src -o out --ev --property bc1 --property bc3
 
 # A fix to alpha mipmaps: only cutout outputs that have mips
-sdc convert src --recursive --accept-suggestions high --on-existing if-changed --ev --property cutout,mips
+sdc export src -o out --ev --property cutout,mips
 
 # An RDO table change: only outputs that use or used RDO
-sdc convert src --recursive --accept-suggestions high --on-existing if-changed --ev --property rdo
+sdc export src -o out --ev --property rdo
 ```
 
 Notice: a comma list means all of its words, so `cutout,mips` is a cutout output that also has mips. A second `--property` adds an alternative, so `--property bc1 --property bc3` is BC1 or BC3. `--ev` alone encodes every output of an older encode version. `--property` without `--ev` exits 2.
@@ -534,7 +504,7 @@ It stops at 20 files, then says `and <n> more`; `--verbose` lists them all. <!--
 1. Look at each file. One you want to keep can stay: every run leaves it alone, lists it again and exits 1.
 2. To replace them with Tessalith's output, run the same command again with `--overwrite-foreign`.
 
-The last line follows `--on-existing`: <!-- D:LY7 -->
+The hint in `sdc convert` follows `--on-existing`. <!-- D:LY7 -->
 
 | Run with | Last line |
 |---|---|
@@ -552,26 +522,12 @@ The last line follows `--on-existing`: <!-- D:LY7 -->
 - The first Ctrl-C prints `cancelling: finishing current bands... (Ctrl-C again to exit immediately)`. Running files stop at their next band boundary and no new file starts. Nothing half-written is left (outputs are written to a temporary file and renamed). The cancelled files are listed in the summary and in `batch_done`, and the exit code is 1. A Ctrl-C during planning counts too.
 - A second Ctrl-C exits at once with code 3. That can leave `.sdc-*.tmp` files in the output folders (delete them by hand), no summary and, with `--json`, no `batch_done` event. A file renamed into place just before the abort may have no manifest record; the next run reports it as `OUT-UNKNOWN-EXISTING` and lists it under [Not written](#not-written), and `--overwrite-foreign` replaces it.
 
-### Examples
+### Convert only the top folder
+
+Use `convert` to leave out subfolders. Both project and manual exports always read them.
 
 ```powershell
-# Plain conversion of a mod's textures folder
-sdc convert "C:\Mods\MyMod\textures" --recursive --accept-suggestions high -o "C:\Mods\MyMod-out"
-
-# Vanilla output, smaller files
-sdc convert src --recursive --accept-suggestions high --target vanilla --preset vanilla-compact
-
-# A quick look at the result while you iterate
-sdc convert src --recursive --accept-suggestions high --preset fast-preview -o preview-out
-
-# Faster BC1 and BC3 encodes on a normal preset (about 0.1 dB less colour PSNR)
-sdc convert src --recursive --accept-suggestions high --set encoder.bc1_search=fast
-
-# Rebuild everything, 8 threads, 6 GiB budget
-sdc convert src --recursive --accept-suggestions high --on-existing overwrite --jobs 8 --mem-budget 6G
-
-# Acknowledge a texture under 4 pixels
-sdc convert src --recursive --accept-suggestions high --allow DIM-SMALL
+sdc convert src --accept-suggestions high -o out
 ```
 
 ## sdc export
@@ -604,16 +560,29 @@ Keep `tessalith.exe` from the same release beside `sdc.exe`: `sdc` runs it witho
 | `--dry-run` | off | Write nothing, and say what the export would do with each file ([below](#dry-run-of-an-export)). |
 | `--accept-questions` | off | Export although questions are open ([below](#questions-and-blocks)). |
 | `--on-existing` | `if-changed` | Choose [which files to replace](#which-files-to-replace). |
-| `--overwrite-foreign` | off | Allow `if-changed` to replace files listed under [Not written](#not-written), including JSON. |
+| `--overwrite-foreign` | off | With `if-changed` or `reencode`, also replace edited and unrecorded outputs, including JSON and borrowed copies. Refused with `skip`. |
 | `--ev` (alias `--encoder-version`) | off | Re-encodes what an older Tessalith wrote ([after an update](#re-encoding-after-an-update)). Without it those files are kept, and the `done` line counts them. <!-- D:PX49 --> |
 | `--property` | all | With `--ev`, narrow the older encodes to redo. `--property bc7,mips` requires both. Repeat the flag for alternatives. |
 | `--verbose` | off | A line per file, and every list in full. |
 | `--json` | off | [Events and the result](#json-event-stream) on stdout. Not together with `--verbose`. |
 
-Try faster compression in a separate folder, with at most three workers and a 2 GB budget.
+Try a separate folder while you adjust compression.
 
 ```powershell
+# Limit the run to three workers and 2 GB
 sdc export OakBeam -o TestBuild --jobs 3 --mem-budget 2G --set encoder.effort=fast
+
+# Smaller Vanilla files
+sdc export src -o Vanilla --target vanilla --preset vanilla-compact
+
+# Preview the result while you work
+sdc export src -o preview-out --preset fast-preview
+
+# Faster BC1 and BC3 encodes
+sdc export src -o out --set encoder.bc1_search=fast
+
+# Acknowledge a texture under 4 pixels
+sdc export src -o out --allow DIM-SMALL
 ```
 
 With `--target`, `--preset` or `--set`, automatic types follow `convert` where the GUI would pick another type. Limits, validation and `--ev` alone keep the GUI choices. A short set id can change the shader on several sets. A missing set stops the export with exit 2. A file pattern that misses every input gives a warning. <!-- D:VZ2 -->
@@ -635,13 +604,16 @@ Check the list with `--dry-run` before you replace any files.
 
 ```powershell
 sdc export OakBeam --on-existing skip --dry-run
+sdc export OakBeam --on-existing reencode --dry-run
 ```
 
 | `--on-existing` | What happens <!-- D:XA2 --> |
 |---|---|
-| `if-changed` | Make missing files and update Tessalith's own outputs as needed. Only this choice takes `--ev` or `--overwrite-foreign`. |
+| `if-changed` | Make missing files and update Tessalith's own outputs as needed. Only this choice takes `--ev`. |
 | `skip` | Make missing DDS files and keep existing ones, including copies made by Also export. JSON files and copies for borrowed slots still follow `if-changed`. |
-| `overwrite` | Write every DDS output again, including Also copies, even if it is up to date or belongs to another program. For JSON files and borrowed copies this gives the same permission as `--overwrite-foreign`. |
+| `reencode` | Encode Tessalith's own DDS files again, even current ones. An Also copy stays up to date if its PBR file hasn't changed. This matches **Re-encode every output** in the window. |
+
+All three choices apply to `--manual` too. Tessalith keeps and lists files it didn't write or that someone edited. Check the list before adding `--overwrite-foreign`. It covers **every** such output the next run finds.
 
 Files you ask to skip count as skipped and leave the exit code alone. A file Tessalith refuses to replace counts as kept. If a set needs blue from a normal map you keep, Tessalith checks the file on disk. A normal with only two channels, such as BC5, leaves that set out of the PGPatcher JSON. <!-- D:XA3,XA4 -->
 
@@ -717,7 +689,7 @@ Questions (1):
 
 | List | It means |
 |---|---|
-| `To create`, `To replace`, `Up to date` | What happens to each file. An output of an older encode version is up to date too, unless you add `--ev`. |
+| `To create`, `To replace`, `Up to date` | What happens to each file. With `if-changed`, an older encode counts as up to date unless you add `--ev`. |
 | `Would be kept` | Made by another program, or changed after the last export ([Not written](#not-written)). |
 | `Would not be made`, `Would fail` | With the reason. |
 | `Decided by the run` | The dry run can't tell: a skin or hair JSON is made from the finished texture, and a file with the read-only flag is fine only if its bytes are already right. <!-- D:PX38 --> |
@@ -731,7 +703,7 @@ Questions (1):
 ### Limits of an export
 
 - **Run one export of a project at a time,** in the GUI or here. Of two at once the last one's hashes count, so the next export can list a file under `Not written`.
-- **`--overwrite-foreign` and `--on-existing overwrite` can replace a DDS that another program puts there while the export runs.** A JSON file that changes in that time is kept.
+- **`--overwrite-foreign` can replace a DDS another program puts there during export.** Tessalith keeps a JSON file or borrowed copy that changes after the check. <!-- D:PX23,PX51 -->
 - **Don't edit sources or presets while an export starts.** One that is added in that moment is exported unchecked.
 - **A link to another folder inside the export folder is followed.** Two paths that lead to one file through links aren't noticed. A DDS file of the project is never replaced that way: the export lists the output as failed and names the source. <!-- D:PX53 -->
 - **Mesh edits aren't exported,** and crash backups are left for the GUI. Both are listed.
@@ -739,6 +711,8 @@ Questions (1):
 ## sdc status
 
 Check a project before exporting, even before you pick an export folder. `sdc status` uses the [same two programs as export](#sdc-export). It writes no settings or outputs. <!-- D:VZ7 -->
+
+The report goes to stdout, including with `--verbose`. Errors, progress and the reason for a refused run go to stderr. <!-- D:XA12 -->
 
 ```powershell
 sdc status OakBeam
@@ -765,6 +739,8 @@ sdc status OakBeam-out\textures\pbr\architecture\oakbeam_n.dds
 - For [project exports](#sdc-export), run once per folder. For several folders of independent pictures, use [`--manual`](#compress-images-one-at-a-time). Neither has a switch to leave out subfolders. <!-- D:XA11 -->
 
 ## sdc inspect
+
+Tessalith 4.0 will remove `sdc inspect`. <!-- D:XA1 --> Use [status](#sdc-status) to check files or [export --dry-run](#dry-run-of-an-export) to preview writes.
 
 ```text
 sdc inspect [OPTIONS] <INPUTS>...
@@ -1467,7 +1443,7 @@ Cube sources, layouts and `cubemap.*` keys are on [Cubemaps](Cubemaps.md). On th
 - Every `cubemap.*` key works with `--set`, for example `--set "file:**/chrome_e*.cubemap.style=vanilla_metal"`.
 - A cube DDS is skipped like any DDS unless you set `reencode`.
 - `sdc cubemap-marker` makes the dynamic marker.
-- `sdc inspect` and `sdc validate` check cube files you already have.
+- `sdc status` and `sdc validate` check cube files you already have.
 
 ### sdc cubemap-marker
 
@@ -1492,7 +1468,7 @@ An existing marker of any colour is replaced. Any other file there is kept and l
 
 ### Checking cube files
 
-`sdc inspect` and `sdc validate` flag broken cube files (as `VAL-HEADER` in `validate`, each failing the file):
+`sdc status` reports these cube header issues. `sdc validate` fails the file with `VAL-HEADER`.
 
 - a cube wider than 1 pixel with only one mip (a 1×1 marker is fine);
 - a flat 2D texture named `_e`, or under `textures\cubemaps\`, where a cube is expected: exit 4, because the game reads those files as cubes <!-- D:FM22 -->;
@@ -1515,15 +1491,17 @@ An existing marker of any colour is replaced. Any other file there is kept and l
 [Set shaders](Set-Shaders.md) lists the shaders and how the first rule that fits picks one. On the command line:
 
 - Pick one with `--set "set:<id>.shader=<shader>"`.
-- The CLI never picks **PBR grass** by itself, because that needs a scan that included plugins. Use `--set "set:<id>.shader=pbr_grass"`.
-- The CLI never tags complex grass either: without `subtype = "complex_grass"` on the `[files]` entry, `sdc convert` treats the file as a diffuse.
+- Choosing **PBR grass** automatically needs a scan that includes plugins. `sdc convert` can't read that scan. Use `--set "set:<id>.shader=pbr_grass"`.
+- For complex grass in `sdc convert`, set `subtype = "complex_grass"` in `[files]` or the texture comes out as a diffuse.
 - Nothing resets a format or tag the shader's new type forbids: your value stays, and the file is blocked or reports an error.
 
 ## Does the CLI use my GUI edits?
 
-`sdc export` uses every edit you **saved**, the mod scan included ([what it reads](#what-an-export-reads-and-writes)). The rest of this section is about `sdc convert`, which uses a part of them.
+**Save** before you run the command. `sdc export` reads both project files, including set edits, and uses the [last mesh scan](#what-an-export-reads-and-writes).
 
-**Copy CLI command** (Files tab, [Review and Export](GUI-Review-and-Export.md#the-files-tab)) gives the `sdc convert` line for this export: the same folder with `--recursive`, the same output and thread count, and `--accept-suggestions high`. Export saved `sdc.toml` first, so the command writes the same manifest records and DDS bytes for everything `sdc.toml` decides. That includes the types and alpha meanings the GUI wrote from scan evidence, and the `[inputs]` aliases from an input rename. A GUI edit reaches `sdc convert` only after you **Save**.
+**Copy CLI command** on the [Files tab](GUI-Review-and-Export.md#the-files-tab) copies `sdc export` with the project folder and `-o` for the export folder or the Also export location. It adds `--validate` when **Validate exported DDS** is on. The folders and setting are the ones currently selected. <!-- D:XA13 -->
+
+If you still run `sdc convert`, it reads `sdc.toml` alone. That includes saved types, alpha settings and input aliases.
 
 | Not in `sdc convert` | What it does instead |
 |---|---|
@@ -1542,7 +1520,7 @@ Not converted (2):
   textures/rock/rock_n.png: SUG-LOW-CONFIDENCE type 'normal' is only suggested (_n, non-PBR set). Accept it with --accept-suggestions high
 ```
 
-`sdc` doesn't apply suggestions unless you ask. Add `--accept-suggestions high`, or record the types in `sdc.toml` ([why the flag matters](#why-you-usually-want---accept-suggestions-high)). A file that says `unknown suffix` is a different case: the flag doesn't help, and [Texture types](Texture-Types.md#how-files-form-a-set) says why.
+`export` and `status` take High suggestions by default. For `convert` or `inspect`, add `--accept-suggestions high` or record the types in `sdc.toml` ([why the flag matters](#why-you-usually-want---accept-suggestions-high)). A file that says `unknown suffix` is a different case: the flag doesn't help, and [Texture types](Texture-Types.md#how-files-form-a-set) says why.
 
 ### The run stops with `sdc: <message>`
 
@@ -1698,6 +1676,7 @@ These don't stop the run and don't change the exit code. `sdc` prints them befor
 - the warning that a `--set "file:<glob>..."` matches no input file;
 - the warning that a `[files]` key is a pattern (that the key matches nothing is a `CFG-FILE-UNMATCHED` event as well, but not in an `inspect` that finds no image);
 - `convert`'s summary, or its lines with `--verbose`, and the `still working:` lines.
+- The replacement notice at the end of `convert` and `inspect` runs, including failed runs. Help shows it at the top instead. Usage errors omit it. <!-- D:XA1 -->
 
 After an error that stops the command, the last line of stdout is [an error object](#error-messages). It is no event: it has no `seq`, and no `batch_done` comes after it.
 
@@ -1705,7 +1684,7 @@ After an error that stops the command, the last line of stdout is [an error obje
 
 The last `export` result uses schema 1. The optional `settings` list gives the flags and values for that run. `choices` lists automatic decisions. With `--manual`, `project` is the working directory. Read the file paths for the actual inputs. <!-- D:VZ1 -->
 
-**`status --json`** writes one schema 1 object. Read `command` (`status`), `exit_code` and `message` first. The project fields are `project`, `target` and `preset`. Each of the `sets` has an `id`, `shader`, `excluded` and `textures`. Each texture here and in `loose` has `key`, `subtype`, `format`, `waits`, `suggestion`, `color_tag`, `alpha_policy`, `output` and `warnings`. The `kept_dds` field appears only for a DDS kept as it is and is always `true`. Check `blocks`, `questions` and `problems`. The `outputs` array uses the same rows as `planned` in a dry run. It is `null` when you have no export folder or Tessalith could not compare the outputs. Look in `blocks` for a read error. Also check `choices`, `skipped_settings`, `recovery`, `nif_drafts`, `scan` and `notes`. A cancelled check can return an error object instead. <!-- D:VZ7 -->
+**`status --json`** writes one schema 1 object with `"kind":"status"`. Read `command` (`status`), `exit_code` and `message` first. The project fields are `project`, `target` and `preset`. Each of the `sets` has an `id`, `shader`, `excluded` and `textures`. Each texture here and in `loose` has `key`, `subtype`, `format`, `waits`, `suggestion`, `color_tag`, `alpha_policy`, `output` and `warnings`. The `kept_dds` field appears only for a DDS kept as it is and is always `true`. Check `blocks`, `questions` and `problems`. The `outputs` array uses the same rows as `planned` in a dry run. It is `null` when you have no export folder or Tessalith could not compare the outputs. Look in `blocks` for a read error. Also check `choices`, `skipped_settings`, `recovery`, `nif_drafts`, `scan` and `notes`. A cancelled check can return an error object instead. <!-- D:VZ7 -->
 
 For named DDS files, read `dds`, an array of `dds-info` reports. For a folder, `dds_in_folders` gives `count`, `unreadable`, `issues` and one line per problem file in `rows`. <!-- D:XA9 -->
 

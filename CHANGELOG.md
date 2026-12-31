@@ -3,193 +3,129 @@
 ## Unreleased
 
 - Fixed: A scan and `sdc nif` stop with the reason when `plugins.txt`, `Skyrim.ccc`, a game INI or the profile's `settings.ini` can't be read, for example while another program has it locked. Before, archives were left out without a word, so another file could win.
-- Fixed: Review no longer asks you to press Export again just because a skipped NIF's draft was saved or its hidden file details changed.
-- Fixed: The Archives page says when a dropped or linked Mod folder is not used because an archive job is running.
-- Fixed: Pack keeps a loader plugin while its archive stays under other capitals, in a folder that tells upper and lower case apart.
-- Fixed: Pack and Create stop before anything moves when a file they would replace or remove is open in another program (`sdc pack` then exits with 3, not 1).
-- Fixed: Pack refuses a read-only archive before it compresses anything, and the window before it asks.
-- Fixed: With a typed name or folder, the Pack window asks about Create's textures archive before it compresses, not after.
-- Fixed: Pack no longer refuses to write an archive again when its bytes haven't changed, just because another name's record lists it for Create.
-- Fixed: The Pack question says when another pack record can't be read, and still names Create after a stopped replacement.
-- Fixed: On the Archives page, dropping a file or an archive no longer cancels a dropped or chosen Mod folder that is still being checked, and **Open folder** says so when it can't look.
-- Improved: `sdc export` can export selected sets with the mesh scan, keep settings with `--save` or compress pictures with `--manual`. Choose which files to replace, try another config or preset file, allow blocking codes or turn off type suggestions.
-- New: `sdc status` checks a project or selected sets with your settings. See failed textures, questions and clashes even without an export folder. With one, see which files need work. Check DDS headers or name a DDS for details by mip.
-- New: `sdc nif shape` puts a static shape from Blender into a mesh, from an `.npz` file with its vertices and triangles: `--replace` gives a shape of the mesh a new form, `--like` adds a shape that looks like one it has. The manual has the Blender script.
-- New: `sdc nif shape` also takes skinned shapes, armour and bodies, with the weights of the `.npz` file: `--replace` and `--like` as for static ones, the bones found by name. FaceGen heads are not among them.
-- New: `sdc nif move` puts nodes and shapes under another node; they stay where they are in the world. `--as-skeleton` moves every bone of an animated mesh to where its skeleton has it, which repairs what `check` warns about. Its notes say when a part can start or stop moving with a clip or controller.
-- New: `sdc nif set` makes a glow or colour that changes over time (`animate.emissive_multiple=0:0.5,1:2,2:0.5`), and `info` shows such lines.
-- New: `sdc nif set alpha.flags=…` or `alpha.threshold=…` with `--shape` makes the alpha property on a named shape without one, with a note.
-- New: with `--json`, each picture of `sdc nif render` says where its camera stood.
-- Improved: `sdc nif render --help` says which side yaw 0 looks at, what the numbers of a view mean, what `--show` draws and what isn't drawn as in the game.
-- New: `sdc nif render --hide <SHAPE>` leaves a shape out of the picture.
-- Fixed: `sdc nif render` leaves out what a switch node doesn't show, with a note, so those parts and their textures no longer fail the mesh. A part there that can't be read is a warning in the 3D view too.
-- Fixed: in `sdc nif render --view`, the yaw turns the picture at a pitch of 88 or 89 (or -88, -89) too. A view at those pitches can come out turned by half against before: in `top=0,89,1` the mesh's -Y is now up.
-- Fixed: `sdc nif render --pose` no longer says that the picture may be wrong for a vanilla bow clip on its own skeleton.
-- Fixed: `sdc nif render --pose` shows a bow or a door with the parents its own nodes have, as the game does, when the skeleton isn't an actor's. A bow whose bones hang under the wrong node now folds up in the picture; before, it looked right.
-- Fixed: CLI help explains `--recursive`, `--dry-run` and OpenGL normals. `--config` identifies a folder and `dilate` reports a missing mask once.
-- Fixed: Verbose `inspect`, `convert` and `export` show which channels fill a normal map, including coat normals and hair flow, and mark flipped green and rebuilt blue.
-- Fixed: `sdc convert --dry-run --json` includes `dry_run` and the number of files ready in `batch_done`.
-- Fixed: `sdc convert --dry-run` reports a file blocking an output folder or a folder blocking a DDS file with the same error as a conversion.
-- Fixed: Tessalith reports source images it finds in skipped output folders and explains why a `[files]` entry there was skipped.
-- Added L16 output for 16-bit grey textures such as Community Shaders terrain heightmaps. L16 DDS inputs keep all 16 bits and now count as 16-bit sources.
-- Fixed: `sdc png` keeps all 16 bits of an L16 DDS in a grey PNG.
 
-- New: `sdc nif check` warns about a bone of an animated mesh (a bow, a trap, a mill) that is below another bone than in its skeleton, so that its part doesn't follow the bone above it in game. It looks for the skeleton in `--mo2` or `--data`, then in the mesh's own data folder or archive, and a note says when it wasn't found.
-- Fixed: `sdc nif info`, `check` and `clips` tell you when the text keys of a clip can't be read. Such a clip used to look like one without text keys.
-- Fixed: Large projects respond faster when you open the texture menu, use Rename inputs, assign skin maps or inspect texture settings.
-- Fixed: `sdc uv` reports why an archive could not be opened for each affected mesh.
-- Fixed: The CLI uses PBR and CM in the text it prints when an Also export phase fails.
-- Fixed: Scripts reading `sdc convert --json` can use `check_passed` to tell whether validation in place succeeded.
-- Fixed: Large projects respond faster in Review, during export preparation and with the complex material card open.
-- Fixed: If the recovery file or its index is locked when you save restored edits, the next save of that document retries cleanup. If the drive couldn’t give the restored file a full ID, **Save** and the restore notice’s **Undo** keep the file. **Undo** names the unchanged file in **Messages** so you can find it without another restore.
-- Fixed: If a second crash moved your recovered edits and a file is locked, the next save of that document retries and reports the dated file on success.
-- Fixed: A queued **Overwrite** cancels if another plan starts while it checks recorded profiles.
-- Fixed: When a Vanilla landscape copy and one plain texture need the same path, the plain texture wins. You can update your export or approve **Overwrite** as usual. The skipped copy reports the conflict once even if the plain texture fails.
-- Fixed: An automatic PBR folder prefix on one set leaves duplicate warnings for other sets intact in Vanilla exports.
-- Fixed: Suggestions for a mistyped `--set` field respect the settings group and scope, even with filenames like `rock.color.png`. Only `file:` offers `helper.*` fields.
-- Fixed: Two quick Redos that reuse a set name still tell you when the borrowing set loses a shared file.
-- Fixed: A fill box keeps your draft when planning finishes, you select text or you switch windows. Enter checks the last keystroke. Leaving the box empty or with invalid text cancels any earlier arrow steps.
-- Fixed: After a failed Mode switch, the bulk **Relative to** list uses the same slot names as the **Size** heading.
-- Fixed: Copy settings checks the DDS tag and format against the selected Mode when it also changes texture type.
-- Fixed: After a failed Mode switch, the bulk Undecided card offers and applies texture types for the selected Mode.
-- Fixed: A delayed packing recipe change only reports a name clash when two sets claim the name.
-- Fixed: Large projects respond faster when you edit mapped sets, paste CS PBR settings across sets or filter exported files by warnings.
-- Fixed: Review is more responsive with many Undecided textures.
-- Fixed: For PBR sets with a saved output name and an automatic match, Vanilla and Complex Material copies keep their source folder. Earlier copies stay on disk.
-- Fixed: Reload and Undo report a lost share only for a set that previously shared the file.
-- Fixed: Set cards update faster after edits at the start of a long chain of shared textures.
-- Fixed: Undo keeps the old format and leaves Redo available when a preset alias changes the automatic texture type after a format correction.
-- Fixed: Obsolete automatic RFAOS entries stay out of `sdc-project.toml` when you undo and reapply **Restore crash edits**.
-- Fixed: If you pick Skin albedo, Diffuse, then Skin albedo before planning finishes, undoing the last two picks keeps your fills.
-- Fixed: Undoing a duplicate, a move and an input rename leaves a previously clean project free of unsaved changes.
-- Fixed: Reloading project files dismisses the crash-restore notice when it clears the Undo step.
-- Fixed: **Clear read-only flag** keeps Undo, Review and queued exports unless it retries a failed load while idle with no unsaved edits.
-- Fixed: The incomplete-scan warning stays until Tessalith finishes reading shader data and texture paths from the scan, even if an edit interrupts the refresh.
-- Fixed: If planning fails after a Mode change, **Format** and **DDS tag** follow the selected Mode in the set editor, texture settings and bulk edits.
-- Fixed: After a failed plan, stepping a fill away and back with the arrow keys and leaving the box applies the displayed value. Esc cancels.
-- Fixed: After resetting **Enable parallax** on a loose complex material, the reset button disappears even if planning fails.
-- Fixed: A packing recipe switch waiting for a fuzz map keeps a fill added during the wait, even if another file extension has an older fill.
-- Fixed: If a packing recipe switch would use another set’s packed texture name, Tessalith refuses the switch and keeps both sets’ fills.
-- Fixed: Ctrl+Z and Ctrl+Y on **Restore crash edits** include the export folder, **Export without review** and target mod. Later choices stay in place.
-- Fixed: After a successful repair, **Not written** clears a records entry that waited only for the removal of an old path spelling.
-- Fixed: During export, Reload asks you to try again when the export ends. A change to `sdc.toml` detected on returning to the window is checked again then.
-- Fixed: If another crash moved restored edits to a dated file, Save keeps and names that file. Reopening won’t restore those edits over the save.
-- Fixed: A crash recovery with the same final comment as `sdc.toml` no longer triggers an unsaved edits warning when the saved file lacks a final line break.
-- Fixed: `sdc convert` and `inspect` give one `--set` example when a type or alpha question has a usable suggestion. Blocked alpha loss names the settings to check. Partial `--set` fields get completions, and `convert -o` help explains where to keep `_sdc`.
-- Fixed: Changing or clearing a normal’s input alias lets it leave its automatic PBR type. Locked and manually chosen types stay. One Undo restores the alias and type.
-- Fixed: The extra-map warning finds a kept DDS under its input alias and points to the unused texture when a PBR fuzz set has two files with the same output name.
-- Fixed: `sdc export` stops before writing when a mesh makes a set a landscape and neither competing detail map can be read.
-- Fixed: The 3D preview stays responsive while loading a skin’s `.csskin.json` from a slow drive or archive.
-- Fixed: `sdc nif info` shows the vertices and triangles of a skinned SE shape instead of 0, and none where its skin partition is damaged.
-- Fixed: `sdc nif check` and the Meshes view warn about "External_Emittance does not match BSX ExternalEmit" only once per mesh, when a lighting shader has the flag and BSXFlags do not; no fix clears the bit any more, a mesh without BSXFlags gets a fix that adds them, and the help no longer says that every finding has a fix.
-- Fixed: while a new scan still reads the plugins, another window no longer pairs the new meshes with the records of the scan before; the plugins count as not read until the scan has read them.
-- Fixed: Review lists both hair JSON files when two packed normals with similar names are hard links in the same folder.
-- Fixed: Review lists a removed texture’s hair JSON when export may report a failure because another program replaced the DDS.
-- Fixed: When export changes a packed hair normal to an ordinary normal, it warns once if an unrecorded JSON still says `normal_flow` is true, even after a case change.
-- Fixed: After a case change, exporting one hair set clears its old packed flag even when another set has a hard link to its normal in the same folder.
-- Fixed: Review and export spend less time checking packed hair normals in a large export folder.
-- Fixed: Editing a normal map’s helper on disk marks the roughness or gloss map that bakes from it as changed too.
-- Fixed: After a failed or cancelled read, Problems no longer offers to remove working `[files]` entries of packed maps and their sources, moved and shared ones included. It still names stale ones when packing is off.
-- Fixed: Roughness and gloss bakes use the filled normal map even when a helper enlarges it. This fixes incorrect mips and false “size changed since planning” errors.
-- Fixed: When a rule switches HDR to BC7 without setting a DDS tag, the preset editor shows the inherited tag and lets you correct it.
-- Fixed: Dragging a set over other cards is smoother in projects with many sets.
-- Fixed: If a dialog or close request interrupts a folder switch, Messages names the folder that didn’t open.
-- Fixed: Opening a folder from Recent or the folder picker now takes in the text you’re typing, including in a popped-out window, before asking about unsaved edits.
-- Fixed: Copy settings skips BC7 weighting while the source still needs a successful plan.
-- Fixed: `sdc export --dry-run` flags a blocked record for new hair and CS skin JSON and for a borrowed copy whose source will be encoded again.
-- Fixed: If Windows cannot start a scan, texture filters keep working with the last settled scan.
-- Fixed: If Windows cannot start a texture lookup for one locked slot, other slots keep loading.
-- Fixed: After an Advanced Skin pack fails in No set, its fuzz map stays visible, its settings still match and you can clear a share in another set.
-- Fixed: a cut-off BSA is reported as a corrupt archive, and `sdc bsa list` and `extract` exit 2 for it instead of 3.
-- Fixed: Create refuses a read-only archive it would replace or remove before asking or moving anything, and `sdc bsa create --overwrite` now says `planned to replace or remove`, since a later step can still fail.
-- Fixed: when Create keeps an archive that isn't Tessalith's and unrecorded plugins of the matching name (`.esp`, `.esm` or `.esl`) lie beside it, the warning names them.
-- Fixed: After a plan fails, you can try again in the set editor by picking a setting, even the value still on screen.
-- Fixed: If **Fix path** can no longer find the set after an edit, it names the missing set and leaves the selection alone.
-- Fixed: **Files** labels **Also** outputs. Clicking one follows its source, including any face of a cubemap. A helper opens **Helpers**. A failed packed texture that a helper belongs to opens its own set.
-- Fixed: **Also** files and main export files with the same name have separate warnings, marks and counts. Set your marks on **Also** files again.
-- Fixed: When the scan says the plugins haven’t been read, **Problems**, **CS PBR records** and **PBR Landscape** no longer say that no texture set uses the texture.
-- Fixed: When this window reads new scan results from another window, automatic picks and the **Tag as grass** hint update even after a stopped scan. If the read fails, **Problems** keeps the warning.
-- Fixed: Leaving Skin albedo or choosing Auto after Advanced Skin keeps an RFAOS recipe you picked yourself.
-- Fixed: When Skin albedo needs a fuzz map to switch recipes, the fills follow after planning. A later edit gives the switch its own Undo step.
-- The 3D view and `sdc nif render` draw skin with the detail map of your installed Community Shaders, where the `.csskin.json` names none. Without one they draw no detail, as before. Scan your mods again to pick it up.
-- Changed: The tiles of a folder with many large DDS files load faster, and opening another folder stops the old ones.
-- Fixed: `sdc export` beside a `tessalith.exe` that Windows can’t start says so at once instead of waiting on a Windows error dialog.
-- Fixed: After a new scan, the XPMF Editor IDs and Exclude editor IDs lists show suggestions from that scan.
-- Changed: The PGPatcher JSON editor stays quick in a project with hundreds of sets.
-- Fixed: When two helpers share a filename, the export summary shows their full paths and each skipped target.
-- Fixed: Also export lists separate files and links whose names differ only in case from an output it wrote.
-- Fixed: `sdc convert` keeps the same `textures` layout across Also folders and repeat runs without moving existing outputs.
-- Fixed: If Tessalith’s records for the PBR files are lost, the export list no longer marks a locked Vanilla copy as failed when it can still be current.
-- Fixed: The export list flags an unreadable Vanilla copy when a changed PBR source requires Tessalith to read it.
-- Fixed: A read-only `_sdc/manifest.lock` lets an export finish when its textures and Vanilla copies are up to date.
-- Fixed: Export stops before replacing a texture if `_sdc/manifest.lock` is a broken link.
-- Fixed: when another program makes a NIF at your edit's export path while the textures export, the Files tab lists it under **Not written**, where you can choose to overwrite it.
-- Fixed: Scroll bars stay visible in Settings, Presets and the JSON editor. Narrow windows leave room for the Base preset, JSON fields and Review’s Also folders.
-- Fixed: When a shared fuzz map is the only sign of PBR, the borrowing set explains why the automatic Default shader ignores it.
-- **Problems** now warns: "The latest mod scan has no complete results: automatic grass, shader and alpha picks and maps from texture sets can be wrong. Let the scan finish, or scan your mods again, before you export".
-- Fixed: When sharing a fuzz map leaves a PBR set without its `_f.dds` or a skin set with the default mask, the plan names the other set and explains how to supply the missing map.
-- Fixed: When a rule converts a fuzz map for a set that uses Glow, the plan names the DDS file that Glow ignores.
-- Fixed: Vanilla and CM diffuse recipes clamp linear EXR colours before converting to sRGB and enlarging the albedo. `if-changed` rebuilds Tessalith’s outputs derived from float albedos once.
-- Fixed: `sdc uv` leaves uncovered texels clear around slanted triangles that wrap across many tiles. Extreme repeats still use the wrapped bounding box to keep the command responsive.
-- Fixed: `CHAN-NOT-GRAY` checks the channels selected by the swizzle, including alpha. Each file is analysed again on its first plan after the update.
-- Fixed: When two sets derive the same file, the failure belongs to the refused set in the export results and `--json`. If both paths are taken, the Files tab, Markdown report and `--verbose` show the set and recipe.
-- Fixed: When a nested `textures` folder changes where other files export, the project warns once and names the missing prefix.
-- Fixed: `sdc convert` refuses incompatible game path prefixes before writing any files, including when you mix files and folders.
-- Fixed: after a plan fails, clearing a slot another set shares through yours waits for a successful plan if the project settings or input list changed or couldn't be checked.
-- Fixed: adding a target to an automatically packed fuzz map keeps the green channel of `_rfaos`. Undo restores the automatic recipe and targets.
-- Fixed: picking a channel source or switching Re-encode on or off leaves a shared `[files]` entry intact when two files differ only by extension.
-- Fixed: renaming a set warns you when a preset suffix or a landscape detail map still reserves the name of an emptied set.
-- Fixed: a set sharing a texture now follows it when a type change moves it to another slot, or when its packed file's maps move to another set. Where it can't follow, or the file is renamed or deleted on disk, a message names the sets that lost it.
-- Fixed: saving an input rename brought back by crash recovery now asks about both project files when another window changed `sdc-project.toml`, so a set's settings don't stay under the old name.
-- Fixed: in a set without a diffuse whose maps lie in different folders, a switch of the packing recipe now keeps the recipe and the fill values.
-- Fixed: with MO2's overwrite folder outside the instance, the Meshes list no longer says its scan was of the folder that holds it.
-- Fixed: `sdc nif set --clips` no longer writes new text keys, with only `start` and `end`, over a clip whose text keys can't be read. It names the clip and the reason, and writes nothing.
-- Fixed: when two shapes of a mesh have the same warning, each Problems row now names its shape, and a click on it selects that shape.
-- Tessalith reads and analyses new and changed textures in about a quarter less time. The results are the same.
-- Fixed: the result of **Pack…** gives archive sizes as **Create** and `sdc pack` do (1.5 GiB, not 1536.0 MiB).
-- Fixed: the Ctrl+K palette no longer lists a **Messages** row that does nothing while the Messages tab is unavailable.
-- **Subsurface** is now a tick under **Features**, like the other features. Its group shows only while it is on (or still holds a colour or opacity), with **Type**: Standard or Foliage.
-- With **Subsurface** set to Foliage, **Hair** and **Multilayer** are now greyed out, as they are with Standard.
-- **Turn off subsurface** in Problems now turns off Foliage too.
-- Fixed: the helper panel no longer offers a fuzz map the green channel of `_rfaos` where packing would then refuse it.
-- Fixed: The set preview encodes up to two textures at a time to limit memory use on large sets.
-- Fixed: Checking a pixel in the texture preview no longer decodes the whole mip on the window thread.
-- Fixed: short and `Data/` paths in XPMF profiles keep PBR normals at BC7 by default and get the same preview and export checks as full paths.
-- Fixed: a `_cnr` map no longer switches on Multilayer over Foliage. Problems and the PGPatcher JSON editor flag the same conflicts as for Standard.
-- Fixed: Advanced Skin `.csskin.json` points to the exported controls map even when a texture set record moves it to a deeper or shallower folder.
-- Fixed: **Old names** leaves out textures that XPMF profiles still use, even when the profile omits `.dds` or the project has no `textures` folder.
-- Fixed: when both Subsurface switches clash with Hair or Multilayer, the suggested TOML edit names both switches.
-- After a scan that was cancelled while it read the plugins, Tessalith no longer says that no texture set uses a texture, that no plugin record uses a mesh, that the target mod isn't in the scan, or, in the hint of **Tag as grass**, that no grass record names a texture. Scan again to get the records.
-- An open path list no longer filters every scanned path each frame.
-- Fixed: The PGPatcher JSON editor keeps the colour you’re typing when the field moves to another row.
-- The JSON editor's path picker lists the latest scan's paths, not sometimes the previous scan's.
-- The **Browse** lists of the Advanced Skin preview say when they show only the first 200 matches, and no list says so for exactly 200.
-- A drive that doesn't answer no longer freezes the Archives view or holds up closing it; Pack and Create say "Checking the folder…", with Cancel, while they wait for it.
-- Planning a large project does less work: after one edit, after Cancel, and with many opacity maps, unused raw maps or renamed sets.
-- If a recorded XPMF profile or PGPatcher JSON can't be read on the first check, Export names the file before a PBR normal can lose its blue channel. `sdc export` and `--json` give the same fix.
-- Fixed: Returning to the window while Tessalith plans keeps the Changed on disk marks for files edited after the plan read them.
-- Tessalith checks recorded XPMF profiles and PGPatcher JSON files when you return to the window, open **Review** or ask to export. A waiting **Overwrite** checks when it can start.
-- **Export set** and **Export group** honor **Export without review** when only the check of recorded files is pending.
-- Opening or reloading a project forgets the recorded XPMF and PGPatcher files of the one before. If their check fails, an open dialog stays in place and **Messages** reports the failure.
-- Fixed: Open export folder checks the folder again just before starting Explorer, even after the window has been minimized.
-- After an interrupted crash recovery write, Tessalith restores an edit whose partner is already saved, or else the last complete pair. Other edits that can still be restored are offered on a later open, and **Messages** names their files.
-- Fixed: When two outputs share a path set by a record mapping, `sdc export` points to the mapping that controls it.
-- Fixed: Old names stops checking JSON files and replacement textures when a newer check is waiting.
-- Fixed: The 3D preview filters BC5 and RG8 normals before rebuilding blue on TruePBR shapes (including built-ins) and Advanced Skin faces and bodies, even on shared maps.
-- Fixed: Screen readers name each reset button after its setting, both for one texture and for a selection.
-- Fixed: Problems warns when a shared map differs from the lending set’s PGPatcher entry and offers to share the other file when possible.
-- Fixed: After a restart with all scan sources disabled, the set and Problems no longer say that no mesh uses the diffuse.
-- Fixed: Review lists a removed hair normal’s JSON once when the DDS is gone and the records differ only in case.
-- Fixed: `sdc export --dry-run` no longer reports a path conflict between two spellings of one hair JSON after its DDS is gone.
+## 3.8.0
 
-### `sdc nif` tells what it passed over
+### Main
 
-- `check` reads the geometry and the node tree: corners past the vertices, numbers that are no number, loops in the tree and shapes `render` could not draw are errors; scale 0, a wrong bounding sphere, flat normals or UVs, inside-out shapes and more are warnings. `set`, `copy`, `remove`, `node`, `order` and `convert` refuse a change that adds such an error, unless `--allow-errors`.
-- `check --textures` lists the textures that are not found.
-- `diff` pairs blocks by name first and place, not only by number, tells bone weights per bone, and tells which arrays of a shape differ. In `--json` that is a new change, `geometry`, also among the changes of `set`: a block can have two entries (fields and geometry), and a removed block has its number in the old file, every other entry the number in the new one.
-- `export` says which triangles it leaves out and which positions are no number (`notes`).
-- `info` says the node above each node, where there is collision, and the counts of LE shapes.
-- `set --npz` with a file that fits no shape ends with "nothing applied" (exit 1).
+- `sdc export` and the new `sdc status` do what `sdc convert` and `sdc inspect` did, with your project's sets and mod scan. The two old commands still work and go in 4.0.
+- `sdc nif` puts shapes from Blender into a mesh, moves nodes, repairs a bow or trap whose bones hang wrongly, and checks far more.
+- New output format L16, a safer Pack and Create, faster work in large projects, and more than a hundred fixes in the window.
+- Before your first export, read **After you update** under Engine.
+
+### Engine
+
+- **Keep hidden colour** (`alpha.keep_hidden_color`) keeps the paint under alpha 0 on cutout and blend textures, for meshes or shapes that use the same texture without transparency. It is off by default. BC1 with 1-bit alpha can't store that colour.
+- **After you update.** The first open of a project analyses every source once more. A plain export then writes again only these files:
+  - outputs made from an L16 DDS;
+  - Vanilla and Complex Material diffuses made from a float (EXR) albedo;
+  - roughness and gloss maps whose normal has a helper fill that changes its size or directions.
+  - Set your marks on **Also** files again: they no longer share one with the main file of the same name.
+- **New output format L16** (`format = "l16"`) for 16-bit grey textures such as Community Shaders terrain heightmaps. An L16 DDS used as a source now keeps all 16 bits.
+- Reading and analysing new and changed textures takes about a quarter less time. The results are the same.
+- Fixed in what gets written:
+  - roughness and gloss bakes use the filled normal map even when a helper enlarges it, which fixes wrong mips and false "size changed since planning" errors;
+  - editing a normal's helper on disk marks the roughness or gloss map that bakes from it as changed too;
+  - Vanilla and CM diffuses from a linear EXR clamp its colours before the conversion to sRGB;
+  - short and `Data/` paths in XPMF profiles keep PBR normals at BC7 by default, as full paths do;
+  - an Advanced Skin `.csskin.json` points to the exported controls map even when a texture set record moves it.
+- Fixed in Also export:
+  - Vanilla and CM copies of PBR sets with a saved output name keep their source folder; earlier copies stay on disk;
+  - when a landscape copy and a plain texture need the same path, the plain texture wins;
+  - separate files whose names differ only in case from an output are listed;
+  - lost or unreadable records no longer give a wrong "failed" for a locked Vanilla copy.
+- Fixed in the records: a read-only `_sdc/manifest.lock` no longer stops an export with nothing to write, and one that is a broken link stops it before a texture is replaced.
+- Fixed in warnings:
+  - `CHAN-NOT-GRAY` checks the channels the swizzle selects, alpha included;
+  - a source in a skipped output folder is named, and so is a `[files]` entry there;
+  - a nested `textures` folder that changes where other files export is named once, with the missing prefix;
+  - when two sets derive the same file, the failure belongs to the refused set;
+  - sharing a fuzz map that leaves a set without its `_f.dds`, or with the default mask, names the other set and the fix.
+
+### GUI
+
+- **Pack and Create stop before anything moves** when a file they would replace or remove is open in another program or read-only. They ask their questions before they compress, not after.
+- **Subsurface** is now a tick under **Features** with **Type**: Standard or Foliage. Foliage greys out **Hair** and **Multilayer**, as Standard does.
+- **Copy CLI command** gives an `sdc export` line, which carries set edits and the mod scan. It is greyed out until a project and an export folder are chosen.
+- The 3D view draws skin with the detail map of your installed Community Shaders where the `.csskin.json` names none. Scan your mods again to pick it up.
+- **Problems** warns when the latest mod scan has no complete results, because automatic picks can then be wrong.
+- Large projects respond faster: texture menu, Rename inputs, texture settings, skin maps, Review, export preparation, the JSON editor, dragging sets, planning after an edit, and the tiles of a folder with large DDS files.
+- A drive that doesn't answer no longer freezes the Archives page. Pack and Create say "Checking the folder…", with Cancel.
+- Tessalith checks recorded XPMF profiles and PGPatcher JSON files when you return to the window, open **Review** or export, and names one it can't read before a PBR normal can lose its blue channel.
+- Fixed in Undo, Redo and renames:
+  - undoing a duplicate, a move and a rename leaves a clean project without unsaved changes;
+  - undoing quick picks of Skin albedo keeps your fills, and Undo works after a preset alias changed a type;
+  - two quick Redos and a Reload report a lost share only where there was one;
+  - renaming a set warns when the name is still reserved, and a set sharing a texture follows it when it moves.
+- Fixed in crash recovery:
+  - Ctrl+Z on **Restore crash edits** covers the export folder, **Export without review** and the target mod;
+  - after an interrupted write, the last complete pair of project files comes back;
+  - a locked or moved recovery file is retried at the next save and named in **Messages**;
+  - an edit already saved is not restored over the save, and a missing last line break no longer counts as an edit.
+- Fixed after a failed plan or Mode switch:
+  - **Format**, **DDS tag**, **Relative to**, the Undecided card and Copy settings follow the Mode you picked;
+  - picking the value still on screen tries again, and a fill box keeps your draft and takes your last keystroke;
+  - Problems no longer offers to remove `[files]` entries that work;
+  - clearing a shared slot waits for a good plan, and **Fix path** names a set it can't find.
+- Fixed in packing recipes and Advanced Skin:
+  - a delayed recipe change keeps your fills and refuses a name another set uses;
+  - an RFAOS recipe you picked stays when you leave Skin albedo;
+  - the helper panel offers a fuzz map no channel that packing refuses, and picking one keeps a `[files]` entry two files share;
+  - a fuzz map stays visible after a failed pack.
+- Fixed in Review, Files and Export:
+  - **Also** files have their own warnings, marks and counts, and a click follows their source;
+  - Review and the dry run list the JSON files of hair normals once, also for removed ones, and flag blocked ones;
+  - Reload during an export asks you to try again afterwards, and marks for files changed on disk stay while Tessalith plans;
+  - a NIF another program makes at your edit's path during an export is listed under **Not written**;
+  - **Old names** leaves out textures XPMF profiles still use.
+- Fixed in the mod scan:
+  - a cancelled or unfinished scan no longer makes Tessalith say that nothing uses a texture or mesh;
+  - a second window takes over new scan results and never pairs them with old plugin records;
+  - suggestion lists and the JSON editor's path picker come from the latest scan.
+- Fixed in the 3D view and texture preview:
+  - BC5 and RG8 normals are filtered before blue is rebuilt, on TruePBR shapes and Advanced Skin;
+  - the view stays responsive while it loads a `.csskin.json` from a slow drive;
+  - checking a pixel or a large set needs less time and memory.
+- Fixed in the window itself:
+  - scroll bars stay visible in Settings, Presets and the JSON editor, and narrow windows leave room for the fields;
+  - opening a folder takes in the text you are typing before it asks about unsaved edits;
+  - screen readers name each reset button after its setting;
+  - each Problems row of a mesh with two equal shapes names its shape, and `Browse` lists say when they show only 200 matches.
+- Fixed in smaller places:
+  - a queued **Overwrite** cancels when another plan starts, and **Clear read-only flag** keeps Undo, Review and queued exports;
+  - a rule that switches HDR to BC7 shows its inherited DDS tag in the preset editor, and Copy settings waits for a good plan before it copies BC7 weighting;
+  - if Windows can't start a scan or a texture lookup, filters and the other slots keep working;
+  - a folder switch that a dialog interrupts is named in **Messages**, and **Open export folder** checks the folder right before it opens;
+  - the extra-map and duplicate-name warnings find a kept DDS under its input alias and stay for the other sets.
+- Fixed in conflicts: a `_cnr` no longer switches on Multilayer over Foliage, and Problems warns when a shared map differs from the lending set's PGPatcher entry.
+
+### CLI
+
+- **`sdc convert` and `sdc inspect` go in 4.0; use `sdc export` and `sdc status`.** Both still work and end with a line that says so. `sdc export` needs the `tessalith.exe` of the same release beside `sdc.exe`.
+- **`sdc export` does more:**
+  - give it files instead of the folder to export only their sets;
+  - `--manual` compresses single pictures and folders without a project, and `--ignore-suffixes` leaves the type to you;
+  - `--set`, `--target` and `--preset` change a run, and `--save` keeps them in the project;
+  - `--config` and `--preset-file` try another config or preset, `--allow` accepts a blocking code, and `--accept-suggestions none` waits for your answers;
+  - `--on-existing skip` keeps every existing DDS, `reencode` makes Tessalith's own files again. Other programs' files are replaced only with `--overwrite-foreign`.
+- **New `sdc status`** says what an export would meet: failed textures, open questions, clashes and which files need work. Name a DDS to see its header and mips.
+- **New `sdc nif shape`** puts a static or skinned shape from Blender into a mesh: `--replace` gives a shape a new form, `--like` adds one that looks like another. FaceGen heads are not supported. [The manual](docs/wiki/CLI-Reference.md#sdc-nif) has the Blender script.
+- **New `sdc nif move`** puts nodes and shapes under another node without moving them in the world. `--as-skeleton` repairs an animated mesh, such as a bow or trap, whose bones hang under the wrong node.
+- **`sdc nif check` finds more:** broken geometry and node trees, wrong bounding spheres, inside-out shapes, bones that differ from the skeleton, and with `--textures` the textures that are missing.
+  - `set`, `copy`, `remove`, `node`, `order` and `convert` refuse a change that adds such an error, unless you pass `--allow-errors`.
+- `sdc nif set` makes a glow or colour that changes over time (`animate.emissive_multiple=0:0.5,1:2,2:0.5`), and adds an alpha property to a named shape without one.
+- `sdc nif diff` pairs blocks by name and tells bone weights apart. In `--json`, a changed shape has a new entry `geometry`, and a removed block has its number in the old file.
+- `sdc nif render` has `--hide <SHAPE>`, leaves out what a switch node hides, poses a bow as the game does, and says in `--json` where the camera stood.
+  - A view at a pitch of 88 or 89 can come out turned by half against before: in `top=0,89,1` the mesh's -Y is now up.
+- `sdc nif info`, `check` and `clips` say when text keys can't be read, and `set --clips` no longer writes over them. `info` shows the size of skinned shapes, the node above each node, and collision.
+- Fixed in `sdc convert`:
+  - `--dry-run` reports a folder or file in the way as a conversion does, and `--json` has `dry_run` and `check_passed`;
+  - it keeps one `textures` layout across Also folders and refuses paths that don't fit together before it writes;
+  - messages about an open type or alpha question give one usable `--set` example.
+- Fixed in archives: a cut-off BSA is reported as corrupt with exit 2, not 3; `sdc pack` exits with 3 when a file it would replace is open; `sdc bsa create` refuses a read-only archive first.
+- Fixed in `sdc uv` and `sdc png`: texels beside slanted triangles stay clear, an archive that can't be opened is named, and an L16 DDS keeps 16 bits in a grey PNG.
+- Fixed in `sdc export`: a `tessalith.exe` that Windows can't start is reported at once, and a landscape set whose detail maps can't be read stops it before it writes.
+- `--verbose` shows which channels fill a normal map, a flipped green and a rebuilt blue. Help texts explain `--recursive`, `--dry-run`, `--config` and OpenGL normals.
 
 ## 3.7.1
 

@@ -78,6 +78,10 @@
           "description": "An OpenEXR source with alpha is straight alpha, read as stored: no un-premultiply on load (trace-debug #30,\nNote BQ15). Off: RGB / A, as OpenEXR stores premultiplied colour. Read only for an `.exr` source with alpha.",
           "type": "boolean"
         },
+        "keep_hidden_color": {
+          "description": "Keep the source colour under alpha 0 on cutout, blend and cutout_blend textures.",
+          "type": "boolean"
+        },
         "parallax": {
           "description": "`complex_material` only (DECISIONS AH2): `false` writes alpha 0 at every mip (complex material on, parallax\noff); `true` keeps the source alpha as height. Resolve sets it from the source alpha; `None` elsewhere.",
           "type": [
@@ -899,6 +903,10 @@
         },
         "exr_straight": {
           "description": "An OpenEXR source with alpha is straight alpha, read as stored: no un-premultiply on load (trace-debug #30,\nNote BQ15). Off: RGB / A, as OpenEXR stores premultiplied colour. Read only for an `.exr` source with alpha.",
+          "type": "boolean"
+        },
+        "keep_hidden_color": {
+          "description": "Keep the source colour under alpha 0 on cutout, blend and cutout_blend textures.",
           "type": "boolean"
         },
         "parallax": {

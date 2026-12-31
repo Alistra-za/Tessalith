@@ -1,5 +1,5 @@
 //! `sdc export` (Note PX): the window's Export of a whole project, done by the hidden `tessalith.exe`.
-use crate::args::{ExportArgs, OnExistingArg};
+use crate::args::{ExportArgs, ExportExisting};
 use crate::hidden::HiddenError;
 use crate::human::{done_line, skip_line, HumanSink};
 use crate::summary::{below, plural, Outcome, Progress, Summary, LIST_MAX, MORE};
@@ -172,7 +172,7 @@ pub(super) fn request_for(a: &ExportArgs, status: bool) -> Result<ExportRequest,
     }
     let on_existing = a
         .on_existing
-        .unwrap_or(OnExistingArg::IfChanged)
+        .unwrap_or(ExportExisting::IfChanged)
         .checked(a.ev, a.overwrite_foreign)?;
     if a.manual && a.project.accept_suggestions.is_some() {
         return Err("--accept-suggestions cannot be used with --manual".into());
@@ -455,6 +455,9 @@ fn report<W: Write + Send>(
             mode.to_possible_value().unwrap().get_name()
         ));
     }
+    if a.overwrite_foreign {
+        r.settings.push("--overwrite-foreign".into());
+    }
     if let Some(jobs) = a.jobs {
         r.settings.push(format!("--jobs {jobs}"));
     }
@@ -463,6 +466,9 @@ fn report<W: Write + Send>(
     }
     if a.validate {
         r.settings.push("--validate".into());
+    }
+    if a.ev {
+        r.settings.push("--ev".into());
     }
     r.settings
         .extend(a.property.iter().map(|s| format!("--property {s}")));
@@ -493,7 +499,7 @@ const STILL_KEPT_HINT: &str =
 
 /// What the engine's texts say about `convert`'s flags, and what holds for this command. A row is for the texts of its
 /// code, which hold no name of a file; one without a code holds a sign that no name of a file can have.
-const WORDS: [(Option<Code>, &str, &str); 9] = [
+const WORDS: [(Option<Code>, &str, &str); 7] = [
     (
         Some(Code::SugLowConfidence),
         " or with --set; --accept-suggestions high takes the sure suggestions",
@@ -526,19 +532,9 @@ const WORDS: [(Option<Code>, &str, &str); 9] = [
         "Nothing to do: every texture is up to date.",
     ),
     (
-        Some(Code::OutKeptOlderEncode),
-        ", --ev --property <words> only the matching ones",
-        "",
-    ),
-    (
         Some(Code::OutKeptLowerTarget),
-        "; --on-existing overwrite re-encodes it",
-        "",
-    ),
-    (
-        Some(Code::OutKeptLowerTarget),
-        "; --on-existing overwrite re-encodes them",
-        "",
+        "--on-existing overwrite",
+        "--on-existing reencode",
     ),
 ];
 
@@ -803,9 +799,7 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
         t.line(&format!("Settings of this run: {}", r.settings.join(" ")));
     }
     let hint = match a.on_existing {
-        Some(mode @ (OnExistingArg::Skip | OnExistingArg::Overwrite)) => {
-            not_written::convert_hint(mode)
-        }
+        Some(ExportExisting::Skip) => "run again with --on-existing if-changed --overwrite-foreign",
         _ if a.overwrite_foreign => STILL_KEPT_HINT,
         _ => KEPT_HINT,
     };
@@ -1389,10 +1383,36 @@ mod tests {
     }
 
     #[test]
+    fn settings_include_ev_with_and_without_a_property() {
+        for extra in [&[][..], &["--property", "bc7"]] {
+            let a = args(&[&[".", "--json", "--ev"][..], extra].concat());
+            let (out, err) = (Out::default(), Out::default());
+            report(
+                &a,
+                asked(&a),
+                || out.clone(),
+                err.clone(),
+                |_, _| Ok(CommandResult::Export(Box::new(nothing()))),
+            )
+            .unwrap();
+            let mut expected = vec!["--ev"];
+            if !extra.is_empty() {
+                expected.push("--property bc7");
+            }
+            assert_eq!(out.lines()[0]["settings"], serde_json::json!(expected));
+            let line = format!("Settings of this run: {}", expected.join(" "));
+            assert!(err.text().lines().any(|s| s == line), "{}", err.text());
+        }
+    }
+
+    #[test]
     fn settings_keep_explicit_zero_and_units() {
         let a = args(&[
             ".",
             "--json",
+            "--on-existing",
+            "reencode",
+            "--overwrite-foreign",
             "--jobs",
             "0",
             "--mem-budget",
@@ -1410,7 +1430,13 @@ mod tests {
         .unwrap();
         assert_eq!(
             out.lines()[0]["settings"],
-            serde_json::json!(["--jobs 0", "--mem-budget 512M", "--validate"])
+            serde_json::json!([
+                "--on-existing reencode",
+                "--overwrite-foreign",
+                "--jobs 0",
+                "--mem-budget 512M",
+                "--validate"
+            ])
         );
     }
 
@@ -2682,11 +2708,16 @@ mod tests {
             let older = format!("{n} written by an older encode version and kept (bc7 2)");
             let ev = format!("; --ev re-encodes {them}");
             let some = ", --ev --property <words> only the matching ones";
-            assert_eq!(words(line, &format!("{older}{ev}{some}")), older + &ev);
+            let hint = format!("{older}{ev}{some}");
+            assert_eq!(words(line, &hint), hint);
+            check(&hint);
             let higher = format!("{n} encoded at a higher quality target than asked and kept");
             let again = format!("; --on-existing overwrite re-encodes {them}");
             let line = Some(Code::OutKeptLowerTarget);
-            assert_eq!(words(line, &(higher.clone() + &again)), higher);
+            assert_eq!(
+                words(line, &(higher.clone() + &again)),
+                format!("{higher}; --on-existing reencode re-encodes {them}")
+            );
         }
 
         let d = tempfile::tempdir().unwrap();

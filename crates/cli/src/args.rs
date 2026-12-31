@@ -58,9 +58,13 @@ pub struct Cli {
     pub cmd: Command,
 }
 
+pub const CONVERT_NOTICE: &str = "sdc convert will be removed in Tessalith 4.0. Use sdc export for a project, or sdc export --manual for single images.";
+pub const INSPECT_NOTICE: &str = "sdc inspect will be removed in Tessalith 4.0. Use sdc status, or sdc export --dry-run to see what an export would write.";
+
 #[derive(Subcommand)]
 pub enum Command {
     /// Convert images or folders to DDS.
+    #[command(before_help = CONVERT_NOTICE)]
     Convert(ConvertArgs),
     /// Export a project as the window's Export does: the DDS files, and the JSON files for PGPatcher and Community Shaders.
     ///
@@ -81,6 +85,7 @@ pub enum Command {
     ///
     /// A DDS file named on the command line gets its header and mip statistics. --verbose prints those for every DDS file,
     /// and the proposed sub-type, profile and warnings of each image.
+    #[command(before_help = INSPECT_NOTICE)]
     Inspect(InspectArgs),
     /// Run the spec §5.8 checks on existing DDS files.
     Validate(ValidateArgs),
@@ -521,6 +526,34 @@ pub struct StatusArgs {
     pub json: bool,
 }
 
+#[derive(Clone, Copy, ValueEnum)]
+pub enum ExportExisting {
+    IfChanged,
+    Skip,
+    Reencode,
+}
+
+impl ExportExisting {
+    fn parse(value: &str) -> Result<Self, &'static str> {
+        if value == "overwrite" {
+            return Err("use --on-existing reencode to re-encode Tessalith's outputs and add --overwrite-foreign to replace other files");
+        }
+        Self::from_str(value, false).map_err(|_| "choose if-changed, skip or reencode")
+    }
+
+    pub fn checked(self, ev: bool, foreign: bool) -> Result<OnExisting, String> {
+        match self {
+            Self::IfChanged => Ok(OnExisting::IfChanged),
+            _ if ev => Err("--ev applies only with --on-existing if-changed".into()),
+            Self::Skip if foreign => Err(
+                "--overwrite-foreign applies only with --on-existing if-changed or reencode".into(),
+            ),
+            Self::Skip => Ok(OnExisting::Skip),
+            Self::Reencode => Ok(OnExisting::Reencode),
+        }
+    }
+}
+
 #[derive(Args, Default)]
 pub struct ExportArgs {
     /// One project folder, or files in the same project. Files select whole sets and their lenders.
@@ -545,10 +578,11 @@ pub struct ExportArgs {
     pub output: Option<PathBuf>,
     #[command(flatten)]
     pub project: ProjectArgs,
-    /// Default if-changed. Skip keeps existing DDS outputs and Also copies. Overwrite re-encodes every DDS
-    /// and permits replacing edited and foreign outputs, including JSON and borrowed copies.
-    #[arg(long, value_enum)]
-    pub on_existing: Option<OnExistingArg>,
+    /// Choose from if-changed, skip, reencode. The default (if-changed) updates Tessalith's DDS outputs as needed.
+    /// Use skip to keep existing DDS files or reencode to encode Tessalith's own DDS files again, even current ones.
+    /// Unchanged Also copies stay current. All three modes apply to --manual.
+    #[arg(long, value_parser = ExportExisting::parse)]
+    pub on_existing: Option<ExportExisting>,
     /// Write nothing, and say what the export would do with each file.
     #[arg(long)]
     pub dry_run: bool,
@@ -557,12 +591,12 @@ pub struct ExportArgs {
     /// after any requested --save.
     #[arg(long)]
     pub accept_questions: bool,
-    /// Also replace the files in the way that are not Tessalith's (changed since written, or never recorded). Without it
-    /// they are kept and listed.
+    /// With if-changed or reencode, also replace edited or unrecorded files, including JSON and borrowed copies.
+    /// Otherwise Tessalith keeps and lists them.
     #[arg(long)]
     pub overwrite_foreign: bool,
-    /// Also re-encode an output written by an older encode version (a Tessalith update that changes that type of
-    /// output). Without it such outputs are kept and counted.
+    /// With if-changed only, also re-encode outputs written by an older encode version.
+    /// Without --ev, if-changed keeps and counts those files.
     #[arg(long, visible_alias = "encoder-version")]
     pub ev: bool,
     /// Worker threads (default 0 = all cores).
@@ -823,9 +857,10 @@ mod tests {
     #[test]
     fn a_valid_value_of_every_field_passes() {
         // The fields the diffuse profile below leaves out or holds as null.
-        const REST: [(&str, &str); 48] = [
+        const REST: [(&str, &str); 49] = [
             ("alpha.parallax", "true"),
             ("alpha.exr_straight", "true"),
+            ("alpha.keep_hidden_color", "true"),
             ("channels.swizzle", "rrr1"),
             ("channels.green_convention", "opengl"),
             ("channels.msn_source", "swap_gb"),

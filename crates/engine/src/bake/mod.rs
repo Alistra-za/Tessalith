@@ -256,6 +256,14 @@ impl BakeJob {
         if np.alpha.exr_straight {
             shaping.insert("exr_straight".into(), serde_json::json!(true));
         }
+        // A missing or constant fourth lane leaves either no seed or no hole for the fill (Note XB1).
+        let lanes = np.channels.swizzle.as_deref().unwrap_or("rgba").as_bytes();
+        if np.alpha_weighted_mips()
+            && np.alpha.keep_hidden_color
+            && matches!(lanes.get(3), Some(b'r' | b'g' | b'b' | b'a'))
+        {
+            shaping.insert("keep_hidden_color".into(), serde_json::json!(true));
+        }
         let exempt = self.fit.is_some() && crate::resize::pot_exempt(np);
         let mut relevant = None;
         if exempt || self.fill.is_some() {
@@ -364,7 +372,7 @@ fn alpha_affects_directions(p: &Profile) -> bool {
     let lanes = p.channels.swizzle.as_deref().unwrap_or("rgba").as_bytes();
     let kept = if p.channels.reconstruct_z { 2 } else { 3 };
     lanes.iter().take(kept).any(|&c| c == b'a')
-        || (p.alpha_weighted_mips() && lanes.get(3) == Some(&b'a'))
+        || (p.dilates_under_zero_alpha() && lanes.get(3) == Some(&b'a'))
 }
 
 /// [`BakeJob::load_lengths`] on an image already decoded: preprocess `img` with the `_n`'s `normal_profile`,
@@ -866,6 +874,32 @@ mod tests {
         assert_ne!(b.identity_sha256(), flip.identity_sha256());
         assert_ne!(b.identity_sha256(), shift.identity_sha256());
         assert_ne!(b.identity_sha256(), keep.identity_sha256());
+        use crate::config::AlphaPolicy::{Blend, Cutout, Data, Remove};
+        for (policy, swizzle) in [
+            (Remove, None),
+            (Data, None),
+            (Cutout, Some("rgb1")),
+            (Blend, Some("rgb0")),
+        ] {
+            let mut job = b.clone();
+            job.normal_profile.alpha.policy = policy;
+            job.normal_profile.channels.swizzle = swizzle.map(String::from);
+            let filled = job.identity_sha256().unwrap();
+            job.normal_profile.alpha.keep_hidden_color = true;
+            assert_eq!(
+                job.identity_sha256().unwrap(),
+                filled,
+                "{policy:?} {swizzle:?}"
+            );
+        }
+        for swizzle in [None, Some("rgbr")] {
+            let mut cutout = b.clone();
+            cutout.normal_profile.alpha.policy = Cutout;
+            cutout.normal_profile.channels.swizzle = swizzle.map(String::from);
+            let filled = cutout.identity_sha256().unwrap();
+            cutout.normal_profile.alpha.keep_hidden_color = true;
+            assert_ne!(cutout.identity_sha256().unwrap(), filled);
+        }
     }
 
     #[test]

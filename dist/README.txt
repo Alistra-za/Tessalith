@@ -25,14 +25,18 @@ Start
 -----
   GUI:  double-click tessalith.exe, then Open folder, pick the Mode, settle
         any amber-bordered texture, Export.
-  CLI:  open a terminal in this folder and run
-          sdc inspect textures --recursive
-          sdc convert textures --recursive -o out --accept-suggestions high
-          sdc validate out\textures\armor\iron\iron_n.dds --target cs
+  CLI:  keep both programs together. From this folder in PowerShell,
+        replace textures with your project folder.
+          .\sdc status textures
+          .\sdc export textures -o out --dry-run
+        Answer any questions, then write the DDS and JSON files.
+          .\sdc export textures -o out
+        For one DDS per image without a project, use
+          .\sdc export --manual Pictures -o DDS
 
 SmartScreen
 -----------
-The exes are not code-signed, so Windows SmartScreen may warn on first run.
+The exes are code-signed. Windows SmartScreen may still warn on first run.
 Click "More info", then "Run anyway".
 
 Help

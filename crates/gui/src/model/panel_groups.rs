@@ -106,8 +106,13 @@ pub fn panel_group(field: &str) -> Option<PanelGroup> {
     }
     match field {
         MSN_SOURCE | VARIANCE_BAKE | BAKE_LIMIT | "mips.normal_base" => Some(PanelGroup::NormalMap),
-        "alpha.policy" | "alpha.threshold" | "alpha.compare" | "mips.coverage"
-        | "encoder.bc1_alpha" | "alpha.parallax" => Some(PanelGroup::Alpha),
+        "alpha.policy"
+        | "alpha.threshold"
+        | "alpha.compare"
+        | "alpha.keep_hidden_color"
+        | "mips.coverage"
+        | "encoder.bc1_alpha"
+        | "alpha.parallax" => Some(PanelGroup::Alpha),
         "resize" | "resize_relative_to" | "resize_floor" => Some(PanelGroup::Size),
         "color.tag" | "color.content" | "encoder.effort" | WEIGHTING | BC1_WEIGHTING
         | CHANNEL_GUARD | "encoder.rdo" | "header" => Some(PanelGroup::Compression),

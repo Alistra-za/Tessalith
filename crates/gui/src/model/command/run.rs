@@ -45,23 +45,31 @@ pub fn export(
     cancel: CancelToken,
     send: &mut dyn FnMut(FromProgram),
 ) -> ExportResult {
-    if req.flags.config.is_some() && (req.save || req.manual.is_some()) {
-        let flag = if req.manual.is_some() {
-            "--manual"
-        } else {
-            "--save"
-        };
-        return ExportResult {
-            exit_code: 2,
-            message: Some(format!("--config cannot be used with {flag}")),
-            ..nothing_yet(req)
-        };
-    }
     if let Some(mode) = req.manual {
         return super::manual(req, mode, &cancel, send);
     }
+    if let Some(r) = refused(req, false) {
+        return r;
+    }
     let r = result(m, req, cancel.clone(), send);
     cancelled_dry_run(req, &cancel).unwrap_or(r)
+}
+
+/// Headless dispatch can enter either writer directly. Both share convert's engine enum (XA2).
+pub(super) fn refused(req: &ExportRequest, manual: bool) -> Option<ExportResult> {
+    let message = if req.flags.on_existing == engine::api::OnExisting::Overwrite {
+        "Use --on-existing reencode and add --overwrite-foreign to replace other files".into()
+    } else if req.flags.config.is_some() && (manual || req.save) {
+        let flag = if manual { "--manual" } else { "--save" };
+        format!("--config cannot be used with {flag}")
+    } else {
+        return None;
+    };
+    Some(ExportResult {
+        exit_code: 2,
+        message: Some(message),
+        ..nothing_yet(req)
+    })
 }
 
 /// What a dry run ends with once it is cancelled, whatever was found by then: a plan that was cut short would read as all
@@ -107,8 +115,7 @@ fn configure(
         out: req.out.clone(),
         cancel: cancel.clone(),
         events,
-        foreign: req.overwrite_foreign
-            || req.flags.on_existing == engine::api::OnExisting::Overwrite,
+        foreign: req.overwrite_foreign,
         ev,
         settings,
         flags: req.flags.clone(),
