@@ -4249,6 +4249,9 @@ ARCHIVED (wording before the edit; superseded in part by Note XA, 2026-12-31)
 Of PX17:
   - `DecidedByRun` is a Vanilla file that is there and whose PBR twin this run writes, when nothing known decides sooner: an encode of its own that still stands (PB3) is judged as any file, a destination that stops the write is `Failed` or `Kept`, `--on-existing skip` keeps the file and `overwrite` replaces it. One that is missing is `WillWrite`, because it is copied or encoded. A CM file and a derived Vanilla file are made from the sources alone, so their own look decides. So is any file that is there, read-only and due a write ("the file is read-only"): the run fails there only when the new bytes differ.
 
+Of PX33:
+  - With `--overwrite-foreign` or `--on-existing overwrite` the approvals for JSON files and borrowed copies are the hashes the look saw. A link and a file that can't be read get none.
+
 Of PX51:
   - Not built: a scan snapshot, a record flush after a hard stop, and any change to **Copy CLI command**, which gives the line for `convert`.
 
@@ -4947,3 +4950,9 @@ ARCHIVED (wording before the edit, superseded in part by Note QG1, 2026-12-31)
 
 ARCHIVED (wording before the edit, superseded in part by Note QG2, 2026-12-31)
 - **IV1 A Review Export press is also refused when the NIF edit changed since the rows it was made over (amends NW8).** `RowsRev` carries `nif`, the revision of the edit Review lists (`MeshesModel::nif_edit_rev`; none when Review lists no NIF edit). `take_nif_review` hands it over with the NIF rows each frame, before the deferred clicks run, and `app.rs` again before each `poll`, which can deliver a press that waited for a scan-finished read. So a NIF field the press itself commits (a slot path, a number), an Undo or Redo of the NIF edit, and a source NIF read again between the press and the click all write nothing, and the status line asks for another press, as for the JSON name. The row cannot stand for this: it names the NIF and its files, and a changed op leaves it equal. `RowsRev` carries `nif_rows_rev` too, since a Keep or Overwrite answer, or a file that came or went on disk, changes what is written and moves no edit. A focused field left as it was costs no extra press. Known limit: `nif_rows_rev` compares whole rows, so for a NIF Review leaves out (answered Keep, or blocked) a draft the press saves, or a change of its file on disk, costs one needless press (backlog row IV1).
+
+## Note XA — Export and status take over convert and inspect (builder, 2026-12-31)
+
+ARCHIVED (wording before the edit; superseded in part by the owner's word on 3.8, 2026-12-31)
+- **XA1 One messenger (owner, 2026-12-30).** The goal is for `sdc` to carry requests to Tessalith and print the answers. Keep `convert` and `inspect` unchanged. Remove both in 4.0. Neither prints a line naming a replacement until the owner says so. Keep the private protocol and result versions of VZ1.
+- **XA2 Existing files.** Export defaults to `--on-existing if-changed`. Only that mode takes `--ev` or `--overwrite-foreign`. `skip` keeps existing DDS outputs, including Also copies and manual outputs. All six JSON writers and borrowed copies still follow ordinary ownership rules. `overwrite` rewrites even current DDS outputs and Also copies. For JSON and borrowed copies it grants what `--overwrite-foreign` grants, for the path and bytes seen at review (PX23). Keep the source, target mod, record and selection checks.
