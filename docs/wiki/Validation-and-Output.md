@@ -19,7 +19,7 @@ C:\Work\IronPlate\                          C:\Work\IronPlate-out\
                                                 manifest.jsonl
 ```
 
-The GUI writes to the folder you choose for the project (Review asks before it exports) and refuses to write into the folder it reads. The command line has its own default: [CLI reference](CLI-Reference.md#sdc-convert).
+The GUI writes to the folder you choose for the project (Review asks before it exports) and refuses to write into the folder it reads. For command line destinations see [export](CLI-Reference.md#what-an-export-reads-and-writes) and [convert](CLI-Reference.md#sdc-convert).
 
 - The output root and any `_sdc` folder are never read as input, so an output folder inside the source folder is safe.
 - Two inputs that would write the same output (`rock.png` and `rock.tga`) are both blocked with `IN-DUPLICATE`: rename or remove one.
@@ -34,7 +34,7 @@ Tessalith writes its own headers: legacy or DX10, picked from the format and the
 
 ## What is checked
 
-Complex material `_m` and complex grass outputs are always checked; other outputs are checked when you ask (`sdc convert --validate`, or **Validate exported DDS** in the GUI's Settings). Mip quality, coverage and the BC6H peak need the encoder input, so only a conversion runs them. A checking run also checks, in place and against the rebuilt encoder input, the outputs an earlier run left unchecked; their files are not written. Some outputs wait for a re-encode instead: an output kept for an older encode version (`--ev`) or for a lower quality target, a packed output whose channel pick would differ now, and every Vanilla copy made by an Also export. A copy is not checked until it is encoded again, so when its PBR twin fails the check, the copy is encoded in that run and the twin waits for the next one. A check still queued when you cancel counts as cancelled, not as up to date. <!-- D:LG9,LG10,LG11 --> The other checks also work on DDS files you already have, from the command line: [CLI reference](CLI-Reference.md#sdc-validate).
+Complex material `_m` and complex grass outputs are always checked; other outputs are checked when you ask (**Validate exported DDS** in Settings or [`--validate`](CLI-Reference.md#sdc-export) on the command line). Mip quality, coverage and the BC6H peak need the encoder input, so only a conversion runs them. A checking run also checks, in place and against the rebuilt encoder input, the outputs an earlier run left unchecked; their files are not written. Some outputs wait for a re-encode instead: an output kept for an older encode version (`--ev`) or for a lower quality target, a packed output whose channel pick would differ now, and every Vanilla copy made by an Also export. A copy is not checked until it is encoded again, so when its PBR twin fails the check, the copy is encoded in that run and the twin waits for the next one. A check still queued when you cancel counts as cancelled, not as up to date. <!-- D:LG9,LG10,LG11 --> The other checks also work on DDS files you already have, from the command line: [CLI reference](CLI-Reference.md#sdc-validate).
 
 The thresholds are fixed; only `validation.mips` is a setting.
 
@@ -89,7 +89,7 @@ In the GUI, **Re-encode every output** encodes every recorded output again: [Rev
 
 To overwrite some of them anyway:
 - In the GUI, tick them in the **Not written** list of the **Files** tab and click **Overwrite**: [Review and Export](GUI-Review-and-Export.md#not-written). A kept cube marker has its own **Overwrite** button in the marker dialog.
-- On the command line, `sdc convert` runs again with `--overwrite-foreign`. `sdc cubemap-marker`, `sdc presets schema`, `sdc uv`, `sdc dilate` and `sdc png` take `--overwrite`: [CLI reference](CLI-Reference.md#not-written).
+- On the command line, check [which files export can replace](CLI-Reference.md#which-files-to-replace) or [how to retry a conversion](CLI-Reference.md#not-written). `sdc cubemap-marker`, `sdc presets schema`, `sdc uv`, `sdc dilate` and `sdc png` take `--overwrite`: [CLI reference](CLI-Reference.md#not-written).
 
 A file is Tessalith's only when its bytes are the ones Tessalith recorded writing there: the SHA-256 in the output's manifest record, or in `_sdc\generated.json` for a JSON file. <!-- D:LY1,LY3 -->
 - The same bytes already there are kept and recorded; nothing is written. With `--on-existing if-changed` (the default), a DDS with no record is listed even when its bytes match, and the next run lists it again until you overwrite it.
