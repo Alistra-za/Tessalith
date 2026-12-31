@@ -477,6 +477,29 @@ pub fn image(ui: &mut egui::Ui, v: &mut Viewport3d) -> egui::Response {
     resp
 }
 
+/// The shapes whose shader failed.
+pub(super) fn failed_shapes(ui: &mut egui::Ui, v: &Viewport3d) {
+    for i in &v.shapes {
+        if let ShapeStatus::Failed { error, .. } = &i.status {
+            let kept = if matches!(
+                i.status,
+                ShapeStatus::Failed {
+                    showing_previous: true,
+                    ..
+                }
+            ) {
+                " (previous look kept)"
+            } else {
+                ""
+            };
+            ui.colored_label(
+                ui.visuals().error_fg_color,
+                format!("{}: shader failed: {error}{kept}", i.name),
+            );
+        }
+    }
+}
+
 /// Says how many lines of a list that stops at [`MAX_LISTED`] are not shown.
 pub(super) fn more(ui: &mut egui::Ui, n: usize, one: &str, many: &str) {
     if n > MAX_LISTED {
@@ -526,24 +549,8 @@ fn problems(ui: &mut egui::Ui, v: &mut Viewport3d) {
                 more(ui, r.warnings.len(), "more note", "more notes");
             }
             // A recompile after a toggle can fail on a loaded mesh; the old look stays, so say why.
-            for i in v.shapes.iter().filter(|_| v.is_mesh() || v.nif_view) {
-                if let ShapeStatus::Failed { error, .. } = &i.status {
-                    let kept = if matches!(
-                        i.status,
-                        ShapeStatus::Failed {
-                            showing_previous: true,
-                            ..
-                        }
-                    ) {
-                        " (previous look kept)"
-                    } else {
-                        ""
-                    };
-                    ui.colored_label(
-                        ui.visuals().error_fg_color,
-                        format!("{}: shader failed: {error}{kept}", i.name),
-                    );
-                }
+            if v.is_mesh() || v.nif_view {
+                failed_shapes(ui, v);
             }
             for (i, t) in r.missing_textures.iter().take(MAX_LISTED).enumerate() {
                 ui.horizontal_wrapped(|ui| {

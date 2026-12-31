@@ -140,7 +140,13 @@ impl Sources {
     pub fn folders(&self, mesh: &Input, game: &str) -> Vec<PathBuf> {
         let own = own_folder(mesh).filter(|o| !self.roots.contains(o));
         let all = own.iter().chain(self.roots.iter().rev());
-        all.map(|r| r.join(game)).filter(|f| f.is_dir()).collect()
+        use std::io::ErrorKind;
+        // One that can't be looked at stays, so that reading it says why.
+        let there = |f: &PathBuf| match std::fs::metadata(f) {
+            Ok(m) => m.is_dir(),
+            Err(e) => !matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory),
+        };
+        all.map(|r| r.join(game)).filter(there).collect()
     }
 
     /// The archive at `path`, opened once for the run.

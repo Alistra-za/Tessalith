@@ -53,7 +53,7 @@ target\x86_64-pc-windows-msvc\release\tessalith.exe
 
 To build only one of them, use `cargo build --release -p sdc` or `cargo build --release -p sdc-gui`. `sdc --version` lists the encoder libraries that were linked in.
 
-`cargo build --release -p sdc-gui --features physics` builds a `tessalith.exe` that also shows SMP hair and cloth in motion in the Meshes view (**Physics** under the 3D frame). It compiles about 80 more C++ files, needs a processor with AVX2 and FMA to run the physics, and is not in the released program.
+`cargo build --release -p sdc-gui --features physics` builds a `tessalith.exe` that also shows SMP hair and cloth in motion in the Meshes view (**Physics** under the 3D frame). It compiles about 80 more C++ files as C++20, needs a processor with AVX2 and FMA to run the physics, and is not in the released program.
 
 ### Workspace layout
 

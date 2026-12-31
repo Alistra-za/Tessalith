@@ -3,6 +3,8 @@
 mod builder;
 #[path = "../../modscan/tests/common/mod.rs"]
 mod common;
+#[path = "../../esp/tests/common/mod.rs"]
+mod esps;
 use crate::support;
 use builder::hkx::{Pack, REST};
 use builder::scenes::{lsp, net, texset};
@@ -26,6 +28,9 @@ const XML: &str = "SKSE/Plugins/hdtSkinnedMeshConfigs/strand.xml";
 const PATTERNS: &str = "SKSE/Plugins/hdtSkinnedMeshConfigs/patterns/strand.xml";
 /// Where the last bone is in the file, and before anything has moved.
 const TIP: [f32; 3] = [0.0, -5.0, 102.0];
+/// How far above the head the rest pose has `EAR`, which no physics moves. The skeleton's .nif and the mesh have it at 3.
+const UP: f32 = 7.0;
+const EAR: &str = "Ear";
 
 fn placed(name: i32, at: [f32; 3], children: &[i32]) -> Vec<u8> {
     let turn = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
@@ -38,33 +43,37 @@ fn placed(name: i32, at: [f32; 3], children: &[i32]) -> Vec<u8> {
 
 fn skeleton() -> Vec<u8> {
     let mut n = Nif::new(100);
-    let [root, npc, head] = ["skeleton.nif", "NPC", HEAD].map(|s| n.string(s));
+    let [root, npc, head, ear] = ["skeleton.nif", "NPC", HEAD, EAR].map(|s| n.string(s));
     n.block("NiNode", placed(root, [0.0; 3], &[1]));
     n.block("NiNode", placed(npc, [0.0; 3], &[2]));
     // Not where the .hkx has it.
-    n.block("NiNode", placed(head, [0.0, 0.0, 50.0], &[]));
+    n.block("NiNode", placed(head, [0.0, 0.0, 50.0], &[3]));
+    n.block("NiNode", placed(ear, [0.0, 0.0, 3.0], &[]));
     n.bytes()
 }
 
 fn rest_pose() -> Vec<u8> {
     let mut up = REST;
     up[2] = 120.0;
+    let mut ear = REST;
+    ear[2] = UP;
     let mut p = Pack::default();
-    p.skeleton("NPC", &[("NPC", -1, REST), (HEAD, 0, up)]);
+    p.skeleton("NPC", &[("NPC", -1, REST), (HEAD, 0, up), (EAR, 1, ear)]);
     p.bytes()
 }
 
-/// Head (1) at 120, One (2) to Three (4) below it, and a triangle (5) with a corner on each of the three.
+/// Head (1) at 120, One (2) to Three (4) and the ear (10) below it, and a triangle (5) with a corner on each of the three.
 fn hair(names_physics: bool) -> Vec<u8> {
     let mut n = Nif::new(100);
     let [root, head, one, two, three, shape] =
         ["hair.nif", HEAD, "One", "Two", "Three", "Strand"].map(|s| n.string(s));
+    let ear = n.string(EAR);
     let named = n.string("HDT Skinned Mesh Physics Object");
     let xml = n.string(&XML.replace('/', "\\"));
     let below = [0.0, 0.0, -6.0];
-    let extra: &[i32] = if names_physics { &[10] } else { &[] };
+    let extra: &[i32] = if names_physics { &[11] } else { &[] };
     n.block("NiNode", scenes::node(root, extra, &[1, 5]));
-    n.block("NiNode", placed(head, [0.0, 0.0, 120.0], &[2]));
+    n.block("NiNode", placed(head, [0.0, 0.0, 120.0], &[2, 10]));
     n.block("NiNode", placed(one, [0.0, -5.0, -6.0], &[3]));
     n.block("NiNode", placed(two, below, &[4]));
     n.block("NiNode", placed(three, below, &[]));
@@ -81,17 +90,18 @@ fn hair(names_physics: bool) -> Vec<u8> {
         w.u16(0x3C00).u16(0).u32(0).u32(bone as u32)
     });
     n.block("BSTriShape", w.u16(0).u16(1).u16(2).u32(0).0);
-    let w = W::default().i32(7).i32(-1).i32(0).u32(3);
-    n.block("NiSkinInstance", w.i32(2).i32(3).i32(4).0);
+    let w = W::default().i32(7).i32(-1).i32(0).u32(4);
+    n.block("NiSkinInstance", w.i32(2).i32(3).i32(4).i32(10).0);
     let still = |w: W| {
         let w = w.fs(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]);
         w.fs(&[0.0; 3]).f(1.0)
     };
-    let w = still(W::default()).u32(3).u8(0);
-    let w = (0..3).fold(w, |w, _| still(w).fs(&[0.0; 4]).u16(0));
+    let w = still(W::default()).u32(4).u8(0);
+    let w = (0..4).fold(w, |w, _| still(w).fs(&[0.0; 4]).u16(0));
     n.block("NiSkinData", w.0);
     n.block("BSLightingShaderProperty", lsp(0, 9));
     n.block("BSShaderTextureSet", texset(&["textures\\red.dds"]));
+    n.block("NiNode", placed(ear, [0.0, 0.0, 3.0], &[]));
     if names_physics {
         n.block("NiStringExtraData", W::default().i32(named).i32(xml).0);
     }
@@ -124,6 +134,8 @@ struct Stand {
     d: tempfile::TempDir,
     m: MeshesModel,
     cmds: Receiver<V3Cmd>,
+    /// The height that the ear was sent to last.
+    ear: f32,
 }
 
 impl Stand {
@@ -171,7 +183,12 @@ impl Stand {
         }
         assert_eq!(m.error, None);
         let cmds = m.v3.attach_test_thread();
-        Stand { d, m, cmds }
+        Stand {
+            d,
+            m,
+            cmds,
+            ear: 0.0,
+        }
     }
 
     /// A drawn frame; where the tip was sent to in it.
@@ -184,6 +201,7 @@ impl Stand {
                 V3Cmd::SetPlaces { places, .. } => {
                     let bones = places[0].bones.as_ref().expect("a skin");
                     tip = Some(std::array::from_fn(|k| bones[2][k][3]));
+                    self.ear = bones[3][2][3];
                 }
                 V3Cmd::Load { id, .. } | V3Cmd::LoadParsed { id, .. } => {
                     self.m.v3.handle(V3Reply::Loaded {
@@ -289,8 +307,9 @@ fn each_file_is_the_one_that_the_game_loads() {
         "{:?}",
         p.notes
     );
-    // Where the file has it, though the skeleton's .nif has the head 70 units lower.
     assert!(tips.len() == 1 && off(tips[0]) < 0.01, "{tips:?}");
+    // The rest pose, not the skeleton's .nif, says where the bones are.
+    assert!((s.ear - (120.0 + UP)).abs() < 0.01, "{}", s.ear);
 }
 
 #[test]
@@ -327,7 +346,7 @@ fn closing_or_another_content_ends_it() {
     s.m.open_physics();
     s.settle();
     s.m.open_edit();
-    assert!(s.m.edit.is_some());
+    assert!(s.m.edit.is_some() && s.m.physics.is_none());
     let content = s.m.v3.content().cloned();
     s.frame(0.0);
     assert!(s.m.physics.is_none() && s.m.v3.content() == content.as_ref());
@@ -336,6 +355,55 @@ fn closing_or_another_content_ends_it() {
     s.m.v3.set_mesh(None);
     s.frame(0.0);
     assert!(s.m.physics.is_none() && s.m.v3.content().is_none());
+}
+
+/// A copy that the scan couldn't read has no 3D frame, whose tick would end it.
+#[test]
+fn picking_an_unreadable_mesh_ends_it() {
+    let (s, _) = Stand::open(|put| put("A", "meshes/bad.nif", Some(b"no mesh")));
+    let bad = s.m.nifs.iter().find(|n| n.path.ends_with("bad.nif"));
+    let bad = bad.unwrap().copy_id;
+    let mut h = window(s.m, 1400.0);
+    assert!(h.state().physics.is_some());
+    h.state_mut().select_nif(bad);
+    h.run_steps(2);
+    assert!(h.state().shown_unreadable() && h.state().physics.is_none());
+}
+
+/// The texture set that is worn in the view is the one that its card names.
+#[test]
+fn a_picked_texture_set_stays_named() {
+    const DIRT: u32 = 0xABC;
+    let slots = esps::sub(b"TX00", &esps::zstr("dirt.dds"));
+    let set = esps::rec(b"TXST", DIRT, &[esps::edid("Dirt"), slots]);
+    let esm = esps::plugin(esp::FLAG_ESM, &[], &[esps::top(b"TXST", &[set])]);
+    let mut s = Stand::new(|put| {
+        put("..", "Game/Data/Skyrim.esm", Some(&esm));
+        put("..", "profiles/Default/plugins.txt", Some(b""));
+    });
+    let shape = s.m.shapes[0].block;
+    s.m.set_txst(shape, Some(DIRT)).unwrap();
+    let before = s.m.txst_pick(shape).map(|(f, slots)| (f, slots.to_vec()));
+    assert!(before.is_some());
+    s.frame(0.0);
+    s.m.open_physics();
+    s.settle();
+    assert!(matches!(s.m.v3.content(), Some(Content::Parsed { .. })));
+    let now = s.m.txst_pick(shape).map(|(f, slots)| (f, slots.to_vec()));
+    assert_eq!(now, before);
+}
+
+/// Without a renderer the view takes no places, and nothing asks for one frame after another.
+#[test]
+fn a_failed_renderer_stops_it() {
+    let (mut s, _) = Stand::open(|_| {});
+    s.play();
+    s.m.v3.handle(V3Reply::Failed("gone".into()));
+    s.frame(1.0 / 60.0);
+    s.restart();
+    s.settle();
+    let p = s.m.physics.as_ref().unwrap();
+    assert!(!p.playing && !p.busy());
 }
 
 struct Answer(PathBuf);
@@ -395,21 +463,26 @@ fn a_missing_file_can_be_chosen() {
     assert!(s.error().contains(&hkx.replace('/', "\\")), "{}", s.error());
 }
 
+fn window(m: MeshesModel, w: f32) -> Harness<'static, MeshesModel> {
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(w, 800.0))
+        .build_ui_state(
+            |ui, m: &mut MeshesModel| sdc_gui::ui::meshes::show(ui, m),
+            m,
+        );
+    h.run_steps(3);
+    h
+}
+
 /// Rule 3.1: the controls stay inside the centre column, about 150 px wide at 1100 px.
 #[test]
 fn the_controls_fit_the_centre_column() {
     for w in [1100.0, 1600.0] {
         let (s, _) = Stand::open(|_| {});
-        let mut h = Harness::builder()
-            .with_context_setup(|ctx| {
-                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
-            })
-            .with_size(egui::vec2(w, 800.0))
-            .build_ui_state(
-                |ui, m: &mut MeshesModel| sdc_gui::ui::meshes::show(ui, m),
-                s.m,
-            );
-        h.run_steps(3);
+        let mut h = window(s.m, w);
         let column = support::panel(&h.ctx, "meshes-3d-physics").x_range();
         let left = support::panel(&h.ctx, "meshes-tree").max.x;
         assert!(

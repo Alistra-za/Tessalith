@@ -1135,6 +1135,8 @@ fn chips_cell(ui: &mut egui::Ui, m: &MeshesModel, n: &NifRow, origin: &str) {
 }
 
 fn detail(ui: &mut egui::Ui, m: &mut MeshesModel) {
+    #[cfg(feature = "physics")]
+    m.end_stale_physics();
     let row = m.selected_row().cloned();
     if row.is_none() && m.edit.is_none() && m.shapes.is_empty() {
         ui.centered_and_justified(|ui| ui.label("Select a NIF."));

@@ -376,6 +376,10 @@ impl World {
         touch: &[Touch],
         meshes: &[Mesh],
     ) -> World {
+        assert!(
+            crate::runs_here(),
+            "physics needs a processor with AVX2 and FMA"
+        );
         let mut w = World {
             raw: unsafe { sm_new() },
             bodies: bodies.len(),

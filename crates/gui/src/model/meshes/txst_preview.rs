@@ -52,10 +52,14 @@ impl MeshesModel {
     /// Shape `block`'s texture set pick: the TXST FormID and its 9 slot paths ("" = empty).
     pub fn txst_pick(&self, block: u32) -> Option<(u32, &[String])> {
         let f = *self.txst_picks.get(&block)?;
-        match self.v3.content() {
-            Some(Content::Mesh(spec)) => Some((f, spec.txst.get(&ShapeId(block))?.as_slice())),
-            _ => None,
-        }
+        let spec = match self.v3.content() {
+            Some(Content::Mesh(spec)) => &**spec,
+            #[cfg(feature = "physics")]
+            _ => self.moving_mesh()?,
+            #[cfg(not(feature = "physics"))]
+            _ => return None,
+        };
+        Some((f, spec.txst.get(&ShapeId(block))?.as_slice()))
     }
 
     /// Previews TXST `formid` on shape `block` (None: the NIF's own textures again). Err, with nothing changed,

@@ -4050,6 +4050,9 @@ impl MeshesModel {
                     .and_then(|c| c.session)
                     .is_some_and(|old| e.take_over(&old, self.move_asides_frozen));
                 self.edit = Some(e);
+                // An LE edit puts nothing else in the view.
+                #[cfg(feature = "physics")]
+                self.close_physics();
                 if self.move_asides_frozen && !same {
                     self.freeze_session(&row.path); // Review is open: its row names the backups at once
                 }

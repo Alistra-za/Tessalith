@@ -35,6 +35,8 @@ pub struct Tree {
 #[derive(Default)]
 pub struct Part {
     renamed: HashMap<String, usize>,
+    /// By block of the mesh.
+    blocks: HashMap<u32, usize>,
     /// By name.
     shapes: HashMap<String, Shape>,
     /// The physics file the mesh names.
@@ -87,6 +89,11 @@ impl Part {
     /// None when the mesh has no such skinned shape.
     pub fn shape(&self, name: &str) -> Option<&Shape> {
         self.shapes.get(&key(name))
+    }
+
+    /// The node that the mesh's `block` became. Two nodes of one name are two here, while a name finds only the first.
+    pub fn node(&self, block: u32) -> Option<usize> {
+        self.blocks.get(&block).copied()
     }
 
     /// The nodes it brought, as physics finds them.
@@ -321,7 +328,7 @@ impl Tree {
             .filter(|n| f.name(*n) == TOP)
             .min())
         .ok_or("the skeleton has no node NPC")?;
-        t.copy(&f, top, None, &mut |t, name, at| {
+        t.copy(&f, top, None, &mut |t, _, name, at| {
             t.known.entry(key(name)).or_insert(at);
         })?;
         if let Some(pose) = pose {
@@ -344,7 +351,7 @@ impl Tree {
         f: &File,
         block: u32,
         parent: Option<usize>,
-        met: &mut dyn FnMut(&mut Tree, &str, usize),
+        met: &mut dyn FnMut(&mut Tree, u32, &str, usize),
     ) -> Result<(), String> {
         let mut todo = vec![(block, parent)];
         while let Some((block, parent)) = todo.pop() {
@@ -357,7 +364,7 @@ impl Tree {
                 added: false,
             });
             if !name.is_empty() {
-                met(self, &name, at);
+                met(self, block, &name, at);
             }
             todo.extend(f.below(Some(block)).iter().rev().map(|c| (*c, Some(at))));
         }
@@ -377,9 +384,13 @@ impl Tree {
             }
             let onto = match self.known.get(&key(&name)).copied() {
                 _ if name.is_empty() => onto,
-                Some(there) => there,
+                Some(there) => {
+                    part.blocks.insert(block, there);
+                    there
+                }
                 None => {
-                    self.copy(f, block, Some(onto), &mut |t, name, at| {
+                    self.copy(f, block, Some(onto), &mut |t, block, name, at| {
+                        part.blocks.insert(block, at);
                         t.nodes[at].added = true;
                         part.renamed.entry(key(name)).or_insert(at);
                     })?;

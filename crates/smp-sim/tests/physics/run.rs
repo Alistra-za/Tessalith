@@ -26,6 +26,24 @@ fn nodes(chain: &[(&str, [f32; 3])]) -> Vec<u8> {
     nif
 }
 
+/// A second node of a name is a node of its own, but one that the skeleton has is the skeleton's.
+#[test]
+fn a_block_is_its_own_node() {
+    let mut tree = Tree::read(&nodes(&[("NPC", [0.0; 3]), (HEAD, [0.0; 3])]), None).unwrap();
+    // Block 0 is the file's root.
+    let mesh = nodes(&[
+        (HEAD, [0.0; 3]),
+        ("Socket", [1.0, 0.0, 0.0]),
+        ("socket", [2.0, 0.0, 0.0]),
+    ]);
+    let part = tree.merge(&mesh).unwrap();
+    let [head, one, two] = [1, 2, 3].map(|b| part.node(b).unwrap());
+    assert_eq!(part.node(0), None);
+    assert_eq!(Some(head), tree.known(HEAD));
+    assert_eq!(tree.find(&part, "Socket"), Some(one));
+    assert_eq!([one, two].map(|n| tree.nodes[n].local.pos[0]), [1.0, 2.0]);
+}
+
 /// The strand's bones hang below each other, 6 units long each. `more`: what else the physics file says.
 fn strand(more: &str) -> Result<(Tree, System), String> {
     let mut tree = Tree::read(

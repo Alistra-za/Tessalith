@@ -1,6 +1,6 @@
 //! The physics controls under the Meshes view's 3D frame (Note QF).
 use crate::look::Combo036 as _;
-use crate::model::meshes::physics::Role;
+use crate::model::meshes::physics::{Role, OLD_CPU};
 use crate::model::meshes::MeshesModel;
 use crate::model::picker;
 use crate::model::viewport3d::Content;
@@ -9,7 +9,6 @@ use eframe::egui;
 use smp_sim::drive::Motion;
 
 pub(super) const PANEL: &str = "meshes-3d-physics";
-const OLD_CPU: &str = "Physics needs a processor with AVX2 and FMA";
 /// The most height of the files and what is said about them; the frame keeps the rest.
 const LINES_H: f32 = 110.0;
 
@@ -147,6 +146,7 @@ fn lines(ui: &mut egui::Ui, m: &mut MeshesModel) {
     } else if !p.ready() {
         ui.weak("Reading the physics…");
     }
+    crate::ui::viewport3d::failed_shapes(ui, &m.v3);
     let mut pick = None;
     for role in Role::ALL {
         let file = p.files[role as usize].as_deref();

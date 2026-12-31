@@ -326,8 +326,8 @@ impl<'a> Writer<'a> {
             return from.wrong(e.at, "<pattern> has no name");
         }
         let Some(versions) = self.defs.get(name) else {
-            let hint = "if it is one of the game's patterns folder, give that with --patterns";
-            return from.wrong(e.at, format!("there is no pattern '{name}'; {hint}"));
+            let hint = "nor in the loose folders SKSE\\Plugins\\hdtSkinnedMeshConfigs\\patterns";
+            return from.wrong(e.at, format!("there is no pattern '{name}' here, {hint}"));
         };
         let def = match (versions.get(version), versions.len()) {
             (Some(d), _) => d,

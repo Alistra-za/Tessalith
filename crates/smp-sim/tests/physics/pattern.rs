@@ -213,7 +213,7 @@ fn patterns_for_all_files() {
     );
     assert!(gets("<pattern name='cape'/>", &[("a.xml", &mine)])
         .unwrap_err()
-        .contains("--patterns"));
+        .contains("hdtSkinnedMeshConfigs\\patterns"));
     let two = bone("c", "version='1'", "v1") + &bone("c", "version='2'", "v2");
     assert_eq!(
         gets("<pattern name='c' version='2'/>", &[("a.xml", &two)])

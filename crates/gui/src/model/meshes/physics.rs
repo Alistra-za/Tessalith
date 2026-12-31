@@ -4,7 +4,7 @@
 use super::nif_edit::next_key;
 use super::{MeshesModel, ScanTarget};
 use crate::model::picker::{Picker, PickerKind, PickerPurpose, PickerSpec};
-use crate::model::viewport3d::{read_file, Content, FileSource, MeshSpec};
+use crate::model::viewport3d::{read_file, Content, FileSource, MeshSpec, V3State};
 use crate::nif_cmd::worn::Worn;
 use crate::nif_cmd::Lookup;
 use eframe::egui;
@@ -28,6 +28,7 @@ use std::sync::Arc;
 const FPS: f32 = 60.0;
 /// A slow frame gets no more than these; the rest of its time is dropped.
 const MOST_STEPS: u32 = 4;
+pub const OLD_CPU: &str = "Physics needs a processor with AVX2 and FMA";
 const PATTERNS: &str = "SKSE\\Plugins\\hdtSkinnedMeshConfigs\\patterns";
 
 /// The files that physics needs besides the mesh.
@@ -169,8 +170,9 @@ impl Physics {
             kind: PickerKind::File {
                 filter: role.kind(),
             },
-            start: start.filter(|p| p.is_dir()),
-            start_candidates: Vec::new(),
+            start: None,
+            // Looked at off the window's thread: the drive may be gone.
+            start_candidates: start.into_iter().collect(),
         };
         self.picker
             .request(ctx, PickerPurpose::Physics(role), None, spec);
@@ -257,6 +259,19 @@ impl MeshesModel {
         }
     }
 
+    /// The mesh that stands in motion in the view, as it was picked.
+    pub(super) fn moving_mesh(&self) -> Option<&MeshSpec> {
+        let p = self.physics.as_ref().filter(|p| self.shows(p))?;
+        Some(&p.mesh)
+    }
+
+    /// Ends the physics of a mesh that the view has no more. Also for a frame that draws no 3D view.
+    pub fn end_stale_physics(&mut self) {
+        if self.physics.as_ref().is_some_and(|p| !self.shows(p)) {
+            self.physics = None;
+        }
+    }
+
     /// Whether the view still has what `p` runs for. Another mesh, the other side or Edit put something else there.
     fn shows(&self, p: &Physics) -> bool {
         match self.v3.content() {
@@ -269,12 +284,10 @@ impl MeshesModel {
     /// One drawn frame, `dt` after the one before. Call it right before the view is drawn, so that it shows the places
     /// that came in.
     pub fn tick_physics(&mut self, dt: f32) {
+        self.end_stale_physics();
         let Some(mut p) = self.physics.take() else {
             return;
         };
-        if !self.shows(&p) {
-            return;
-        }
         for picked in p.picker.take() {
             let (PickerPurpose::Physics(role), Some(path)) = (picked.purpose, picked.path) else {
                 continue;
@@ -316,6 +329,11 @@ impl MeshesModel {
                 p.due = (p.due - steps as f32 / FPS).min(1.0 / FPS);
             }
         }
+        // Nothing is drawn until the view gets new content, and it says so itself.
+        if matches!(self.v3.state, V3State::Error(_)) {
+            p.playing = false;
+            p.places = None;
+        }
         // False until the view has loaded what `Ready` brought.
         if let Some(places) = &p.places {
             if self.v3.set_places(places.clone()) {
@@ -336,6 +354,9 @@ struct Job {
 struct Gone;
 
 fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), String> {
+    if !smp_sim::runs_here() {
+        return Err(OLD_CPU.into());
+    }
     let say = |t: Told| tell.send(t).map_err(|_| Gone);
     let on_disk = match &job.mesh.nif {
         FileSource::Loose(p) => p.clone(),
@@ -383,8 +404,12 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
     let header = Header::parse(&bytes).map_err(|e| e.to_string())?;
     let parsed = job.mesh.parse(&bytes);
     let rig = Rig::new(&header, &bytes, &parsed);
-    // The mesh's nodes that the actor has, each with its place in the tree.
+    // The mesh's nodes that the actor has, each with its place in the tree. By name what the merge passes over: a skin
+    // finds its bones so.
     let known = |block: &u32| {
+        if let Some(at) = part.node(*block) {
+            return Some((*block, at));
+        }
         let name = read_net(&header, &bytes, *block as usize).ok()?.name;
         let name = String::from_utf8_lossy(header.string(name)?);
         Some((*block, tree.find(&part, &name)?))
