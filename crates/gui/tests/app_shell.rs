@@ -6977,11 +6977,16 @@ fn every_folder_choice_thrown_away_is_told_in_either_order() {
             exclude_files: vec![],
         };
         m.show_question_for_tests(options, vec![]);
-        for gate in &gates {
+        // Each look keeps its hook until its answer is queued.
+        let looks = gates.each_ref().map(|gate| {
             let gate = gate.clone();
-            m.look_gate = Some(Arc::new(move || drop(gate.lock())));
+            let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || drop(gate.lock()));
+            let look = Arc::downgrade(&hook);
+            m.look_gate = Some(hook);
             m.drop_folders(&[d.path().to_path_buf()]);
-        }
+            m.look_gate = None;
+            look
+        });
         match first {
             Some(first) => {
                 for i in [first, 1 - first] {
@@ -6991,9 +6996,13 @@ fn every_folder_choice_thrown_away_is_told_in_either_order() {
             }
             None => {
                 held = [None, None];
-                // Both answers are in before the next frame polls.
-                std::thread::sleep(Duration::from_millis(500));
-                app_harness::settle(&mut h, 10);
+                // Both answers are in before the one frame that polls them.
+                let end = Instant::now() + Duration::from_secs(30);
+                while looks.iter().any(|l| l.strong_count() > 0) {
+                    assert!(Instant::now() < end, "the looks never answered");
+                    std::thread::yield_now();
+                }
+                h.step();
             }
         }
         let said = (h.state().model.messages.entries())
