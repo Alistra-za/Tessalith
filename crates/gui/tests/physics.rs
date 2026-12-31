@@ -694,6 +694,9 @@ fn a_missing_file_can_be_chosen() {
         }
         s.settle();
         assert!(s.error().contains(&gone), "{role:?}: {}", s.error());
+        let files = &s.m.physics.as_ref().unwrap().files;
+        let took = files.iter().flatten().any(|f| f.starts_with(&mine));
+        assert!(!took, "{role:?}: {files:?}");
     }
     // What was chosen counts until the physics is closed.
     assert_eq!(choose(&mut s, Role::Pose, "rest.hkx"), (1, String::new()));

@@ -448,8 +448,7 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
         .get(&block)
         .ok_or("a node without a place")?;
     // As the actor has it: the mesh may have it in another size, and `seen` leaves a stretch out.
-    let size = |node: usize| tree.place(node, 1.0).scale;
-    let rest = sized(&world(&rig.graph, block, rest), size(near));
+    let rest = sized(&world(&rig.graph, block, rest), tree.place(near, 1.0).scale);
 
     let notes = system.notes.iter().chain(&rig.notes).cloned().collect();
     let nif = Arc::new(parsed);
@@ -478,10 +477,7 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
             // From the first one, before anything has moved.
             let rest = *base.get_or_insert_with(|| match near == anchor {
                 true => rest,
-                false => {
-                    let at = seen(&tree, &system, 1.0, &shot, near)[anchor];
-                    sized(&mul(&rest, &at), size(anchor))
-                }
+                false => mul(&rest, &seen(&tree, &system, 1.0, &shot, near)[anchor]),
             });
             let at = seen(&tree, &system, 1.0, &shot, anchor);
             let mut graph = rig.graph.clone();
