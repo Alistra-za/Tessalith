@@ -3679,7 +3679,10 @@ pub(crate) fn resolve_file_read_by(
     let mut d = decide_subtype_with(ctx, f, gras_diffuse);
     // Note DY (rulings 12, 13): a hand-set helper role on an image wins over its name and a requested sub-type;
     // `none` makes it an ordinary file.
-    let role = (f.input.kind == crate::discover::InputKind::Image)
+    let role = f
+        .input
+        .kind
+        .is_image()
         .then(|| helper_requested(ctx, f.input).role)
         .flatten();
     match role {

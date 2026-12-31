@@ -82,7 +82,7 @@ fn member_file<'a>(
     want: fn(&str) -> bool,
 ) -> Option<&'a InputFile> {
     set.members.iter().map(|&i| &cx.files[i]).find(|f| {
-        f.kind == kind
+        f.kind.is_image() == kind.is_image()
             && base_and_suffix(&f.rel, cx.aliases)
                 .and_then(|(_, s)| s)
                 .is_some_and(|s| want(&s))

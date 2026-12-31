@@ -4,7 +4,7 @@
 //! packing (`pack::recipes_for_sel`).
 use super::{AlphaTarget, FillJob, FillTarget, HelperRole, HelperSel};
 use crate::config::{Category, RawMap, Subtype, Target};
-use crate::discover::{InputFile, InputKind};
+use crate::discover::InputFile;
 use crate::group::TextureSet;
 use crate::pack::common_size;
 use crate::pack::file_name as name;
@@ -192,7 +192,7 @@ pub fn plan_fills(
         let mut helpers = vec![];
         for f in set.members.iter().chain(&set.shares).map(|&i| &files[i]) {
             // Ruling 12: images only.
-            if f.kind != InputKind::Image {
+            if !f.kind.is_image() {
                 continue;
             }
             let sel = helper_requested(ctx, f);

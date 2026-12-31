@@ -611,7 +611,7 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
         reports.iter().for_each(print_dds_info);
         out_raw!("{}", in_folders.text());
     };
-    if !found.files.iter().any(|f| f.kind == InputKind::Image) {
+    if !found.files.iter().any(|f| f.kind.is_image()) {
         let (any_dds, unread) = (!dds.is_empty(), found.unreadable());
         let plan = quiet_plan(&engine, req, found, checked.file_entries);
         let _quiet = progress.as_ref().map(Progress::finish);

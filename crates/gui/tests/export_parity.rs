@@ -3749,6 +3749,55 @@ fn named_shader_applies_to_the_whole_set() {
     named_normal(&["--set", "set:steel.shader=pbr"]);
 }
 
+/// A rule's helper selector is skipped. A file's is legal. Neither can
+/// turn a finished recipe back into raw material. Mips prove both matched.
+#[test]
+fn folder_pack_keeps_its_recipe_under_a_helper_rule() {
+    for role in ["none", "roughness"] {
+        let rule = format!("[[rules]]\nmatch.glob='**/*_rmaos.png'\noverrides.helper.role='{role}'\noverrides.mips.levels='none'\n");
+        let file = format!(
+            "[files.'textures/pbr/a/steel_rmaos.png']\nhelper.role='{role}'\nmips.levels='none'\n"
+        );
+        for (settings, skipped) in [(rule, true), (file, false)] {
+            let d = tempfile::tempdir().unwrap();
+            let at = long(d.path());
+            named_project(&at, "steel steel_n steel_roughness steel_ao", &settings, "");
+            let r = compare_dds(&at, &[]);
+            assert_eq!(
+                r.skipped_settings
+                    .iter()
+                    .any(|s| s.contains("overrides.helper")),
+                skipped,
+                "{r:?}"
+            );
+            let pack = |folder: &str| {
+                let records = crate::command_run::records(&at.join(folder));
+                let (_, row, _) = records
+                    .into_iter()
+                    .find(|(_, _, path)| path.ends_with("steel_rmaos.dds"))
+                    .unwrap();
+                assert_eq!(row["provenance"]["subtype"], "recipe:rmaos");
+                assert_eq!(row["profile"]["mips"]["levels"], "none");
+                assert_eq!(row["sources"].as_array().unwrap().len(), 2);
+                row
+            };
+            let (converted, exported) = (pack("converted"), pack("out"));
+            for field in [
+                "profile",
+                "provenance",
+                "profile_sha256",
+                "output_sha256",
+                "encode_version",
+            ] {
+                assert_eq!(
+                    converted[field], exported[field],
+                    "{field}, helper.role={role}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn named_raw_file_is_not_a_pack_with_the_same_name() {
     let d = tempfile::tempdir().unwrap();

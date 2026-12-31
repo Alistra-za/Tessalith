@@ -923,3 +923,58 @@ fn an_inherited_default_and_the_tag_of_a_kept_format_are_not_dropped() {
         assert_eq!(j.warnings.iter().find(note), None, "{st:?}");
     }
 }
+
+#[test]
+fn virtual_image_reads_the_same_helper_role_as_an_image() {
+    let first = input("textures/a/steel_roughness.png");
+    let packed = engine::pack::plan::virtual_input(&first, engine::pack::RecipeKind::Rmaos);
+    let registry = PresetRegistry::builtin().unwrap();
+    let set = TextureSet {
+        key: "steel".into(),
+        members: vec![0],
+        suffixes: ["rmaos".to_string()].into(),
+        shared_skin: false,
+        shares: vec![],
+    };
+    let analysis = analyse(&Rgba32F::new(4, 4, [0.5; 4]), &RGBA8);
+    for role in ["none", "roughness"] {
+        let flag = parse_set(&format!("file:**/*_rmaos.png.helper.role={role}")).unwrap();
+        let ctx = ResolveCtx {
+            target: Target::Cs,
+            registry: &registry,
+            preset: "cs-quality",
+            user_config: None,
+            project_config: None,
+            overrides: &[flag],
+            accept: AcceptSuggestions::High,
+            allow: &BTreeSet::new(),
+            files: &NO_FILE_SCOPES,
+            shaders: &NO_SHADERS,
+            mesh_alpha: &NO_MESH_ALPHA,
+            edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
+        };
+        let resolve = |input| {
+            resolve_file(
+                &ctx,
+                &FileFacts {
+                    input,
+                    suffix: Some("rmaos"),
+                    alias: None,
+                    set: &set,
+                    analysis: &analysis,
+                    info: &RGBA8,
+                },
+            )
+            .status
+        };
+        let mut image = packed.clone();
+        image.kind = InputKind::Image;
+        let expected = resolve(&image);
+        assert_eq!(
+            matches!(expected, JobStatus::PackingInput { .. }),
+            role == "roughness"
+        );
+        assert_eq!(resolve(&packed), expected, "helper.role={role}");
+    }
+}

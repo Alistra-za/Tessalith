@@ -187,8 +187,7 @@ pub fn is_fuzz_stem(stem: &str) -> bool {
 /// Whether `f` is a fuzz map image (`is_fuzz_stem`), the file the fuzz reading decides. A kept DDS of that name is not
 /// one: it is never planned.
 pub fn is_fuzz_map_image(f: &InputFile) -> bool {
-    f.kind == InputKind::Image
-        && is_fuzz_stem(&f.rel.file_stem().unwrap_or_default().to_string_lossy())
+    f.kind.is_image() && is_fuzz_stem(&f.rel.file_stem().unwrap_or_default().to_string_lossy())
 }
 
 /// Fuzz-1a: the `<base>_f.dds` beside its Discover output that a PBR-read fuzz map `m` writes (`policy`'s
@@ -823,7 +822,7 @@ pub fn real_rival(
         .map_or("", |(_, r)| r)
         .to_ascii_lowercase();
     let real = split_suffix_with(real_stem, &BTreeMap::new()).suffix;
-    let image = real_kind == InputKind::Image;
+    let image = real_kind.is_image();
     match (role.as_str(), real.as_deref()) {
         ("p", Some("p")) | ("height", Some("p" | "m")) => true,
         // Note CO103: on cs, pack planning reads a pre-packed image's B by content instead.

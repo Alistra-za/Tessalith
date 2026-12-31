@@ -29,6 +29,14 @@ pub enum InputKind {
     Virtual,
 }
 
+impl InputKind {
+    /// Packed and derived images use the same policy as source images.
+    /// Only named-file overrides distinguish their borrowed paths.
+    pub fn is_image(self) -> bool {
+        matches!(self, Self::Image | Self::Virtual)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct InputFile {
     /// The file as given (or found under a given folder).
@@ -337,7 +345,7 @@ pub(crate) fn skipped_sources(
             !hit
         });
     }
-    let deep = !p.files.iter().any(|f| f.kind == InputKind::Image);
+    let deep = !p.files.iter().any(|f| f.kind.is_image());
     let mut queue: VecDeque<_> = p.outputs.values().map(|p| (p.clone(), p)).collect();
     let mut counts = BTreeMap::new();
     let mut left = if deep { 2000 } else { usize::MAX };

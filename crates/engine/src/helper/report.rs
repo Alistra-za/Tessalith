@@ -4,7 +4,7 @@ use super::plan::{accepts, plain, reads_packed_hair, FillPlan};
 use super::{AlphaTarget, FillTarget, HelperRead, HelperRole};
 use crate::codes::Code;
 use crate::config::{PackRecipe, RawMap, Target};
-use crate::discover::{InputFile, InputKind};
+use crate::discover::InputFile;
 use crate::group::TextureSet;
 use crate::pack::file_name;
 use crate::pack::plan::{chosen_skin, raw_role, written_recipes};
@@ -194,7 +194,7 @@ pub fn reports(
             .members
             .iter()
             .map(|&i| (i, &files[i]))
-            .filter(|(_, f)| f.kind == InputKind::Image)
+            .filter(|(_, f)| f.kind.is_image())
             .collect();
         members.sort_by(|(_, a), (_, b)| file_name(&a.path).cmp(&file_name(&b.path)));
         for (i, f) in members {

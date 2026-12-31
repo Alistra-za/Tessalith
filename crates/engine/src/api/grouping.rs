@@ -266,7 +266,7 @@ pub(crate) fn waiting_images(
                     pack::plan::raw_role(f).is_some() || pack::plan::is_skin_f(ctx, &predicted, f)
                 }
             };
-            if f.kind == InputKind::Image && writes_nothing {
+            if f.kind.is_image() && writes_nothing {
                 waits.insert(f.path.clone());
             }
         }
@@ -284,7 +284,8 @@ pub(crate) fn skin_fuzz(ctx: &ResolveCtx, set: &TextureSet, files: &[InputFile])
 
 /// Note DY: an image's hand-set `helper.role`.
 pub(crate) fn hand_role(ctx: &ResolveCtx, f: &InputFile) -> Option<crate::helper::HelperRole> {
-    (f.kind == InputKind::Image)
+    f.kind
+        .is_image()
         .then(|| crate::policy::helper_requested(ctx, f).role)
         .flatten()
 }
@@ -478,7 +479,7 @@ pub(crate) fn set_is_pbr(target: Target, set: &TextureSet, files: &[InputFile]) 
     let &first = set
         .members
         .iter()
-        .find(|&&i| files[i].kind == InputKind::Image)
+        .find(|&&i| files[i].kind.is_image())
         // Note FI2: an all-DDS set resolves too; `first` only feeds `is_pbr_set`'s game path.
         .or_else(|| set.members.first())?;
     Some(is_pbr_set(&SuggestContext {
