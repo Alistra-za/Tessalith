@@ -35,6 +35,14 @@ impl FromStr for TargetId {
 }
 
 impl TargetId {
+    pub fn builtin(&self) -> Option<Target> {
+        match self.as_str() {
+            "cs" => Some(Target::Cs),
+            "vanilla" => Some(Target::Vanilla),
+            _ => None,
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -46,7 +54,7 @@ pub enum Swap {
     ByAlpha { opaque: Format, alpha: Format },
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct TargetRules {
     pub id: TargetId,
     pub name: String,
@@ -83,6 +91,17 @@ pub enum Chosen {
 pub enum TargetProblem {
     Missing(BrokenTarget),
     Broken(BrokenTarget),
+}
+
+impl std::fmt::Display for TargetProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Broken(e) | Self::Missing(e)) = self;
+        write!(f, "{}", e.file.display())?;
+        if let Some(line) = e.line {
+            write!(f, ":{line}")?;
+        }
+        write!(f, ": {}", e.reason)
+    }
 }
 
 impl Targets {
@@ -155,10 +174,8 @@ impl Targets {
 
     /// A broken custom file never selects its base.
     pub fn choose(&self, id: &TargetId) -> Result<Chosen, TargetProblem> {
-        match id.as_str() {
-            "cs" => return Ok(Chosen::Builtin(Target::Cs)),
-            "vanilla" => return Ok(Chosen::Builtin(Target::Vanilla)),
-            _ => {}
+        if let Some(t) = id.builtin() {
+            return Ok(Chosen::Builtin(t));
         }
         if let Some(rules) = self.rules.get(id) {
             return Ok(Chosen::Custom(Arc::clone(rules)));

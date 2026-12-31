@@ -1487,3 +1487,53 @@ fn inspect_names_the_set_of_a_failed_recipe() {
     let set = failed[0]["set"].as_str().unwrap_or_default();
     assert!(set.ends_with("boomiron"), "{set:?}");
 }
+
+#[test]
+fn validate_checks_the_actual_format_and_header_against_the_target_file() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let exe = root.join("sdc.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_sdc"), &exe).unwrap();
+    std::fs::create_dir(root.join("targets")).unwrap();
+    std::fs::write(
+        root.join("targets/test.toml"),
+        r#"schema_version=1
+name="Test"
+based_on="vanilla"
+dx10_header=false
+[formats]
+allow=["bc1","bc3","rgba8","r8"]
+[formats.replace]
+bc7={opaque="bc1",alpha="bc3"}
+bc4="r8"
+bc5="bc1"
+"#,
+    )
+    .unwrap();
+    for (name, fmt, form, exit) in [
+        ("opaque", "bc1", "auto", 0),
+        ("wrong", "bc1", "dx10", 4),
+        ("excluded", "bc7", "auto", 4),
+    ] {
+        let dds = converted_rgba(
+            root,
+            name,
+            |_, _| 255,
+            &[
+                "--set",
+                "subtype=diffuse",
+                "--set",
+                &format!("format={fmt}"),
+                "--set",
+                &format!("header={form}"),
+            ],
+        );
+        let o = std::process::Command::new(&exe)
+            .args(["validate", "--target", "test", "--subtype", "diffuse"])
+            .arg(dds)
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), exit, "{} {}", text(&o.stdout), text(&o.stderr));
+        assert_eq!(text(&o.stdout).contains("FMT-TARGET-FORBIDS"), exit == 4);
+    }
+}

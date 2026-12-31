@@ -54,6 +54,7 @@ fn resolve_img(
     let overrides: Vec<_> = sets_cli.iter().map(|s| parse_set(s).unwrap()).collect();
     let allow: BTreeSet<Code> = allow.iter().copied().collect();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",

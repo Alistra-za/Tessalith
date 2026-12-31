@@ -38,6 +38,7 @@ pub(crate) struct Prepared {
     pub(crate) user_config: Option<Arc<ConfigFile>>,
     pub(crate) project_config: Option<ConfigFile>,
     pub(crate) target: Target,
+    pub(crate) rules: Option<Arc<crate::target_file::TargetRules>>,
     pub(crate) target_src: Provenance,
     pub(crate) preset_id: String,
     pub(crate) files: Arc<Vec<InputFile>>,
@@ -76,7 +77,7 @@ impl Prepared {
     pub(crate) fn ctx(&self) -> ResolveCtx<'_> {
         base_ctx(
             &self.req,
-            self.target,
+            (self.target, self.rules.as_deref()),
             &self.registry,
             &self.preset_id,
             self.user_config.as_deref(),
@@ -228,6 +229,7 @@ impl Engine {
             user_config,
             project_config,
             target,
+            rules,
             target_src,
             preset_id,
             warnings,
@@ -339,6 +341,7 @@ impl Engine {
                 &GroupInputs {
                     req,
                     target,
+                    rules: rules.as_deref(),
                     registry: &registry,
                     preset_id: &preset_id,
                     user_config: user_config.as_ref(),
@@ -364,7 +367,7 @@ impl Engine {
         }
         let ctx = base_ctx(
             req,
-            target,
+            (target, rules.as_deref()),
             &registry,
             &preset_id,
             user_config.as_ref(),
@@ -501,6 +504,7 @@ impl Engine {
             user_config: user_config.map(Arc::new),
             project_config,
             target,
+            rules,
             target_src,
             preset_id,
             files: Arc::new(files),

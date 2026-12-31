@@ -6,7 +6,10 @@
 //! `[files]` entries (DECISIONS N2) → `--set` (unscoped, then sub-type-scoped, then file-scoped, each in
 //! command-line order).
 use std::fmt::Write as _;
+mod target;
+use crate::target_file::TargetRules;
 use std::sync::OnceLock;
+pub use target::availability_with;
 
 use crate::analyse::{Analysis, NORMAL_LEN_TOL};
 use crate::codes::{Code, Severity, Warning};
@@ -35,6 +38,8 @@ pub enum AcceptSuggestions {
 }
 
 pub struct ResolveCtx<'a> {
+    /// File limits over the base target. Built-in targets need no further checks.
+    pub rules: Option<&'a TargetRules>,
     pub target: Target,
     pub registry: &'a PresetRegistry,
     /// The batch preset.
@@ -323,6 +328,9 @@ fn matching<'a>(
 
 /// Whether `code` is acknowledged for this file: batch-wide `--allow`, or the file's own `allow`.
 pub fn allowed(ctx: &ResolveCtx, f: &FileFacts, code: Code) -> bool {
+    if code == Code::FmtTargetForbids {
+        return false;
+    }
     if ctx.allow.contains(&code) {
         return true;
     }
@@ -735,6 +743,8 @@ struct FormatSources {
     preset_layer: bool,
     /// Note NC5 (P1): the last layer that set `format` was the preset chain's (`ResolvedJob::format_from_preset`).
     format_from_preset: bool,
+    header_rule_from_preset: bool,
+    tag_rule_from_preset: bool,
     /// While the tag is the `n/a` that a rule set together with an HDR format: the tag below it with where that came from.
     hdr_rule: Option<HdrTag<Provenance>>,
 }
@@ -826,6 +836,8 @@ fn apply(
         sources.filter.note(&p, reach);
         if p == "format" {
             sources.format_from_preset = sources.preset_layer;
+        } else if p == TAG_KEY {
+            sources.tag_rule_from_preset = sources.preset_layer;
         }
         prov.insert(p, source.clone());
     }
@@ -978,6 +990,7 @@ type Layered = (
     Option<bool>,
     &'static str,
     Vec<(String, Value, Provenance)>,
+    Option<(Format, Format)>,
 );
 
 /// Applies BC3 colour-only storage after format and alpha are settled. Returns the layered 1-bit-alpha flag
@@ -1218,6 +1231,9 @@ fn layered_profile_with(
         sources.preset_layer = n < chain.len();
         let reach = if sources.preset_layer { GENERIC } else { FILE };
         for (i, r) in matching(rules, f, Some(st), rule_alpha) {
+            if ctx.rules.is_some() && r.overrides.get("header").is_some() {
+                sources.header_rule_from_preset = sources.preset_layer;
+            }
             let source = Provenance::Rule(format!("{src}#{i}"));
             let patch = without_refused(
                 own,
@@ -1432,6 +1448,9 @@ fn layered_profile_with(
     if matches!(prov.get("format"), Some(Provenance::AnalysisFact(_))) {
         sources.format_from_preset = false;
     }
+    let replacement = ctx
+        .rules
+        .and_then(|rules| target::apply_rules(rules, &mut profile, &prov, &sources));
     let bc1_alpha_before_storage = resolve_bc3_storage(&mut profile);
     // Note FM43: a built-in preset's `perceptual` default (vanilla diffuse) yields to data alpha, which would refuse it
     // (FMT-PERCEPTUAL-DATA); an explicit `perceptual = true` is kept and reported.
@@ -1507,6 +1526,7 @@ fn layered_profile_with(
         bc1_alpha_before_storage,
         filter_from.map_or(FILTER_KEY, |(key, _)| key),
         dropped_inherited,
+        replacement,
     ))
 }
 
@@ -2180,6 +2200,9 @@ pub struct ResolvedJob {
     /// (a preset may be named `project` or `user`). Not serialised: the JSON stays as it was.
     #[serde(skip)]
     pub format_from_preset: bool,
+    /// Preset format and replacement before storage. Only for the run's notices (Note XE).
+    #[serde(skip)]
+    pub target_replacement: Option<(Format, Format)>,
     /// Note RJ18: an explicit layer set `channels.flip_green`, so it decides the green direction whatever
     /// `green_convention` says. Recorded before a stated OpenGL sets the flip itself. Not serialised: the JSON stays as it
     /// was.
@@ -2301,6 +2324,7 @@ impl ResolvedJob {
             entries: vec![],
             unknown_suffix: false,
             format_from_preset: false,
+            target_replacement: None,
             flip_green_forced: false,
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
@@ -2966,8 +2990,12 @@ pub fn cs_skin_loader_ok(st: Subtype, f: Format) -> bool {
 /// `check_profile` raises nothing blocking or worse for from the format and tag alone. Empty for a sub-type
 /// unavailable under `target` (CFG-UNAVAILABLE: nothing is written).
 pub fn allowed_encodings(st: Subtype, target: Target) -> Vec<(Format, ColorTag)> {
+    encoding_pairs(st, target).to_vec()
+}
+
+fn encoding_pairs(st: Subtype, target: Target) -> &'static [(Format, ColorTag)] {
     if availability(target, st) != Availability::Available {
-        return vec![];
+        return &[];
     }
     // Pickers ask per texture and per option, and a list depends on (type, target) alone: a rule that reads anything
     // else ends this table.
@@ -2987,7 +3015,7 @@ pub fn allowed_encodings(st: Subtype, target: Target) -> Vec<(Format, ColorTag)>
                 .filter(|&(f, t)| pair_allowed(st, target, f, t, true))
                 .collect()
         })
-        .clone()
+        .as_slice()
 }
 
 /// Whether `allowed_encodings` lists `(f, t)` for an available `st`. `alpha_removed` is whether the texture's alpha is
@@ -3005,7 +3033,14 @@ fn pair_allowed(st: Subtype, target: Target, f: Format, t: ColorTag, alpha_remov
 /// A sub-type unavailable under the target (spec §3.1, §4.2) reports CFG-UNAVAILABLE only: that profile is never
 /// written, so its format, tag, alpha and dimension checks would be a cascade of the one root cause.
 pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Warning> {
-    check_profile_with(p, f, alpha_explicit, "mips.filter")
+    check_profile_with(
+        p,
+        f,
+        alpha_explicit,
+        "mips.filter",
+        availability(p.target, p.subtype),
+        None,
+    )
 }
 
 /// [`check_profile`], naming `filter_key` where it blames the filter (Note NQ5).
@@ -3014,11 +3049,13 @@ fn check_profile_with(
     f: &FileFacts,
     alpha_explicit: bool,
     filter_key: &str,
+    available: Availability,
+    rules: Option<&TargetRules>,
 ) -> Vec<Warning> {
     use Code::*;
     let a = f.analysis;
     let st = p.subtype;
-    if let Availability::Unavailable { fallback } = availability(p.target, st) {
+    if let Availability::Unavailable { fallback } = available {
         let fix = match fallback {
             Some(fb) => format!(
                 "accept the fallback {} with --allow CFG-UNAVAILABLE",
@@ -3028,7 +3065,10 @@ fn check_profile_with(
         };
         return vec![Warning::new(
             CfgUnavailable,
-            format!("{} is unavailable under {:?}; {fix}", st.id(), p.target),
+            match rules {
+                Some(r) => format!("{} is unavailable under {}. {fix}", st.id(), r.name),
+                None => format!("{} is unavailable under {:?}; {fix}", st.id(), p.target),
+            },
         )];
     }
     let mut w = vec![];
@@ -3618,10 +3658,10 @@ pub(crate) fn resized_warning(from: (u32, u32), to: (u32, u32), p: &Profile) -> 
 }
 
 /// Whether `--allow` can lift the blocking `code` of `job`: CFG-UNAVAILABLE only where the type has a fallback to accept,
-/// FMT-CS-SKIN-LOADER never (the file would load as nothing in CS).
+/// FMT-CS-SKIN-LOADER and FMT-TARGET-FORBIDS never (the reader cannot use that output).
 pub fn allow_lifts(job: &ResolvedJob, code: Code) -> bool {
     match code {
-        Code::FmtCsSkinLoader => false,
+        Code::FmtCsSkinLoader | Code::FmtTargetForbids => false,
         Code::CfgUnavailable => matches!(
             availability(job.profile.target, job.profile.subtype),
             Availability::Unavailable { fallback: Some(_) }
@@ -3655,7 +3695,7 @@ fn packing_input_job(
     role: RawMap,
     hand: bool,
 ) -> ResolvedJob {
-    let profile = ctx.registry.base_profile(ctx.target, Subtype::GenericData);
+    let profile = ctx.placeholder(Subtype::GenericData);
     let msg = if hand {
         format!(
             "helper.role = \"{}\": a channel-packing input, not converted on its own; set helper.role = \"none\" to convert it alone",
@@ -3944,6 +3984,7 @@ fn default_bc5_normal(
     if p.subtype != Subtype::PbrNormal
         || p.target != Target::Cs
         || p.format != Format::Bc7
+        || ctx.rules.is_some_and(|r| !r.allow.contains(&Format::Bc5))
         || field_explicit(ctx, prov, "format")
         || p.mips.normal_base == NormalBase::Keep
         || (p.alpha.policy != AlphaPolicy::Remove && written_alpha(p, f.analysis).varying)
@@ -4004,7 +4045,8 @@ fn resolve_unhinted(
     let mut subtype_prov = d.provenance.clone();
     let mut fallback_note = None;
     if allowed(ctx, f, Code::CfgUnavailable) {
-        if let Availability::Unavailable { fallback: Some(fb) } = availability(ctx.target, subtype)
+        if let Availability::Unavailable { fallback: Some(fb) } =
+            availability_with(ctx.target, subtype, ctx.rules)
         {
             let msg = format!(
                 "{} is unavailable under {:?}; resolved as its fallback {} (--allow CFG-UNAVAILABLE)",
@@ -4031,12 +4073,13 @@ fn resolve_unhinted(
         bc1_alpha_before_storage,
         filter_key,
         dropped_inherited,
+        target_replacement,
     ) = match layered_profile_with(ctx, f, subtype, false, inherit) {
         Ok(v) => v,
         Err(e) => {
             // Engine::plan (Task 37) validates presets, configs and rules up front, so this path is rare. The
             // placeholder profile comes from `sdc-base`, which user presets cannot replace.
-            let fallback = ctx.registry.base_profile(ctx.target, subtype);
+            let fallback = ctx.placeholder(subtype);
             return ResolvedJob {
                 suggestions: d.suggestions,
                 warnings: vec![Warning::new(Code::CfgInvalid, e.to_string())],
@@ -4066,7 +4109,8 @@ fn resolve_unhinted(
     provenance.insert("category".into(), subtype_prov);
     // An unavailable sub-type is blocked by CFG-UNAVAILABLE alone (`check_profile`); the alpha meaning and green
     // convention of a profile that is never written are not asked for.
-    let available = availability(profile.target, profile.subtype) == Availability::Available;
+    let type_availability = availability_with(profile.target, profile.subtype, ctx.rules);
+    let available = type_availability == Availability::Available;
     // Spec §3.3/§5.2: a mesh-dependent alpha meaning is unconfirmed unless an explicit layer (a user or project
     // preset, a config, a rule or --set) chose the policy; built-in defaults do not count.
     if available
@@ -4127,7 +4171,12 @@ fn resolve_unhinted(
         alpha_policy_explicit(ctx, &provenance)
             && provenance.get("alpha.policy") != Some(&Provenance::Analysis),
         filter_key,
+        type_availability,
+        ctx.rules,
     ));
+    if let Some(rules) = ctx.rules.filter(|_| available) {
+        target::judge(rules, ctx, &profile, &provenance, &mut warnings);
+    }
     if let Inherit::Filled(normal) = inherit {
         let source = normal.warnings.iter().filter(|w| of_source_normal(w));
         warnings.extend(source.cloned());
@@ -4163,11 +4212,14 @@ fn resolve_unhinted(
     if let Some(r) = green_note {
         warnings.push(Warning::new(Code::InGreenUnstated, r));
     }
-    // `--allow` turns a blocking code into a warning, but for the two `allow_lifts` knows (CFG-UNAVAILABLE is
+    // `--allow` turns a blocking code into a warning, except where `allow_lifts` refuses it (CFG-UNAVAILABLE is
     // acknowledged by accepting a fallback, above). Warnings that `check_profile` raised to error stay errors.
     for w in &mut warnings {
         if w.severity == Severity::Blocking
-            && !matches!(w.code, Code::CfgUnavailable | Code::FmtCsSkinLoader)
+            && !matches!(
+                w.code,
+                Code::CfgUnavailable | Code::FmtCsSkinLoader | Code::FmtTargetForbids
+            )
             && allowed(ctx, f, w.code)
         {
             w.severity = Severity::Warning;
@@ -4197,6 +4249,7 @@ fn resolve_unhinted(
         suffix_alias,
         unknown_suffix,
         format_from_preset,
+        target_replacement,
         flip_green_forced,
         bc1_alpha_before_storage,
         hdr_source,
@@ -4522,6 +4575,7 @@ mod tests {
         let allow = BTreeSet::new();
         let typed = [crate::overrides::parse_set("file:**/a_n.png.subtype=pbr_normal").unwrap()];
         let ctx = ResolveCtx {
+            rules: None,
             target: Target::Cs,
             registry: &registry,
             preset: "cs-quality",
@@ -4594,6 +4648,7 @@ mod tests {
         let registry = PresetRegistry::builtin().unwrap();
         let allow = BTreeSet::new();
         let ctx = ResolveCtx {
+            rules: None,
             target: Target::Cs,
             registry: &registry,
             preset: "cs-quality",

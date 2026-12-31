@@ -49,6 +49,7 @@ fn run_info(
     let overrides: Vec<_> = sets_cli.iter().map(|s| parse_set(s).unwrap()).collect();
     let allow: BTreeSet<Code> = allow.iter().copied().collect();
     let ctx = ResolveCtx {
+        rules: None,
         target,
         registry: &reg,
         preset: default_preset_for(target),
@@ -113,6 +114,7 @@ fn run_picked(
         },
     )]);
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: default_preset_for(Target::Cs),
@@ -641,6 +643,7 @@ fn run_with(
     let overrides: Vec<_> = sets_cli.iter().map(|s| parse_set(s).unwrap()).collect();
     let allow = BTreeSet::new();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: reg,
         preset,
@@ -1156,6 +1159,7 @@ fn preset_alpha_policy_counts_as_explicit() {
         info: &RGBA8,
     };
     let ctx = |preset| ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset,
@@ -1422,6 +1426,7 @@ fn allow_cfg_unavailable_accepts_fallbacks_only() {
     let overrides = sets(&["subtype=complex_material"]);
     let allow_set: BTreeSet<Code> = [Code::CfgUnavailable].into();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Vanilla,
         registry: &reg,
         preset: "vanilla-quality",
@@ -1516,6 +1521,7 @@ fn builtin_presets_never_confirm_mesh_alpha() {
             let overrides = sets(&[&format!("subtype={st}")]);
             // resolved under cs so pbr_albedo is available and the alpha gate alone decides the status
             let ctx = ResolveCtx {
+                rules: None,
                 target: Target::Cs,
                 registry: &reg,
                 preset,
@@ -1555,6 +1561,7 @@ fn builtin_presets_never_confirm_mesh_alpha() {
     assert!(!reg.is_builtin("mine"));
     let overrides = sets(&["subtype=diffuse"]);
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "mine",
@@ -2991,6 +2998,7 @@ fn range_job(a: &engine::analyse::Analysis, sets_cli: &[&str]) -> (ResolvedJob, 
     let overrides: Vec<_> = sets_cli.iter().map(|s| parse_set(s).unwrap()).collect();
     let allow = BTreeSet::new();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: default_preset_for(Target::Cs),
@@ -3686,6 +3694,7 @@ fn cube_src_named(
     let overrides: Vec<_> = sets_cli.iter().map(|s| parse_set(s).unwrap()).collect();
     let allow = BTreeSet::new();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: default_preset_for(Target::Cs),

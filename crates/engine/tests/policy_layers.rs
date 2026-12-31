@@ -47,6 +47,7 @@ fn explicit_set_decides_subtype_and_beats_presets() {
     ];
     let allow = BTreeSet::new();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",
@@ -117,6 +118,7 @@ fn suggestions_decide_only_when_high_and_accepted() {
         (AcceptSuggestions::High, true),
     ] {
         let ctx = ResolveCtx {
+            rules: None,
             target: Target::Cs,
             registry: &reg,
             preset: "cs-quality",
@@ -136,6 +138,7 @@ fn suggestions_decide_only_when_high_and_accepted() {
     }
     // RGB source: alpha fact -> remove, recorded as Analysis
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",
@@ -166,6 +169,7 @@ fn rules_and_project_config_layer_in_order() {
     .unwrap();
     let allow = BTreeSet::new();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Vanilla,
         registry: &reg,
         preset: "vanilla-quality",
@@ -247,6 +251,7 @@ fn set_scopes_rank_above_command_line_order() {
         parse_set("subtype=msn").unwrap(),
     ];
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",
@@ -308,6 +313,7 @@ fn content_of(
     let allow = BTreeSet::new();
     let overrides: Vec<_> = sets.iter().map(|s| parse_set(s).unwrap()).collect();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",
@@ -417,6 +423,7 @@ fn every_matching_rule_of_a_source_layers_in_file_order() {
     .unwrap();
     let allow = BTreeSet::new();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Vanilla,
         registry: &reg,
         preset: "vanilla-quality",
@@ -467,6 +474,7 @@ fn two_channel_dds_normal_turns_on_reconstruct_z() {
     let rz = |dxgi: Option<u32>, sets: &[&str]| {
         let overrides: Vec<_> = sets.iter().map(|s| parse_set(s).unwrap()).collect();
         let ctx = ResolveCtx {
+            rules: None,
             target: Target::Cs,
             registry: &reg,
             preset: "cs-quality",
@@ -536,6 +544,7 @@ fn helper_selectors_read_the_highest_ranked_override_of_each_field() {
     ]
     .map(|s| parse_set(s).unwrap());
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",
@@ -592,6 +601,7 @@ fn config_layers_apply_defaults_then_subtype_table_per_source() {
     let (user_before, project_before) = (user.clone(), project.clone());
     let allow = BTreeSet::new();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",
@@ -678,6 +688,7 @@ fn a_file_glob_matches_the_game_path_the_relative_path_or_the_name() {
         overrides: &'a [engine::overrides::SetOverride],
     ) -> ResolveCtx<'a> {
         ResolveCtx {
+            rules: None,
             target: Target::Cs,
             registry,
             preset: "cs-quality",
@@ -749,6 +760,7 @@ fn a_rule_with_an_uncompilable_glob_matches_nothing() {
     .unwrap();
     let allow = BTreeSet::new();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",
@@ -818,6 +830,7 @@ fn helper_selectors_take_the_files_entry_below_the_command_line() {
     .into();
     let overrides = [parse_set("file:**/x.png.helper.read=g").unwrap()];
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",
@@ -870,6 +883,7 @@ fn an_inherited_default_and_the_tag_of_a_kept_format_are_not_dropped() {
             .map(|s| parse_set(&format!("file:**/pbr/arm/steel.png.{s}")).unwrap())
             .collect();
         let ctx = ResolveCtx {
+            rules: None,
             target: Target::Vanilla,
             registry: &reg,
             preset: default_preset_for(Target::Vanilla),
@@ -940,6 +954,7 @@ fn virtual_image_reads_the_same_helper_role_as_an_image() {
     for role in ["none", "roughness"] {
         let flag = parse_set(&format!("file:**/*_rmaos.png.helper.role={role}")).unwrap();
         let ctx = ResolveCtx {
+            rules: None,
             target: Target::Cs,
             registry: &registry,
             preset: "cs-quality",

@@ -85,7 +85,7 @@ pub fn row_class(code: Code) -> RowClass {
     use RowClass::{Note, Problem};
     match code {
         // The Info codes, but the two the user acts on (CHK-GREEN-GUESS, DERIVE-NIF-SUGGEST).
-        FmtBc3AsBc1 | FmtHdrSource | CfgFileUnmatched | CfgFilterIgnored | CfgInheritDropped | CfgFilterRange | CfgKeyIgnored | RdoNoLevel | DimResized
+        FmtTargetReplaced | FmtBc3AsBc1 | FmtHdrSource | CfgFileUnmatched | CfgFilterIgnored | CfgInheritDropped | CfgFilterRange | CfgKeyIgnored | RdoNoLevel | DimResized
         | ResizeNoReference
         | SetMissingCompanion | SetEditStale | InDdsSkipped | InGreenUnstated | InAliasStale
         | OutKeptOlderEncode | OutKeptLowerTarget | PackSourceResized | ShaderAuto
@@ -146,7 +146,7 @@ pub fn row_class(code: Code) -> RowClass {
         | DeriveNoAlbedo
         | CubeNoMips => Problem,
         // Blocking and Error: they stay Blocks, Decide or "Failed: …" rows.
-        LossAlphaData | FmtBc5Normal | FmtLandscapeBc1 | FmtCsSkinLoader | FmtBc1Alpha
+        LossAlphaData | FmtTargetForbids | FmtBc5Normal | FmtLandscapeBc1 | FmtCsSkinLoader | FmtBc1Alpha
         | FmtRgb8Alpha | FmtBc6hSource | FmtPerceptualData | AlphaExactOffM | TagSrgbVanilla | TagSrgbNonpbr
         | TagUnormPbr | TagSrgbLod | CfgUnavailable | CfgInvalid | DimSmall | DimTooLarge
         | SugLowConfidence | ValAlphaGuarantee | ValHeader | InDuplicate | InDecode
@@ -180,6 +180,7 @@ pub fn note_sentence(w: &engine::codes::Warning) -> String {
         Code::ShaderExtraMap => member_and_shader(w).map(|(member, shader)| {
             format!("{member} isn't read by the {shader} shader. It is still converted, so nothing breaks.")
         }),
+        Code::FmtTargetReplaced => Some(w.message.clone()),
         Code::FmtBc3AsBc1 => Some("BC3 is stored as BC1 because alpha is removed.".into()),
         Code::DimNpot | Code::EncWeightsIgnored => Some(code_sentence(w.code).to_string()),
         // `"... has no effect: {why}"` (`engine/src/policy.rs`, Note NF2): the row keeps the engine's reason and names

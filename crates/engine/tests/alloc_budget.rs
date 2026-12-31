@@ -762,6 +762,7 @@ fn policy_ctx<'a>(
     allow: &'a std::collections::BTreeSet<engine::codes::Code>,
 ) -> engine::policy::ResolveCtx<'a> {
     engine::policy::ResolveCtx {
+        rules: None,
         target: engine::config::Target::Cs,
         registry,
         preset: "cs-quality",

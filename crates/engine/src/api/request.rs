@@ -103,6 +103,10 @@ pub struct BatchRequest {
     /// `--target`. `None` lets the project config, then the user config, then the selected preset decide, and
     /// finally `cs`; the origin is recorded as `provenance["target"]` of every job.
     pub target: Option<Target>,
+    /// Explicit target by name. Takes precedence over the base supplied to the constructor.
+    pub target_id: Option<crate::target_file::TargetId>,
+    /// Folder containing target files. Its presence alone selects nothing.
+    pub targets_dir: Option<PathBuf>,
     /// Preset id; `None` takes the configs' `preset`, then `default_preset_for(target)`.
     pub preset: Option<String>,
     /// Preset files to load (not select), e.g. ones declaring suffix aliases.
@@ -291,6 +295,8 @@ impl BatchRequest {
             inputs,
             output_root: PathBuf::new(),
             target: Some(target),
+            target_id: None,
+            targets_dir: None,
             preset: None,
             preset_files: vec![],
             user_config: None,
@@ -445,6 +451,8 @@ impl BatchRequest {
             inputs,
             output_root,
             target,
+            target_id,
+            targets_dir,
             preset,
             preset_files,
             user_config,
@@ -503,10 +511,12 @@ impl BatchRequest {
         if let Some(mode) = manual {
             let _ = write!(h, "{mode:?};");
         }
-        let fields: [&dyn std::fmt::Debug; 43] = [
+        let fields: [&dyn std::fmt::Debug; 45] = [
             inputs,
             output_root,
             target,
+            target_id,
+            targets_dir,
             preset,
             preset_files,
             user_config,

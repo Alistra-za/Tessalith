@@ -174,6 +174,10 @@ pub struct Checked {
 }
 
 impl Checked {
+    pub(crate) fn custom_target(&self) -> bool {
+        self.setup.rules.is_some()
+    }
+
     pub fn request(&self) -> &BatchRequest {
         &self.req
     }

@@ -567,6 +567,7 @@ impl Skeleton {
             &GroupInputs {
                 req: &req,
                 target: p.target,
+                rules: p.rules.as_deref(),
                 registry: &p.registry,
                 preset_id: &p.preset_id,
                 user_config: p.user_config.as_deref(),

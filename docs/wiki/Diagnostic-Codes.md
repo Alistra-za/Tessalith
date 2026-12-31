@@ -8,7 +8,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 |---|---|
 | info | Recorded. |
 | warning | Shown; the file is converted. |
-| blocking | The file isn't converted until you acknowledge the code: the GUI's acknowledge button, or an `allow` list in the project config. On the command line: [CLI reference](CLI-Reference.md#acknowledging-blocking-codes). |
+| blocking | Fix the setting or, where the code allows it, acknowledge it in the GUI or the project’s `allow` list. On the command line: [CLI reference](CLI-Reference.md#acknowledging-blocking-codes). |
 | error | The file fails. |
 
 ## Input
@@ -46,6 +46,8 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
+| `FMT-TARGET-FORBIDS` | blocking | The target can’t use this format or header. `--allow` can’t lift this block. | Change the setting named in the message. Pick a listed format or use `header = "auto"`. For an existing DDS, export it again with those settings. | <!-- D:XE7 -->
+| `FMT-TARGET-REPLACED` | info | The target replaces a format, for example BC7 with BC3 on maps that keep alpha. You get one message for each pair of formats per run. | — | <!-- D:XE6 -->
 | `FMT-BC5-NORMAL` | blocking | BC4, BC5, R8, L16 or RG8 on a normal map, except a `hair_normal_flow` (refused as `CFG-INVALID`: BC7 or RGBA8 only), BC5 on `skin_detail`, and BC5 or RG8 on a PBR/Advanced Skin `pbr_normal` under `cs` that no borrower whose shader reads Z directly shares and no XPMF profile or coat slot reads ([why](Texture-Types.md#formats-and-mips)). | Use BC7. | <!-- D:IP2,NP3,IR2,NZ1,PQ3 -->
 | `FMT-LANDSCAPE-BC1` | blocking | A direct BC1 request on `landscape_diffuse` that keeps its alpha would discard the snow mask. A removed alpha (or a source with none) passes. | Set Alpha to Remove, or use BC7 or BC3. | <!-- D:NH2 -->
 | `FMT-BC3-AS-BC1` | info | BC3 with removed alpha is stored as BC1, halving the payload. | — | <!-- D:NH5 -->

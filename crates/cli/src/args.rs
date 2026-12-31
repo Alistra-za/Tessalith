@@ -635,9 +635,9 @@ pub struct InspectArgs {
 pub struct ValidateArgs {
     #[arg(required = true)]
     pub dds: Vec<PathBuf>,
-    /// Target whose rules apply (default cs).
-    #[arg(long, value_enum)]
-    pub target: Option<TargetArg>,
+    /// Target whose rules apply (cs, vanilla or a target file name without .toml, default cs).
+    #[arg(long)]
+    pub target: Option<engine::target_file::TargetId>,
     /// Sub-type the files are meant to be (default: inferred from the file name).
     #[arg(long)]
     pub subtype: Option<String>,

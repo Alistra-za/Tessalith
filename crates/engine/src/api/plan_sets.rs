@@ -74,7 +74,7 @@ impl Engine {
         let key = |out: &Path| output_key(&req.output_root, out);
         let ctx = base_ctx(
             req,
-            target,
+            (target, p.rules.as_deref()),
             registry,
             preset_id,
             p.user_config.as_deref(),
@@ -455,6 +455,9 @@ impl Engine {
             if !p.outputs.is_empty() {
                 plan.notices
                     .extend(crate::discover::skipped_sources(p, &mut vec![], cancel));
+            }
+            if p.rules.is_some() {
+                replacement_notices(&plan.jobs, rep);
             }
             super::manual::finish(&mut plan, rep);
             return Ok((plan, BTreeSet::new(), BTreeSet::new()));
@@ -1822,6 +1825,9 @@ impl Engine {
         }));
         // Note NQ9: one run-level note for an ignored key, naming the layers that set it. A partial keeps the full plan's.
         if scope.is_none() {
+            if p.rules.is_some() {
+                replacement_notices(&jobs, rep);
+            }
             let from: BTreeSet<String> = jobs
                 .iter()
                 .filter_map(|j| j.provenance.get("mips.anti_ringing"))
@@ -2091,5 +2097,25 @@ pub(super) fn emit_job(req: &super::BatchRequest, rep: &Reporter, job: &Resolved
             Some(&job.input),
             EventKind::Warning(w.clone()),
         );
+    }
+}
+
+/// The final jobs alone count. Shader and recipe passes may discard earlier choices.
+fn replacement_notices(jobs: &[ResolvedJob], rep: &Reporter) {
+    let mut seen = BTreeSet::new();
+    for (from, to) in jobs.iter().filter_map(|j| j.target_replacement) {
+        if seen.insert((from, to)) {
+            rep.emit(
+                None,
+                None,
+                EventKind::Warning(
+                    Warning::new(
+                        Code::FmtTargetReplaced,
+                        format!("The target replaces {} with {}.", from.id(), to.id()),
+                    )
+                    .with_data(serde_json::json!({"from": from, "to": to})),
+                ),
+            );
+        }
     }
 }

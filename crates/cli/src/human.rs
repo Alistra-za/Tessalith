@@ -154,6 +154,7 @@ pub fn shown(w: &Warning) -> bool {
                 | Code::CfgFilterRange
                 | Code::CfgKeyIgnored
                 | Code::RdoNoLevel
+                | Code::FmtTargetReplaced
                 | Code::FmtBc3AsBc1
                 | Code::CfgFileUnmatched
                 | Code::SetEditStale

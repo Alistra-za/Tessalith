@@ -22,13 +22,14 @@ use engine::events::{
 };
 use engine::group::split_suffix_with;
 use engine::manifest::output_key;
-use engine::policy::{availability, Availability, JobStatus, ResolvedJob};
+use engine::policy::{availability_with, Availability, JobStatus, ResolvedJob};
 use engine::presets::{default_preset_for, AlphaContent, PresetFile};
 use engine::reports::{
     DdsInfo, DdsValidation, DdsValidationKind, DdsValidationUnreadable, DdsVerdict, REPORT_SCHEMA,
 };
 use engine::schemas::SchemaKind;
 use engine::suggest::{suggest, SuggestContext};
+use engine::target_file::{Chosen, TargetRules, Targets};
 use engine::validate::alpha::alpha_stats;
 use engine::validate::{validate, ValidationReport, ValidationSummary};
 use serde_json::{json, Value};
@@ -737,8 +738,13 @@ fn infer_subtype(path: &Path, file: &DdsFile, target: Target, alpha: Option<Mip0
 
 /// An inferred sub-type that the target does not offer is judged as its fallback (as Resolve's
 /// `--allow CFG-UNAVAILABLE` would), or as `generic_data` when it has none; the second value says so.
-fn available_or_fallback(st: Subtype, target: Target) -> (Subtype, Option<String>) {
-    match availability(target, st) {
+fn available_or_fallback(
+    st: Subtype,
+    target: Target,
+    rules: Option<&TargetRules>,
+) -> (Subtype, Option<String>) {
+    match availability_with(target, st, rules) {
+        Availability::Unavailable { fallback: None } if rules.is_some() => (st, None),
         Availability::Available => (st, None),
         Availability::Unavailable { fallback } => {
             let (to, how) = match fallback {
@@ -808,7 +814,22 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
             p.display()
         )));
     }
-    let target = a.target.map_or(Target::Cs, Target::from);
+    let chosen = match a.target.as_ref().map(|id| (id, id.builtin())) {
+        None => Chosen::Builtin(Target::Cs),
+        Some((_, Some(t))) => Chosen::Builtin(t),
+        Some((id, None)) => {
+            let folder = std::env::current_exe()
+                .map_err(|e| EngineError::Config(format!("Cannot locate the targets folder: {e}")))?
+                .with_file_name("targets");
+            Targets::load(Some(&folder))
+                .choose(id)
+                .map_err(|e| EngineError::Config(e.to_string()))?
+        }
+    };
+    let (target, rules) = match &chosen {
+        Chosen::Builtin(t) => (*t, None),
+        Chosen::Custom(r) => (r.base, Some(r.as_ref())),
+    };
     let json = a.json;
     // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
@@ -820,12 +841,16 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
             serde_json::from_value(Value::String(id.clone())).map_err(|_| unknown_subtype(id))
         })
         .transpose()?;
-    if let Some(st) =
-        explicit.filter(|&st| !matches!(availability(target, st), Availability::Available))
-    {
+    if let Some(st) = explicit.filter(|&st| {
+        !matches!(
+            availability_with(target, st, rules),
+            Availability::Available
+        )
+    }) {
         return Err(EngineError::Usage(format!(
-            "--subtype {} is unavailable under {target:?} (CFG-UNAVAILABLE)",
-            st.id()
+            "--subtype {} is unavailable under {} (CFG-UNAVAILABLE)",
+            st.id(),
+            rules.map_or_else(|| format!("{target:?}"), |r| r.name.clone())
         )));
     }
     let explicit_policy: Option<AlphaPolicy> = a
@@ -863,7 +888,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
         let alpha_min = alpha.map(|a| a.min);
         let (st, mut note) = match explicit {
             Some(st) => (st, None),
-            None => available_or_fallback(infer_subtype(path, &file, target, alpha), target),
+            None => available_or_fallback(infer_subtype(path, &file, target, alpha), target, rules),
         };
         let mut policy = None;
         let mut judged = true;
@@ -902,6 +927,41 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                 })
             }
         };
+        if let Some(r) = rules {
+            let format = file.format.as_format().map(|(f, _)| f);
+            let problem =
+                if availability_with(target, st, rules) != Availability::Available {
+                    Some(Warning::new(
+                        Code::CfgUnavailable,
+                        format!(
+                            "{} is unavailable under {}. Choose another type or target.",
+                            st.id(),
+                            r.name
+                        ),
+                    ))
+                } else if format.is_none_or(|f| !r.allow.contains(&f))
+                    || r.legacy_only && file.dx10.is_some()
+                {
+                    let header = if r.legacy_only {
+                        " with a legacy header"
+                    } else {
+                        ""
+                    };
+                    Some(Warning::new(
+                        Code::FmtTargetForbids,
+                        format!(
+                    "{} needs one of these formats{header}: {}. Export this file again for {}.",
+                    r.name, r.formats_for(st), r.name
+                ),
+                    ))
+                } else {
+                    None
+                };
+            if let Some(w) = problem {
+                report.summary.passed = false;
+                report.warnings.push(w);
+            }
+        }
         // A 2D file where a cube is expected fails, as a cube's own issues do (FM).
         for m in engine::cube::checks::inspect_issues(&path_s, &file) {
             report.summary.passed = false;

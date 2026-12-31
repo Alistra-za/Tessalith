@@ -444,6 +444,8 @@
         "LOSS-REENCODE",
         "CHAN-NOT-GRAY",
         "CHAN-NORMAL-LENGTH",
+        "FMT-TARGET-FORBIDS",
+        "FMT-TARGET-REPLACED",
         "FMT-BC5-NORMAL",
         "FMT-LANDSCAPE-BC1",
         "FMT-CS-SKIN-LOADER",

@@ -12,8 +12,10 @@ use crate::config_clean::{
 use crate::overrides::{to_patch, Scope, SetOverride};
 use crate::policy::*;
 use crate::presets::*;
+use crate::target_file::{Chosen, TargetRules, Targets};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// A preset or config file error.
 pub(super) fn config_err(e: PresetError) -> EngineError {
@@ -195,7 +197,11 @@ fn config_sources(req: &BatchRequest) -> Result<[Option<ConfigSource>; 2], Engin
 /// `preset` that `choice` is.
 fn settles(req: &BatchRequest, above: Option<&ConfigFile>, choice: Option<ChoiceId>) -> bool {
     match choice {
-        Some(ChoiceId::Target) => req.target.is_some() || above.is_some_and(|c| c.target.is_some()),
+        Some(ChoiceId::Target) => {
+            req.target_id.is_some()
+                || req.target.is_some()
+                || above.is_some_and(|c| c.target.is_some())
+        }
         Some(ChoiceId::Preset) => req.preset.is_some() || above.is_some_and(|c| c.preset.is_some()),
         _ => false,
     }
@@ -246,6 +252,7 @@ pub(crate) struct Setup {
     pub(super) user_config: Option<ConfigFile>,
     pub(super) project_config: Option<ConfigFile>,
     pub(super) target: Target,
+    pub(super) rules: Option<Arc<TargetRules>>,
     pub(super) target_src: Provenance,
     pub(super) preset_id: String,
     pub(super) warnings: Vec<Warning>,
@@ -366,10 +373,11 @@ fn missing_preset(
 /// without its base.
 fn clean_presets(
     req: &BatchRequest,
+    selected: Option<Target>,
     registry: &mut PresetRegistry,
     sources: &[Option<ConfigSource>; 2],
 ) -> Result<bool, PresetError> {
-    let Ok((target, _, preset_id)) = resolve_batch(req, registry, sources) else {
+    let Ok((target, _, preset_id)) = resolve_batch(req, selected, registry, sources) else {
         return Ok(false);
     };
     let ids = |id: &str, chain: Result<Vec<&PresetFile>, PresetError>| match chain {
@@ -395,6 +403,7 @@ fn clean_presets(
 /// caller says so, once it knows what else is wrong.
 fn resolve_batch(
     req: &BatchRequest,
+    selected: Option<Target>,
     registry: &PresetRegistry,
     sources: &[Option<ConfigSource>; 2],
 ) -> Result<(Target, Provenance, String), EngineError> {
@@ -404,7 +413,10 @@ fn resolve_batch(
         Some(id) => registry.chain(id).map_err(preset_err)?,
         None => vec![],
     };
-    let (target, target_src) = resolve_target(req, project, user, &chosen_chain);
+    let (target, target_src) = selected.map_or_else(
+        || resolve_target(req, project, user, &chosen_chain),
+        |base| (base, Provenance::User),
+    );
     let preset_id = chosen.unwrap_or_else(|| default_preset_for(target).to_string());
     Ok((target, target_src, preset_id))
 }
@@ -430,12 +442,13 @@ pub fn up_front_checks() -> usize {
 /// [`resolve_batch`], once [`check_up_front`] accepts it with the configs in `sources`.
 fn check_sources(
     req: &BatchRequest,
+    selected: Option<Target>,
     registry: &PresetRegistry,
     sources: &[Option<ConfigSource>; 2],
 ) -> Result<(Target, Provenance, String), EngineError> {
     #[cfg(feature = "test-hooks")]
     UP_FRONT.with(|n| n.set(n.get() + 1));
-    let (target, target_src, preset_id) = resolve_batch(req, registry, sources)?;
+    let (target, target_src, preset_id) = resolve_batch(req, selected, registry, sources)?;
     let chain = registry.chain(&preset_id).map_err(preset_err)?;
     let configs: Vec<_> = sources.iter().flatten().map(|s| &s.config).collect();
     check_up_front(req, registry, target, &chain, &configs)?;
@@ -508,7 +521,10 @@ fn check_up_front(
     for o in req.overrides.iter().filter(|o| o.scope == Scope::All) {
         let bad = match o.field.as_str() {
             "format" => {
-                target != Target::Cs
+                req.target_id
+                    .as_ref()
+                    .is_none_or(|id| id.builtin().is_some())
+                    && target != Target::Cs
                     && serde_json::from_value::<Format>(o.value.clone()).is_ok_and(Format::is_hdr)
             }
             "color.tag" => o.value == "srgb" && target != Target::Cs,
@@ -569,7 +585,22 @@ impl Engine {
             Err(e) => return Err(config_err(e)),
         }
         let mut sources = config_sources(req)?;
-        let mut checked = check_sources(req, &registry, &sources);
+        let (selected, rules) = if let Some(id) = &req.target_id {
+            let folder = req
+                .targets_dir
+                .as_deref()
+                .filter(|_| id.builtin().is_none());
+            match Targets::load(folder)
+                .choose(id)
+                .map_err(|e| EngineError::Config(e.to_string()))?
+            {
+                Chosen::Builtin(t) => (Some(t), None),
+                Chosen::Custom(r) => (Some(r.base), Some(r)),
+            }
+        } else {
+            (None, None)
+        };
+        let mut checked = check_sources(req, selected, &registry, &sources);
         if matches!(checked, Err(EngineError::Config(_))) {
             // A file that can't be used even so keeps the error it has.
             let mut cleaned = false;
@@ -577,16 +608,16 @@ impl Engine {
                 cleaned |= s.clean().is_ok();
             }
             if cleaned {
-                checked = check_sources(req, &registry, &sources);
+                checked = check_sources(req, selected, &registry, &sources);
             }
         }
         let chosen = chosen_of(req, &sources);
         // The default stands in for a chosen preset without its base, and passes.
         let lost = |r: &PresetRegistry| r.missing_from(chosen.as_deref()?).map(str::to_string);
         if matches!(checked, Err(EngineError::Config(_))) || lost(&registry).is_some() {
-            match clean_presets(req, &mut registry, &sources) {
+            match clean_presets(req, selected, &mut registry, &sources) {
                 Ok(false) => {}
-                Ok(true) => checked = check_sources(req, &registry, &sources),
+                Ok(true) => checked = check_sources(req, selected, &registry, &sources),
                 Err(PresetError::NeedsChoice(asks)) => asked.extend(asks),
                 Err(e) => checked = Err(config_err(e)),
             }
@@ -628,6 +659,24 @@ impl Engine {
             return Err(preset_err(registry.name_refused(unknown)));
         }
         let (target, target_src, preset_id) = checked?;
+        if let Some(r) = &rules {
+            let chain = registry.chain(&preset_id).map_err(preset_err)?;
+            if chain
+                .iter()
+                .rev()
+                .find_map(|p| p.target)
+                .is_some_and(|t| t != target)
+            {
+                return Err(EngineError::Config(format!(
+                    "Preset {preset_id} does not match {}. Choose a preset for {}.",
+                    r.name,
+                    match target {
+                        Target::Cs => "cs",
+                        Target::Vanilla => "vanilla",
+                    }
+                )));
+            }
+        }
         let said = lost.and_then(|id| registry.refused_as(id));
         let mut warnings = registry.warnings_without(said.as_slice());
         let missing = lost.and_then(|id| missing_preset(req, &registry, &sources, id));
@@ -645,6 +694,7 @@ impl Engine {
             user_config,
             project_config,
             target,
+            rules,
             target_src,
             preset_id,
             warnings,

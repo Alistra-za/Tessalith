@@ -64,6 +64,7 @@ fn job(f: &InputFile, set: &str, subtype: Subtype, status: JobStatus) -> Resolve
         entries: vec![],
         unknown_suffix: false,
         format_from_preset: false,
+        target_replacement: None,
         flip_green_forced: false,
         bc1_alpha_before_storage: None,
         read_by_non_pbr: false,
@@ -88,6 +89,7 @@ fn set(key: &str, members: Vec<usize>, shares: Vec<usize>) -> TextureSet {
 fn with_ctx<R>(f: impl FnOnce(&ResolveCtx) -> R) -> R {
     let allow = Default::default();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: registry(),
         preset: "cs-quality",
@@ -367,6 +369,7 @@ fn a_recipe_source_takes_its_read_from_the_first_image_input() {
     let reg = registry();
     let allow = Default::default();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: reg,
         preset: "cs-quality",
@@ -792,6 +795,7 @@ fn a_fill_with_a_size_mismatch_lands_on_the_first_of_two_jobs_of_one_input() {
     let overrides = vec![parse_set("file:**/x_opacity.png.helper.fills=[\"diffuse.a\"]").unwrap()];
     let allow = Default::default();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: registry(),
         preset: "cs-quality",

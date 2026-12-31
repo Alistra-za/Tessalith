@@ -1595,6 +1595,9 @@ fn run_phases(
     recorder: &dyn Fn(usize, Arc<dyn EventSink>) -> Arc<dyn EventSink>,
     mut list: Option<&mut Listing>,
 ) -> Result<AlsoSummary, Stopped> {
+    if base.custom_target() {
+        return Err(EngineError::Config("Also export cannot keep a custom target's format limits. Turn off Also export or choose cs.".into()).into());
+    }
     let cfg = &spec.cfg;
     let inputs = &base.request().inputs;
     let project = project_name(inputs)?;
