@@ -131,6 +131,12 @@ fn bc1_data_rounds_average_alpha_to_one_bit_without_fitting_coverage() {
     assert_eq!(pair[1][3], 1.);
     assert!(code8(pair[1][0]).abs_diff(188) < 8);
     assert_eq!(decode_level_rgba(p, 1, 1, &tail[8..]).unwrap()[0][3], 0.);
+
+    // White, transparent, white, transparent. A coverage fit would drop one of the two halves.
+    src[132] = 0xdd;
+    let out = add(&src, Colour(Data)).unwrap();
+    let pair = decode_level_rgba(p, 2, 1, &out[src.len()..src.len() + 8]).unwrap();
+    assert_eq!([pair[0][3], pair[1][3]], [1., 1.]);
 }
 
 #[test]
