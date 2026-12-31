@@ -1350,8 +1350,8 @@ pub struct RowsRev {
     edits: u64,
     /// `AppModel::nif_edit_rev`.
     nif: Option<u64>,
-    /// `AppModel::nif_rows_rev`: the answer or the file on disk changed, which moves no edit.
-    nif_rows: u64,
+    /// `AppModel::nif_shown_rev`: the answer or the file on disk changed, which moves no edit.
+    nif_shown: u64,
 }
 
 /// Ruling 3c-38: what an Export button saw when it fired (`AppModel::export_press`). A click the UI defers a frame
@@ -1739,6 +1739,8 @@ pub struct AppModel {
     /// E7 (ruling 3c-49): moves whenever `set_nif_review_rows` hands over rows that differ (a path, a block, a foreign
     /// file or an answer), so `review_writes`' key compares a number, not the rows.
     nif_rows_rev: u64,
+    /// Note QG2: as `nif_rows_rev`, but only for what Review shows and would write; a press holds it.
+    nif_shown_rev: u64,
     /// What the gates ask of `nif_rows` each frame, taken when the rows change.
     nif_due: review::NifDue,
     /// Note IV: `MeshesModel::nif_edit_rev`, handed over with the rows (`take_nif_review`) and before each poll.
@@ -2355,6 +2357,7 @@ impl AppModel {
             #[cfg(feature = "test-hooks")]
             review_writes_probe: Default::default(),
             nif_rows_rev: 0,
+            nif_shown_rev: 0,
             nif_due: Default::default(),
             nif_edit_rev: None,
             nif_row_revs: vec![],
@@ -4717,6 +4720,7 @@ impl AppModel {
             }
         }
         self.nif_rows_rev += 1;
+        self.nif_shown_rev += 1;
     }
 
     /// Note RD: the one step every Export click starts with, whatever happens to the click after it: Export and Export
@@ -4848,7 +4852,7 @@ impl AppModel {
             plan: self.generation,
             edits: self.doc_edits,
             nif: self.nif_edit_rev,
-            nif_rows: self.nif_rows_rev,
+            nif_shown: self.nif_shown_rev,
         }
     }
 

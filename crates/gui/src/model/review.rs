@@ -435,6 +435,22 @@ pub(crate) fn nif_row_due(r: &super::meshes::NifReviewRow) -> bool {
     nif_row_written(r) || (r.blocked.is_none() && r.answer.is_none())
 }
 
+/// What Review shows and its Export writes of a row (Note QG2): all of one that is written or asked about, and of one
+/// that is left out its path and reason, with the question and its answer while it has them.
+fn shown_and_written(r: &super::meshes::NifReviewRow) -> super::meshes::NifReviewRow {
+    if nif_row_due(r) {
+        return r.clone();
+    }
+    let asked = r.blocked.is_none();
+    super::meshes::NifReviewRow {
+        path: r.path.clone(),
+        blocked: r.blocked.clone(),
+        foreign: r.foreign.filter(|_| asked),
+        answer: r.answer.filter(|_| asked),
+        ..Default::default()
+    }
+}
+
 /// Ruling 3c-50: a write whose bytes this run decides can change the file at `path` only when the file is absent or
 /// Tessalith's (its recorded hash is `last`). `may_replace` lets a file edited outside Tessalith be replaced only by
 /// the same bytes, and keeps one it cannot read; the hash records may still change, so they are listed either way.
@@ -1793,6 +1809,10 @@ impl AppModel {
                 }
             }
             self.nif_rows_rev += 1;
+            if (self.nif_rows.iter().map(shown_and_written)).ne(rows.iter().map(shown_and_written))
+            {
+                self.nif_shown_rev += 1;
+            }
             self.nif_due = NifDue::of(&rows);
         }
         self.nif_rows = rows;
