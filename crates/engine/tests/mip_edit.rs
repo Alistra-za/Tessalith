@@ -102,6 +102,38 @@ fn checkerboard_respects_content_regardless_of_tag() {
 }
 
 #[test]
+fn colour_data_filters_rgb_like_opaque_and_alpha_like_linear() {
+    let mut src = fixture(P::Rgba8 { srgb: true }, true, false, 4, 1, 1);
+    src[148..].copy_from_slice(&[255, 0, 0, 0, 0, 0, 255, 128, 0, 255, 0, 0, 0, 255, 0, 0]);
+    for edit in [add, replace] {
+        let out = edit(&src, Colour(Data)).unwrap();
+        let opaque = edit(&src, Colour(Opaque)).unwrap();
+        let tail = out[src.len()..].as_chunks::<4>().0;
+        assert_eq!(tail[0], [188, 0, 188, 64]);
+        assert_eq!(tail[1], [0, 255, 0, 0]);
+        assert_eq!(tail[2][3], 32);
+        for (px, rgb) in tail.iter().zip(opaque[src.len()..].as_chunks::<4>().0) {
+            assert_eq!(px[..3], rgb[..3]);
+        }
+    }
+}
+
+#[test]
+fn bc1_data_rounds_average_alpha_to_one_bit_without_fitting_coverage() {
+    let p = P::Bc1 { srgb: false };
+    let mut src = fixture(p, false, false, 4, 1, 1);
+    // Transparent, transparent, white, transparent. The second pair averages to half.
+    src[128..].copy_from_slice(&[0, 0, 255, 255, 0xdf, 0, 0, 0]);
+    let out = add(&src, Colour(Data)).unwrap();
+    let tail = &out[src.len()..];
+    let pair = decode_level_rgba(p, 2, 1, &tail[..8]).unwrap();
+    assert_eq!(pair[0][3], 0.);
+    assert_eq!(pair[1][3], 1.);
+    assert!(code8(pair[1][0]).abs_diff(188) < 8);
+    assert_eq!(decode_level_rgba(p, 1, 1, &tail[8..]).unwrap()[0][3], 0.);
+}
+
+#[test]
 fn starts_at_smallest_and_keeps_channel_order() {
     for (p, last) in [
         (P::Rgba8 { srgb: false }, 41),
@@ -358,6 +390,59 @@ fn signed_half_nonfinite_samples_are_sanitized_before_filtering() {
     );
 }
 
+fn check_premultiplied(src: &[u8], tag: &str) {
+    let reason = format!("{tag} stores premultiplied alpha; sdc mip can only resize it");
+    let header = read_dds_header(src, src.len() as u64).unwrap();
+    assert_eq!(levels_to_add(&header).unwrap_err().to_string(), reason);
+    for content in [
+        Colour(Opaque),
+        Colour(Data),
+        Colour(Blend),
+        Colour(Cutout { threshold: 127 }),
+        Normal,
+        ModelSpaceNormal,
+        Linear,
+    ] {
+        for edit in [add, replace] {
+            assert_eq!(edit(src, content).unwrap_err().to_string(), reason);
+        }
+    }
+}
+
+#[test]
+fn dx10_premultiplied_mode_matters_only_for_formats_with_alpha() {
+    let mut opaque = fixture(P::Rgba8 { srgb: false }, true, false, 8, 8, 1);
+    put(&mut opaque, 144, 3);
+    add(&opaque, Colour(Opaque)).unwrap();
+    for (p, dx) in formats() {
+        if !dx {
+            continue;
+        }
+        let mut src = fixture(p, true, false, 8, 8, 2);
+        for mode in [2, 0x8000_000a] {
+            put(&mut src, 144, mode);
+            if matches!(
+                p,
+                P::Rgba8 { .. }
+                    | P::Bgra8 { .. }
+                    | P::Rgba16f
+                    | P::Rgba32f
+                    | P::Bc1 { .. }
+                    | P::Bc2 { .. }
+                    | P::Bc3 { .. }
+                    | P::Bc7 { .. }
+            ) {
+                check_premultiplied(&src, "DX10");
+                let smaller = resize(&src, 4).unwrap();
+                assert_eq!(smaller[144..148], src[144..148]);
+                assert_eq!(smaller[148..], src[148 + p.level_size(8, 8)..]);
+            } else if p != P::Bc6hSf16 {
+                add(&src, Linear).unwrap();
+            }
+        }
+    }
+}
+
 #[test]
 fn premultiplied_fourccs_allow_only_resize() {
     for (tag, format) in [
@@ -366,24 +451,10 @@ fn premultiplied_fourccs_allow_only_resize() {
     ] {
         let mut src = fixture(format, false, false, 8, 8, 2);
         src[84..88].copy_from_slice(tag.as_bytes());
-        let reason = format!("{tag} stores premultiplied alpha; sdc mip can only resize it");
-        let header = read_dds_header(&src[..128], src.len() as u64).unwrap();
-        assert_eq!(levels_to_add(&header).unwrap_err().to_string(), reason);
-        for content in [
-            Colour(Opaque),
-            Colour(Blend),
-            Colour(Cutout { threshold: 127 }),
-            Normal,
-            ModelSpaceNormal,
-            Linear,
-        ] {
-            for edit in [add, replace] {
-                assert_eq!(edit(&src, content).unwrap_err().to_string(), reason);
-            }
-        }
+        check_premultiplied(&src, tag);
         let smaller = resize(&src, 4).unwrap();
         assert_eq!(&smaller[84..88], tag.as_bytes());
-        assert_eq!(&smaller[128..], &src[128 + header.levels[1].2.start..]);
+        assert_eq!(&smaller[128..], &src[128 + 64..]);
     }
 }
 
@@ -499,6 +570,7 @@ fn bc2_rounds_to_the_nearest_code_on_the_fitted_side() {
         }
         for alpha in [
             Blend,
+            Data,
             Cutout { threshold: 0 },
             Cutout { threshold: 1 },
             Cutout { threshold: 119 },

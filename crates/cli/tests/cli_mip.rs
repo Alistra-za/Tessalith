@@ -48,6 +48,25 @@ fn dds(width: u32, height: u32, format: Format, levels: &[Vec<u8>]) -> Vec<u8> {
 }
 
 #[test]
+fn colour_data_keeps_hidden_colour_and_averages_alpha_separately() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let src = dds(2, 1, Format::Rgba8, &[vec![255, 0, 0, 0, 0, 0, 255, 128]]);
+    fs::write(root.join("mask.dds"), &src).unwrap();
+    for verb in ["add", "replace"] {
+        run(
+            root,
+            &[
+                verb, "mask.dds", "--kind", "colour", "--alpha", "data", "--out", verb,
+            ],
+            0,
+        );
+        let out = fs::read(root.join(verb).join("mask.dds")).unwrap();
+        assert_eq!(&out[src.len()..], &[188, 0, 188, 64]);
+    }
+}
+
+#[test]
 fn alpha_choice_is_per_file_even_in_a_preview() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path();
@@ -60,7 +79,14 @@ fn alpha_choice_is_per_file_even_in_a_preview() {
     let preview = run(root, &args, 1);
     assert!(!root.join("mips").exists());
     assert!(preview.0.contains("8x65 (2 mips) -> 8x65 (7 mips)"));
-    for word in ["a.dds", "--alpha", "opaque", "blend", "cutout"] {
+    for word in [
+        "a.dds",
+        "--alpha",
+        "opaque",
+        "blend",
+        "cutout",
+        "--alpha data",
+    ] {
         assert!(preview.1.contains(word), "{preview:?}");
     }
     args.pop();
@@ -477,6 +503,9 @@ fn premultiplied_files_are_refused_without_stopping_the_batch() {
         src[84..88].copy_from_slice(tag.as_bytes());
         fs::write(root.join(format!("{tag}.dds")), &src).unwrap();
     }
+    let mut dx10 = texture(255);
+    dx10[144..148].copy_from_slice(&10u32.to_le_bytes());
+    fs::write(root.join("DX10.dds"), dx10).unwrap();
     for verb in ["add", "replace"] {
         let mut args = vec![
             verb,
@@ -497,7 +526,7 @@ fn premultiplied_files_are_refused_without_stopping_the_batch() {
         let (stdout, stderr) = preview;
         assert_eq!(stdout.lines().count(), 1);
         assert!(out.join("DXT5.dds").is_file());
-        for tag in ["DXT2", "DXT4"] {
+        for tag in ["DXT2", "DXT4", "DX10"] {
             assert!(
                 stderr.contains(&format!(
                     "{tag} stores premultiplied alpha; sdc mip can only resize it"

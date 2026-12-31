@@ -57,10 +57,14 @@ pub struct Build {
     #[command(flatten)]
     files: Files,
     /// What the pixels hold. Use msn for model-space normals and data for masks.
+    /// Only resize accepts DXT2, DXT4 and DX10 files marked premultiplied.
     #[arg(long, value_enum)]
     kind: Kind,
     /// For colour only. Required when building mips if alpha is below 255 or NaN
     /// at level 0 or, for add, at the smallest existing level.
+    /// Use data for a mask or gloss. It averages alpha separately and includes
+    /// colour at zero alpha. BC1 rounds to opaque at 128 and transparent black
+    /// below it. BC2 rounds to the nearest four-bit value.
     #[arg(long, value_enum)]
     alpha: Option<AlphaArg>,
     /// For cutout only. Alpha above this value passes (default 127).
@@ -81,6 +85,7 @@ enum AlphaArg {
     Opaque,
     Blend,
     Cutout,
+    Data,
 }
 
 impl Build {
@@ -99,6 +104,7 @@ impl Build {
                 Content::Colour(match alpha {
                     AlphaArg::Opaque => Alpha::Opaque,
                     AlphaArg::Blend => Alpha::Blend,
+                    AlphaArg::Data => Alpha::Data,
                     AlphaArg::Cutout => Alpha::Cutout {
                         threshold: self.threshold.unwrap_or(127),
                     },
@@ -156,7 +162,7 @@ fn require_opaque(dds: &DdsFile, bytes: &[u8], level: usize) -> Result<(), Strin
                 "alpha below 255"
             };
             return Err(format!(
-                "level {level} has {found}. Choose --alpha opaque, --alpha blend or --alpha cutout"
+                "level {level} has {found}. Choose --alpha opaque to discard alpha, --alpha blend for smooth transparency, --alpha cutout for holes or --alpha data for a mask or gloss"
             ));
         }
         remaining -= h;

@@ -33,12 +33,16 @@ pub enum Content {
     Linear,
 }
 
-/// How colour mips use transparency. Cutout passes codes above the threshold.
+/// How colour mips use alpha. Cutout passes codes above the threshold.
 #[derive(Clone, Copy, Debug)]
 pub enum Alpha {
     Opaque,
     Blend,
-    Cutout { threshold: u8 },
+    /// Average a mask or gloss separately, including all colours even at zero alpha.
+    Data,
+    Cutout {
+        threshold: u8,
+    },
 }
 
 fn encoder(format: DdsPixelFormat) -> Result<Format, Refused> {
@@ -57,8 +61,10 @@ fn encoder(format: DdsPixelFormat) -> Result<Format, Refused> {
 /// How many mips are missing down to 1x1. Header only.
 pub fn levels_to_add(dds: &DdsFile) -> Result<usize, Refused> {
     check_shape(dds)?;
-    // DXT2 and DXT4 share their block layouts with DXT3 and DXT5, but the
-    // filter expects straight colour and would weight their RGB twice.
+    // The block layout alone cannot tell us whether RGB is premultiplied.
+    if dds.dx10.is_some_and(|d| d.misc2 & 7 == 2) && crate::dds_report::carries_alpha(dds.format) {
+        return Err(Refused::Premultiplied("DX10"));
+    }
     if dds.pf_flags & DDPF_FOURCC != 0 {
         match &dds.fourcc {
             b"DXT2" => return Err(Refused::Premultiplied("DXT2")),
@@ -98,6 +104,11 @@ fn profile(content: Content, format: Format) -> Profile {
         Content::Colour(Alpha::Cutout { threshold }) => {
             p.alpha.threshold = threshold;
             AlphaPolicy::Cutout
+        }
+        Content::Colour(Alpha::Data) => {
+            // One-bit BC1 rounds at half, regardless of the preset's cutout threshold.
+            p.alpha.threshold = 127;
+            AlphaPolicy::Data
         }
         _ => AlphaPolicy::Data,
     };
@@ -225,6 +236,10 @@ fn build(bytes: &[u8], dds: DdsFile, content: Content) -> Result<Vec<u8>, Refuse
             coverage = Some(passing as f64 / top.px.len() as f64);
         }
         p.encoder.bc1_alpha = format == Format::Bc1 && top.px.iter().any(|px| px[3] == 0.);
+    }
+    if format == Format::Bc1 && matches!(content, Content::Colour(Alpha::Data)) {
+        // A one-bit mask rounds the filtered value, independent of level zero's coverage.
+        p.encoder.bc1_alpha = base.px.iter().any(|px| px[3] == 0.);
     }
     if format == Format::Bc1 && !p.encoder.bc1_alpha {
         // The engine's BC3 colour-only route guarantees four-colour BC1 blocks.
