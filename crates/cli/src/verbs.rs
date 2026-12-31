@@ -928,7 +928,11 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
             }
         };
         if let Some(r) = rules {
-            let format = file.format.as_format().map(|(f, _)| f);
+            // The exporter writes blue first. The target accepts either legacy channel order.
+            let format = match file.format {
+                DdsPixelFormat::Rgba8 { .. } if file.dx10.is_none() => Some(Format::Rgba8),
+                other => other.as_format().map(|(f, _)| f),
+            };
             let problem =
                 if availability_with(target, st, rules) != Availability::Available {
                     Some(Warning::new(
@@ -958,6 +962,10 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                     None
                 };
             if let Some(w) = problem {
+                if !judged {
+                    judged = true;
+                    note = None;
+                }
                 report.summary.passed = false;
                 report.warnings.push(w);
             }

@@ -1492,28 +1492,12 @@ fn inspect_names_the_set_of_a_failed_recipe() {
 fn validate_checks_the_actual_format_and_header_against_the_target_file() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path();
-    let exe = root.join("sdc.exe");
-    std::fs::copy(env!("CARGO_BIN_EXE_sdc"), &exe).unwrap();
-    std::fs::create_dir(root.join("targets")).unwrap();
-    std::fs::write(
-        root.join("targets/test.toml"),
-        r#"schema_version=1
-name="Test"
-based_on="vanilla"
-dx10_header=false
-[formats]
-allow=["bc1","bc3","rgba8","r8"]
-[formats.replace]
-bc7={opaque="bc1",alpha="bc3"}
-bc4="r8"
-bc5="bc1"
-"#,
-    )
-    .unwrap();
+    let exe = custom_validator(root);
     for (name, fmt, form, exit) in [
         ("opaque", "bc1", "auto", 0),
         ("wrong", "bc1", "dx10", 4),
         ("excluded", "bc7", "auto", 4),
+        ("bgra", "rgba8", "legacy", 0),
     ] {
         let dds = converted_rgba(
             root,
@@ -1536,4 +1520,72 @@ bc5="bc1"
         assert_eq!(code(&o), exit, "{} {}", text(&o.stdout), text(&o.stderr));
         assert_eq!(text(&o.stdout).contains("FMT-TARGET-FORBIDS"), exit == 4);
     }
+}
+
+fn custom_validator(root: &Path) -> PathBuf {
+    let exe = root.join("sdc.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_sdc"), &exe).unwrap();
+    std::fs::create_dir(root.join("targets")).unwrap();
+    std::fs::write(
+        root.join("targets/test.toml"),
+        r#"schema_version=1
+name="Test"
+based_on="vanilla"
+dx10_header=false
+[formats]
+allow=["bc1","bc3","rgba8","r8"]
+[formats.replace]
+bc7={opaque="bc1",alpha="bc3"}
+bc4="r8"
+bc5="bc1"
+"#,
+    )
+    .unwrap();
+    exe
+}
+
+#[test]
+fn a_target_refusal_is_a_judgement_even_for_third_party_formats() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = custom_validator(d.path());
+    let bc2 = bc2_file(d.path(), "stone.dds", false);
+    for json in [true, false] {
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["validate", "--target", "test", "--subtype", "diffuse"]);
+        if json {
+            cmd.arg("--json");
+        }
+        let o = cmd.arg(&bc2).output().unwrap();
+        let out = text(&o.stdout);
+        assert_eq!(code(&o), 4, "{out}");
+        assert!(
+            out.contains("FMT-TARGET-FORBIDS") && !out.contains("not judged"),
+            "{out}"
+        );
+        if json {
+            let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+            assert_eq!(v["judged"], true);
+            assert_eq!(v["passed"], false);
+        }
+    }
+}
+
+#[test]
+fn a_custom_target_accepts_legacy_rgba_in_red_first_order() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = custom_validator(d.path());
+    let rgba = rgba8_file(d.path(), "stone.dds", 16);
+    let o = std::process::Command::new(&exe)
+        .args([
+            "validate",
+            "--target",
+            "test",
+            "--subtype",
+            "diffuse",
+            "--json",
+        ])
+        .arg(rgba)
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0, "{}", text(&o.stdout));
 }

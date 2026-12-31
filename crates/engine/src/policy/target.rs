@@ -18,12 +18,23 @@ pub fn availability_with(base: Target, st: Subtype, rules: Option<&TargetRules>)
 }
 
 impl ResolveCtx<'_> {
+    pub(super) fn resolve_storage(&self, p: &mut Profile) -> Option<bool> {
+        if p.format == Format::Bc3 && self.rules.is_some_and(|r| !r.allow.contains(&Format::Bc1)) {
+            return None;
+        }
+        resolve_bc3_storage(p)
+    }
+
     /// Even a failed recipe or a packing input can be displayed in the plan.
     pub(crate) fn placeholder(&self, st: Subtype) -> Profile {
         let mut p = self.registry.base_profile(self.target, st);
         if let Some(r) = self.rules {
-            apply_rules(r, &mut p, &BTreeMap::new(), &FormatSources::default());
-            resolve_bc3_storage(&mut p);
+            let prov = BTreeMap::new();
+            let replacement = apply_rules(r, &mut p, &prov, PresetFields::default());
+            self.resolve_storage(&mut p);
+            if replacement.is_some() {
+                reset_unused_encoder_fields(&mut p, &prov, &[]);
+            }
         }
         p
     }
@@ -44,11 +55,11 @@ pub(super) fn apply_rules(
     rules: &TargetRules,
     p: &mut Profile,
     prov: &BTreeMap<String, Provenance>,
-    sources: &FormatSources,
+    preset: PresetFields,
 ) -> Option<(Format, Format)> {
     let asked = p.format;
     let mut replacement = None;
-    if !rules.allow.contains(&asked) && !by_hand(prov.get("format"), sources.format_from_preset) {
+    if !rules.allow.contains(&asked) && !by_hand(prov.get("format"), preset.format) {
         if let Some(swap) = rules.replace.get(&asked) {
             p.format = match *swap {
                 Swap::One(f) => f,
@@ -61,9 +72,7 @@ pub(super) fn apply_rules(
                 }
             };
             replacement = Some((asked, p.format));
-            if asked.is_hdr() != p.format.is_hdr()
-                && !by_hand(prov.get(TAG_KEY), sources.tag_rule_from_preset)
-            {
+            if asked.is_hdr() != p.format.is_hdr() && !by_hand(prov.get(TAG_KEY), preset.tag) {
                 if let Some((_, tag)) = encoding_pairs(p.subtype, p.target)
                     .iter()
                     .find(|(f, _)| *f == p.format)
@@ -74,9 +83,7 @@ pub(super) fn apply_rules(
         }
     }
     if rules.legacy_only {
-        if p.header == HeaderForm::Dx10
-            && !by_hand(prov.get("header"), sources.header_rule_from_preset)
-        {
+        if p.header == HeaderForm::Dx10 && !by_hand(prov.get("header"), preset.header) {
             p.header = HeaderForm::Auto;
         }
         if p.header == HeaderForm::Auto
@@ -89,7 +96,81 @@ pub(super) fn apply_rules(
     replacement
 }
 
-fn place(ctx: &ResolveCtx, st: Subtype, from: Option<&Provenance>, field: &str) -> String {
+fn has_field(value: &Value, field: &str) -> bool {
+    field.split('.').try_fold(value, |v, k| v.get(k)).is_some()
+}
+
+/// A preset's settings for a displaced encoder must not add warnings or change the hash.
+/// Check each guard separately because the layers merge by channel.
+pub(super) fn reset_unused_encoder_fields(
+    p: &mut Profile,
+    prov: &BTreeMap<String, Provenance>,
+    config_encoder_rules: &[&Value],
+) {
+    use Format::*;
+    let inherited = |key: &str| {
+        let from = prov.get(key);
+        let preset_rule = matches!(from, Some(Provenance::Rule(_)))
+            && !config_encoder_rules.iter().any(|v| has_field(v, key));
+        !by_hand(from, preset_rule)
+    };
+    let e = &mut p.encoder;
+    let f = p.format;
+    if f != Bc7 {
+        if e.bc7_weights.is_some() && inherited("encoder.bc7_weights") {
+            e.bc7_weights = None;
+        }
+        if !e.bc7_flat_tolerance.is_default() && inherited("encoder.bc7_flat_tolerance") {
+            e.bc7_flat_tolerance = Bc7FlatTolerance::Default;
+        }
+        let g = &mut e.channel_guard;
+        if g.r && inherited("encoder.channel_guard.r") {
+            g.r = false;
+        }
+        if g.g && inherited("encoder.channel_guard.g") {
+            g.g = false;
+        }
+        if g.b && inherited("encoder.channel_guard.b") {
+            g.b = false;
+        }
+    }
+    if !matches!(f, Bc1 | Bc3) {
+        if e.bc1_weights.is_some() && inherited("encoder.bc1_weights") {
+            e.bc1_weights = None;
+        }
+        if e.bc1_search != Bc1Search::Default && inherited("encoder.bc1_search") {
+            e.bc1_search = Bc1Search::Default;
+        }
+    }
+    if f != Bc1 && e.bc1_alpha && inherited("encoder.bc1_alpha") {
+        e.bc1_alpha = false;
+    }
+    if !matches!(f, Bc1 | Bc3 | Bc7) {
+        if e.perceptual && inherited("encoder.perceptual") {
+            e.perceptual = false;
+        }
+        if e.rdo != RdoLevel::Off && inherited("encoder.rdo") {
+            e.rdo = RdoLevel::Off;
+        }
+    }
+    if !matches!(f, Bc3 | Bc4 | Bc5)
+        && e.bc45_search_radius != SearchRadius::Default
+        && inherited("encoder.bc45_search_radius")
+    {
+        e.bc45_search_radius = SearchRadius::Default;
+    }
+    if !matches!(f, Bc7 | Bc6hUf16) && e.effort != Effort::Default && inherited("encoder.effort") {
+        e.effort = Effort::Default;
+    }
+}
+
+fn place(
+    ctx: &ResolveCtx,
+    st: Subtype,
+    from: Option<&Provenance>,
+    field: &str,
+    preset_rule: bool,
+) -> String {
     use Provenance::*;
     match from {
         Some(User) => "--set".into(),
@@ -102,8 +183,7 @@ fn place(ctx: &ResolveCtx, st: Subtype, from: Option<&Provenance>, field: &str) 
             };
             if config
                 .and_then(|c| c.subtypes.get(&st))
-                .and_then(|v| v.get(field))
-                .is_some()
+                .is_some_and(|v| has_field(v, field))
             {
                 format!("{name} [subtypes.{}]", st.id())
             } else {
@@ -113,6 +193,9 @@ fn place(ctx: &ResolveCtx, st: Subtype, from: Option<&Provenance>, field: &str) 
         Some(Rule(src)) => {
             let (name, index) = src.rsplit_once('#').unwrap_or((src, "0"));
             let number = index.parse::<usize>().unwrap_or_default() + 1;
+            if preset_rule {
+                return format!("preset {name} rule {number}");
+            }
             let name = match name {
                 "user" => "user config",
                 "project" => "sdc.toml",
@@ -131,6 +214,7 @@ pub(super) fn judge(
     ctx: &ResolveCtx,
     p: &Profile,
     prov: &BTreeMap<String, Provenance>,
+    preset: PresetFields,
     warnings: &mut Vec<Warning>,
 ) {
     // A forbidden BC3 request cannot be hidden by BC1 storage. Conversely an
@@ -144,8 +228,8 @@ pub(super) fn judge(
         return;
     }
     let allowed = rules.formats_for(p.subtype);
-    let mut reject = |field, reason: String| {
-        let source = place(ctx, p.subtype, prov.get(field), field);
+    let mut reject = |field, preset_rule, reason: String| {
+        let source = place(ctx, p.subtype, prov.get(field), field, preset_rule);
         warnings.push(Warning::new(
             Code::FmtTargetForbids,
             format!(
@@ -163,14 +247,20 @@ pub(super) fn judge(
         };
         reject(
             "format",
+            preset.format,
             format!("format = {}{storage}. Choose another format", asked.id()),
         );
     }
     if bad_header && p.header == HeaderForm::Dx10 {
-        reject("header", "header = dx10. Change it to auto".into());
+        reject(
+            "header",
+            preset.header,
+            "header = dx10. Change it to auto".into(),
+        );
     } else if bad_header && !bad_format {
         reject(
-            "color.tag",
+            TAG_KEY,
+            preset.tag,
             "a colour tag that needs DX10. Choose unorm for a legacy header".into(),
         );
     }
@@ -186,5 +276,41 @@ impl TargetRules {
             .map(|f| f.id())
             .collect::<Vec<_>>()
             .join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opaque_placeholder_respects_the_bc1_limit() {
+        let rules = TargetRules {
+            id: "test".parse().unwrap(),
+            name: "Test".into(),
+            base: Target::Vanilla,
+            legacy_only: true,
+            allow: [Format::Bc3].into(),
+            replace: [(Format::Bc7, Swap::One(Format::Bc3))].into(),
+        };
+        let ctx = ResolveCtx {
+            rules: Some(&rules),
+            target: rules.base,
+            registry: &PresetRegistry::builtin().unwrap(),
+            preset: "vanilla-quality",
+            user_config: None,
+            project_config: None,
+            overrides: &[],
+            accept: AcceptSuggestions::High,
+            allow: &BTreeSet::new(),
+            files: &crate::overrides::NO_FILE_SCOPES,
+            shaders: &NO_SHADERS,
+            mesh_alpha: &NO_MESH_ALPHA,
+            edge_evidence: &NO_EDGE_EVIDENCE,
+            export: std::path::Path::new(""),
+        };
+        let p = ctx.placeholder(Subtype::Diffuse);
+        assert_eq!(p.format, Format::Bc3);
+        assert_eq!(p.format_requested, None);
     }
 }

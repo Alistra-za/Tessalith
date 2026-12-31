@@ -741,12 +741,17 @@ struct FormatSources {
     filter: FilterWrites,
     /// Note NC5 (P1): the layer `apply` is given is the file's preset chain (a preset's table or rule).
     preset_layer: bool,
-    /// Note NC5 (P1): the last layer that set `format` was the preset chain's (`ResolvedJob::format_from_preset`).
-    format_from_preset: bool,
-    header_rule_from_preset: bool,
-    tag_rule_from_preset: bool,
+    preset: PresetFields,
     /// While the tag is the `n/a` that a rule set together with an HDR format: the tag below it with where that came from.
-    hdr_rule: Option<HdrTag<Provenance>>,
+    hdr_rule: Option<HdrTag<(Provenance, bool)>>,
+}
+
+/// Rule names alone can't distinguish config rules from presets named user or project.
+#[derive(Debug, Default, Clone, Copy)]
+struct PresetFields {
+    format: bool,
+    header: bool,
+    tag: bool,
 }
 
 const TAG_KEY: &str = "color.tag";
@@ -826,7 +831,11 @@ fn apply(
     HdrTag::note(
         &mut sources.hdr_rule,
         doc,
-        || prov.get(TAG_KEY).cloned(),
+        || {
+            prov.get(TAG_KEY)
+                .cloned()
+                .map(|from| (from, sources.preset.tag))
+        },
         patch,
         matches!(source, Provenance::Rule(_)),
     );
@@ -835,9 +844,9 @@ fn apply(
     for p in paths {
         sources.filter.note(&p, reach);
         if p == "format" {
-            sources.format_from_preset = sources.preset_layer;
+            sources.preset.format = sources.preset_layer;
         } else if p == TAG_KEY {
-            sources.tag_rule_from_preset = sources.preset_layer;
+            sources.preset.tag = sources.preset_layer;
         }
         prov.insert(p, source.clone());
     }
@@ -976,7 +985,7 @@ pub(crate) fn placeholder_without_file_recipe(
 }
 
 /// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
-/// for which `kaiser_range_falls_back` used tent, if it did, whether the preset chain chose the format (Note NC5),
+/// for which `kaiser_range_falls_back` used tent, if it did, the fields chosen by the preset chain (Note NC5),
 /// the layered BC1 alpha flag when a BC3 request was stored as BC1 (Note NH6), and the key that supplied
 /// `mips.filter`: `mips.filter` or a `mips.alpha_filter.<policy>` entry (Note NQ5), and each entry this job did not take
 /// from another sub-type ([`Inherit`]).
@@ -985,7 +994,7 @@ type Layered = (
     BTreeMap<String, Provenance>,
     Option<(MipFilter, &'static str)>,
     Option<Peak>,
-    bool,
+    PresetFields,
     bool,
     Option<bool>,
     &'static str,
@@ -1227,12 +1236,19 @@ fn layered_profile_with(
     });
     // Note NC5: `rule_sources` lists the chain's presets first, so their rules are known by position, never by the
     // source's name (a preset may be called `project` or `user`).
+    let mut config_encoder_rules = Vec::new();
     for (n, (src, rules)) in rule_sources(ctx, &chain).into_iter().enumerate() {
         sources.preset_layer = n < chain.len();
         let reach = if sources.preset_layer { GENERIC } else { FILE };
         for (i, r) in matching(rules, f, Some(st), rule_alpha) {
-            if ctx.rules.is_some() && r.overrides.get("header").is_some() {
-                sources.header_rule_from_preset = sources.preset_layer;
+            if ctx.rules.is_some() {
+                if r.overrides.get("header").is_some() {
+                    sources.preset.header = sources.preset_layer;
+                }
+                // All matching config rules come after all preset rules (AP10).
+                if !sources.preset_layer && r.overrides.get("encoder").is_some() {
+                    config_encoder_rules.push(&r.overrides);
+                }
             }
             let source = Provenance::Rule(format!("{src}#{i}"));
             let patch = without_refused(
@@ -1425,7 +1441,10 @@ fn layered_profile_with(
     }
     HdrTag::restore(sources.hdr_rule.take(), &mut doc, |owner| {
         match owner {
-            Some(from) => prov.insert(TAG_KEY.into(), from),
+            Some((from, preset)) => {
+                sources.preset.tag = preset;
+                prov.insert(TAG_KEY.into(), from)
+            }
             None => prov.remove(TAG_KEY),
         };
     });
@@ -1446,12 +1465,15 @@ fn layered_profile_with(
     emissive_hdr_choice(ctx, &mut profile, &mut prov, f);
     // Note NC5: the one later writer of `format` outside `apply`: an analysis fact is no preset's choice.
     if matches!(prov.get("format"), Some(Provenance::AnalysisFact(_))) {
-        sources.format_from_preset = false;
+        sources.preset.format = false;
     }
     let replacement = ctx
         .rules
-        .and_then(|rules| target::apply_rules(rules, &mut profile, &prov, &sources));
-    let bc1_alpha_before_storage = resolve_bc3_storage(&mut profile);
+        .and_then(|rules| target::apply_rules(rules, &mut profile, &prov, sources.preset));
+    let bc1_alpha_before_storage = ctx.resolve_storage(&mut profile);
+    if replacement.is_some() {
+        target::reset_unused_encoder_fields(&mut profile, &prov, &config_encoder_rules);
+    }
     // Note FM43: a built-in preset's `perceptual` default (vanilla diffuse) yields to data alpha, which would refuse it
     // (FMT-PERCEPTUAL-DATA); an explicit `perceptual = true` is kept and reported.
     if profile.encoder.perceptual
@@ -1521,7 +1543,7 @@ fn layered_profile_with(
         prov,
         dropped,
         range,
-        sources.format_from_preset,
+        sources.preset,
         flip_green_forced,
         bc1_alpha_before_storage,
         filter_from.map_or(FILTER_KEY, |(key, _)| key),
@@ -4068,7 +4090,7 @@ fn resolve_unhinted(
         mut provenance,
         dropped_filter,
         range_peak,
-        mut format_from_preset,
+        mut preset_fields,
         mut flip_green_forced,
         bc1_alpha_before_storage,
         filter_key,
@@ -4102,7 +4124,7 @@ fn resolve_unhinted(
         flip_green_forced = normal.flip_green_forced;
     }
     if !read_by_non_pbr && default_bc5_normal(ctx, f, &mut profile, &mut provenance) {
-        format_from_preset = false;
+        preset_fields.format = false;
     }
     // The category follows the sub-type.
     provenance.insert("subtype".into(), subtype_prov.clone());
@@ -4175,7 +4197,14 @@ fn resolve_unhinted(
         ctx.rules,
     ));
     if let Some(rules) = ctx.rules.filter(|_| available) {
-        target::judge(rules, ctx, &profile, &provenance, &mut warnings);
+        target::judge(
+            rules,
+            ctx,
+            &profile,
+            &provenance,
+            preset_fields,
+            &mut warnings,
+        );
     }
     if let Inherit::Filled(normal) = inherit {
         let source = normal.warnings.iter().filter(|w| of_source_normal(w));
@@ -4248,8 +4277,8 @@ fn resolve_unhinted(
         warnings,
         suffix_alias,
         unknown_suffix,
-        format_from_preset,
-        target_replacement,
+        format_from_preset: preset_fields.format,
+        target_replacement: available.then_some(target_replacement).flatten(),
         flip_green_forced,
         bc1_alpha_before_storage,
         hdr_source,

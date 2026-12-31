@@ -319,19 +319,23 @@ fn shader_recheck_skips_forbidden_auto_bc5_and_bake_uses_the_resolved_normal() {
 fn filled_alpha_changes_the_selected_arm() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
-    png(d, "x.png");
-    png(d, "x_opacity.png");
-    let (p, _) = plan(request(
-        d,
-        LIMIT,
-        &[
-            "file:**/x.png.subtype=diffuse",
-            "file:**/x.png.alpha.policy=blend",
-        ],
-    ));
-    let j = job(&p, "x.dds");
+    let textures = d.join("in/textures");
+    fs::create_dir_all(&textures).unwrap();
+    ImageBuffer::from_pixel(64, 64, image::Rgb([128u8, 128, 255]))
+        .save(textures.join("x_n.png"))
+        .unwrap();
+    let (before, _) = plan(request(d, LIMIT, &[]));
+    let j = job(&before, "x_n.dds");
+    assert!(j.fill.is_none());
+    check(j, Format::Bc1, HeaderForm::Auto);
+    ImageBuffer::from_fn(64, 64, |x, _| image::Luma([(4 * x) as u8]))
+        .save(textures.join("x_specular.png"))
+        .unwrap();
+    let (after, _) = plan(request(d, LIMIT, &[]));
+    let j = job(&after, "x_n.dds");
     assert!(j.fill.is_some());
     check(j, Format::Bc3, HeaderForm::Auto);
+    assert_eq!(j.profile.alpha.policy, AlphaPolicy::Data);
 }
 
 #[test]
@@ -462,35 +466,54 @@ fn a_stale_session_requires_a_full_plan_and_missing_rules_stop_it() {
 }
 
 #[test]
-fn bc3_storage_cannot_hide_either_forbidden_format() {
+fn bc3_storage_respects_the_requested_and_allowed_formats() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     png(d, "stone.png");
-    for rules in [
-        LIMIT
-            .replace("\"bc3\", ", "")
-            .replace("alpha = \"bc3\"", "alpha = \"rgba8\"")
-            .replace("bc5 =", "bc3 = \"rgba8\"\nbc5 ="),
-        LIMIT
-            .replacen("\"bc1\", ", "", 1)
-            .replace("\"bc1\"", "\"rgba8\"")
-            + "bc1 = \"rgba8\"\n",
+    let no_bc1 = LIMIT
+        .replacen("\"bc1\", ", "", 1)
+        .replace("\"bc1\"", "\"bc3\"")
+        + "bc1 = \"bc3\"\n";
+    for sets in [
+        &["subtype=diffuse", "alpha.policy=remove"][..],
+        &["subtype=diffuse", "format=bc3", "alpha.policy=remove"],
     ] {
-        let mut r = request(
-            d,
-            &rules,
-            &["subtype=diffuse", "format=bc3", "alpha.policy=remove"],
-        );
-        r.allow.insert(engine::codes::Code::FmtTargetForbids);
-        let (p, _) = plan(r);
-        let j = &p.jobs[0];
-        assert_eq!(j.profile.format, Format::Bc1);
-        assert!(j
-            .warnings
-            .iter()
-            .any(|w| w.code == engine::codes::Code::FmtTargetForbids));
-        assert_ne!(j.status, JobStatus::Ready);
+        let (p, _) = plan(request(d, &no_bc1, sets));
+        check(&p.jobs[0], Format::Bc3, HeaderForm::Auto);
+        assert_eq!(p.jobs[0].profile.format_requested, None);
+        let path = p.jobs[0].output.clone();
+        let rep =
+            engine::events::Reporter::new(std::sync::Arc::new(engine::events::NullSink), "test");
+        Engine::new()
+            .unwrap()
+            .run(p, &rep, &CancelToken::default())
+            .unwrap();
+        let dds = engine::dds::read_dds(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(dds.format.as_format(), Some((Format::Bc3, false)));
     }
+    let no_bc3 = LIMIT
+        .replace("\"bc3\", ", "")
+        .replace("alpha = \"bc3\"", "alpha = \"rgba8\"")
+        + "bc3 = \"rgba8\"\n";
+    let mut r = request(
+        d,
+        &no_bc3,
+        &["subtype=diffuse", "format=bc3", "alpha.policy=remove"],
+    );
+    r.allow.insert(engine::codes::Code::FmtTargetForbids);
+    let (p, _) = plan(r);
+    let j = &p.jobs[0];
+    assert_eq!(j.profile.format, Format::Bc1);
+    assert_eq!(j.profile.format_requested, Some(Format::Bc3));
+    assert!(j
+        .warnings
+        .iter()
+        .any(|w| w.code == engine::codes::Code::FmtTargetForbids
+            && w.message.contains("--set sets format = bc3")));
+    assert_ne!(j.status, JobStatus::Ready);
+    let mut r = request(d, &no_bc3, &["subtype=diffuse", "alpha.policy=remove"]);
+    preset_rule(d, &mut r, "trial", "format='bc3'");
+    check(&plan(r).0.jobs[0], Format::Rgba8, HeaderForm::Auto);
 }
 
 #[test]
@@ -513,4 +536,249 @@ fn a_failed_recipe_keeps_the_targets_format_on_its_error_job() {
         engine::codes::Code::PackSizeMismatch
     );
     assert_eq!(error.profile.format, Format::Rgba8);
+}
+
+fn preset_rule(d: &Path, r: &mut BatchRequest, id: &str, fields: &str) {
+    let file = d.join(format!("{id}.toml"));
+    let text = format!(
+        "schema_version=1
+id='{id}'
+version='1.0.0'
+base='vanilla-quality'
+[[rules]]
+match={{glob='**/stone.png'}}
+overrides={{{fields}}}"
+    );
+    fs::write(&file, text).unwrap();
+    r.preset_files.push(file);
+    r.preset = Some(id.into());
+}
+
+fn replacements(events: &[engine::events::EngineEvent]) -> Vec<&str> {
+    events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::Warning(w) if w.code == engine::codes::Code::FmtTargetReplaced => {
+                Some(w.message.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn unavailable_and_unresolved_jobs_make_no_replacement_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "stone.png");
+    let (p, events) = plan(request(d, LIMIT, &["subtype=complex_grass"]));
+    assert_eq!(p.jobs[0].target_replacement, None);
+    assert!(replacements(&events).is_empty());
+    ImageBuffer::from_fn(64, 64, |x, _| Rgba([128u8, 128, 255, (x * 4) as u8]))
+        .save(d.join("in/textures/stone.png"))
+        .unwrap();
+    let (p, events) = plan(request(d, LIMIT, &["subtype=diffuse"]));
+    assert!(matches!(p.jobs[0].status, JobStatus::Unresolved { .. }));
+    assert!(replacements(&events).is_empty());
+}
+
+#[test]
+fn only_written_sets_announce_replacements() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "stone.png");
+    png(d, "grey.png");
+    let mut r = request(
+        d,
+        LIMIT,
+        &[
+            "file:**/stone.png.subtype=diffuse",
+            "file:**/grey.png.subtype=gray",
+        ],
+    );
+    let (p, _) = plan(r.clone());
+    r.write_only = Some([job(&p, "grey.dds").set_key.clone()].into_iter().collect());
+    let (_, events) = plan(r);
+    let notices = replacements(&events);
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("bc4"));
+}
+
+#[test]
+fn preset_rules_named_like_configs_are_still_presets() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "stone.png");
+    for id in ["user", "project"] {
+        let mut r = request(d, LIMIT, &["subtype=diffuse"]);
+        preset_rule(d, &mut r, id, "format='rg8'");
+        let (p, _) = plan(r);
+        let warnings = &p.jobs[0].warnings;
+        assert!(
+            warnings.iter().any(|w| w
+                .message
+                .contains(&format!("preset {id} rule 1 sets format = rg8"))),
+            "{warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn nested_tag_reports_the_subtype_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "stone.png");
+    for name in ["sdc.toml", "user config"] {
+        let mut r = request(d, LIMIT, &["subtype=diffuse"]);
+        let path = d.join("test.toml");
+        fs::write(&path, "[subtypes.diffuse]\ncolor.tag='srgb'").unwrap();
+        if name == "sdc.toml" {
+            r.project_config = Some(path)
+        } else {
+            r.user_config = Some(path)
+        }
+        let (p, _) = plan(r);
+        let warnings = &p.jobs[0].warnings;
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.code == engine::codes::Code::FmtTargetForbids
+                    && w.message.contains(&format!("{name} [subtypes.diffuse]"))),
+            "{warnings:?}"
+        );
+    }
+}
+
+#[test]
+fn standard_channel_weights_follow_the_colour_encoder() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "pbr/iron_rmaos.png");
+    for fmt in ["bc7", "bc3", "rgba8"] {
+        let rules = CS
+            .replacen("\"bc1\",", "", 1)
+            .replace("bc5=\"bc1\"", "bc5=\"bc7\"")
+            + &format!("bc1=\"{fmt}\"\n");
+        let mut r = request(d, &rules, &["subtype=rmaos"]);
+        r.preset = Some("cs-standard".into());
+        let (p, _) = plan(r.clone());
+        let j = job(&p, "iron_rmaos.dds");
+        assert_eq!(j.profile.format.id(), fmt);
+        assert_eq!(
+            j.profile.encoder.bc1_weights,
+            (fmt == "bc3").then_some(Bc1Weights::Channel)
+        );
+        assert!(!j
+            .warnings
+            .iter()
+            .any(|w| w.code == engine::codes::Code::EncBc1WeightsIgnored));
+        if fmt == "bc7" {
+            r.overrides
+                .push(parse_set("encoder.bc1_weights=channel").unwrap());
+            let (p, _) = plan(r);
+            let j = job(&p, "iron_rmaos.dds");
+            assert_eq!(j.profile.encoder.bc1_weights, Some(Bc1Weights::Channel));
+            assert!(j
+                .warnings
+                .iter()
+                .any(|w| w.code == engine::codes::Code::EncBc1WeightsIgnored));
+        }
+    }
+}
+
+#[test]
+fn replacement_drops_obsolete_preset_settings_but_keeps_hand_picks() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "stone.png");
+    let mut r = request(d, LIMIT, &["subtype=diffuse"]);
+    let fields = "format='bc7',encoder={bc7_weights='alpha2',bc7_flat_tolerance='data',channel_guard={g=true},effort='max'}";
+    preset_rule(d, &mut r, "project", fields);
+    let (p, _) = plan(r.clone());
+    let j = &p.jobs[0];
+    check(j, Format::Bc1, HeaderForm::Auto);
+    assert_eq!(j.profile.encoder.bc7_weights, None);
+    assert!(!j
+        .warnings
+        .iter()
+        .any(|w| w.code == engine::codes::Code::EncWeightsIgnored));
+    let (base, _) = plan(request(d, LIMIT, &["subtype=diffuse", "format=bc1"]));
+    assert_eq!(
+        profile_sha256(&j.profile).unwrap(),
+        profile_sha256(&base.jobs[0].profile).unwrap()
+    );
+    let path = d.join("manual.toml");
+    let config = "[[rules]]
+match={glob='**/stone.png'}
+overrides={encoder={bc7_weights='alpha2',channel_guard={r=true}}}";
+    fs::write(&path, config).unwrap();
+    r.project_config = Some(path);
+    let (p, _) = plan(r);
+    let j = &p.jobs[0];
+    assert_eq!(j.profile.encoder.bc7_weights, Some(Bc7Weights::Alpha2));
+    assert!(j.profile.encoder.channel_guard.r);
+    assert!(!j.profile.encoder.channel_guard.g);
+    assert!(j
+        .warnings
+        .iter()
+        .any(|w| w.code == engine::codes::Code::EncWeightsIgnored));
+}
+
+#[test]
+fn manual_source_refusals_make_no_replacement_notice() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let mut r = request(d, LIMIT, &["subtype=diffuse", "alpha.policy=remove"]);
+    let image = d.join("stone.png");
+    ImageBuffer::from_pixel(64, 64, image::Rgb([128u8, 128, 255]))
+        .save(&image)
+        .unwrap();
+    let source = d.join("stone.dds");
+    fs::write(&source, b"kept input").unwrap();
+    r.inputs = vec![image, source];
+    r.manual = Some(engine::command_wire::Manual {
+        ignore_suffixes: true,
+    });
+    r.set_export(d.to_path_buf());
+    r.accept = AcceptSuggestions::None;
+    let (p, events) = plan(r);
+    assert!(p.jobs.is_empty());
+    assert!(
+        p.failed
+            .iter()
+            .any(|f| f.error.contains("overwrite the source")),
+        "{:?}",
+        p.failed
+    );
+    assert!(replacements(&events).is_empty());
+}
+
+#[test]
+fn uncompressed_replacement_drops_preset_search_and_perceptual_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "stone.png");
+    let rules = LIMIT.replace("opaque = \"bc1\"", "opaque = \"rgba8\"");
+    let mut r = request(d, &rules, &["subtype=diffuse"]);
+    let fields = "format='bc7',encoder={bc1_search='fast',bc45_search_radius='max',bc1_alpha=true,perceptual=true,rdo='light'}";
+    preset_rule(d, &mut r, "trial", fields);
+    let (p, _) = plan(r.clone());
+    let j = &p.jobs[0];
+    check(j, Format::Rgba8, HeaderForm::Auto);
+    let e = &j.profile.encoder;
+    assert!(!e.perceptual && !e.bc1_alpha);
+    assert_eq!(e.rdo, RdoLevel::Off);
+    assert_eq!(e.bc1_search, Bc1Search::Default);
+    assert_eq!(e.bc45_search_radius, SearchRadius::Default);
+    r.overrides
+        .push(parse_set("encoder.perceptual=true").unwrap());
+    assert!(plan(r.clone()).0.jobs[0].profile.encoder.perceptual);
+    fs::write(d.join("targets/test.toml"), LIMIT).unwrap();
+    r.overrides.pop();
+    let (p, _) = plan(r);
+    let e = &p.jobs[0].profile.encoder;
+    assert!(e.perceptual && e.bc1_alpha);
+    assert_eq!(e.rdo, RdoLevel::Light);
+    assert_eq!(e.bc1_search, Bc1Search::Fast);
+    assert_eq!(e.bc45_search_radius, SearchRadius::Default);
 }

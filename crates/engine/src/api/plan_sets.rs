@@ -456,10 +456,10 @@ impl Engine {
                 plan.notices
                     .extend(crate::discover::skipped_sources(p, &mut vec![], cancel));
             }
-            if p.rules.is_some() {
-                replacement_notices(&plan.jobs, rep);
-            }
             super::manual::finish(&mut plan, rep);
+            if p.rules.is_some() {
+                replacement_notices(plan.jobs.iter(), rep);
+            }
             return Ok((plan, BTreeSet::new(), BTreeSet::new()));
         }
         // 6a. Explicit shader choices: the GUI map, then `--set set:<id>.shader` (the command line wins).
@@ -1826,7 +1826,7 @@ impl Engine {
         // Note NQ9: one run-level note for an ignored key, naming the layers that set it. A partial keeps the full plan's.
         if scope.is_none() {
             if p.rules.is_some() {
-                replacement_notices(&jobs, rep);
+                replacement_notices(jobs.iter().filter(|j| written(&j.set_key)), rep);
             }
             let from: BTreeSet<String> = jobs
                 .iter()
@@ -2101,9 +2101,12 @@ pub(super) fn emit_job(req: &super::BatchRequest, rep: &Reporter, job: &Resolved
 }
 
 /// The final jobs alone count. Shader and recipe passes may discard earlier choices.
-fn replacement_notices(jobs: &[ResolvedJob], rep: &Reporter) {
+fn replacement_notices<'a>(jobs: impl Iterator<Item = &'a ResolvedJob>, rep: &Reporter) {
     let mut seen = BTreeSet::new();
-    for (from, to) in jobs.iter().filter_map(|j| j.target_replacement) {
+    for (from, to) in jobs
+        .filter(|j| j.status == JobStatus::Ready)
+        .filter_map(|j| j.target_replacement)
+    {
         if seen.insert((from, to)) {
             rep.emit(
                 None,
