@@ -65,7 +65,7 @@ Each format has its own images, so compare bars within a format only.
 ## Quick start
 
 - **GUI:** run `tessalith.exe`, **Open folder…**, pick the **Mode**, settle any amber-bordered texture, **Export**.
-- **CLI:** `sdc convert textures --recursive -o out --accept-suggestions high`
+- **CLI:** `sdc export textures -o out`
 - Back up your mod folders before you convert in place.
 
 ## Documentation

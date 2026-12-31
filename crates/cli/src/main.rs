@@ -55,7 +55,7 @@ mod verbs;
 mod version_info;
 
 use args::*;
-use clap::Parser;
+use clap::{CommandFactory, FromArgMatches};
 use engine::also::{folders, project_name, run_also_listed, AlsoSpec, AlsoSummary, Phase};
 use engine::api::{
     BatchSummary, CancelToken, Engine, EngineError, EvScope, OverwriteScope, Stopped,
@@ -155,19 +155,10 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         .transpose()
         .map_err(EngineError::Usage)?
         .unwrap_or(0);
-    req.on_existing = a.on_existing.into();
-    // Note JA7: clap's `requires` can't refuse `--ev` with a mode that has a default, so the check is here.
-    if a.ev && !matches!(a.on_existing, OnExistingArg::IfChanged) {
-        return Err(EngineError::Usage(
-            "--ev applies only with --on-existing if-changed".into(),
-        ));
-    }
-    // The same check for `--overwrite-foreign`: only `if-changed` reads the scope.
-    if a.overwrite_foreign && !matches!(a.on_existing, OnExistingArg::IfChanged) {
-        return Err(EngineError::Usage(
-            "--overwrite-foreign applies only with --on-existing if-changed".into(),
-        ));
-    }
+    req.on_existing = a
+        .on_existing
+        .checked(a.ev, a.overwrite_foreign)
+        .map_err(EngineError::Usage)?;
     if a.overwrite_foreign {
         req.overwrite = OverwriteScope::Foreign;
     }
@@ -386,9 +377,28 @@ fn fail(json: bool, code: i32, message: &str) -> ExitCode {
     ExitCode::from(code as u8)
 }
 
+fn parse() -> Result<Cli, clap::Error> {
+    let mut command = Cli::command();
+    let mut matches = command.try_get_matches_from_mut(std::env::args_os())?;
+    // Only project options take a value on status. Keep their order before clap consumes the matches.
+    let first = matches.subcommand_matches("status").and_then(|m| {
+        command
+            .find_subcommand("status")?
+            .get_arguments()
+            .filter(|a| a.get_action().takes_values())
+            .filter_map(|a| Some((m.index_of(a.get_id().as_str())?, a.get_long()?)))
+            .min()
+    });
+    let mut cli = Cli::from_arg_matches_mut(&mut matches)?;
+    if let Command::Status(a) = &mut cli.cmd {
+        a.first_project_flag = first.map(|(_, name)| format!("--{name}"));
+    }
+    Ok(cli)
+}
+
 fn main() -> ExitCode {
     let json = errors::wants_json(std::env::args_os());
-    let cli = match Cli::try_parse() {
+    let cli = match parse() {
         Ok(c) => c,
         Err(e) => {
             let _ = e.print();

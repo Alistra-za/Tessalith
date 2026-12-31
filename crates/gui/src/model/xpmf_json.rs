@@ -827,6 +827,7 @@ pub(super) fn not_exported(
     p: &PendingXpmf,
     rel: &str,
     exists: &dyn Fn(&Path) -> bool,
+    changes: &dyn Fn(&Path) -> bool,
 ) -> Option<String> {
     if let Some(t) = missing_texture(p, rel, exists) {
         return Some(format!("{t} was not exported"));
@@ -839,13 +840,18 @@ pub(super) fn not_exported(
             Err(why) => Some(why),
         }
     })
+    .or_else(|| kept_two_channels(p, rel, changes))
 }
 
-/// After the export: a normal of the run that is still two-channel was kept, not written.
-fn kept_two_channels(p: &PendingXpmf, rel: &str) -> Option<String> {
+/// The preview can read the final header only when the run leaves this normal in place.
+fn kept_two_channels(
+    p: &PendingXpmf,
+    rel: &str,
+    changes: &dyn Fn(&Path) -> bool,
+) -> Option<String> {
     let mut read = p.lent_normals.get(rel).into_iter().flatten();
     read.find_map(|(t, set)| {
-        if set.is_some() {
+        if set.is_some() || changes(&p.root.join(t)) {
             return None;
         }
         match super::pbr_export::holds_two_channels(&p.root.join(t)) {
@@ -889,7 +895,7 @@ pub fn finish(
     for (rel, text) in &p.files {
         let path = p.root.join(rel);
         let set = p.sets.get(rel).map(String::as_str);
-        let held = not_exported(p, rel, &|t| t.is_file()).or_else(|| kept_two_channels(p, rel));
+        let held = not_exported(p, rel, &|t| t.is_file(), &|_| false);
         if let Some(why) = held {
             fin.notes
                 .push(format!("{}: {why}; JSON not written", path.display()));

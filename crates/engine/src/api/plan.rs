@@ -302,7 +302,7 @@ impl Plan {
 }
 
 /// Why `OnExisting::Skip` keeps an output.
-pub(crate) const SKIPPED_EXISTING: &str = "output exists (--on-existing skip)";
+pub const SKIPPED_EXISTING: &str = "output exists (--on-existing skip)";
 /// The suffix after `up to date; ` in the `file_skipped` reason of a current output checked in place that passed.
 pub const CHECKED_IN_PLACE: &str = "checked in place";
 /// The same suffix when the check's validation reported an error.

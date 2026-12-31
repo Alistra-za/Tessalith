@@ -106,7 +106,7 @@ pub(super) fn usage(m: &AppModel) -> Option<String> {
 
 fn documents(m: &AppModel) -> Option<String> {
     let unusable = [
-        ("sdc.toml", m.project.as_ref().and_then(|p| p.error())),
+        (m.config_name(), m.project.as_ref().and_then(|p| p.error())),
         (
             "sdc-project.toml",
             m.sets_doc.as_ref().and_then(|d| d.error()),
@@ -250,13 +250,14 @@ pub(super) fn written(m: &AppModel) -> Vec<PathBuf> {
 
 fn also_settings(m: &AppModel, destination: bool) -> Result<(), String> {
     if m.also_runs() {
+        let config = m.config_name();
         m.also_settings(destination)
             .map_err(|why| match why.as_str() {
                 also::NEEDS_CS => {
-                    format!("{why}. In sdc.toml, set target = \"cs\" or remove also from [export]")
+                    format!("{why}. In {config}, set target = \"cs\" or remove also from [export]")
                 }
-                _ if !destination => format!("{why}. Correct [export] in sdc.toml"),
-                _ => format!("{why}. Correct [export] in sdc.toml, or the folder: {WHERE}"),
+                _ if !destination => format!("{why}. Correct [export] in {config}"),
+                _ => format!("{why}. Correct [export] in {config}, or the folder: {WHERE}"),
             })?;
     }
     Ok(())
@@ -409,13 +410,17 @@ fn blocks(m: &AppModel, seen: &Inspected, destination: bool) -> Vec<Issue> {
     out.extend(seen.refused.iter().cloned());
     if out.is_empty() {
         if let Err(why) = m.review_checks(destination) {
+            let config = format!(
+                "Correct the setting of {} or sdc-project.toml it names",
+                m.config_name()
+            );
             let fix = match why.as_str() {
                 REVIEW_NOTHING => m
                     .skipped_sources
                     .as_deref()
                     .unwrap_or("Put the source textures in the project folder"),
                 REVIEW_PLANNING => "Run sdc export again",
-                _ => "Correct the setting of sdc.toml or sdc-project.toml it names",
+                _ => &config,
             };
             out.push(general(why, fix));
         }
@@ -624,7 +629,7 @@ fn shared_paths(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
         }
     }
     let clash = |(path, all): (&Path, Vec<Writer>)| {
-        let fix = apart(path, &all);
+        let fix = apart(m.config_name(), path, &all);
         let texts: Vec<String> = all.iter().map(Writer::text).collect();
         let sets: BTreeSet<&str> = all.iter().map(|w| w.set).collect();
         Issue {
@@ -642,7 +647,7 @@ fn shared_paths(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
 }
 
 /// What gives the writers of one path a path each.
-fn apart(path: &Path, all: &[Writer]) -> String {
+fn apart(config: &str, path: &Path, all: &[Writer]) -> String {
     let has = |kind| all.iter().any(|w| w.kind == kind);
     let sets: BTreeSet<&str> = all.iter().map(|w| w.set).collect();
     let sets = Vec::from_iter(sets).join(" or ");
@@ -669,7 +674,7 @@ fn apart(path: &Path, all: &[Writer]) -> String {
     } else if let Some(w) = all.last().filter(|w| w.kind.is_none()) {
         let (stem, ext) = w.from.rsplit_once('.').unwrap_or((&w.from, "png"));
         format!(
-            "In sdc.toml, give one of the files another name, for example [inputs.{}] with as = {}",
+            "In {config}, give one of the files another name, for example [inputs.{}] with as = {}",
             toml_text(&w.from),
             toml_text(&format!("{stem}_2.{ext}"))
         )
@@ -816,9 +821,9 @@ fn undecided(m: &AppModel, i: &super::super::TextureItem) -> Issue {
         sets: set.into_iter().collect(),
         text: format!("{}: {}", i.key, texts.join("; ")),
         fix: format!(
-            "In sdc.toml, {} (sdc presets schema config lists the words); or pass --accept-questions, which leaves the \
+            "In {}, {} (sdc presets schema config lists the words); or pass --accept-questions, which leaves the \
              texture out",
-            Vec::from_iter(write).join("; ")
+            m.config_name(), Vec::from_iter(write).join("; ")
         ),
     }
 }
@@ -827,7 +832,11 @@ fn undecided(m: &AppModel, i: &super::super::TextureItem) -> Issue {
 fn recoveries(m: &AppModel) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let (mut waiting, mut unread) = (vec![], vec![]);
     // As they were read: `m.sets_doc` is without what an export can't use.
-    let toml = m.project.as_ref();
+    let toml = m.project.as_ref().filter(|_| {
+        m.export_mode
+            .as_ref()
+            .is_none_or(|mode| mode.flags.config.is_none())
+    });
     let toml = toml.map(|p| (p.path(), p.saved_text().to_string(), None));
     let sets = m.sets_doc.as_ref();
     let project = sets.map(|s| (s.path(), s.saved_text().to_string(), Some(s)));

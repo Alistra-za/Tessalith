@@ -162,8 +162,8 @@ impl<'a> Foreseen<'a> {
         let (table, other) = (toml_text(namer), toml_text(&format!("{owner}_2.{ext}")));
         let id = toml_text(&format!("{owner}_2"));
         let fix = format!(
-            "In sdc.toml, read {namer} under another file name, for example [inputs.{table}] with as = {other}, and give \
-             the set that name wherever sdc-project.toml has its id: {id}"
+            "In {}, read {namer} under another file name, for example [inputs.{table}] with as = {other}, and give \
+             the set that name wherever sdc-project.toml has its id: {id}", self.m.config_name()
         );
         of_set(set, what, why, fix)
     }
@@ -193,8 +193,8 @@ impl<'a> Foreseen<'a> {
         let one = |(o, flow): (Omission, &Path)| {
             let key = toml_text(self.writer(flow).map_or("", |i| &i.key));
             let toml = format!(
-                "name the flow map {key} in remove, or give it a path of ASCII letters: in sdc.toml, [inputs.{key}] \
-                 with as = \"<path>\""
+                "name the flow map {key} in remove, or give it a path of ASCII letters: in {}, [inputs.{key}] \
+                 with as = \"<path>\"", self.m.config_name()
             );
             let fix = format!("In sdc-project.toml, {}", in_table(&o.set, toml));
             of_set(&o.set, what(o.kind), &o.why, fix)

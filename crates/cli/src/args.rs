@@ -305,11 +305,37 @@ pub enum AcceptArg {
     High,
 }
 
+impl From<AcceptArg> for AcceptSuggestions {
+    fn from(a: AcceptArg) -> Self {
+        match a {
+            AcceptArg::None => Self::None,
+            AcceptArg::High => Self::High,
+        }
+    }
+}
+
 #[derive(Clone, Copy, ValueEnum)]
 pub enum OnExistingArg {
     IfChanged,
     Skip,
     Overwrite,
+}
+
+impl OnExistingArg {
+    /// Clap's requires cannot test a flag with a default value (Note JA7).
+    pub fn checked(self, ev: bool, foreign: bool) -> Result<OnExisting, String> {
+        if !matches!(self, Self::IfChanged) {
+            if ev {
+                return Err("--ev applies only with --on-existing if-changed".into());
+            }
+            if foreign {
+                return Err(
+                    "--overwrite-foreign applies only with --on-existing if-changed".into(),
+                );
+            }
+        }
+        Ok(self.into())
+    }
 }
 
 impl From<OnExistingArg> for OnExisting {
@@ -319,6 +345,36 @@ impl From<OnExistingArg> for OnExisting {
             OnExistingArg::Skip => OnExisting::Skip,
             OnExistingArg::Overwrite => OnExisting::Overwrite,
         }
+    }
+}
+
+#[derive(Args, Clone, Default)]
+pub struct ExtraPresets {
+    /// Load a preset .toml without selecting it, after the user presets folder, e.g. one declaring suffix aliases
+    /// (repeatable). An id that is already loaded is an error.
+    #[arg(long = "preset-file")]
+    pub preset_file: Vec<PathBuf>,
+}
+
+#[derive(Args, Clone, Default)]
+pub struct AllowedWarnings {
+    /// Acknowledge a blocking warning code (repeatable).
+    #[arg(long)]
+    pub allow: Vec<String>,
+}
+
+impl AllowedWarnings {
+    pub fn codes(&self, bad: &mut Vec<String>) -> std::collections::BTreeSet<Code> {
+        self.allow
+            .iter()
+            .filter_map(|a| match Code::parse_allow(a) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    bad.push(e);
+                    None
+                }
+            })
+            .collect()
     }
 }
 
@@ -333,10 +389,8 @@ pub struct BatchArgs {
     /// Preset id (built-in, or from %APPDATA%\sdc\presets\*.toml), or a path to a preset .toml file.
     #[arg(long)]
     pub preset: Option<String>,
-    /// Load a preset .toml without selecting it, after the user presets folder, e.g. one declaring suffix aliases
-    /// (repeatable). An id that is already loaded is an error.
-    #[arg(long = "preset-file")]
-    pub preset_file: Vec<PathBuf>,
+    #[command(flatten)]
+    pub extra: ExtraPresets,
     /// Project config (default: sdc.toml in the first input folder).
     #[arg(long)]
     pub config: Option<PathBuf>,
@@ -355,9 +409,8 @@ pub struct BatchArgs {
     /// none leaves suggested types waiting. high accepts only High-confidence types.
     #[arg(long, value_enum, default_value = "none")]
     pub accept_suggestions: AcceptArg,
-    /// Acknowledge a blocking warning code (repeatable).
-    #[arg(long)]
-    pub allow: Vec<String>,
+    #[command(flatten)]
+    pub warnings: AllowedWarnings,
     /// Include subfolders of each input folder.
     #[arg(long)]
     pub recursive: bool,
@@ -416,37 +469,8 @@ fn checked_property(s: &str) -> Result<String, String> {
     Ok(s.to_owned())
 }
 
-#[derive(Args)]
-pub struct StatusArgs {
-    pub folder: PathBuf,
-    /// List every problem and show the full lists.
-    #[arg(long, conflicts_with = "json")]
-    pub verbose: bool,
-    /// Print one JSON object.
-    #[arg(long)]
-    pub json: bool,
-}
-
-#[derive(Args)]
-pub struct ExportArgs {
-    /// One project folder, or files in the same project. Files select whole sets and their lenders.
-    /// With --manual, any mix of files and folders, including their subfolders.
-    #[arg(required = true, value_name = "INPUT")]
-    pub inputs: Vec<PathBuf>,
-    /// Compress files and folders one image at a time. Requires -o. Ignores projects and sets.
-    #[arg(long)]
-    pub manual: bool,
-    /// With --manual, ignore types and conventions from names and folders. Give a type with --set.
-    #[arg(long)]
-    pub ignore_suffixes: bool,
-    /// Save --set, --target and --preset (id only) in the project before exporting.
-    /// They stay saved even if a question or block stops export. --dry-run only previews the edit.
-    #[arg(long)]
-    pub save: bool,
-    /// Export folder for this run (default: export_folder in sdc-project.toml). With `[export] also` in `sdc.toml`, the
-    /// folder the PBR, Vanilla and CM folders go in (default: also_location, else export_folder).
-    #[arg(short = 'o', long)]
-    pub output: Option<PathBuf>,
+#[derive(Args, Default)]
+pub struct ProjectArgs {
     /// Target (default: from the configs or the selected preset, finally `cs`).
     #[arg(long, value_enum)]
     pub target: Option<TargetArg>,
@@ -465,6 +489,66 @@ pub struct ExportArgs {
     /// coat_normal; for complex_material it is off, and `true` turns it on).
     #[arg(long = "set")]
     pub set: Vec<String>,
+    /// Use this file in place of the project's sdc.toml for this run. A file with [files] entries
+    /// must be in the project folder.
+    #[arg(long, value_name = "FILE")]
+    pub config: Option<PathBuf>,
+    #[command(flatten)]
+    pub extra: ExtraPresets,
+    #[command(flatten)]
+    pub warnings: AllowedWarnings,
+    /// Accept High-confidence types (default high), or leave all suggested types waiting (none).
+    #[arg(long, value_enum)]
+    pub accept_suggestions: Option<AcceptArg>,
+}
+
+#[derive(Args)]
+pub struct StatusArgs {
+    /// The first project option in command-line order, for DDS-only diagnostics.
+    #[arg(skip)]
+    pub first_project_flag: Option<String>,
+    /// One folder, or files. Images select whole sets and their lenders in one project.
+    /// Named DDS files get header and mip statistics. A folder gets a count and header problems.
+    #[arg(required = true, value_name = "INPUT")]
+    pub inputs: Vec<PathBuf>,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+    /// Show each texture, every problem and the full lists.
+    #[arg(long, conflicts_with = "json")]
+    pub verbose: bool,
+    /// Print one JSON object.
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Default)]
+pub struct ExportArgs {
+    /// One project folder, or files in the same project. Files select whole sets and their lenders.
+    /// With --manual, any mix of files and folders, including their subfolders.
+    #[arg(required = true, value_name = "INPUT")]
+    pub inputs: Vec<PathBuf>,
+    /// Compress files and folders one image at a time. Requires -o. Ignores projects and sets.
+    /// Unavailable with --config and --accept-suggestions.
+    #[arg(long)]
+    pub manual: bool,
+    /// With --manual, ignore types and conventions from names and folders. Give a type with --set.
+    #[arg(long)]
+    pub ignore_suffixes: bool,
+    /// Save --set, --target and --preset (id only) in the project before exporting. Unavailable with --config.
+    /// They stay saved even if a question or block stops export. --dry-run only previews the edit.
+    /// --on-existing, --allow, --preset-file and --accept-suggestions apply only to this run and are never saved.
+    #[arg(long)]
+    pub save: bool,
+    /// Export folder for this run (default: export_folder in sdc-project.toml). With `[export] also` in `sdc.toml`, the
+    /// folder the PBR, Vanilla and CM folders go in (default: also_location, else export_folder).
+    #[arg(short = 'o', long)]
+    pub output: Option<PathBuf>,
+    #[command(flatten)]
+    pub project: ProjectArgs,
+    /// Default if-changed. Skip keeps existing DDS outputs and Also copies. Overwrite re-encodes every DDS
+    /// and permits replacing edited and foreign outputs, including JSON and borrowed copies.
+    #[arg(long, value_enum)]
+    pub on_existing: Option<OnExistingArg>,
     /// Write nothing, and say what the export would do with each file.
     #[arg(long)]
     pub dry_run: bool,
@@ -686,7 +770,7 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
         None => {}
     }
     // `--preset-file` loads without selecting (spec §3.7, §8).
-    r.preset_files.extend(b.preset_file.iter().cloned());
+    r.preset_files.extend(b.extra.preset_file.iter().cloned());
     if let Some(p) = b.config.as_ref().filter(|p| p.is_dir()) {
         let path = p.display();
         return Err(format!("--config needs a file. {path} is a folder"));
@@ -697,21 +781,11 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
     // Ruling FR-a: every bad `--set` and `--allow` in one error, so a pasted 1.x command is fixed in one pass.
     let mut bad = vec![];
     r.overrides = overrides(&b.set, &mut bad);
-    for a in &b.allow {
-        match Code::parse_allow(a) {
-            Ok(c) => {
-                r.allow.insert(c);
-            }
-            Err(e) => bad.push(e),
-        }
-    }
+    r.allow = b.warnings.codes(&mut bad);
     if !bad.is_empty() {
         return Err(bad.join("\n"));
     }
-    r.accept = match b.accept_suggestions {
-        AcceptArg::None => AcceptSuggestions::None,
-        AcceptArg::High => AcceptSuggestions::High,
-    };
+    r.accept = b.accept_suggestions.into();
     r.recursive = b.recursive;
     Ok(r)
 }

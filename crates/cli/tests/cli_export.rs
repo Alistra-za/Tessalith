@@ -62,6 +62,54 @@ impl Bench {
 }
 
 #[test]
+fn gaps_config_conflicts() {
+    let b = Bench::new();
+    for flag in ["--manual", "--save"] {
+        b.refuses(
+            &[
+                "export",
+                r"..\project",
+                "-o",
+                "out",
+                "--config",
+                "alt.toml",
+                flag,
+            ],
+            &format!("--config cannot be used with {flag}"),
+        );
+    }
+}
+
+#[test]
+fn gaps_flag_errors() {
+    let b = Bench::new();
+    for mode in ["skip", "overwrite"] {
+        for flag in ["--ev", "--overwrite-foreign"] {
+            b.refuses(
+                &["export", r"..\project", "--on-existing", mode, flag],
+                &format!("{flag} applies only with --on-existing if-changed"),
+            );
+        }
+    }
+    b.refuses(
+        &[
+            "export",
+            r"..\project",
+            "--manual",
+            "-o",
+            "out",
+            "--accept-suggestions",
+            "high",
+        ],
+        "--accept-suggestions cannot be used with --manual",
+    );
+    b.refuses(
+        &["export", r"..\project", "--allow", "BAD", "--allow", "NOPE"],
+        "--allow BAD: unknown code\n--allow NOPE: unknown code",
+    );
+}
+
+#[test]
 fn the_arguments_of_the_command() {
     let b = Bench::new();
     let (code, out, _) = b.run(&["export", "--help"]);

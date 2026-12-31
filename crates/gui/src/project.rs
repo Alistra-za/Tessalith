@@ -1086,8 +1086,12 @@ impl ProjectDoc {
         self.f.disk_sha256.as_deref()
     }
     pub fn open(root: &Path) -> ProjectDoc {
+        Self::open_file(root.join("sdc.toml"))
+    }
+
+    pub(crate) fn open_file(path: PathBuf) -> ProjectDoc {
         let mut d = ProjectDoc {
-            f: TomlFile::open(root.join("sdc.toml")),
+            f: TomlFile::open(path),
             type_alpha_edit: None,
             refused: None,
             reading: std::cell::RefCell::new((None, Ok(Default::default()))),
@@ -1493,7 +1497,12 @@ impl ProjectDoc {
         }
         #[cfg(feature = "test-hooks")]
         CONFIG_PARSES.with(|c| c.set(c.get() + 1));
-        ConfigFile::read_judged(&self.text(), "sdc.toml", Origin::Project, |mut config| {
+        let name = self
+            .path()
+            .file_name()
+            .and_then(|p| p.to_str())
+            .unwrap_or("sdc.toml");
+        ConfigFile::read_judged(&self.text(), name, Origin::Project, |mut config| {
             // Apart, so that an edit of one file does not try every rule on every type again.
             let files = ConfigFile {
                 files: std::mem::take(&mut config.files),
