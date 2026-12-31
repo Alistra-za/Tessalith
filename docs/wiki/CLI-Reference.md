@@ -74,7 +74,7 @@ Run the same command and the summary says `Nothing to do: every output is up to 
 
 ### A whole mod folder
 
-Point `sdc convert --recursive` at the folder. Expect files under `Not converted` on the first run ([why files wait](Texture-Types.md#how-files-form-a-set)). Answer them once in `sdc.toml`.
+Check the folder with [`status`](#sdc-status). Follow the fix for each question, then [export the project](#sdc-export).
 
 ## For agents and scripts
 
@@ -216,7 +216,7 @@ Exit code 0 means nothing failed and no question is open. The JSON is now `C:\Wo
 | Command | What it does |
 |---|---|
 | [`convert`](#sdc-convert) | Convert images or folders to DDS. |
-| [`status`](#sdc-status) | Check the project and see which outputs need work. |
+| [`status`](#sdc-status) | Check a project, selected sets or DDS files. |
 | [`export`](#sdc-export) | Export the project, pick sets by file, or compress images one at a time. |
 | [`inspect`](#sdc-inspect) | Show what `convert` would do, and check DDS files. Writes nothing. |
 | [`validate`](#sdc-validate) | Check existing DDS files against a target's rules. |
@@ -253,7 +253,7 @@ The user config and the user presets always load ([where they are](Installation.
 
 ### Why you usually want `--accept-suggestions high`
 
-A known suffix such as `_n` or `_rmaos`, a known exporter term such as `_albedo`, or no suffix at all (the colour map) gives a High-confidence type suggestion. The CLI applies it only with `--accept-suggestions high`; otherwise the file waits, and the summary lists it:
+A known suffix such as `_n` or `_rmaos`, a known exporter term such as `_albedo`, or no suffix at all (the colour map) gives a High-confidence type suggestion. [`export`](#sdc-export) and [`status`](#sdc-status) take these suggestions by default. With `convert` and `inspect`, add `--accept-suggestions high` or the file waits in the summary.
 
 ```text
 Not converted (2):
@@ -590,6 +590,10 @@ Keep `tessalith.exe` from the same release beside `sdc.exe`: `sdc` runs it witho
 |---|---|---|
 | `--target` | project setting | Pick `cs` or `vanilla` for this run. |
 | `--preset` | project setting | Pick a preset by name, or give the path to its TOML file. |
+| `--preset-file <file>` | none | As in [`convert`](#flags-shared-by-convert-and-inspect). Repeat for more files. <!-- D:XA5 --> |
+| `--config <file>` | project `sdc.toml` | Use [another config](#try-another-config) for this run. |
+| `--allow <CODE>` | none | [Accept a blocking code](#acknowledging-blocking-codes) for this run. Repeat for more codes. |
+| `--accept-suggestions` | `high` | Take sure [type suggestions](#why-you-usually-want---accept-suggestions-high). Choose `none` to leave those files waiting. Leave this flag off with `--manual`. |
 | `--set` | none | Change one setting. Repeat for more. Uses the [same syntax as convert](#--set-syntax). |
 | `--save` | off | [Keep the changes](#save-settings-in-the-project) in the project. |
 | `--manual` | off | [Compress each image alone](#compress-images-one-at-a-time). Needs `-o`. |
@@ -599,7 +603,8 @@ Keep `tessalith.exe` from the same release beside `sdc.exe`: `sdc` runs it witho
 | `-o, --output <dir>` | the folders saved in the project | Export folder for this run. With [Also export](Set-Shaders.md#also-export-as-vanilla-and-cm) on, it holds the three folders. Without `-o`, they go into `also_location`, or into `export_folder` if that isn't set. <!-- D:PX20 --> |
 | `--dry-run` | off | Write nothing, and say what the export would do with each file ([below](#dry-run-of-an-export)). |
 | `--accept-questions` | off | Export although questions are open ([below](#questions-and-blocks)). |
-| `--overwrite-foreign` | off | Also replace the files in the way that aren't Tessalith's, DDS and JSON. Without it they are kept and listed under [Not written](#not-written). |
+| `--on-existing` | `if-changed` | Choose [which files to replace](#which-files-to-replace). |
+| `--overwrite-foreign` | off | Allow `if-changed` to replace files listed under [Not written](#not-written), including JSON. |
 | `--ev` (alias `--encoder-version`) | off | Re-encodes what an older Tessalith wrote ([after an update](#re-encoding-after-an-update)). Without it those files are kept, and the `done` line counts them. <!-- D:PX49 --> |
 | `--property` | all | With `--ev`, narrow the older encodes to redo. `--property bc7,mips` requires both. Repeat the flag for alternatives. |
 | `--verbose` | off | A line per file, and every list in full. |
@@ -613,6 +618,33 @@ sdc export OakBeam -o TestBuild --jobs 3 --mem-budget 2G --set encoder.effort=fa
 
 With `--target`, `--preset` or `--set`, automatic types follow `convert` where the GUI would pick another type. Limits, validation and `--ev` alone keep the GUI choices. A short set id can change the shader on several sets. A missing set stops the export with exit 2. A file pattern that misses every input gives a warning. <!-- D:VZ2 -->
 
+### Try another config
+
+Use `--config` to try a copy of `sdc.toml` with different settings. Tessalith still reads the sets and export folder from `sdc-project.toml` and uses the project's mesh scan. Leave off `--save` and `--manual`. <!-- D:XA6 -->
+
+```powershell
+sdc export OakBeam --config OakBeam\trial.toml --dry-run
+```
+
+- Keep a config with `[files]` entries in the project folder. The paths in those entries and the project's sets must start at the same folder. Paths in `[inputs]` start at the folder holding the config.
+- Keep config and preset files you name away from output paths. Even a link to the same file stops the command. <!-- D:XA7 -->
+
+### Which files to replace
+
+Check the list with `--dry-run` before you replace any files.
+
+```powershell
+sdc export OakBeam --on-existing skip --dry-run
+```
+
+| `--on-existing` | What happens <!-- D:XA2 --> |
+|---|---|
+| `if-changed` | Make missing files and update Tessalith's own outputs as needed. Only this choice takes `--ev` or `--overwrite-foreign`. |
+| `skip` | Make missing DDS files and keep existing ones, including copies made by Also export. JSON files and copies for borrowed slots still follow `if-changed`. |
+| `overwrite` | Write every DDS output again, including Also copies, even if it is up to date or belongs to another program. For JSON files and borrowed copies this gives the same permission as `--overwrite-foreign`. |
+
+Files you ask to skip count as skipped and leave the exit code alone. A file Tessalith refuses to replace counts as kept. If a set needs blue from a normal map you keep, Tessalith checks the file on disk. A normal with only two channels, such as BC5, leaves that set out of the PGPatcher JSON. <!-- D:XA3,XA4 -->
+
 ### Export a single file
 
 To redo a normal map after painting it, give the path to the image. Tessalith exports its whole set and any sets it borrows from. Naming any face of a cubemap selects the cube. <!-- D:VZ3 -->
@@ -623,7 +655,7 @@ sdc export OakBeam\textures\pbr\architecture\oakbeam_n.png --set encoder.effort=
 
 - Give one or more source files from the same project. Tessalith looks in the file's folder and then its parents for `sdc.toml` or `sdc-project.toml`. For a link inside the project, use the path shown in the project. If the folders above the file show no project, Tessalith checks where the folder leads, then falls back to the folder you named.
 - Only the named images get texture settings from `--set`. A shader choice covers the whole set. Meshes in the scan still help decide how to use alpha and whether to clamp the edges. With **Also export**, a selection writes to the PBR folder alone.
-- Other sets keep their PGPatcher entries. With a temporary `--target` or `--preset` the shared JSON stays as it was and the whole set uses the same type choices as a folder export with those flags. Run a project export without those flags to add a missing entry.
+- Other sets keep their PGPatcher entries. A temporary `--target`, `--preset` or `--config` leaves the shared JSON alone. To add a missing entry, export the project without these flags.
 
 ### Save settings in the project
 
@@ -634,7 +666,7 @@ sdc export OakBeam --save --set encoder.effort=fast --dry-run
 sdc export OakBeam --save --set encoder.effort=fast
 ```
 
-- `--target`, `--preset` by name and texture settings go in `sdc.toml`. Shader choices go in `sdc-project.toml`. File patterns save the matches they have today. Automatic choices, `-o` and limits last for this run.
+- `--target`, `--preset` by name and texture settings go in `sdc.toml`. Shader choices go in `sdc-project.toml`. File patterns save the matches they have today. Automatic choices, `-o`, limits, `--allow`, `--accept-suggestions`, `--preset-file` and `--on-existing` last for this run.
 - With named images, a texture setting goes on those files. A saved target or preset still changes the whole project. Check the count of other textures that would need updating. A rule or file setting can win over a saved default or type setting. The command lists the affected images.
 - If the opening plan fails, a pattern misses, or a setting has no place of its own, nothing is saved. **After the save, a question or block can still stop the export.** Reopen the project in the GUI to see the new settings. Tessalith saves the two files separately. If a write fails, check both before trying again.
 
@@ -660,7 +692,7 @@ sdc export --manual Masks -o MaskDDS --ignore-suffixes --set subtype=generic_dat
 
 A project export uses **Validate exported DDS**, **Low detail** and the scan source under **MO2…** from the GUI. It also uses your user config and presets.
 
-- **Types Tessalith is sure of are taken without asking,** as in the GUI. There is no `--accept-suggestions` to turn on or off. They and other settings it picks by itself count for this run and are listed under `Chosen for this run, not saved`. To keep one, write it into `sdc.toml` or give it explicitly with `--save` and `--set`.
+- **Automatic choices** appear under `Chosen for this run, not saved`. To keep one, write it into `sdc.toml` or give it explicitly with `--save` and `--set`.
 - **The mod scan** is the last one the GUI made. The `Mesh scan:` line names its date, or says that there is none. Reading it can leave `scan.db-wal` and `scan.db-shm` in `%LOCALAPPDATA%\sdc`. They belong to the scan database, so leave them there.
 - **A GUI that had the project open** doesn't know the new hashes. Open the project again before you export from it, or it can list the new JSON files under **Not written**. <!-- D:PX3 -->
 
@@ -699,38 +731,38 @@ Questions (1):
 ### Limits of an export
 
 - **Run one export of a project at a time,** in the GUI or here. Of two at once the last one's hashes count, so the next export can list a file under `Not written`.
-- **`--overwrite-foreign` also replaces a DDS that another program puts there while the export runs.** A JSON file that changes in that time is kept.
+- **`--overwrite-foreign` and `--on-existing overwrite` can replace a DDS that another program puts there while the export runs.** A JSON file that changes in that time is kept.
 - **Don't edit sources or presets while an export starts.** One that is added in that moment is exported unchecked.
 - **A link to another folder inside the export folder is followed.** Two paths that lead to one file through links aren't noticed. A DDS file of the project is never replaced that way: the export lists the output as failed and names the source. <!-- D:PX53 -->
 - **Mesh edits aren't exported,** and crash backups are left for the GUI. Both are listed.
 
 ## sdc status
 
-Use `sdc status` to see what still needs a decision and which files need exporting. It uses the [same two programs as export](#sdc-export). It reads the saved project and checks its export folders without writing the project or its outputs. You can run it before picking an export folder. <!-- D:VZ7 -->
+Check a project before exporting, even before you pick an export folder. `sdc status` uses the [same two programs as export](#sdc-export). It writes no settings or outputs. <!-- D:VZ7 -->
 
 ```powershell
 sdc status OakBeam
 sdc status OakBeam --verbose
+sdc status OakBeam\textures\pbr\architecture\oakbeam_n.png --set encoder.effort=fast
+sdc status OakBeam-out\textures\pbr\architecture\oakbeam_n.dds
 ```
 
-- Check the sets, loose textures, blocks and questions. A failed texture appears under Problems with the reason. `--verbose` shows every problem, marks the ones you meant to keep and prints the full lists.
-- Before you choose an export folder, Tessalith checks the Also export settings, files that would write the same DDS and detail maps competing for one slot. The notes tell you which checks still need a folder.
-- The output list uses the same checks as a [dry run](#dry-run-of-an-export). To try a different folder or settings, use a dry run.
-- Exit **0** means there are no blocks or questions. You can still have work to export. **1** means a block, a failed texture, a question or a cancelled check. **2** means the project or command could not be read. **3** means a fatal error, such as a failure to start planning. For scripts, [`--json`](#json-event-stream) gives one object.
+- **One folder** shows the sets, loose textures, blocks and questions. The output list uses the same checks as a [dry run](#dry-run-of-an-export). Without an export folder, Tessalith checks Also export settings, competing DDS paths and detail maps competing for one slot. The notes say which checks need a folder.
+- **Image files** [select whole sets](#export-a-single-file) and the sets they borrow from. To try settings on the folder or selection, use `--target`, `--preset`, `--preset-file`, `--set`, `--allow`, `--accept-suggestions` and `--config` as in [export](#sdc-export). <!-- D:XA8 -->
+- **DDS files** in a folder get a count and a list of header problems and unreadable files. Name a DDS for the [full report](#sdc-inspect), including alpha by mip for formats with alpha. You can name several, even alongside image files. Each appears once in the order you gave them. With only DDS files, leave off the project flags. To see how the project would encode a DDS, give the folder. <!-- D:XA9 -->
+- **`--verbose`** lists every problem, marks the ones you meant to keep and shows each texture's suggested and chosen type, format, colour tag, alpha policy, output path and warnings. It skips the texture line for a DDS the project keeps as it is. For scripts, use [`--json`](#json-event-stream) instead.
+
+| Exit | Meaning <!-- D:XA10 --> |
+|---|---|
+| 0 | No blocks, failed textures, questions or unreadable DDS files. Files can still need exporting. DDS header warnings alone give 0. |
+| 1 | A block, question, failed texture, unreadable DDS or cancelled check. |
+| 2 | An invalid command, missing input or project Tessalith can't open. |
+| 3 | A fatal error, such as a failure to start planning. |
 
 ### From convert and inspect to export and status
 
-| What you need | Command or flag |
-|---|---|
-| Check the project as saved | `status` |
-| See what a run with new settings would write | `export --dry-run` |
-| Read subfolders and take sure suggestions (`--recursive --accept-suggestions high`) | A project export does both automatically |
-| Use a target, preset, setting, worker limit or memory budget | `export` takes `--target`, `--preset`, `--set`, `--jobs` and `--mem-budget` |
-| Check DDS output or redo older encodes | `export --validate` or `export --ev` with optional `--property` |
-| Several folders of independent pictures | `export --manual` with `-o` |
-| Read DDS headers and mip details | `inspect` only |
-| Read a single folder level, supply `--config`, load a preset file without selecting it, or turn suggestions off with `--accept-suggestions none` | No equivalent project flag |
-| Acknowledge codes with `--allow` or use `--on-existing skip` or `overwrite` | No equivalent export flag |
+- To check settings, use [`status`](#sdc-status). To try another output folder too, use [a dry run](#dry-run-of-an-export) with `-o`.
+- For [project exports](#sdc-export), run once per folder. For several folders of independent pictures, use [`--manual`](#compress-images-one-at-a-time). Neither has a switch to leave out subfolders. <!-- D:XA11 -->
 
 ## sdc inspect
 
@@ -742,7 +774,7 @@ Takes the [shared flags](#flags-shared-by-convert-and-inspect), writes nothing, 
 
 For images it prints the summary of `sdc convert --dry-run` ([its parts](#reading-the-log)), except that it ignores `[export] also` and doesn't know your `-o` folder: one inside the input folder is read like any other. <!-- D:PT12 -->
 
-DDS files are reported by their header and never re-encoded, even with `reencode`. A DDS you name on the command line gets a full report: format, size, header form, header problems and the alpha of each mip.
+Inspect checks DDS files without encoding them, even with `reencode`. Name a DDS to see the format, size, header type, header problems and each mip's dimensions. For formats with alpha, each mip also shows alpha values.
 
 ```text
 C:/Work/out/textures/armor/iron/iron.dds
@@ -752,7 +784,7 @@ C:/Work/out/textures/armor/iron/iron.dds
   ...
 ```
 
-The DDS files found in a folder are counted, and only those with a problem are listed, 20 at most. Only their header and size are checked; a 1×1 cubemap is read whole:
+The DDS files found in a folder are counted, and only those with a problem are listed, 20 at most. The check reads the header and size, plus the +Y pixel for a 1×1 cubemap.
 
 ```text
 DDS files: 7 (1 unreadable, 1 with header issues)
@@ -1673,7 +1705,9 @@ After an error that stops the command, the last line of stdout is [an error obje
 
 The last `export` result uses schema 1. The optional `settings` list gives the flags and values for that run. `choices` lists automatic decisions. With `--manual`, `project` is the working directory. Read the file paths for the actual inputs. <!-- D:VZ1 -->
 
-**`status --json`** writes one schema 1 object. Read `command` (`status`), `exit_code` and `message` first. The project fields are `project`, `target` and `preset`. Each of the `sets` has an `id`, `shader`, `excluded` and `textures`. Each texture here and in `loose` has a `key`, `subtype`, `format` and `waits`. Check `blocks`, `questions` and `problems`. The `outputs` array uses the same rows as `planned` in a dry run. It is `null` when you have no export folder or Tessalith could not compare the outputs. Look in `blocks` for a read error. The remaining fields are `choices`, `skipped_settings`, `recovery`, `nif_drafts`, `scan` and `notes`. A cancelled check can return an error object instead. <!-- D:VZ7 -->
+**`status --json`** writes one schema 1 object. Read `command` (`status`), `exit_code` and `message` first. The project fields are `project`, `target` and `preset`. Each of the `sets` has an `id`, `shader`, `excluded` and `textures`. Each texture here and in `loose` has `key`, `subtype`, `format`, `waits`, `suggestion`, `color_tag`, `alpha_policy`, `output` and `warnings`. The `kept_dds` field appears only for a DDS kept as it is and is always `true`. Check `blocks`, `questions` and `problems`. The `outputs` array uses the same rows as `planned` in a dry run. It is `null` when you have no export folder or Tessalith could not compare the outputs. Look in `blocks` for a read error. Also check `choices`, `skipped_settings`, `recovery`, `nif_drafts`, `scan` and `notes`. A cancelled check can return an error object instead. <!-- D:VZ7 -->
+
+For named DDS files, read `dds`, an array of `dds-info` reports. For a folder, `dds_in_folders` gives `count`, `unreadable`, `issues` and one line per problem file in `rows`. <!-- D:XA9 -->
 
 - `skip` values: `up_to_date`, `on_existing_skip`, `unresolved`, `blocked`, `duplicate`, `dds_input`, `packing_input`, `unknown_existing`, `pack_conflict`, `packed_source`, `generated_replaced`.
 - `stage` values: `discover`, `group`, `load`, `analyse`, `resolve`, `preprocess`, `mipmaps`, `compress`, `write`, `validate`.

@@ -253,6 +253,11 @@ fn row_state(state: &OutputState) -> RowState {
             RowState::Done { passed: true }
         }
         OutputState::Current => RowState::UpToDate,
+        OutputState::Kept(why)
+            if engine::outcome::ExportRow::Planned(FileKind::Dds, state).skipped_existing() =>
+        {
+            RowState::Skipped(SkipKind::OnExistingSkip, why.clone())
+        }
         OutputState::Kept(why) => RowState::Skipped(SkipKind::UnknownExisting, why.clone()),
         OutputState::NotMade {
             failed: false,
@@ -432,7 +437,7 @@ fn contents(
                     (Err(held), _) => held,
                     (Ok(()), Some(why)) => Content::Run(why),
                     (Ok(()), None) => {
-                        Content::Known(match xpmf_json::not_exported(f, rel, &exists) {
+                        Content::Known(match xpmf_json::not_exported(f, rel, &exists, &changes) {
                             Some(why) => Due::Not(why),
                             None => Due::Text(text.clone()),
                         })

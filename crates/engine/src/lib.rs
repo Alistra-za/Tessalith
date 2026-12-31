@@ -22,6 +22,7 @@ pub mod config_clean;
 pub(crate) mod coverage;
 pub mod cube;
 pub use texcore::dds;
+pub mod dds_report;
 pub use texcore::decode;
 pub mod derive;
 pub mod dilate;

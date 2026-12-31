@@ -1379,6 +1379,9 @@ impl AppModel {
 
     /// The overwrite approvals Review previews (`export_request`'s): the JSON finishers and the lines read the same.
     fn review_approvals(&self) -> super::json_finish::Approvals {
+        if let Some(mode) = &self.export_mode {
+            return mode.approvals.clone();
+        }
         match self.approved_scope(self.review_intent()) {
             engine::api::OverwriteScope::Approved(map) => map,
             _ => super::json_finish::Approvals::new(),

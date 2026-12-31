@@ -680,14 +680,14 @@ fn read_as_path(alias: &str, real_ext: &str) -> Result<String, String> {
         return Err("the alias names no file".into());
     }
     if alias.starts_with('/') || as_path.is_absolute() || alias.contains(':') {
-        return Err("an alias is relative to the folder holding sdc.toml".into());
+        return Err("an alias is relative to the config folder".into());
     }
     let mut parts = vec![];
     for c in as_path.components() {
         match c {
             Component::Normal(part) => parts.push(part.to_string_lossy()),
             Component::CurDir => {}
-            _ => return Err("an alias cannot leave the folder holding sdc.toml (..)".into()),
+            _ => return Err("an alias cannot leave the config folder (..)".into()),
         }
     }
     let typed_ext = ext_lower(as_path);

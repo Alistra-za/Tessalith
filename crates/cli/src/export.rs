@@ -1,9 +1,10 @@
 //! `sdc export` (Note PX): the window's Export of a whole project, done by the hidden `tessalith.exe`.
-use crate::args::ExportArgs;
+use crate::args::{ExportArgs, OnExistingArg};
 use crate::hidden::HiddenError;
 use crate::human::{done_line, skip_line, HumanSink};
 use crate::summary::{below, plural, Outcome, Progress, Summary, LIST_MAX, MORE};
 use crate::{also_outcome, also_totals, cancel, closing_text, errors, hidden, not_written};
+use clap::ValueEnum;
 use engine::also::{AlsoSummary, NOT_WRITTEN, NO_PBR_SETS};
 use engine::api::{BatchSummary, CancelToken, EngineError};
 use engine::codes::Code;
@@ -33,21 +34,7 @@ pub fn run(a: &ExportArgs) -> Result<i32, EngineError> {
         );
     }
     let request = request(a).map_err(EngineError::Usage)?;
-    use engine::command_wire::{write_frame, ToProgram, MAX_REQUEST, PROTOCOL};
-    let mut line = Vec::new();
-    write_frame(
-        &mut line,
-        &ToProgram::Request {
-            protocol: PROTOCOL,
-            command: Command::Export(Box::new(request.clone())),
-        },
-    )
-    .map_err(|e| EngineError::Usage(e.to_string()))?;
-    if line.len() > MAX_REQUEST {
-        return Err(EngineError::Usage(
-            "The export request is too long. Give fewer files or settings".into(),
-        ));
-    }
+    check_size("export", Command::Export(Box::new(request.clone())))?;
     let program = hidden::find().map_err(EngineError::Usage)?;
     report(
         a,
@@ -56,6 +43,25 @@ pub fn run(a: &ExportArgs) -> Result<i32, EngineError> {
         std::io::stderr(),
         |command, on| hidden::run(program, command, &cancel, on),
     )
+}
+
+pub(super) fn check_size(name: &str, command: Command) -> Result<(), EngineError> {
+    use engine::command_wire::{write_frame, ToProgram, MAX_REQUEST, PROTOCOL};
+    let mut line = Vec::new();
+    write_frame(
+        &mut line,
+        &ToProgram::Request {
+            protocol: PROTOCOL,
+            command,
+        },
+    )
+    .map_err(|e| EngineError::Usage(e.to_string()))?;
+    if line.len() > MAX_REQUEST {
+        return Err(EngineError::Usage(format!(
+            "The {name} request is too long. Give fewer files or settings"
+        )));
+    }
+    Ok(())
 }
 
 fn project_above(
@@ -76,20 +82,34 @@ fn project_above(
     Ok(None)
 }
 
-fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
+pub(super) fn folder_conflict(folder: &Path, file: &Path) -> String {
+    format!(
+        "Give one folder or files, not {} and {}",
+        folder.display(),
+        file.display()
+    )
+}
+
+fn inputs(given: &[PathBuf], status: bool) -> Result<(PathBuf, Vec<PathBuf>), String> {
     let mut files = given
         .iter()
-        .map(|p| whole("The project folder", p))
+        .map(|p| {
+            if status {
+                whole_as("Input", p, "a file or folder")
+            } else {
+                whole("The project folder", p)
+            }
+        })
         .collect::<Result<Vec<_>, _>>()?;
+    // Status reports a single missing folder as a project result, after checking the flags.
+    if status && files.len() == 1 && !files[0].exists() {
+        return Ok((files.remove(0), vec![]));
+    }
     if let Some(dir) = files.iter().position(|p| p.is_dir()) {
         if files.len() == 1 {
             return Ok((files.remove(0), vec![]));
         }
-        return Err(format!(
-            "Give one folder or files, not {} and {}",
-            files[dir].display(),
-            files[usize::from(dir == 0)].display()
-        ));
+        return Err(folder_conflict(&files[dir], &files[usize::from(dir == 0)]));
     }
     let mut project: Option<PathBuf> = None;
     for file in &mut files {
@@ -138,14 +158,34 @@ fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
 
 /// The request, with whole paths: the program has a working folder of its own.
 fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
+    request_for(a, false)
+}
+
+pub(super) fn request_for(a: &ExportArgs, status: bool) -> Result<ExportRequest, String> {
+    if a.project.config.is_some() {
+        if a.manual {
+            return Err("--config cannot be used with --manual".into());
+        }
+        if a.save {
+            return Err("--config cannot be used with --save".into());
+        }
+    }
+    let on_existing = a
+        .on_existing
+        .unwrap_or(OnExistingArg::IfChanged)
+        .checked(a.ev, a.overwrite_foreign)?;
+    if a.manual && a.project.accept_suggestions.is_some() {
+        return Err("--accept-suggestions cannot be used with --manual".into());
+    }
     if a.ignore_suffixes && !a.manual {
         return Err("--ignore-suffixes needs --manual".into());
     }
     if a.save && !a.manual {
-        if a.set.is_empty() && a.target.is_none() && a.preset.is_none() {
+        if a.project.set.is_empty() && a.project.target.is_none() && a.project.preset.is_none() {
             return Err("--save needs --set, --target or --preset".into());
         }
-        if a.preset
+        if a.project
+            .preset
             .as_ref()
             .is_some_and(|p| p.to_ascii_lowercase().ends_with(".toml"))
         {
@@ -163,10 +203,11 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
             .collect::<Result<_, _>>()?;
         (std::env::current_dir().map_err(|e| e.to_string())?, files)
     } else {
-        inputs(&a.inputs)?
+        inputs(&a.inputs, status)?
     };
     let mut bad = vec![];
-    let settings = crate::args::overrides(&a.set, &mut bad);
+    let settings = crate::args::overrides(&a.project.set, &mut bad);
+    let allow = a.project.warnings.codes(&mut bad);
     if !bad.is_empty() {
         return Err(errors::explain(&bad.join("\n")));
     }
@@ -179,10 +220,18 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
             &files,
         )?;
     }
+    let preset_files = a
+        .project
+        .extra
+        .preset_file
+        .iter()
+        .map(|p| whole_as("--preset-file", p, "a file"))
+        .collect::<Result<Vec<_>, _>>()?;
     let preset = a
+        .project
         .preset
         .as_deref()
-        .map(checked_preset)
+        .map(|p| checked_preset(p, &a.project.extra.preset_file))
         .transpose()
         .map_err(|why| errors::explain(&why))?;
     let out = a.output.as_deref();
@@ -197,11 +246,21 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         overwrite_foreign: a.overwrite_foreign,
         ev: a.ev,
         settings: RunSettings {
-            target: a.target.map(Into::into),
+            target: a.project.target.map(Into::into),
             preset,
-            set: a.set.clone(),
+            set: a.project.set.clone(),
         },
         flags: RunFlags {
+            config: a
+                .project
+                .config
+                .as_deref()
+                .map(|p| whole_as("--config", p, "a file"))
+                .transpose()?,
+            on_existing,
+            accept: a.project.accept_suggestions.map(Into::into),
+            allow,
+            preset_files,
             jobs: a.jobs.unwrap_or_default(),
             mem_budget: a
                 .mem_budget
@@ -216,16 +275,18 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
 }
 
 /// Check the selected id against the same user presets the hidden program will load.
-fn checked_preset(p: &str) -> Result<String, String> {
+fn checked_preset(p: &str, extra: &[PathBuf]) -> Result<String, String> {
     use engine::presets::preset_file_id;
-    let (id, files) = if p.to_ascii_lowercase().ends_with(".toml") {
+    let (id, mut files) = if p.to_ascii_lowercase().ends_with(".toml") {
         (preset_file_id(p)?, vec![PathBuf::from(p)])
     } else {
         (Some(p.to_string()), vec![])
     };
+    let selected = files.first().cloned();
+    files.extend_from_slice(extra);
     crate::args::check_selected_preset(p, id.as_deref(), &files)?;
-    match files.first() {
-        Some(path) => Ok(whole("--preset", path)?.display().to_string()),
+    match selected {
+        Some(path) => Ok(whole_as("--preset", &path, "a file")?.display().to_string()),
         None => Ok(p.into()),
     }
 }
@@ -246,16 +307,20 @@ fn plain(path: PathBuf) -> PathBuf {
     }
 }
 
-pub(super) fn whole(what: &str, p: &Path) -> Result<PathBuf, String> {
+fn whole(what: &str, p: &Path) -> Result<PathBuf, String> {
+    whole_as(what, p, "a folder")
+}
+
+pub(super) fn whole_as(what: &str, p: &Path, expected: &str) -> Result<PathBuf, String> {
     // Windows reads a path of spaces as the current folder.
     if p.to_string_lossy().trim().is_empty() {
-        return Err(format!("{what} is blank. Give a folder"));
+        return Err(format!("{what} is blank. Give {expected}"));
     }
     let whole = std::path::absolute(p);
     let whole = whole.map_err(|e| format!("{what} is {}, which is no path: {e}", p.display()))?;
     if whole.parent().is_none() {
         return Err(format!(
-            "{what} is {}, a whole drive. Give a folder on it",
+            "{what} is {}, a whole drive. Give {expected} on it",
             whole.display()
         ));
     }
@@ -287,12 +352,16 @@ fn report<W: Write + Send>(
         } else {
             manual_words
         })
+    } else if a.project.config.is_some() {
+        Summary::new(std::slice::from_ref(&request.folder), true).for_export(config_words)
     } else {
         summary_of(&request.folder)
     });
     let each = a.verbose.then(|| {
         if a.manual {
             HumanSink::new().wording(manual_words)
+        } else if a.project.config.is_some() {
+            HumanSink::new().wording(config_words)
         } else {
             each_line()
         }
@@ -345,18 +414,47 @@ fn report<W: Write + Send>(
     if a.save {
         r.settings.push("--save".into());
     }
-    if let Some(target) = a.target {
+    if let Some(target) = a.project.target {
         let name = match target {
             crate::args::TargetArg::Cs => "cs",
             crate::args::TargetArg::Vanilla => "vanilla",
         };
         r.settings.push(format!("--target {name}"));
     }
-    if let Some(p) = &a.preset {
+    if let Some(p) = &a.project.preset {
         r.settings.push(format!("--preset {p}"));
     }
     r.settings
-        .extend(a.set.iter().map(|s| format!("--set {s}")));
+        .extend(a.project.set.iter().map(|s| format!("--set {s}")));
+    r.settings.extend(
+        a.project
+            .extra
+            .preset_file
+            .iter()
+            .map(|p| format!("--preset-file {}", p.display())),
+    );
+    r.settings.extend(
+        a.project
+            .warnings
+            .allow
+            .iter()
+            .map(|c| format!("--allow {c}")),
+    );
+    if let Some(path) = &a.project.config {
+        r.settings.push(format!("--config {}", path.display()));
+    }
+    if let Some(level) = a.project.accept_suggestions {
+        r.settings.push(format!(
+            "--accept-suggestions {}",
+            level.to_possible_value().unwrap().get_name()
+        ));
+    }
+    if let Some(mode) = a.on_existing {
+        r.settings.push(format!(
+            "--on-existing {}",
+            mode.to_possible_value().unwrap().get_name()
+        ));
+    }
     if let Some(jobs) = a.jobs {
         r.settings.push(format!("--jobs {jobs}"));
     }
@@ -456,6 +554,27 @@ fn words(code: Option<Code>, text: &str) -> Cow<'_, str> {
     said
 }
 
+/// With --config the engine's --allow and --set advice applies directly. Never substitute
+/// the default document name into a question, file event or summary.
+fn config_words(code: Option<Code>, text: &str) -> Cow<'_, str> {
+    match code {
+        Some(c @ (Code::SugLowConfidence | Code::CfgInvalid))
+            if text == crate::summary::fix_sentence(c) =>
+        {
+            manual_words(code, text)
+        }
+        Some(Code::CfgInvalid) => Cow::Owned(crate::human::words(code, text).replace(
+            "fix it in sdc.toml or --set",
+            "fix it in the supplied config or --set",
+        )),
+        Some(Code::CfgUnavailable) => crate::human::words(code, text),
+        _ if text.contains(ALLOW) || text.contains("--set file:<path>") => {
+            crate::human::words(code, text)
+        }
+        _ => words(code, text),
+    }
+}
+
 fn unnamed_words(code: Option<Code>, text: &str) -> Cow<'_, str> {
     if code == Some(Code::SugContradiction)
         && text == crate::summary::fix_sentence(Code::SugContradiction)
@@ -500,7 +619,7 @@ fn summary_of(project: &Path) -> Summary {
 }
 
 /// A question can quote the engine's message, behind the name of its file.
-fn quoted(text: &str) -> Cow<'_, str> {
+fn quoted(text: &str, words: crate::human::Words) -> Cow<'_, str> {
     let unavailable = Code::CfgUnavailable;
     match text.split_once(": ") {
         Some((file, said)) if said.contains(&format!("{}: ", unavailable.as_str())) => {
@@ -540,15 +659,25 @@ fn state_name(state: FileState) -> &'static str {
 }
 
 /// The word for a planned file, and why it is not simply written.
-fn plan_state(state: &OutputState, manual: bool) -> (&'static str, String) {
-    match state {
+fn plan_state(f: &PlannedFile, args: Option<&ExportArgs>) -> (&'static str, String) {
+    let manual = args.is_some_and(|a| a.manual);
+    if engine::outcome::ExportRow::Planned(f.kind, &f.state).skipped_existing() {
+        return (SKIPPED, String::new());
+    }
+    match &f.state {
         OutputState::WillWrite { exists: false } => (TO_CREATE, String::new()),
         OutputState::WillWrite { exists: true } => (TO_REPLACE, String::new()),
         OutputState::Current => (UP_TO_DATE, String::new()),
         OutputState::DecidedByRun(why) => (BY_RUN, why.clone()),
         OutputState::Kept(why) => (KEPT, why.clone()),
         OutputState::NotMade { code, reason, .. } => {
-            let words: crate::human::Words = if manual { manual_words } else { words };
+            let words: crate::human::Words = if manual {
+                manual_words
+            } else if args.is_some_and(|a| a.project.config.is_some()) {
+                config_words
+            } else {
+                words
+            };
             (NOT_MADE, skip_line(*code, &words(*code, reason)))
         }
         OutputState::Duplicate(owners) => {
@@ -570,6 +699,7 @@ const BY_RUN: &str = "decided by the run";
 const TO_CREATE: &str = "to create";
 const TO_REPLACE: &str = "to replace";
 const UP_TO_DATE: &str = "up to date";
+const SKIPPED: &str = "skipped";
 const KEPT: &str = "kept";
 const NOT_MADE: &str = "not made";
 const FAILING: &str = "failing";
@@ -641,7 +771,8 @@ impl Text {
     }
 }
 
-pub(super) fn issue(i: &Issue, fix: bool) -> String {
+pub(super) fn issue(i: &Issue, fix: bool, config: bool) -> String {
+    let words: crate::human::Words = if config { config_words } else { words };
     let named = i.sets.iter().all(|s| i.text.contains(s));
     let sets = match named {
         true => String::new(),
@@ -651,7 +782,7 @@ pub(super) fn issue(i: &Issue, fix: bool) -> String {
         true => format!("\nFix: {}", i.fix),
         false => String::new(),
     };
-    format!("{sets}{}{fix}", quoted(&i.text))
+    format!("{sets}{}{fix}", quoted(&i.text, words))
 }
 
 fn count_sets(rows: &[(String, String)]) -> usize {
@@ -671,10 +802,14 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
     if !r.settings.is_empty() {
         t.line(&format!("Settings of this run: {}", r.settings.join(" ")));
     }
-    let hint = match a.overwrite_foreign {
-        true => STILL_KEPT_HINT,
-        false => KEPT_HINT,
+    let hint = match a.on_existing {
+        Some(mode @ (OnExistingArg::Skip | OnExistingArg::Overwrite)) => {
+            not_written::convert_hint(mode)
+        }
+        _ if a.overwrite_foreign => STILL_KEPT_HINT,
+        _ => KEPT_HINT,
     };
+    let issue = |i: &Issue, fix| issue(i, fix, a.project.config.is_some());
     t.list("Blocks", r.blocks.iter().map(|i| issue(i, true)), "");
     let (title, fix) = match a.accept_questions {
         true => ("Questions accepted", a.verbose),
@@ -802,7 +937,7 @@ fn why(r: &ExportResult) -> Option<String> {
         }
     };
     if r.dry_run {
-        let states = Vec::from_iter(r.planned.iter().map(|f| plan_state(&f.state, false).0));
+        let states = Vec::from_iter(r.planned.iter().map(|f| plan_state(f, None).0));
         for state in [KEPT, NOT_MADE, FAILING] {
             let n = states.iter().filter(|s| **s == state).count();
             count(n, "file", &format!(" {state}"));
@@ -811,7 +946,11 @@ fn why(r: &ExportResult) -> Option<String> {
         count(failed.count(), "set", " without a PGPatcher entry");
     } else {
         for state in [FileState::Kept, FileState::Failed, FileState::Cancelled] {
-            let n = r.files.iter().filter(|f| f.state == state).count();
+            let n = r
+                .files
+                .iter()
+                .filter(|f| f.state == state && f.is_failure())
+                .count();
             count(n, "file", &format!(" {}", state_name(state)));
         }
         let lost = r.omissions.iter().filter(|o| o.failure);
@@ -964,10 +1103,7 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str, summary: &Su
             r.project.display().to_string()
         }
     ));
-    let files = r
-        .planned
-        .iter()
-        .map(|f| (f, plan_state(&f.state, a.manual)));
+    let files = r.planned.iter().map(|f| (f, plan_state(f, Some(a))));
     let files: Vec<(&PlannedFile, (&str, String))> = files.collect();
     let of = |state: &'static str| {
         let files = files.iter().filter(move |(_, (s, _))| *s == state);
@@ -979,10 +1115,11 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str, summary: &Su
             }
         })
     };
-    const DONE: [(&str, &str); 3] = [
+    const DONE: [(&str, &str); 4] = [
         ("To create", TO_CREATE),
         ("To replace", TO_REPLACE),
         ("Up to date", UP_TO_DATE),
+        ("Skipped by request", SKIPPED),
     ];
     if a.verbose {
         for (title, state) in DONE {
@@ -1065,7 +1202,7 @@ fn notes(a: &ExportArgs, r: &ExportResult) -> Vec<String> {
         all.extend(notes.map(say));
         return all;
     }
-    let stays = || r.files.iter().filter(|f| f.state.is_failure());
+    let stays = || r.files.iter().filter(|f| f.is_failure());
     let listed = stays().map(|f| below(out_folder(r), &f.path).to_lowercase());
     let listed: BTreeSet<String> = listed.collect();
     let copies = r.files.iter().filter(|f| f.kind == FileKind::Copy);
@@ -1978,7 +2115,7 @@ mod tests {
         // Nothing is wrong and nothing hangs on the run, so only the counts are left.
         let mut r = dry();
         r.planned
-            .retain(|f| matches!(plan_state(&f.state, false).0, "to create" | "to replace"));
+            .retain(|f| matches!(plan_state(f, None).0, "to create" | "to replace"));
         r.entries.truncate(1);
         assert_eq!(
             said(&["--dry-run"], &[], &r),
@@ -2595,5 +2732,74 @@ mod tests {
             }
         };
         assert_eq!(project_above(parent, marker).unwrap(), None);
+    }
+
+    #[test]
+    fn review12_only_refusals_count_as_kept() {
+        let skip = engine::api::SKIPPED_EXISTING;
+        let mut r = ran(plain(nine()));
+        r.exit_code = 1;
+        r.files = vec![
+            file(FileKind::Dds, "skip.dds", FileState::Kept).because(skip),
+            file(FileKind::Dds, "bad.dds", FileState::Failed).because(skip),
+            file(FileKind::PgPatcher, "Mod.json", FileState::Kept).because(skip),
+        ];
+        assert_eq!(
+            why(&r).as_deref(),
+            Some("Not everything was exported: 1 file kept, 1 file failed")
+        );
+        r.dry_run = true;
+        r.planned = vec![
+            planned(FileKind::Dds, "skip.dds", OutputState::Kept(skip.into())),
+            planned(
+                FileKind::PgPatcher,
+                "Mod.json",
+                OutputState::Kept(skip.into()),
+            ),
+        ];
+        assert_eq!(
+            why(&r).as_deref(),
+            Some("The export would not be whole: 1 file kept")
+        );
+    }
+
+    #[test]
+    fn review12_skip_has_no_overwrite_hint() {
+        let r = ExportResult {
+            dry_run: true,
+            planned: vec![planned(
+                FileKind::Dds,
+                "skip.dds",
+                OutputState::Kept(engine::api::SKIPPED_EXISTING.into()),
+            )],
+            ..ran(nothing().run)
+        };
+        let t = said(&["--dry-run", "--on-existing", "skip"], &[], &r);
+        assert!(
+            !t.contains("Would be kept") && !t.contains(KEPT_HINT) && t.contains("1 skipped"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn review12_skipped_file_does_not_hide_a_note() {
+        let note = format!("skip.dds: {NOT_WRITTEN}");
+        let r = ExportResult {
+            files: vec![file(FileKind::Dds, "skip.dds", FileState::Kept)
+                .because(engine::api::SKIPPED_EXISTING)],
+            notes: vec![note.clone()],
+            ..ran(plain(nine()))
+        };
+        assert!(notes(&args(&["."]), &r).contains(&note));
+    }
+
+    #[test]
+    fn review12_config_invalid_advice_uses_the_selected_document() {
+        let text = "bad value: fix it in sdc.toml or --set";
+        let said = config_words(Some(Code::CfgInvalid), text);
+        assert!(
+            !said.contains("sdc.toml") && said.contains("--set"),
+            "{said}"
+        );
     }
 }
