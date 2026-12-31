@@ -3002,13 +3002,7 @@ impl AppModel {
         if self.also_root().is_some() {
             req.skip_root = Some(self.also_location());
         }
-        // Explicit replacement runs carry the caller's target provenance in job events.
-        // The default export keeps the project's provenance for compatibility.
-        req.target = self
-            .export_mode
-            .as_ref()
-            .filter(|m| m.flags.on_existing != engine::api::OnExisting::IfChanged)
-            .and_then(|m| m.settings.target);
+        req.target = None;
         req.recursive = true;
         req.accept = self.accept;
         req.project_config_inline = Some(project.config().ok()?);

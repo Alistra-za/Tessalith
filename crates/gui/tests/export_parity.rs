@@ -1987,6 +1987,16 @@ fn gaps_facegen_composer_jobs_and_bytes() {
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
             .filter(|e| e["job_key"].is_string())
             .map(|mut e| {
+                // Export applies --target to the in-memory project, while convert takes it directly from the user.
+                if e["kind"] == "file_planned" {
+                    let source = e["job"]["provenance"]
+                        .as_object_mut()
+                        .unwrap()
+                        .remove("target");
+                    if verb == "export" {
+                        assert_eq!(source, Some(Value::from("project_config")));
+                    }
+                }
                 for field in ["seq", "batch", "ts"] {
                     e.as_object_mut().unwrap().remove(field);
                 }
