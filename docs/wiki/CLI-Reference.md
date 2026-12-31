@@ -1182,7 +1182,7 @@ sdc nif check meshes\weapons\mybow\bow.nif --mo2 C:\MO2
 
 - **A file or a folder.** Add `--recursive` for the folders below it. `diff`, `dump`, `copy`, `remove`, `move`, `node`, `order` and `collision` take single files. <!-- D:KS5 -->
 - **A mesh in an archive:** `Mod.bsa\meshes\clutter\cup.nif`, or `Mod.bsa\meshes\clutter\*.nif` for all of a folder. You don't have to extract it. <!-- D:KS1 -->
-- **A mesh of your load order:** `meshes\clutter\cup.nif` with `--mo2 <instance>`. It is the copy the game would load, archives included. If `plugins.txt`, `Skyrim.ccc` or a game INI can't be read, the command stops and says so. `--data <folder>` looks in a folder like the game's Data folder instead, at loose files only. <!-- D:KS2 -->
+- **A mesh of your load order:** `meshes\clutter\cup.nif` with `--mo2 <instance>`. It is the copy the game would load, archives included. A load-order file or INI that can't be read stops the command, and the message names it. `--data <folder>` looks in a folder like the game's Data folder instead, at loose files only. <!-- D:KS2 -->
 - **A shape or node inside a mesh:** by its name, or by `#` and its number in `info`. Put quotes around that one, `"#5"`: PowerShell takes a bare `#` for a comment. A number is for one mesh, so `set` refuses it for several.
 
 ### Where the files go

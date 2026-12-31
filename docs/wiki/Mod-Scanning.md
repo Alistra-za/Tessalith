@@ -84,5 +84,5 @@ On such a shape the 3D view takes Community Shaders' skin detail map, `Shaders\S
 | scan database version N, this build reads M: scan again in the Meshes view | Another version wrote the database. Scan again. |
 | … has no ModOrganizer.ini | The folder isn't an MO2 instance. Choose the one that holds `ModOrganizer.ini`. |
 | no MO2 instance: … | The profile has no `modlist.txt`, or `ModOrganizer.ini` could not be read. |
-| …\plugins.txt: … | `plugins.txt`, `Skyrim.ccc` or a game INI (the message names it) is there but can't be read, for example while another program has it locked. The scan stops and keeps the last results. Scan again once the file is free. |
+| …\plugins.txt: …, or another file and the reason | `plugins.txt`, `Skyrim.ccc`, a game INI or the profile's `settings.ini` is there but can't be read, for example while another program has it locked. The scan stops and keeps the last results. Scan again once the file is free. |
 | MO2 settings: gamePath missing / selected_profile missing | `ModOrganizer.ini` lacks a required setting. |
