@@ -309,7 +309,7 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
             _ => {}
         }
     }
-    if alpha_present && p.alpha_weighted_mips() && !dilate_skipped_for_test() {
+    if p.dilates_under_zero_alpha() && !dilate_skipped_for_test() {
         let _span = profile::span(Timing::Dilate);
         dilate_under_zero_alpha(&mut img); // (4)
     }

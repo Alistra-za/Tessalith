@@ -1013,6 +1013,9 @@ pub struct AlphaSpec {
     /// Note BQ15). Off: RGB / A, as OpenEXR stores premultiplied colour. Read only for an `.exr` source with alpha.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub exr_straight: bool,
+    /// Keep the source colour under alpha 0 on cutout, blend and cutout_blend textures.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_hidden_color: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -1411,6 +1414,9 @@ impl Profile {
     /// BC1 output with `encoder.bc1_alpha` on: the alpha is cut to 0 or 255 before encoding (Note FM).
     pub fn bc1_one_bit_alpha(&self) -> bool {
         self.format == Format::Bc1 && self.encoder.bc1_alpha
+    }
+    pub(crate) fn dilates_under_zero_alpha(&self) -> bool {
+        self.alpha_weighted_mips() && !self.alpha.keep_hidden_color
     }
     pub fn alpha_weighted_mips(&self) -> bool {
         matches!(

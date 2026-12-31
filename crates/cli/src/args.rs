@@ -857,9 +857,10 @@ mod tests {
     #[test]
     fn a_valid_value_of_every_field_passes() {
         // The fields the diffuse profile below leaves out or holds as null.
-        const REST: [(&str, &str); 48] = [
+        const REST: [(&str, &str); 49] = [
             ("alpha.parallax", "true"),
             ("alpha.exr_straight", "true"),
+            ("alpha.keep_hidden_color", "true"),
             ("channels.swizzle", "rrr1"),
             ("channels.green_convention", "opengl"),
             ("channels.msn_source", "swap_gb"),

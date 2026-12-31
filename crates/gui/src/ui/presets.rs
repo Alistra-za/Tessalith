@@ -698,6 +698,15 @@ fn tree(
                 if is_cutout(p) {
                     threshold_row(ui, pm, row, p, scope, acts);
                 }
+                if !field_hidden(p, "alpha.keep_hidden_color") {
+                    let tick = Tick {
+                        field: "alpha.keep_hidden_color",
+                        label: "Keep hidden colour",
+                        hover: crate::model::fields::KEEP_HIDDEN_HOVER,
+                        get: |b| b.alpha.keep_hidden_color,
+                    };
+                    tick_row(ui, pm, row, p, scope, tick, acts);
+                }
                 // Note FM20: the same BC1-only rule as the texture panel's box.
                 if !field_hidden(p, "encoder.bc1_alpha") {
                     bc1_alpha_row(ui, pm, row, p, scope, acts);
@@ -1163,7 +1172,8 @@ fn tick_row(
     let mut v = (t.get)(p);
     let lock = field_lock(pm.target, p, t.field);
     let r = ui.add_enabled(lock.is_none(), egui::Checkbox::new(&mut v, ""));
-    let r = super::off_or_tip(r, lock, t.hover);
+    let hover = crate::model::fields::no_effect_reason(p, t.field).unwrap_or(t.hover);
+    let r = super::off_or_tip(r, lock, hover);
     // The box has no text of its own, so name it for AccessKit.
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, r.enabled(), v, t.label));
     if r.changed() {

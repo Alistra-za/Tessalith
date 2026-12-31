@@ -1219,6 +1219,7 @@ mod tests {
             exact_opaque: false,
             parallax: None,
             exr_straight: false,
+            keep_hidden_color: false,
         };
         for (t, c, want) in [
             (127, AlphaCompare::Gt, 128),
