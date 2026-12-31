@@ -12,6 +12,7 @@ pub mod decode;
 pub mod image;
 #[cfg(feature = "load")]
 pub mod load;
+pub mod mip_edit;
 #[cfg(feature = "load")]
 mod psd;
 pub mod transfer;

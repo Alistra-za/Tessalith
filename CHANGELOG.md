@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- New: `sdc mip` can resize a DDS using its existing levels, add missing mips or rebuild the smaller levels in a copy.
+
 ## 3.8.0
 
 ### Main
