@@ -1295,6 +1295,7 @@ fn the_summary_keeps_the_words_of_the_flags_and_names_a_missed_glob() {
         "--target cs",
         "--preset cs-compact",
         "--set file:**/lost.png.format=bc1",
+        "--ev",
         "--property Mips,bc7",
     ] {
         assert!(line.contains(flag), "{line}");
@@ -1751,6 +1752,52 @@ fn gaps_json_and_borrowed_copy_ownership() {
 }
 
 #[test]
+fn reencode_keeps_identical_dds_without_a_record_until_explicitly_allowed() {
+    for (extra, record) in [
+        (&[][..], "manifest.jsonl"),
+        (&["--manual"][..], "manual.jsonl"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        support::colour(&at.join("Mod/textures/cup.png"), 73);
+        let run = |flags: &[&str]| selected_run(&at, &["Mod"], "out", &[extra, flags].concat());
+        let file = at.join("out/textures/cup.dds");
+        let record = at.join("out/_sdc").join(record);
+        assert_eq!(run(&[]).exit_code, 0);
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&record).unwrap();
+        let kept = run(&["--on-existing", "reencode"]);
+        assert_eq!(kept.exit_code, 1, "{kept:?}");
+        assert!(
+            kept.files
+                .iter()
+                .any(|f| f.path == file && f.state == FileState::Kept),
+            "{kept:?}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        let allowed = run(&["--on-existing", "reencode", "--overwrite-foreign"]);
+        assert_eq!(allowed.exit_code, 0, "{allowed:?}");
+        assert!(
+            allowed
+                .files
+                .iter()
+                .any(|f| f.path == file && f.state == FileState::Written),
+            "{allowed:?}"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        assert!(record.is_file());
+        let again = run(&[]);
+        assert!(
+            again
+                .files
+                .iter()
+                .any(|f| f.path == file && f.state == FileState::Current),
+            "{again:?}"
+        );
+    }
+}
+
+#[test]
 fn gaps_dds_and_also_copy_ownership() {
     for flags in [&[][..], &["--manual"], &["--target", "cs"]] {
         let also = flags.contains(&"--target");
@@ -1822,13 +1869,25 @@ fn gaps_dds_and_also_copy_ownership() {
             test(dest, false, 0);
             let file = path(dest);
             let old = std::fs::read(&file).unwrap();
-            if mode == "reencode" && !also && !replace {
+            if mode == "reencode" && !replace {
                 let again = export(dest, false);
+                let encoded = if also {
+                    assert!(
+                        again
+                            .files
+                            .iter()
+                            .any(|f| f.path == file && f.state == FileState::Current),
+                        "{again:?}"
+                    );
+                    at.join(dest).join("Mod PBR/textures/a/cup_n.dds")
+                } else {
+                    file.clone()
+                };
                 assert!(
                     again
                         .files
                         .iter()
-                        .any(|f| f.path == file && f.state == FileState::Written),
+                        .any(|f| f.path == encoded && f.state == FileState::Written),
                     "{again:?}"
                 );
                 assert_eq!(std::fs::read(&file).unwrap(), old);

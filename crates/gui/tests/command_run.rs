@@ -1654,6 +1654,43 @@ fn convert_overwrite_is_refused_before_any_export() {
     let r = run(&req);
     assert_eq!(r.exit_code, 2, "{r:?}");
     assert!(!d.path().join("out").exists());
+
+    // The headless dispatcher calls manual directly, without opening a model.
+    let mode = engine::command_wire::Manual {
+        ignore_suffixes: false,
+    };
+    req.manual = Some(mode);
+    req.files = vec![d.path().join("cup.png")];
+    support::colour(&req.files[0], 90);
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let file = out.join("cup.dds");
+    std::fs::write(&file, b"foreign").unwrap();
+    req.out = Some(out);
+    for config in [false, true] {
+        if config {
+            req.flags.on_existing = engine::api::OnExisting::IfChanged;
+            req.flags.config = Some(root.join("sdc.toml"));
+        }
+        for dry in [true, false] {
+            req.dry_run = dry;
+            let direct =
+                sdc_gui::model::command::manual(&req, mode, &CancelToken::default(), &mut |_| {});
+            for r in [direct, run(&req)] {
+                assert_eq!(r.exit_code, 2, "{r:?}");
+                let why = r.message.unwrap();
+                if config {
+                    assert_eq!(why, "--config cannot be used with --manual");
+                } else {
+                    assert!(
+                        why.contains("reencode") && why.contains("--overwrite-foreign"),
+                        "{why}"
+                    );
+                }
+            }
+            assert_eq!(std::fs::read(&file).unwrap(), b"foreign");
+        }
+    }
 }
 
 #[test]

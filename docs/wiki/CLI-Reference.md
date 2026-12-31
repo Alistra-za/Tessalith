@@ -246,7 +246,7 @@ The GUI records accepted suggestions in `sdc.toml`. See [Does the CLI use my GUI
 | `file:<glob>.field=value` | Files matching the glob ([glob rules](Project-Config.md#rules)). One that matches no input file gets [a warning](#entries-that-match-nothing). | |
 | `set:<set id>.shader=<shader>` | A texture set's shader ([shader ids](Set-Shaders.md)). Use the `id` from `sdc status --json`. An id with no `/` matches every set with that base name; `/iron` is only the `iron` directly in the input folder. A missing set stops `export` with exit 2. `convert` reports `SET-EDIT-STALE`. | Anything but `shader` |
 
-- Every profile field works with `--set` ([the field list](Project-Config-Fields.md#fields)), except `target`, `category` and `resize_reference`, which the planner alone writes. `subtype` takes the `file:` form only: the type is decided per file.
+- Every profile field works with `--set` ([the field list](Project-Config-Fields.md#fields)), except `target`, `category` and `resize_reference`, which the planner alone writes. Set `subtype` for all inputs or use `file:` to limit it to matching files. A `subtype:` scope can't set the type.
 - `helper.role`, `helper.fills`, `helper.read` and `helper.invert` take only the `file:` form: an unscoped `helper.role=ao` would make every image a helper.
 - Values are TOML literals (`true`, `127`, `0.5`); anything else is a string, so `format=bc1` needs no quotes.
 - A misspelt field or type is an error, never ignored ([messages](#--set-and---allow)).
@@ -325,8 +325,8 @@ The GUI always runs with the defaults (all cores, 50% of RAM). These two flags a
 - With `[export] also` in the project `sdc.toml` ([keys](Project-Config.md#export)), `sdc convert` makes `-o` the parent of `<project> PBR`, `<project> Vanilla` and `<project> CM`. `<project>` is the first input folder's name.
 - It needs the `cs` target: `Also export needs the cs mode: the PBR folder is the cs export` (exit 2).
 - An `[export.legacy]` value outside its range or a folder name it can't use is an error (exit 2) on this path only. A legacy value of the wrong kind, such as text for a number, is [skipped](#settings-sdc-cant-use).
-- The CLI reads no mesh scan, so it writes no vanilla environment `_m`.
-- What each folder holds: [Set shaders and Also export](Set-Shaders.md#also-export-as-vanilla-and-cm). The GUI's **Copy CLI command** passes the Also export location as `-o`. Skip sets with `[export] skip`, using the set ids the summary shows.
+- `sdc convert` reads no mesh scan, so it writes no vanilla environment `_m`.
+- What each folder holds: [Set shaders and Also export](Set-Shaders.md#also-export-as-vanilla-and-cm). Skip sets with `[export] skip`, using the set ids the summary shows.
 
 #### The summary of three folders
 
@@ -424,7 +424,7 @@ done: ..., N cancelled, N kept at a higher target
   - A file written this run is still written. The summary lists it under `Failed validation`, `--verbose` prints `ok ... [VALIDATION FAILED]`, and it counts under "failed validation". <!-- D:LG1 -->
   - An up to date file from an earlier run is not written. It is listed under `Failed validation` too, `--verbose` prints `skip ... up to date; checked in place: failed validation`, and it counts under "checked in place (M failed)"; the next `if-changed` run encodes it again. <!-- D:LG10 -->
   - Without `--validate`, the `done` line says `validation off`, or `N failed validation (complex types only)` when a complex material `_m` or complex grass output failed. It names "checked in place" only when N is above 0, as it does for kept counts. <!-- D:LG5,LG10 -->
-- The CLI raises none of the `CHK-` artist checks; the engine measures `CHK-LOW-DETAIL` only when the GUI asks.
+- `sdc convert` skips the `CHK-` artist checks. `sdc export` measures `CHK-LOW-DETAIL` when the window's low detail check is on.
 
 | `done` counter | Counts |
 |---|---|
@@ -611,7 +611,7 @@ sdc export OakBeam --on-existing reencode --dry-run
 |---|---|
 | `if-changed` | Make missing files and update Tessalith's own outputs as needed. Only this choice takes `--ev`. |
 | `skip` | Make missing DDS files and keep existing ones, including copies made by Also export. JSON files and copies for borrowed slots still follow `if-changed`. |
-| `reencode` | Write Tessalith's own DDS files again, including current files and Also copies. This matches **Re-encode every output** in the window. |
+| `reencode` | Encode Tessalith's own DDS files again, even current ones. An Also copy stays up to date if its PBR file hasn't changed. This matches **Re-encode every output** in the window. |
 
 All three choices apply to `--manual` too. Tessalith keeps and lists files it didn't write or that someone edited. Check the list before adding `--overwrite-foreign`. It covers **every** such output the next run finds.
 
@@ -1499,7 +1499,7 @@ An existing marker of any colour is replaced. Any other file there is kept and l
 
 **Save** before you run the command. `sdc export` reads both project files, including set edits, and uses the [last mesh scan](#what-an-export-reads-and-writes).
 
-**Copy CLI command** on the [Files tab](GUI-Review-and-Export.md#the-files-tab) copies `sdc export` with the project folder and `-o` for the export folder. It adds `--validate` when **Validate exported DDS** is on. The folders and setting are the ones currently selected. <!-- D:XA13 -->
+**Copy CLI command** on the [Files tab](GUI-Review-and-Export.md#the-files-tab) copies `sdc export` with the project folder and `-o` for the export folder or the Also export location. It adds `--validate` when **Validate exported DDS** is on. The folders and setting are the ones currently selected. <!-- D:XA13 -->
 
 If you still run `sdc convert`, it reads `sdc.toml` alone. That includes saved types, alpha settings and input aliases.
 

@@ -349,6 +349,51 @@ fn model_with(dir: &Path, export: &Path, x: ExportModel) -> AppModel {
 }
 
 #[test]
+fn copy_cli_command_needs_a_project_and_a_destination() {
+    let d = tempfile::tempdir().unwrap();
+    let check = |m: AppModel, why: &str| {
+        // Draw Files directly. With no project the bottom panel also requires an active mesh review.
+        let mut h = Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+            })
+            .with_size(eframe::egui::vec2(1100.0, 500.0))
+            .build_ui_state(
+                |ui, (m, st): &mut (AppModel, DrawerState)| {
+                    sdc_gui::ui::drawer::files_tab(ui, m, st)
+                },
+                (m, DrawerState::default()),
+            );
+        let button = h.get_by_label("Copy CLI command");
+        assert_eq!(button.accesskit_node().is_disabled(), !why.is_empty());
+        if !why.is_empty() {
+            button.hover();
+            h.run();
+            h.run();
+            h.get_by_label(why);
+        }
+    };
+    check(
+        AppModel::new(GuiSettings::default(), None, session()),
+        "Open a project first",
+    );
+    let m = opened_unchosen(d.path());
+    assert!(m.export_folder_chosen().is_none());
+    check(m, "Choose an export folder first");
+    let out = d.path().join("chosen");
+    let other = tempfile::tempdir().unwrap();
+    check(model_with(other.path(), &out, ExportModel::default()), "");
+    let also = tempfile::tempdir().unwrap();
+    let mut m = opened_unchosen(also.path());
+    m.set_also_location(&out);
+    m.set_also_tick(engine::presets::AlsoTarget::Vanilla, true);
+    idle(&mut m);
+    assert!(m.export_folder_chosen().is_none());
+    assert!(m.also_on());
+    check(m, "");
+}
+
+#[test]
 fn open_export_folder_is_disabled_until_the_folder_exists() {
     let d = tempfile::tempdir().unwrap();
     let out = d.path().join("export");
