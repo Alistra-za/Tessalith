@@ -1309,9 +1309,9 @@ fn a_clip_of_a_sequence_and_a_visibility_controller_carry_too() {
 fn a_visibility_interpolator_without_a_value_or_keys_is_not_noted() {
     let said = |value: u8, data: Option<(&str, Vec<u8>)>| {
         let mut n = family();
-        let data = data.map_or(-1, |(kind, body)| n.block(kind, body) as i32);
+        let data = data.map_or(-1, |(kind, body)| n.block(kind, body));
         let i = n.block("NiBoolInterpolator", W::default().u8(value).i32(data).0);
-        let vis = scenes::ctrl_body(-1, 0x68, 5, W::default().i32(i as i32));
+        let vis = scenes::ctrl_body(-1, 0x68, 5, W::default().i32(i));
         n.block("NiVisController", vis);
         !carried(&n.bytes(), b"A", b"N").is_empty()
     };
