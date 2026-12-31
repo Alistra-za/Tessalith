@@ -59,7 +59,7 @@ pub fn fixture(p: P, dx: bool, cube: bool, w: u32, h: u32, n: usize) -> Vec<u8> 
     b[116..128].fill(0x79);
     if dx {
         b[84..88].copy_from_slice(b"DX10");
-        for (i, v) in [p.dxgi(), 3, if cube { 4 } else { 0 }, 1, 2]
+        for (i, v) in [p.dxgi(), 3, if cube { 4 } else { 0 }, 1, 1]
             .into_iter()
             .enumerate()
         {

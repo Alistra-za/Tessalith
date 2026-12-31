@@ -946,9 +946,13 @@ sdc mip add textures\leaves.dds --kind colour --alpha cutout
 sdc mip replace textures\rock_n.dds --kind normal
 ```
 
-The first command writes `textures\armor\iron.dds` to `smaller\armor\iron.dds` if it needs resizing. `resize` drops whole levels, so you can only use sizes the file already holds. For block compression both sides of the new top level must be multiples of 4. Only `resize` supports cubemaps and the premultiplied formats DXT2 and DXT4. All three commands refuse arrays. <!-- D:XC1,XC2 -->
+The first command writes `textures\armor\iron.dds` to `smaller\armor\iron.dds` if it needs resizing. `resize` drops whole levels, so you can only use sizes the file already holds. For block compression both sides of the new top level must be multiples of 4. Only `resize` supports cubemaps. All three commands refuse arrays. <!-- D:XC1 -->
 
-`add` builds the missing mips from the smallest level in the file. `replace` keeps level 0 and rebuilds everything below it. Both go down to 1×1. The format stays the same and every retained level is byte for byte identical. BC2 (DXT3) stays BC2. Its new levels use four bits per texel for alpha. With `cutout`, rounding keeps each texel on its side of the threshold. They refuse signed BC6H, A8L8 and RGBA32F because Tessalith has no encoder for them. <!-- D:XC2 -->
+Only `resize` accepts DXT2, DXT4 and DX10 files marked premultiplied. Tessalith can’t tell when a premultiplied file has no mark. New mips of such a file get wrong colours at transparent edges. <!-- D:XC2 -->
+
+`add` builds the missing mips from the smallest level in the file. `replace` keeps level 0 and rebuilds everything below it. Both go down to 1×1. The format stays the same and every retained level is byte for byte identical. They refuse signed BC6H, A8L8 and RGBA32F because Tessalith has no encoder for them. <!-- D:XC2 -->
+
+`--alpha data` averages colour even where alpha is zero and averages alpha separately. One-bit BC1 alpha rounds to opaque at 128 and transparent black below it. BC2 (DXT3) rounds to the nearest four-bit value. With `cutout`, BC2 stays on the same side of the threshold. <!-- D:XC2,XC3 -->
 
 | Argument | Meaning |
 |---|---|
@@ -956,7 +960,7 @@ The first command writes `textures\armor\iron.dds` to `smaller\armor\iron.dds` i
 | `--recursive` | Include subfolders. Searches skip `resized` and `mips` below the pattern root. |
 | `--max <pixels>` | Required for `resize`. Limit the longer side to this many pixels, at least 1. |
 | `--kind` | Required for `add` and `replace`. Use `colour` for linear-light filtering, `normal` for tangent-space normals, `msn` for model-space normals or `data` to average stored values. |
-| `--alpha` | Colour only. Choose `opaque` to discard transparency in new levels, `blend` for smooth transparency or `cutout` to preserve coverage. When building levels, you must choose if alpha is below 255 or NaN at level 0 or, for `add`, at the smallest existing level. Otherwise Tessalith assumes opaque. |
+| `--alpha` | Colour only. Choose `opaque` to discard transparency in new levels, `blend` for smooth transparency, `cutout` to preserve coverage or `data` for a mask or gloss. When building levels, you must choose if alpha is below 255 or NaN at level 0 or, for `add`, at the smallest existing level. Otherwise Tessalith assumes opaque. |
 | `--threshold` | With `--alpha cutout` only. Alpha above this value passes. Default 127, range 0–255. |
 | `--out <dir>` | Keep the tree below the folder you name. For a glob the tree starts at the last folder before the first `*` or `?`. A single file goes directly in `<dir>`. Without `--out`, copies go beside each input in `resized` for resize or `mips` for add and replace. |
 | `--overwrite` | Replace existing outputs. No output can replace an input or another output of this run. |
