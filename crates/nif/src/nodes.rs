@@ -8,7 +8,7 @@ use crate::geom::skin_partition::block_cursor;
 use crate::graph::{hidden, read_graph, switched_off, NodeGraph, MAX_DEPTH};
 use crate::header::Header;
 use crate::model::read_model;
-use crate::motion::{placed, transformed};
+use crate::motion::{driven, placed};
 use crate::net::{encode_net, read_net};
 use crate::rename::user_of;
 use crate::schema::{self, is_a, Links};
@@ -502,6 +502,29 @@ impl Tree<'_> {
     }
 }
 
+/// Whether what a clip sets, in the numbers of the old parent `was`, gives something else below `is`.
+fn reads_otherwise(sets: [bool; 3], was: &World, is: &World) -> bool {
+    // A number that is none counts as different.
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-5 * a.abs().max(1.0);
+    let turn = (0..9).all(|k| {
+        same(
+            was.linear[k / 3][k % 3] / was.scale,
+            is.linear[k / 3][k % 3] / is.scale,
+        )
+    });
+    let scale = same(was.scale, is.scale);
+    let place = turn && scale && (0..3).all(|i| same(was.at[i], is.at[i]));
+    sets[0] && !place || sets[1] && !turn || sets[2] && !scale
+}
+
+/// The nodes above `block`.
+fn above(g: &NodeGraph, block: u32) -> BTreeSet<u32> {
+    let up = std::iter::successors(g.parent.get(&block).copied(), |at| {
+        g.parent.get(at).copied()
+    });
+    up.take(MAX_DEPTH).collect()
+}
+
 /// The nearest node with collision above `block`, and the collision object.
 fn covered(all: &[Links], g: &NodeGraph, block: u32) -> Option<(u32, u32)> {
     let above = std::iter::successors(g.parent.get(&block).copied(), |at| {
@@ -611,7 +634,7 @@ pub fn rearrange(
         let file = file.and_then(|n| schema::text(&h.strings, n));
         file.unwrap_or_default()
     });
-    let set_by = transformed(&h, b, &read_model(b)?);
+    let driven = driven(&h, b, &read_model(b)?);
     let mut doc = NifDoc::open(b)?;
     let mut notes = vec![];
     let mut told = |text: String| notes.push(Note::Told(text));
@@ -680,10 +703,14 @@ pub fn rearrange(
                 tree.label(under)
             ));
         }
-        if let Some(by) = set_by.get(&child) {
-            told(format!(
-                "{name}: a clip or controller (block {by}) sets its place, turn or scale, by numbers from its old parent"
-            ));
+        if let Some(d) = driven.get(&child).filter(|d| d.sets != [false; 3]) {
+            let (was, is) = (tree.world(from)?, tree.world(under)?);
+            if reads_otherwise(d.sets, &was, &is) {
+                told(format!(
+                    "{name}: a clip or controller (block {}) sets its place, turn or scale, by numbers from its old parent",
+                    d.by
+                ));
+            }
         }
         if constrained(&h, &all, child) {
             told(format!("{name}: a constraint holds its collision"));
@@ -716,6 +743,31 @@ pub fn rearrange(
             told(format!(
                 "{name}: {what} shown now, as the nodes above it have it"
             ));
+        }
+        let (was, is) = (above(&g, child), above(&now, child));
+        for (nodes, other, into) in [(&is, &was, true), (&was, &is, false)] {
+            for &node in nodes.difference(other) {
+                let Some(d) = driven.get(&node) else { continue };
+                let of = tree.label(node);
+                if d.moves {
+                    told(match into {
+                        true => format!("{name}: moves with {of} in a clip or controller now"),
+                        false => {
+                            format!("{name}: no longer moves with {of} in a clip or controller")
+                        }
+                    });
+                }
+                if d.shows {
+                    told(match into {
+                        true => {
+                            format!("{name}: shows and hides with {of} in a clip or controller now")
+                        }
+                        false => format!(
+                            "{name}: no longer shows and hides with {of} in a clip or controller"
+                        ),
+                    });
+                }
+            }
         }
         let (was, is) = (billboard(&h, &g, child), billboard(&new, &now, child));
         match (was, is) {

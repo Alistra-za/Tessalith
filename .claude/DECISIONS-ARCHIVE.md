@@ -4880,3 +4880,8 @@ ARCHIVED (wording before the edit, superseded in part by Note QB, 2026-12-30)
 
 ARCHIVED (wording before the edit; superseded in part by Note QD1, 2026-12-30)
 - **QC6 Not made:** skins, eye, landscape and second UV data.
+
+## Note QB — `sdc nif move`, a pulse and transparency (builder, 2026-12-30)
+
+ARCHIVED (wording before the edit, superseded in part by Note QG1, 2026-12-31)
+- **QB1 `move` keeps every world place,** so all new numbers come from the file as it was: rotation, scale (the product of the stored ones) and translation. Refused: the root; a result where a block is below itself; a block that no node holds or that two places hold; a new parent with scale 0, or a chain that is skewed or mirrored. A parent's children list loses the entry; a NiSwitchNode (NiLODNode too) keeps it empty, because it counts places. Told, not refused: a clip or controller that sets the moved block's place, turn or scale, a constraint on its collision, a collision that stays behind, a change in whether it is shown (the hidden flag or a switch node, however far up), a NiBillboardNode that it comes under or leaves (such a node turns to the camera, so the world place holds at rest only), the 3D index, and a behaviour graph.

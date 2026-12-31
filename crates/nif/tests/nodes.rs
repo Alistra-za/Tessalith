@@ -1067,3 +1067,134 @@ fn collision_a_constraint_and_a_behaviour_graph_are_noted() {
     let skeleton = rearrange(&b, &[(1, 4)], false, false).unwrap();
     assert!(!told(&skeleton).join("\n").contains("Lever.hkx"));
 }
+
+/// Root (0) > "M" (1) > "In" (2) > shape "A" (3); Root > "Still" (4), "N" (5). M's own turn and scale are plain.
+fn family() -> Nif {
+    let mut n = Nif::new(100);
+    let [root, m, inner, a, still, other] =
+        ["Root", "M", "In", "A", "Still", "N"].map(|s| n.string(s));
+    n.block("BSFadeNode", scenes::node(root, &[], &[1, 4, 5]));
+    n.block("NiNode", scenes::node(m, &[], &[2]));
+    n.block("NiNode", scenes::node(inner, &[], &[3]));
+    n.block("BSTriShape", shape(a, [1.0; 3], -1));
+    n.block("NiNode", scenes::node(still, &[], &[]));
+    n.block("NiNode", scenes::node(other, &[], &[]));
+    n
+}
+
+fn controller(n: &mut Nif, target: i32, own: TransformInterp) {
+    let i = n.block("NiTransformInterpolator", encode_transform_interp(&own));
+    let w = W::default().i32(-1).u16(8).f(1.0).f(0.0).f(0.0).f(1.0);
+    n.block("NiTransformController", w.i32(target).i32(i).0);
+}
+
+const AWAY: TransformInterp = TransformInterp {
+    translation: [0.0, 0.0, 9.0],
+    ..STILL
+};
+
+/// The notes of a move that are about clips.
+fn carried(b: &[u8], block: &[u8], under: &[u8]) -> Vec<String> {
+    let c = moved(b, &[block], under, false).unwrap();
+    let of = told(&c)
+        .into_iter()
+        .filter(|t| t.contains("clip or controller"));
+    of.map(str::to_owned).collect()
+}
+
+#[test]
+fn leaving_and_coming_under_a_node_that_a_clip_moves_is_noted() {
+    let mut n = family();
+    controller(&mut n, 1, AWAY);
+    let b = n.bytes();
+    let left = ["A: no longer moves with M in a clip or controller"];
+    assert_eq!(carried(&b, b"A", b"Still"), left);
+    assert_eq!(
+        carried(&b, b"Still", b"In"),
+        ["Still: moves with M in a clip or controller now"]
+    );
+    // Below the same moving node, before and after.
+    assert_eq!(carried(&b, b"A", b"M"), Vec::<String>::new());
+    let skeleton = rearrange(&b, &[(3, 4)], false, false).unwrap();
+    assert_eq!(told(&skeleton), left);
+    // Old and new parent are moved by different nodes.
+    controller(&mut n, 5, AWAY);
+    assert_eq!(
+        carried(&n.bytes(), b"A", b"N"),
+        [
+            "A: moves with N in a clip or controller now",
+            "A: no longer moves with M in a clip or controller"
+        ]
+    );
+}
+
+#[test]
+fn a_controller_that_holds_a_node_where_it_is_carries_nothing() {
+    let mut n = family();
+    controller(
+        &mut n,
+        1,
+        TransformInterp {
+            scale: 1.0,
+            ..STILL
+        },
+    );
+    assert_eq!(carried(&n.bytes(), b"A", b"Still"), Vec::<String>::new());
+}
+
+#[test]
+fn a_clip_of_a_sequence_and_a_visibility_controller_carry_too() {
+    let mut n = family();
+    let [name, node, kind] = ["Open", "M", "NiTransformController"].map(|s| n.string(s));
+    let i = n.block("NiTransformInterpolator", encode_transform_interp(&AWAY));
+    let w = W::default().i32(name).u32(1).u32(1);
+    let w = w.i32(i).i32(-1).u8(0).i32(node).i32(-1);
+    let w = w.i32(kind).i32(-1).i32(-1);
+    let w = w.f(1.0).i32(-1).u32(0).f(1.0).f(0.0).f(1.0);
+    n.block("NiControllerSequence", w.i32(-1).i32(-1).u16(0).0);
+    let vis = scenes::ctrl_body(-1, 0x68, 5, W::default().i32(-1));
+    n.block("NiVisController", vis);
+    assert_eq!(
+        carried(&n.bytes(), b"A", b"N"),
+        [
+            "A: shows and hides with N in a clip or controller now",
+            "A: no longer moves with M in a clip or controller"
+        ]
+    );
+}
+
+/// The block's own controller: what it sets reads the parent's place, turn or scale.
+#[test]
+fn a_clip_of_the_block_is_noted_only_where_the_parents_differ_in_what_it_sets() {
+    let turn = [0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+    // Root (0) > shape "A" (1), "Same" (2), "Off" (3), "Turned" (4), "Big" (5).
+    let note = |own: TransformInterp, under: &[u8]| {
+        let mut n = Nif::new(100);
+        let [root, a, same, off, turned, big] =
+            ["Root", "A", "Same", "Off", "Turned", "Big"].map(|s| n.string(s));
+        n.block("BSFadeNode", scenes::node(root, &[], &[1, 2, 3, 4, 5]));
+        n.block("BSTriShape", shape(a, [1.0; 3], -1));
+        n.block("NiNode", scenes::node(same, &[], &[]));
+        n.block(
+            "NiNode",
+            list(av(off, [0.0, 0.0, 9.0], PLAIN, 1.0, -1), &[]),
+        );
+        n.block("NiNode", list(av(turned, [0.0; 3], turn, 1.0, -1), &[]));
+        n.block("NiNode", list(av(big, [0.0; 3], PLAIN, 2.0, -1), &[]));
+        controller(&mut n, 1, own);
+        !carried(&n.bytes(), b"A", under).is_empty()
+    };
+    let scale = TransformInterp {
+        scale: 1.0,
+        ..STILL
+    };
+    let rotation = TransformInterp {
+        rotation: [1.0, 0.0, 0.0, 0.0],
+        ..STILL
+    };
+    // Which of Same, Off, Turned, Big get the note.
+    let said = |own| [&b"Same"[..], b"Off", b"Turned", b"Big"].map(|u| note(own, u));
+    assert_eq!(said(scale), [false, false, false, true]);
+    assert_eq!(said(rotation), [false, false, true, false]);
+    assert_eq!(said(AWAY), [false, true, true, true]);
+}
