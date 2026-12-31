@@ -2016,6 +2016,14 @@ fn legacy_header_errors(sets_cli: &[&str]) -> Vec<String> {
 }
 
 #[test]
+fn r8_legacy_accepts_unorm_and_refuses_srgb() {
+    for (tag, errors) in [("unorm", 0), ("srgb", 1)] {
+        let m = legacy_header_errors(&["format=r8", &format!("color.tag={tag}"), "header=legacy"]);
+        assert_eq!(m.len(), errors, "{tag} {m:?}");
+    }
+}
+
+#[test]
 fn explicit_legacy_header_without_a_legacy_form_is_cfg_invalid() {
     for (case, sets) in [
         ("bc7", vec!["format=bc7", "color.tag=unorm"]),

@@ -78,6 +78,7 @@ pub mod skeleton;
 pub mod sources;
 pub mod suggest;
 pub(crate) mod sysmem;
+pub mod target_file;
 #[cfg(test)]
 mod test_support;
 pub mod unmade;

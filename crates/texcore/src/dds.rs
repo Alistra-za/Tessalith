@@ -215,6 +215,7 @@ pub fn legacy_masks(format: Format) -> Option<(u32, u32, [u32; 4])> {
             32,
             [0xff_0000, 0xff00, 0xff, 0xff00_0000],
         )),
+        Format::R8 => Some((DDPF_LUMINANCE, 8, [0xff, 0, 0, 0])),
         Format::L16 => Some((DDPF_LUMINANCE, 16, [0xffff, 0, 0, 0])),
         Format::Rgb8 => Some((DDPF_RGB, 24, [0xff_0000, 0xff00, 0xff, 0])),
         _ => None,
