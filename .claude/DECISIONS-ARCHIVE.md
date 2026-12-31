@@ -4959,3 +4959,9 @@ ARCHIVED (wording before the edit, superseded in part by Note QG2, 2026-12-31)
 ARCHIVED (wording before the edit; superseded in part by the owner's word on 3.8, 2026-12-31)
 - **XA1 One messenger (owner, 2026-12-30).** The goal is for `sdc` to carry requests to Tessalith and print the answers. Keep `convert` and `inspect` unchanged. Remove both in 4.0. Neither prints a line naming a replacement until the owner says so. Keep the private protocol and result versions of VZ1.
 - **XA2 Existing files.** Export defaults to `--on-existing if-changed`. Only that mode takes `--ev` or `--overwrite-foreign`. `skip` keeps existing DDS outputs, including Also copies and manual outputs. All six JSON writers and borrowed copies still follow ordinary ownership rules. `overwrite` rewrites even current DDS outputs and Also copies. For JSON and borrowed copies it grants what `--overwrite-foreign` grants, for the path and bytes seen at review (PX23). Keep the source, target mod, record and selection checks.
+
+## Note XC - Mip editing in texcore and engine (owner, 2026-12-31)
+
+ARCHIVED (wording before the edit; superseded in part by the current XC2 and XC3, 2026-12-31)
+- **XC2** `engine::mip_edit` adds from the smallest level or replaces from level 0, 2D only. Refuse DXT2 and DXT4 for every kind because their alpha is premultiplied. Resize still copies their blocks. Keep the format, all retained levels byte for byte, and MippRs filtering and cutout tie order. Only the mip editor writes new BC2 blocks. Pair the best BC3 four-colour search with explicit four-bit alpha. Round to the nearest code on the fitted side of the cut, without dithering.
+- **XC3** `sdc mip` writes copies under dilate’s overwrite and input guards. Require a kind for `add` and `replace`. When building colour levels, require an alpha choice for alpha below 255 or NaN at level 0 or, for `add`, at the smallest existing level. Name the level and what was found.
