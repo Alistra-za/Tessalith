@@ -5,7 +5,9 @@ use crate::export_parity::{long, sdc};
 use crate::support;
 use sdc_gui::model::bottom::{problems, At, Level};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 fn call(root: &Path, flags: &[&str]) -> std::process::Output {
     let at = root.parent().unwrap();
@@ -60,14 +62,17 @@ fn the_json_is_one_object_with_these_fields() {
         keys.sort();
         keys.join(" ")
     };
-    assert_eq!(keys(&r),"blocks choices command exit_code loose message nif_drafts notes outputs preset problems project questions recovery scan schema sets skipped_settings target");
+    assert_eq!(keys(&r),"blocks choices command dds dds_in_folders exit_code loose message nif_drafts notes outputs preset problems project questions recovery scan schema sets skipped_settings target");
     assert_eq!(r["schema"], 1);
     assert_eq!(r["target"], "vanilla");
     assert!(r["preset"].as_str().unwrap().contains("vanilla"));
     let set = &r["sets"][0];
     assert_eq!(keys(set), "excluded id shader textures");
     let file = &set["textures"][0];
-    assert_eq!(keys(file), "format key subtype waits");
+    assert_eq!(
+        keys(file),
+        "alpha_policy color_tag format key output subtype suggestion waits warnings"
+    );
     assert_eq!(file["key"], "textures/a/wall_n.png");
     assert_eq!(file["subtype"], "normal");
     assert!(file["format"].is_string());
@@ -450,6 +455,7 @@ pub(crate) fn read(m: &mut AppModel, root: &Path, cancel: CancelToken) -> Status
         m,
         &StatusRequest {
             folder: root.into(),
+            ..Default::default()
         },
         &cancel,
     )
@@ -560,4 +566,622 @@ fn a_cancel_with_the_status_result_discards_it() {
     ] {
         assert_eq!(r[k], json!([]), "{r}");
     }
+}
+
+/// `disk` without the two side files SQLite makes for a reader, and the date of the folder they are in (Note PX40).
+fn untouched(at: &Path) -> BTreeMap<PathBuf, (SystemTime, Option<String>)> {
+    let mut all = disk(at);
+    let local = at.join("app/local/sdc");
+    all.retain(|p, _| *p != local && !p.ends_with("scan.db-wal") && !p.ends_with("scan.db-shm"));
+    all
+}
+
+#[track_caller]
+fn looked(at: &Path, args: &[&str], code: i32) -> Value {
+    let before = untouched(at);
+    let o = sdc(at, &at.join("app"), &["status", "--json"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(untouched(at), before);
+    assert_eq!(o.status.code(), Some(code), "{o:?}");
+    serde_json::from_slice(&o.stdout).unwrap()
+}
+
+fn seed_app(at: &Path) {
+    let roaming = at.join("app/roaming/sdc");
+    let local = at.join("app/local/sdc");
+    std::fs::create_dir_all(&roaming).unwrap();
+    std::fs::create_dir_all(&local).unwrap();
+    std::fs::write(roaming.join("gui.toml"), "analysis_cache_mb = 64\n").unwrap();
+    drop(modscan::store::Store::open(&local.join("scan.db")).unwrap());
+}
+
+#[test]
+fn status_settings_apply_once_and_leave_the_project_and_app_data_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = small(&at, "[", &destination(&at, true));
+    seed_app(&at);
+    sdc_gui::crash_log::write_recovery_one(&root.join("sdc.toml"), "target='cs'").unwrap();
+    std::fs::write(root.join("other.toml"), "target='cs'\n").unwrap();
+    std::fs::write(at.join("alias.toml"),"schema_version=1\nid='extra'\nversion='1.0.0'\nbase='vanilla-quality'\n[suffix_aliases]\nultra='n'\n").unwrap();
+    image::RgbImage::from_pixel(2, 2, image::Rgb([128, 128, 255]))
+        .save(root.join("textures/a/iron_ultra.png"))
+        .unwrap();
+    support::colour(&root.join("textures/a/wall.png"), 93);
+    let mut flags = [
+        "mods/Mod",
+        "--config",
+        "mods/Mod/other.toml",
+        "--target",
+        "vanilla",
+        "--preset",
+        "vanilla-compact",
+        "--preset-file",
+        "alias.toml",
+        "--set",
+        "file:**/wall.png.format=bc1",
+        "--allow",
+        "DIM-SMALL",
+        "--accept-suggestions",
+        "high",
+    ];
+    for level in ["high", "none"] {
+        *flags.last_mut().unwrap() = level;
+        let r = looked(&at, &flags, i32::from(level == "none"));
+        assert_eq!(r["target"], "vanilla", "{r}");
+        assert_eq!(r["preset"], "vanilla-compact");
+        assert_ne!(r["scan"], "none", "{r}");
+        let dry = crate::export_parity::result(
+            sdc(&at, &at.join("app"), &["export", "--json", "--dry-run"])
+                .args(flags)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(r["blocks"], json!(dry.blocks));
+        assert_eq!(r["questions"], json!(dry.questions));
+        assert_eq!(r["outputs"], json!(dry.planned));
+        if level == "high" {
+            let textures = r["sets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|set| set["textures"].as_array().unwrap())
+                .collect::<Vec<_>>();
+            assert!(
+                textures
+                    .iter()
+                    .any(|i| i["key"] == "textures/a/wall.png" && i["format"] == "bc1"),
+                "{r}"
+            );
+            assert!(
+                textures
+                    .iter()
+                    .any(|i| i["key"] == "textures/a/iron_ultra.png" && i["subtype"] == "normal"),
+                "{r}"
+            );
+        }
+        let before = untouched(&at);
+        let o = sdc(&at, &at.join("app"), &["status", "--verbose"])
+            .args(flags)
+            .output()
+            .unwrap();
+        assert_eq!(untouched(&at), before);
+        let t = String::from_utf8(o.stderr).unwrap();
+        for detail in ["suggested normal", "confidence:", "wall_n.png"] {
+            assert!(t.contains(detail), "{detail}: {t}");
+        }
+        if level == "high" {
+            let path: PathBuf = at.join("out/textures/a/iron_n.dds").components().collect();
+            let line = format!(
+                "  type normal  format bc7  tag unorm  alpha remove  output {}",
+                path.display()
+            );
+            assert!(t.lines().any(|s| s == line), "{t}");
+            assert!(
+                t.contains("warning DIM-SMALL base dimension below 4 px"),
+                "{t}"
+            );
+        }
+    }
+}
+
+#[test]
+fn status_vanilla_agrees_with_the_dry_run_jobs_and_blocks() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = small(&at, "target='cs'\n", &destination(&at, true));
+    support::colour(&root.join("textures/a/wall.png"), 95);
+    for blocked in [false, true] {
+        if blocked {
+            std::fs::create_dir_all(at.join("out/_sdc/manifest.lock")).unwrap();
+        }
+        let r = looked(
+            &at,
+            &["mods/Mod", "--target", "vanilla"],
+            i32::from(blocked),
+        );
+        let mut req = request(&root);
+        req.dry_run = true;
+        req.settings.target = Some(engine::config::Target::Vanilla);
+        let mut m = model();
+        let dry =
+            sdc_gui::model::command::export(&mut m, &req, CancelToken::default(), &mut |_| {});
+        assert_eq!(dry.blocks.is_empty(), !blocked, "{dry:?}");
+        // Only export accepts -o. Status omits that alternative from the same fix.
+        let mut blocks = dry.blocks;
+        for block in &mut blocks {
+            block.fix = block.fix.replace("-o, or export_folder", "export_folder");
+        }
+        assert_eq!(r["blocks"], json!(blocks));
+        let textures = r["sets"][0]["textures"].as_array().unwrap();
+        assert_eq!(textures.len(), 2, "{r}");
+        for texture in textures {
+            let item = m.items.iter().find(|i| texture["key"] == i.key).unwrap();
+            let job = item.job.as_ref().unwrap();
+            assert_eq!(texture["subtype"], job.profile.subtype.id());
+            assert_eq!(texture["format"], job.profile.format.id());
+            assert_eq!(texture["suggestion"], json!(job.suggestions.first()));
+            assert_eq!(texture["color_tag"], json!(job.profile.color.tag));
+            assert_eq!(texture["alpha_policy"], json!(job.profile.alpha.policy));
+            assert_eq!(texture["output"], json!(job.output));
+            assert_eq!(texture["warnings"], json!(item.warnings));
+        }
+    }
+}
+
+#[test]
+fn status_files_select_whole_sets_and_lenders_only() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    crate::export_parity::named_project(&at,"steel steel_rmaos iron iron_n iron_rmaos spare spare_n","","[[sets]]\nid='textures/pbr/a/steel'\nshader='pbr'\n[sets.borrow]\nslot2='textures/pbr/a/iron'\n");
+    give_folder(&at.join("Mod"), &at.join("out"));
+    std::fs::write(at.join("Mod/textures/pbr/a/spare_g.png"), []).unwrap();
+    support::colour(&at.join("Mod/spare_1.png"), 9);
+    let all = looked(&at, &["Mod"], 1);
+    assert!(all["problems"].to_string().contains("spare_g.png"), "{all}");
+    assert!(
+        all["questions"].to_string().contains("spare_1.png"),
+        "{all}"
+    );
+    assert!(all["choices"].to_string().contains("spare.png"), "{all}");
+    assert!(
+        all["loose"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["key"] == "spare_1.png" && i["waits"] == true),
+        "{all}"
+    );
+    let file = "Mod/textures/pbr/a/steel.png";
+    let r = looked(&at, &[file], 0);
+    let sets = r["sets"].as_array().unwrap();
+    assert_eq!(sets.len(), 2, "{r}");
+    for (name, count) in [("steel", 2), ("iron", 3)] {
+        let set = sets
+            .iter()
+            .find(|s| s["id"] == format!("textures/pbr/a/{name}"))
+            .unwrap();
+        assert_eq!(set["textures"].as_array().unwrap().len(), count, "{r}");
+    }
+    assert_eq!(r["loose"], json!([]));
+    assert!(!r.to_string().contains("spare"), "{r}");
+    let dry = crate::export_parity::result(
+        sdc(
+            &at,
+            &at.join("app"),
+            &["export", "--json", "--dry-run", file],
+        )
+        .output()
+        .unwrap(),
+    );
+    assert_eq!(r["outputs"], json!(dry.planned));
+    let other = small(&at, "", "");
+    let o = looked(
+        &at,
+        &[file, other.join("textures/a/wall_n.png").to_str().unwrap()],
+        2,
+    );
+    assert!(o.to_string().contains("same project"), "{o}");
+}
+
+#[test]
+fn status_dds_named_and_mixed_match_inspect() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    seed_app(&at);
+    let first = at.join("one/armor.DDS");
+    let second = at.join("two/light_e.dds");
+    support::bc1_dds(&first);
+    support::bc1_dds(&second);
+    let names = [first.to_str().unwrap(), second.to_str().unwrap()];
+    let inspect = |json: bool| {
+        let mut c = sdc(&at, &at.join("app"), &["inspect"]);
+        if json {
+            c.arg("--json");
+        }
+        let o = c.args(names).output().unwrap();
+        assert!(o.status.success(), "{o:?}");
+        String::from_utf8(o.stdout).unwrap()
+    };
+    let expected = inspect(true)
+        .lines()
+        .map(|s| serde_json::from_str::<Value>(s).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(expected.len(), 2);
+    assert!(
+        expected[0]["mips"][0]["alpha"]["pixels"].is_number(),
+        "{expected:?}"
+    );
+    let r = looked(&at, &names, 0);
+    assert_eq!(r["dds"], json!(expected));
+    assert_eq!(r["sets"], json!([]));
+    let o = sdc(&at, &at.join("app"), &["status"])
+        .args(names)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(o.stderr).unwrap(), inspect(false));
+    let root = small(&at, "", &destination(&at, true));
+    std::fs::write(root.join("not_named.dds"), []).unwrap();
+    let r = looked(
+        &at,
+        &[
+            names[0],
+            "mods/Mod/textures/a/wall_n.png",
+            names[1],
+            "--target",
+            "vanilla",
+        ],
+        0,
+    );
+    assert_eq!(r["dds"], json!(expected));
+    assert_eq!(r["dds_in_folders"]["count"], 0);
+    assert_eq!(r["sets"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["target"], "vanilla");
+    std::fs::write(&second, b"truncated").unwrap();
+    let r = looked(&at, &names, 1);
+    assert!(r["dds"][1]["error"].is_string(), "{r}");
+}
+
+#[test]
+fn status_dds_folder_counts_good_files_and_names_problems_like_inspect() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    seed_app(&at);
+    let root = at.join("textures");
+    support::bc1_dds(&root.join("rock.dds"));
+    support::bc1_dds(&root.join("sub/light_e.dds"));
+    for bad in [false, true] {
+        if bad {
+            std::fs::write(root.join("bad.dds"), b"DDS ").unwrap();
+        }
+        let code = i32::from(bad);
+        let r = looked(&at, &["textures"], code);
+        assert_eq!(r["dds"], json!([]));
+        let counts = &r["dds_in_folders"];
+        assert_eq!(counts["count"], 2 + code);
+        assert_eq!(counts["unreadable"], code);
+        assert_eq!(counts["issues"], 1);
+        assert_eq!(
+            counts["rows"].as_array().unwrap().len(),
+            1 + usize::from(bad)
+        );
+        assert!(counts["rows"].to_string().contains("light_e.dds"));
+        assert!(!counts["rows"].to_string().contains("rock.dds"));
+        let inspect = sdc(&at, &at.join("app"), &["inspect", "--recursive"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        let printed = String::from_utf8(inspect.stdout).unwrap();
+        assert!(printed.starts_with("DDS files:"), "{printed}");
+        let text = String::from_utf8(call(&root, &[]).stderr).unwrap();
+        assert!(text.contains(&printed), "{printed} in {text}");
+    }
+}
+
+#[test]
+fn status_dds_locked_file_is_retried() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = at.join("textures");
+    let path = root.join("wall.dds");
+    support::bc1_dds(&path);
+    let before = untouched(&at);
+    let lock = std::fs::File::options()
+        .read(true)
+        .share_mode(0)
+        .open(&path)
+        .unwrap();
+    let r = status(&root, 1);
+    assert_eq!(r["dds_in_folders"]["unreadable"], 1, "{r}");
+    let r = status(&path, 1);
+    assert!(r["dds"][0]["error"].is_string(), "{r}");
+    drop(lock);
+    assert_eq!(status(&root, 0)["dds_in_folders"]["unreadable"], 0);
+    assert_eq!(untouched(&at), before);
+}
+
+#[test]
+fn status_dds_large_folder_checks_headers_only() {
+    let d = tempfile::tempdir().unwrap();
+    let root = long(d.path());
+    for i in 0..1000 {
+        support::bc1_dds(&root.join(format!("wall{i}.dds")));
+    }
+    use engine::dds_report::WHOLE_READS;
+    WHOLE_READS.with(|n| n.set(0));
+    let r = read(&mut model(), &root, CancelToken::default());
+    assert_eq!(WHOLE_READS.with(std::cell::Cell::get), 0);
+    assert_eq!(r.exit_code, 0, "{:?}", r.blocks);
+    assert_eq!(json!(r)["dds_in_folders"]["count"], 1000);
+}
+
+#[test]
+fn review34_dds_alone_names_the_first_project_flag() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::bc1_dds(&at.join("map.dds"));
+    for (flag, value) in [
+        ("--target", "vanilla"),
+        ("--preset", "bogus"),
+        ("--preset-file", "absent.toml"),
+        ("--set", "bad=1"),
+        ("--allow", "BAD"),
+        ("--accept-suggestions", "none"),
+        ("--config", "missing.toml"),
+    ] {
+        let r = looked(&at, &["map.dds", flag, value], 2);
+        assert_eq!(
+            r["message"],
+            format!("{flag} needs a project folder or image files")
+        );
+    }
+    let r = looked(&at, &["--allow=BAD", "map.dds", "--target", "vanilla"], 2);
+    assert_eq!(
+        r["message"],
+        "--allow needs a project folder or image files"
+    );
+}
+
+#[test]
+fn review34_missing_folder_still_checks_settings() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for (flag, value) in [
+        ("--allow", "NOT-A-CODE"),
+        ("--set", "unknown=bad"),
+        ("--preset", "bad-id"),
+    ] {
+        let bad = looked(&at, &["gone", flag, value], 2);
+        let existing = looked(&at, &[".", flag, value], 2);
+        assert_eq!(bad["message"], existing["message"], "{flag} {bad}");
+    }
+    let r = looked(&at, &["gone"], 2);
+    assert_eq!(r["project"], json!(at.join("gone")));
+}
+
+#[test]
+fn review34_missing_dds_precedes_folder_conflict() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for args in [&["missing.dds"][..], &[".", "missing.dds"]] {
+        let r = looked(&at, args, 2);
+        assert_eq!(r["message"], "input not found: missing.dds");
+    }
+}
+
+#[test]
+fn review34_folder_named_dds_and_file_conflict() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::bc1_dds(&at.join("x.dds/light.dds"));
+    support::bc1_dds(&at.join("wall.dds"));
+    let r = looked(&at, &["x.dds"], 0);
+    assert_eq!(r["dds_in_folders"]["count"], 1, "{r}");
+    assert_eq!(r["dds"], json!([]));
+    let r = looked(&at, &["wall.dds", "x.dds"], 2);
+    let why = r["message"].as_str().unwrap();
+    assert!(
+        why.contains("Give one folder or files")
+            && why.contains("x.dds")
+            && why.contains("wall.dds"),
+        "{why}"
+    );
+}
+
+#[test]
+fn review34_input_advice_allows_files() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let drive = at.ancestors().last().unwrap().to_str().unwrap();
+    for path in [" ", drive] {
+        let r = looked(&at, &[path], 2);
+        let why = r["message"].as_str().unwrap();
+        assert!(
+            why.contains("file") && !why.contains("Give a folder"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn review34_duplicate_dds_keep_argument_order_even_when_empty() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::bc1_dds(&at.join("real/z.dds"));
+    crate::command_check::dir_link(&at.join("link"), &at.join("real"));
+    std::fs::write(at.join("a.dds"), []).unwrap();
+    let r = looked(
+        &at,
+        &[
+            "real/z.dds",
+            "a.dds",
+            "./real/z.dds",
+            "A.DDS",
+            "real/z.dds",
+            "link/z.dds",
+        ],
+        1,
+    );
+    let files = r["dds"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{r}");
+    assert!(files[0]["path"].as_str().unwrap().ends_with("/real/z.dds"));
+    assert!(files[1]["path"].as_str().unwrap().ends_with("/a.dds"));
+    assert!(files[1]["error"].is_string(), "{r}");
+}
+
+#[test]
+fn review34_folder_counts_reencoded_and_failed_dds() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root=small(&at,"[files.'textures/a/light_e.dds']\nreencode=true\n[files.'textures/a/bad.dds']\nreencode=true\n","");
+    support::bc1_dds(&root.join("textures/a/light_e.dds"));
+    support::bc1_dds(&root.join("textures/a/kept.DDS"));
+    std::fs::write(root.join("textures/a/bad.dds"), []).unwrap();
+    let r = looked(&at, &["mods/Mod"], 1);
+    let counts = &r["dds_in_folders"];
+    assert_eq!(counts["count"], 3, "{r}");
+    assert_eq!(counts["issues"], 1, "{counts}");
+    assert_eq!(counts["unreadable"], 1, "{counts}");
+    let rows = counts["rows"].to_string();
+    assert!(
+        rows.contains("light_e.dds") && rows.contains("bad.dds"),
+        "{rows}"
+    );
+}
+
+#[test]
+fn review34_verbose_includes_waiting_dds() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = at.join("Mod");
+    support::bc1_dds(&root.join("textures/a/wall_n.dds"));
+    support::bc1_dds(&root.join("textures/a/kept.dds"));
+    support::bc1_dds(&root.join("textures/a/wall_1.dds"));
+    let flags = [
+        "--set",
+        "file:**/wall_*.dds.reencode=true",
+        "--accept-suggestions",
+        "none",
+        "--verbose",
+    ];
+    let text = String::from_utf8(call(&root, &flags).stderr).unwrap();
+    assert!(
+        text.lines().any(|l| l == "textures/a/wall_1.dds")
+            && text.lines().any(|l| l == "textures/a/wall_n.dds")
+            && text.contains("suggested normal")
+            && !text.lines().any(|l| l == "textures/a/kept.dds"),
+        "{text}"
+    );
+}
+
+#[test]
+fn review34_config_question_uses_export_wording() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = small(&at, "", "");
+    support::colour(&root.join("textures/a/steel.png"), 83);
+    std::fs::write(
+        root.join("other.toml"),
+        "target='vanilla'\n[files.'textures/a/steel.png']\nsubtype='pbr_albedo'",
+    )
+    .unwrap();
+    let text = String::from_utf8(call(&root, &["--config", "Mod/other.toml"]).stderr).unwrap();
+    assert!(
+        text.contains("--allow CFG-UNAVAILABLE") && !text.contains("sdc.toml"),
+        "{text}"
+    );
+}
+
+#[test]
+fn review34_overlap_advice_is_for_status() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    small(&at, "", &destination(&at, true));
+    let config = "out/textures/a/wall_n.dds";
+    std::fs::create_dir_all(at.join("out/textures/a")).unwrap();
+    std::fs::write(at.join(config), "# alternate").unwrap();
+    let r = looked(&at, &["mods/Mod", "--config", config], 2);
+    let why = r["message"].as_str().unwrap();
+    assert!(
+        why.contains("also an output") && !why.contains("Choose a different output folder"),
+        "{why}"
+    );
+}
+
+#[test]
+fn review34_allow_changes_a_block_to_a_warning() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = small(&at, "", "");
+    image::RgbImage::from_pixel(2, 2, image::Rgb([128, 128, 255]))
+        .save(root.join("textures/a/wall_n.png"))
+        .unwrap();
+    for allow in [false, true] {
+        let mut args = vec!["mods/Mod"];
+        if allow {
+            args.extend(["--allow", "DIM-SMALL"]);
+        }
+        let r = looked(&at, &args, i32::from(!allow));
+        let texture = &r["sets"][0]["textures"][0];
+        assert_eq!(texture["waits"], !allow, "{r}");
+        assert_eq!(
+            r["questions"].to_string().contains("DIM-SMALL"),
+            !allow,
+            "{r}"
+        );
+        let w = texture["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["code"] == "DIM-SMALL")
+            .unwrap();
+        assert_eq!(w["severity"], if allow { "warning" } else { "blocking" });
+    }
+}
+
+#[test]
+fn review34_config_sets_the_format_without_an_override() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = small(&at, "", "");
+    support::colour(&root.join("textures/a/door.png"), 93);
+    std::fs::write(
+        root.join("other.toml"),
+        "[files.'textures/a/door.png']\nformat='bc7'\n",
+    )
+    .unwrap();
+    for (preset, config, format) in [
+        ("vanilla-quality", false, "bc7"),
+        ("vanilla-compact", false, "bc1"),
+        ("vanilla-compact", true, "bc7"),
+    ] {
+        let mut args = vec!["mods/Mod", "--target", "vanilla", "--preset", preset];
+        if config {
+            args.extend(["--config", "mods/Mod/other.toml"]);
+        }
+        let r = looked(&at, &args, 0);
+        let i = &r["sets"][0]["textures"][0];
+        assert_eq!(i["key"], "textures/a/door.png", "{r}");
+        assert_eq!(i["format"], format, "{r}");
+    }
+}
+
+#[test]
+fn review34_six_dds_faces_count_once_each() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for face in ["px", "nx", "py", "ny", "pz", "nz"] {
+        let name = format!("Mod/textures/cubemaps/chrome_e_{face}.dds");
+        support::bc1_dds(&at.join(name));
+    }
+    let r = looked(
+        &at,
+        &["Mod", "--set", "reencode=true", "--set", "subtype=cubemap"],
+        0,
+    );
+    assert_eq!(r["sets"][0]["textures"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["dds_in_folders"]["count"], 6, "{r}");
 }

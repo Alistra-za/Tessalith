@@ -2706,8 +2706,13 @@ impl AppModel {
                 self.bottom.filter = None;
             }
         }
-        self.never_saved =
-            !root.join("sdc.toml").exists() && !root.join("sdc-project.toml").exists();
+        let config = self
+            .export_mode
+            .as_ref()
+            .and_then(|mode| mode.flags.config.as_deref());
+        self.never_saved = config.is_none()
+            && !root.join("sdc.toml").exists()
+            && !root.join("sdc-project.toml").exists();
         let on_disk = self.disk_hashes();
         let (mut project, mut sets) = documents.unwrap_or_else(|| {
             (
@@ -2976,9 +2981,16 @@ impl AppModel {
         req.own_exports = self.own_exports();
         if let Some(mode) = &self.export_mode {
             req.jobs = mode.flags.jobs;
+            req.allow.clone_from(&mode.flags.allow);
+            req.project_config.clone_from(&mode.flags.config);
             req.mem_budget = mode.flags.mem_budget;
-            req.preset_files
-                .extend(mode.settings.preset_file.iter().cloned());
+            req.preset_files.extend(
+                mode.settings
+                    .preset_file
+                    .iter()
+                    .chain(&mode.flags.preset_files)
+                    .cloned(),
+            );
             req.overrides.clone_from(&mode.settings.set);
             if !req.overrides.is_empty() {
                 req.override_files.clone_from(&mode.settings.files);
@@ -5785,6 +5797,7 @@ impl AppModel {
         req.write_only = self.write_only();
         req.validate = self.settings.validate_exports;
         if let Some(mode) = &self.export_mode {
+            req.on_existing = mode.flags.on_existing;
             req.ev.clone_from(&mode.ev);
             req.validate |= mode.flags.validate;
         }

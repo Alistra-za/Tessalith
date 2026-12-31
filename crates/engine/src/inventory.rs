@@ -8,6 +8,7 @@ use crate::api::{
 use crate::codes::Code;
 use crate::events::{new_batch_id, NullSink, Reporter, SkipKind};
 use crate::manifest::{Manifest, ManifestEntry};
+use crate::outcome::{ExportRow, FileKind};
 use crate::policy::{JobStatus, ResolvedJob, SourceStamp};
 use crate::publish::{observe, path_key, NotWrittenReason, Observation};
 use crate::session::AnalysisCache;
@@ -63,6 +64,16 @@ pub enum OutputState {
     DecidedByRun(String),
     /// The look failed, or the write is known to: a manifest, a twin or a destination that can't be read.
     Failed(String),
+}
+
+impl OutputState {
+    /// An intentional skip leaves the export complete, unlike an ownership refusal.
+    pub fn succeeds(&self, kind: FileKind) -> bool {
+        matches!(
+            self,
+            Self::WillWrite { .. } | Self::Current | Self::DecidedByRun(_)
+        ) || ExportRow::Planned(kind, self).skipped_existing()
+    }
 }
 
 /// Another owner of a path or a detail slot, named by the one that lost it.
@@ -408,7 +419,7 @@ impl Listing {
             }
             state => state,
         };
-        let skipped = matches!(&state, OutputState::Kept(why) if why == SKIPPED_EXISTING);
+        let skipped = ExportRow::Planned(FileKind::Dds, &state).skipped_existing();
         if !skipped && !can_stand {
             self.copy_record();
         }

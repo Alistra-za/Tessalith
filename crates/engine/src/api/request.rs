@@ -117,6 +117,7 @@ pub struct BatchRequest {
     pub project_config: Option<PathBuf>,
     /// The project config as edited in memory (DECISIONS N4). When `Some`, it is used instead of
     /// `project_config` or the first input folder's `sdc.toml`, and `[files]` keys are relative to the first input.
+    /// An explicit path still names the document for diagnostics and anchors its `[inputs]` aliases.
     pub project_config_inline: Option<ConfigFile>,
     /// What was taken out of `project_config_inline` before it came here (`ConfigFile::read`). An open choice in it
     /// stops the run as one in a file does (Note PV). It is not reported: the caller has the list. Decides only whether a

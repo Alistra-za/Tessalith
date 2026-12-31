@@ -34,10 +34,9 @@ pub(crate) use grouping::{
     pre_edit_shaders, predict_suffixes, reencodes, set_is_pbr, skin_fuzz, untyped_fuzz_map,
     waiting_images, GroupInputs, BV2_REASON,
 };
-pub(crate) use plan::SKIPPED_EXISTING;
 pub use plan::{
     BatchSummary, Checked, FailedFile, KeptInput, KeptTwins, Plan, Preflight, SkippedFile, Stopped,
-    CHECKED_IN_PLACE, CHECKED_IN_PLACE_FAILED,
+    CHECKED_IN_PLACE, CHECKED_IN_PLACE_FAILED, SKIPPED_EXISTING,
 };
 #[cfg(feature = "test-hooks")]
 pub use planning::key_path_forms;

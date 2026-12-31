@@ -12,11 +12,9 @@ use crate::project::ProjectDoc;
 use crate::sets_doc::SetsDoc;
 use engine::api::{BatchSummary, CancelToken, EvScope, CHECKED_IN_PLACE_FAILED};
 use engine::command_wire::{
-    ExportRequest, ExportResult, FromProgram, PlannedFile, RunPhase, RunTotals, ScanState,
-    RESULT_SCHEMA,
+    ExportRequest, ExportResult, FromProgram, RunPhase, RunTotals, ScanState, RESULT_SCHEMA,
 };
 use engine::events::{EngineEvent, EventKind, SkipKind};
-use engine::inventory::OutputState;
 use engine::manifest::output_key;
 use engine::outcome::{FileKind, FileOutcome, FileState};
 use engine::overrides::Scope;
@@ -47,6 +45,18 @@ pub fn export(
     cancel: CancelToken,
     send: &mut dyn FnMut(FromProgram),
 ) -> ExportResult {
+    if req.flags.config.is_some() && (req.save || req.manual.is_some()) {
+        let flag = if req.manual.is_some() {
+            "--manual"
+        } else {
+            "--save"
+        };
+        return ExportResult {
+            exit_code: 2,
+            message: Some(format!("--config cannot be used with {flag}")),
+            ..nothing_yet(req)
+        };
+    }
     if let Some(mode) = req.manual {
         return super::manual(req, mode, &cancel, send);
     }
@@ -80,6 +90,33 @@ pub(super) fn ev_scope(req: &ExportRequest) -> Result<EvScope, String> {
     EvScope::matching(groups)
 }
 
+fn configure(
+    m: &mut AppModel,
+    req: &ExportRequest,
+    cancel: &CancelToken,
+    events: Option<std::sync::mpsc::Sender<EngineEvent>>,
+) -> Result<(), String> {
+    let ev = ev_scope(req)?;
+    let mut settings = ExportSettings::try_from(&req.settings)?;
+    settings.files = req.files.iter().map(|p| path_key(p)).collect();
+    m.accept = req
+        .flags
+        .accept
+        .unwrap_or(engine::policy::AcceptSuggestions::High);
+    m.export_mode = Some(ExportMode {
+        out: req.out.clone(),
+        cancel: cancel.clone(),
+        events,
+        foreign: req.overwrite_foreign
+            || req.flags.on_existing == engine::api::OnExisting::Overwrite,
+        ev,
+        settings,
+        flags: req.flags.clone(),
+        approvals: Approvals::new(),
+    });
+    Ok(())
+}
+
 fn result(
     m: &mut AppModel,
     req: &ExportRequest,
@@ -98,35 +135,12 @@ fn result(
         (r.exit_code, r.message) = (code, Some(why));
         return r;
     }
-    let ev = match ev_scope(req) {
-        Ok(ev) => ev,
-        Err(why) => {
-            r.exit_code = 2;
-            r.message = Some(why);
-            return r;
-        }
-    };
     let (to, events) = channel();
-    m.export_mode = Some(ExportMode {
-        out: req.out.clone(),
-        cancel: cancel.clone(),
-        events: Some(to),
-        foreign: req.overwrite_foreign,
-        ev,
-        settings: match ExportSettings::try_from(&req.settings) {
-            Ok(mut settings) => {
-                settings.files = req.files.iter().map(|p| path_key(p)).collect();
-                settings
-            }
-            Err(why) => {
-                r.exit_code = 2;
-                r.message = Some(why);
-                return r;
-            }
-        },
-        flags: req.flags.clone(),
-        approvals: Approvals::new(),
-    });
+    if let Err(why) = configure(m, req, &cancel, Some(to)) {
+        r.exit_code = 2;
+        r.message = Some(why);
+        return r;
+    }
     let mut c = Export {
         m,
         req,
@@ -135,7 +149,13 @@ fn result(
         send,
         said: None,
     };
-    let files = ["sdc.toml", "sdc-project.toml"].map(|name| req.folder.join(name));
+    let files = [
+        req.flags
+            .config
+            .clone()
+            .unwrap_or_else(|| req.folder.join("sdc.toml")),
+        req.folder.join("sdc-project.toml"),
+    ];
     let look = |stoppable: bool| -> Result<Vec<Observation>, Stop> {
         let one = |p: &PathBuf| match stoppable && cancel.is_cancelled() {
             true => Err(Stop::Cancelled),
@@ -539,21 +559,68 @@ struct Export<'a> {
     said: Option<(RunPhase, usize, usize)>,
 }
 
-/// Open exactly as for a whole-project dry run, without any run options or progress stream.
+pub(super) fn check_config(m: &AppModel, seen: &Inspected) -> Result<(), String> {
+    let mode = m
+        .export_mode
+        .as_ref()
+        .expect("export mode set before opening");
+    let dds = seen.outputs.iter().map(|o| &o.output);
+    let other = seen.json.iter().map(|f| &f.path);
+    check_inputs(
+        &mode.flags,
+        mode.settings.preset_file.as_ref(),
+        dds.chain(other),
+    )
+}
+
+pub(super) const OUTPUT_ADVICE: &str = ". Choose a different output folder";
+
+/// Compare existing outputs by file identity, including hard links and case aliases.
+/// Without explicit inputs we never visit the outputs.
+pub(super) fn check_inputs<'a>(
+    flags: &engine::command_wire::RunFlags,
+    preset: Option<&PathBuf>,
+    outputs: impl Iterator<Item = &'a PathBuf> + Clone,
+) -> Result<(), String> {
+    let config = flags.config.iter().map(|p| ("--config", p));
+    let files = flags.preset_files.iter().map(|p| ("--preset-file", p));
+    for (flag, input) in config.chain(files).chain(preset.map(|p| ("--preset", p))) {
+        if outputs
+            .clone()
+            .any(|path| path.exists() && engine::publish::same_file(path, input).unwrap_or(false))
+        {
+            return Err(format!(
+                "{flag} {} is also an output{OUTPUT_ADVICE}",
+                input.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn choices(m: &AppModel) -> Vec<engine::command_wire::Choice> {
+    let mut choices = m.choices_made();
+    if m.export_scope().is_some() {
+        choices.retain(|choice| m.item(&choice.key).is_some_and(|i| m.item_in_run(i)));
+    }
+    choices
+}
+
+/// The same settings, project and selection as a dry run, without a progress stream.
 pub(super) fn open_for_status(
     m: &mut AppModel,
-    folder: &Path,
+    status: &engine::command_wire::StatusRequest,
     cancel: &CancelToken,
 ) -> Result<(), (i32, String)> {
-    m.export_mode = Some(ExportMode {
-        cancel: cancel.clone(),
-        ..Default::default()
-    });
     let req = ExportRequest {
-        folder: folder.into(),
+        folder: status.folder.clone(),
+        files: status.files.clone(),
+        flags: status.flags.clone(),
+        settings: status.settings.clone(),
         dry_run: true,
         ..Default::default()
     };
+    configure(m, &req, cancel, None).map_err(|why| (2, why))?;
     let mut c = Export {
         m,
         req: &req,
@@ -679,8 +746,35 @@ impl Export<'_> {
 
     fn review(&mut self, preview: Option<Documents>) -> Result<(), Stop> {
         self.go_on()?;
-        self.m
-            .open_with_documents(self.req.folder.clone(), true, preview);
+        let root = &self.req.folder;
+        let documents = if let Some(path) = &self.req.flags.config {
+            let name = path.display();
+            if path.is_dir() {
+                return Err(Stop::Refused(
+                    2,
+                    format!("--config needs a file. {name} is a folder"),
+                ));
+            }
+            let doc = ProjectDoc::open_file(path.clone());
+            if let Some(why) = doc.error() {
+                return Err(Stop::Refused(2, format!("--config can't be used: {why}")));
+            }
+            if doc.disk_sha256().is_none() {
+                return Err(Stop::Refused(2, format!("--config {name} does not exist")));
+            }
+            // The model's generated [files] entries and sdc-project.toml share the input root.
+            if !doc.file_keys().is_empty()
+                && !path
+                    .parent()
+                    .is_some_and(|p| engine::publish::same_file(p, root).unwrap_or(false))
+            {
+                return Err(Stop::Refused(2, format!("--config {name} has [files] entries. Use a config in the project folder {}", root.display())));
+            }
+            Some((doc, SetsDoc::open(root)))
+        } else {
+            preview
+        };
+        self.m.open_with_documents(root.clone(), true, documents);
         self.m.refresh_known_paths();
         self.settle(RunPhase::Opening)?;
         if !self.req.files.is_empty() && !self.m.plan_failed {
@@ -704,6 +798,11 @@ impl Export<'_> {
     ) -> Result<bool, Stop> {
         self.review(preview)?;
         let seen = inspect(self.m, self.cancel).map_err(|_| Stop::Cancelled)?;
+        if let Some(mode) = self.m.export_mode.as_mut().filter(|mode| mode.foreign) {
+            mode.approvals = approvals(&seen);
+            self.m.review_json_cache.take();
+            self.m.review_writes_cache.take();
+        }
         self.check(r, &seen)?;
         if self.req.dry_run {
             self.plan(r, &seen)?;
@@ -720,7 +819,7 @@ impl Export<'_> {
             return Err(Stop::Changed);
         }
         let skipped = self.m.undecided() > 0;
-        self.press(&seen)?;
+        self.press()?;
         // The worker has the command's token, so a cancel ends the run itself and what it wrote is recorded.
         loop {
             self.progress(match self.m.export.detail {
@@ -778,15 +877,12 @@ impl Export<'_> {
     /// What the settled model says of the project, and whether that stops the export.
     fn check(&mut self, r: &mut ExportResult, seen: &Inspected) -> Result<(), Stop> {
         let m = &*self.m;
+        check_config(m, seen).map_err(|why| Stop::Refused(2, why))?;
         let checked = check(m, seen);
         // A cancelled check has a part of its lists.
         self.go_on()?;
         r.roots = written(m);
-        r.choices = m.choices_made();
-        if m.export_scope().is_some() {
-            r.choices
-                .retain(|choice| m.item(&choice.key).is_some_and(|i| m.item_in_run(i)));
-        }
+        r.choices = choices(m);
         r.skipped_settings = super::check::skipped_settings(m);
         r.blocks = checked.blocks;
         r.questions = checked.questions;
@@ -796,7 +892,12 @@ impl Export<'_> {
         r.scan = checked.scan;
         r.notes = checked.notes;
         if m.keep_shared_json() {
-            r.notes.push("PGPatcher JSON left unchanged. A set without an entry gets one on the next export without --preset or --target.".into());
+            let flags = if self.req.flags.config.is_some() {
+                "--config, --preset or --target"
+            } else {
+                "--preset or --target"
+            };
+            r.notes.push(format!("PGPatcher JSON left unchanged. A set without an entry gets one on the next export without {flags}."));
         }
         if self.req.dry_run {
             r.notes.extend_from_slice(&seen.notices);
@@ -828,10 +929,6 @@ impl Export<'_> {
         (r.planned, r.entries) = ready::plan(m, seen, &stopped).ok_or(Stop::Cancelled)?;
         r.notes
             .extend(m.unreadable.iter().map(|w| w.message.clone()));
-        let stays = |f: &PlannedFile| {
-            use OutputState::{Current, DecidedByRun, WillWrite};
-            !matches!(f.state, WillWrite { .. } | Current | DecidedByRun(_))
-        };
         let open = !r.questions.is_empty() && !self.req.accept_questions;
         if open {
             let why = "Questions are open. Answer them, or pass --accept-questions";
@@ -839,15 +936,13 @@ impl Export<'_> {
         }
         let lacks = r.entries.iter().any(|e| e.failed);
         let short = lacks || !m.unreadable.is_empty() || m.undecided() > 0;
-        r.exit_code = i32::from(open || short || r.planned.iter().any(stays));
+        r.exit_code =
+            i32::from(open || short || r.planned.iter().any(|f| !f.state.succeeds(f.kind)));
         Ok(())
     }
 
     /// Review's Export. `Ok`: the run has started.
-    fn press(&mut self, seen: &Inspected) -> Result<(), Stop> {
-        if let Some(mode) = self.m.export_mode.as_mut().filter(|mode| mode.foreign) {
-            mode.approvals = approvals(seen);
-        }
+    fn press(&mut self) -> Result<(), Stop> {
         self.m.export_from_review();
         if self.m.export.running.is_some() {
             return Ok(());
@@ -904,7 +999,7 @@ fn ended(r: &mut ExportResult, m: &mut AppModel, skipped: bool, cancel: &CancelT
             .filter(|said| r.message.as_ref() != Some(said)),
     );
     r.run = totals(detail);
-    let lacks = r.files.iter().any(|f| f.state.is_failure())
+    let lacks = r.files.iter().any(FileOutcome::is_failure)
         || r.omissions.iter().any(|o| o.failure)
         || !r.record_failures.is_empty()
         || skipped
@@ -1020,6 +1115,9 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutco
                 unread = true;
                 continue;
             }
+            Why::LeftOut if engine::outcome::ExportRow::Unmade(u).skipped_existing() => {
+                FileState::Kept
+            }
             Why::NotConverted | Why::LeftOut => continue,
         };
         if let Some(path) = &u.output {
@@ -1042,4 +1140,36 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutco
         why,
     };
     (rows.into_iter().map(row).collect(), unread)
+}
+
+#[cfg(test)]
+#[test]
+fn review12_failure_cannot_be_a_requested_skip() {
+    let mut m = AppModel::new(
+        Default::default(),
+        None,
+        std::sync::Arc::new(engine::session::Session::new().unwrap()),
+    );
+    for (kind, state, code) in [
+        (FileKind::Dds, FileState::Kept, 0),
+        (FileKind::Dds, FileState::Failed, 1),
+        (FileKind::Dds, FileState::Cancelled, 1),
+        (FileKind::PgPatcher, FileState::Kept, 1),
+    ] {
+        m.export.detail = Some(
+            RunDetail::Plain {
+                summary: Default::default(),
+                lines: vec![],
+                sources: Default::default(),
+            }
+            .into(),
+        );
+        m.export.files.push(
+            FileOutcome::new(kind, None, Path::new("file"), state)
+                .because(engine::api::SKIPPED_EXISTING),
+        );
+        let mut r = nothing_yet(&ExportRequest::default());
+        ended(&mut r, &mut m, false, &CancelToken::default());
+        assert_eq!(r.exit_code, code, "{kind:?} {state:?}");
+    }
 }

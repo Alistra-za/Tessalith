@@ -1645,6 +1645,58 @@ fn a_failed_plan_keeps_its_code() {
     assert!(!d.path().join("out").exists());
 }
 
+#[test]
+fn gaps_review_and_dry_run_approve_the_same_json() {
+    let d = tempfile::tempdir().unwrap();
+    let (root, path) = case(&CASES[0], d.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, FOREIGN).unwrap();
+    let mut req = request(&root);
+    req.accept_questions = true;
+    req.dry_run = true;
+    let mut flags = serde_json::to_value(&req.flags).unwrap();
+    flags["on_existing"] = json!("overwrite");
+    req.flags = serde_json::from_value(flags).unwrap();
+    let mut m = model();
+    let dry = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+    assert!(
+        m.review_json().iter().any(|j| j.path == path && j.approved),
+        "{:?}",
+        m.review_json()
+    );
+    assert!(dry
+        .planned
+        .iter()
+        .any(|f| f.output == path && f.state == OutputState::WillWrite { exists: true }));
+    assert_eq!(std::fs::read(path).unwrap(), FOREIGN);
+
+    // A skipped DDS may supply a JSON entry only while it is still there.
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let mut req = request(&root);
+    let first = run(&req);
+    let json = first
+        .files
+        .iter()
+        .find(|f| f.kind == FileKind::PgPatcher)
+        .unwrap();
+    std::fs::remove_file(&json.path).unwrap();
+    let normal = first
+        .files
+        .iter()
+        .find(|f| f.path.ends_with("steel_n.dds"))
+        .unwrap()
+        .path
+        .clone();
+    req.flags.on_existing = engine::api::OnExisting::Skip;
+    let mut m = model();
+    m.before_finishers = Some(Box::new(move |_| std::fs::remove_file(&normal).unwrap()));
+    let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+    assert_eq!(r.exit_code, 1, "{r:?}");
+    assert!(r.omissions.iter().any(|o| o.failure), "{r:?}");
+    assert!(!json.path.exists(), "{r:?}");
+}
+
 /// Bytes Tessalith didn't write stay, and the run exits 1; `--overwrite-foreign` replaces them. Catches an approval for the
 /// engine alone, one for a part of the kinds, and a kept file that exits 0.
 #[test]
@@ -2032,6 +2084,41 @@ fn edit(root: &Path, (name, text): Edit, n: usize) {
         Some(text) => std::fs::write(path, format!("{text}# {n}\n")).unwrap(),
         None => std::fs::remove_file(path).unwrap(),
     }
+}
+
+#[test]
+fn gaps_config_is_watched_in_place_of_the_project_file() {
+    let d = tempfile::tempdir().unwrap();
+    let root = with_files(d.path(), &["sdc.toml"]);
+    let other = root.join("another.toml");
+    std::fs::write(&other, "").unwrap();
+    let mut req = request(&root);
+    req.out = Some(d.path().join("out"));
+    let mut flags = serde_json::to_value(&req.flags).unwrap();
+    flags["config"] = json!(other);
+    req.flags = serde_json::from_value(flags).unwrap();
+    let (backup, _) =
+        sdc_gui::crash_log::write_recovery_one(&root.join("sdc.toml"), "target='vanilla'").unwrap();
+    let before = std::fs::read(&backup).unwrap();
+    let (r, attempts) = at_the_start(&req, |n| {
+        if n == 1 {
+            std::fs::write(&other, "# new").unwrap();
+        }
+    });
+    assert_eq!((attempts, r.exit_code), (2, 0), "{r:?}");
+    assert!(
+        r.recovery.is_empty() && r.recovery_unread.is_empty(),
+        "{r:?}"
+    );
+    assert_eq!(std::fs::read(&backup).unwrap(), before);
+    let r = told(&req, &mut |message| {
+        if matches!(message, FromProgram::Event(_)) {
+            std::fs::write(&other, "# newer").unwrap();
+            std::fs::write(root.join("sdc.toml"), "[").unwrap();
+        }
+    });
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(r.changed_on_disk, [other]);
 }
 
 const EDITS: [(&[&str], Edit); 7] = [

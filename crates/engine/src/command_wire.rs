@@ -34,14 +34,20 @@ pub enum ToProgram {
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     Export(Box<ExportRequest>),
-    Status(StatusRequest),
+    Status(Box<StatusRequest>),
     /// Note OA.
     Nif(Box<NifRequest>),
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StatusRequest {
+    /// Named DDS files are independent of the project. An empty folder means DDS files alone.
+    pub dds: Vec<PathBuf>,
     pub folder: PathBuf,
+    pub files: Vec<PathBuf>,
+    pub settings: RunSettings,
+    pub flags: RunFlags,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -70,6 +76,8 @@ pub struct StatusResult {
     pub nif_drafts: Vec<PathBuf>,
     pub scan: ScanState,
     pub notes: Vec<String>,
+    pub dds: Vec<crate::reports::DdsInfo>,
+    pub dds_in_folders: crate::dds_report::DdsFiles,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,9 +91,18 @@ pub struct SetStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextureStatus {
     pub key: String,
+    /// A source DDS the project keeps as it is. Failed and waiting DDS inputs still get a verbose row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept_dds: bool,
     pub subtype: Option<String>,
     pub format: Option<String>,
     pub waits: bool,
+    pub suggestion: Option<crate::suggest::Suggestion>,
+    pub color_tag: Option<crate::config::ColorTag>,
+    pub alpha_policy: Option<crate::config::AlphaPolicy>,
+    #[serde(serialize_with = "unicode")]
+    pub output: Option<PathBuf>,
+    pub warnings: Vec<crate::codes::Warning>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -135,9 +152,26 @@ pub struct RunSettings {
     pub set: Vec<String>,
 }
 
+fn if_changed(mode: &crate::api::OnExisting) -> bool {
+    *mode == crate::api::OnExisting::IfChanged
+}
+
 /// What the flags of one run change. The default changes nothing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RunFlags {
+    /// The absolute path to read instead of sdc.toml.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<PathBuf>,
+    #[serde(skip_serializing_if = "if_changed")]
+    pub on_existing: crate::api::OnExisting,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accept: Option<crate::policy::AcceptSuggestions>,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub allow: std::collections::BTreeSet<crate::codes::Code>,
+    /// Absolute paths, loaded even after reopening for --save.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub preset_files: Vec<PathBuf>,
     /// Zero uses all cores.
     pub jobs: usize,
     /// Bytes. Zero uses half of RAM.

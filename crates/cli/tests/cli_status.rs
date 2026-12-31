@@ -1,4 +1,4 @@
-//! Status takes a single project, with no way to request a write.
+//! Status takes one folder or a list of files, with no way to request a write.
 use std::process::Command;
 
 #[test]
@@ -18,7 +18,7 @@ fn status_takes_one_folder_and_one_output_style() {
     let text = String::from_utf8(help.stdout).unwrap();
     assert!(
         help.status.success()
-            && text.contains("<FOLDER>")
+            && text.contains("<INPUT>...")
             && text.contains("--verbose")
             && text.contains("--json"),
         "{text}"

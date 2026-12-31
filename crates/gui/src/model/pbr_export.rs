@@ -1475,18 +1475,19 @@ fn dep_ok_with(
     exists: &dyn Fn(&Path) -> bool,
 ) -> Result<(), String> {
     if let Some(state) = ran.0.get(&folded_key(key)) {
-        if !matches!(
-            state,
+        // An intentional skip can supply a dependency only while the file is actually there.
+        match state {
+            RowState::Skipped(engine::events::SkipKind::OnExistingSkip, _) => {}
             RowState::Done { .. }
-                | RowState::Copied(_)
-                | RowState::UpToDate
-                | RowState::CheckFailed
-                | RowState::Kept
-        ) {
-            return Err(state.label());
-        }
-        if slot_file.is_none() {
-            return Ok(());
+            | RowState::Copied(_)
+            | RowState::UpToDate
+            | RowState::CheckFailed
+            | RowState::Kept => {
+                if slot_file.is_none() {
+                    return Ok(());
+                }
+            }
+            _ => return Err(state.label()),
         }
     } else if !p.leaves_sets_out {
         return Err("not exported".into());
@@ -1529,14 +1530,25 @@ fn entry_ok(
         }
         let slot_file = d.slot_file.as_deref();
         dep_ok_with(p, ran, &d.job_key, &d.output, slot_file, exists)?;
-        // A file outside the run stays as an earlier export wrote it.
-        let outside = || !ran.0.contains_key(&folded_key(&d.job_key));
         let Some(set) = &d.needs_blue else {
             return Ok(());
         };
-        if holds_two_channels(&d.output)? && outside() {
+        // A requested skip leaves the old header just as a partial export does.
+        let row = ran.0.get(&folded_key(&d.job_key));
+        let skipped = matches!(
+            row,
+            Some(RowState::Skipped(
+                engine::events::SkipKind::OnExistingSkip,
+                _
+            ))
+        );
+        if (row.is_none() || skipped) && holds_two_channels(&d.output)? {
             let file = file_label(&d.output);
-            return Err(format!("{file} is still BC5: export {set} too"));
+            return Err(if skipped {
+                format!("{file} is still BC5")
+            } else {
+                format!("{file} is still BC5: export {set} too")
+            });
         }
         Ok(())
     })
