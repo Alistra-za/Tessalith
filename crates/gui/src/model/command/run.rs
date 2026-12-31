@@ -573,6 +573,8 @@ pub(super) fn check_config(m: &AppModel, seen: &Inspected) -> Result<(), String>
     )
 }
 
+pub(super) const OUTPUT_ADVICE: &str = ". Choose a different output folder";
+
 /// Compare existing outputs by file identity, including hard links and case aliases.
 /// Without explicit inputs we never visit the outputs.
 pub(super) fn check_inputs<'a>(
@@ -588,7 +590,7 @@ pub(super) fn check_inputs<'a>(
             .any(|path| path.exists() && engine::publish::same_file(path, input).unwrap_or(false))
         {
             return Err(format!(
-                "{flag} {} is also an output. Choose a different output folder",
+                "{flag} {} is also an output{OUTPUT_ADVICE}",
                 input.display()
             ));
         }

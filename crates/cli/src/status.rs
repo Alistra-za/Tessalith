@@ -1,11 +1,11 @@
 //! Read-only project status, one result from the hidden program.
 use crate::args::StatusArgs;
-use crate::export::{issue, whole, Text};
+use crate::export::{folder_conflict, issue, whole_as, Text};
 use crate::{cancel, errors, hidden, summary::LIST_MAX};
 use engine::api::{CancelToken, EngineError};
 use engine::command_wire::{Command, CommandResult, StatusRequest, StatusResult};
 use engine::inventory::OutputState;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 pub fn run(a: StatusArgs) -> Result<i32, EngineError> {
     let cancel = CancelToken::default();
@@ -21,24 +21,48 @@ pub fn run(a: StatusArgs) -> Result<i32, EngineError> {
         .inputs
         .into_iter()
         .partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds")) && !p.is_dir());
-    if !dds.is_empty() && inputs.iter().any(|p| p.is_dir()) {
-        return Err(EngineError::Usage("Give one folder or files".into()));
+    if inputs.is_empty() {
+        if let Some(flag) = a.first_project_flag {
+            return Err(EngineError::Usage(format!(
+                "{flag} needs a project folder or image files"
+            )));
+        }
     }
-    // Keep the single missing folder's status result, including its project path.
+    let mut seen = HashSet::new();
+    let mut named = Vec::new();
+    for path in dds {
+        if matches!(path.try_exists(), Ok(false)) {
+            return Err(EngineError::Usage(format!(
+                "input not found: {}",
+                path.display()
+            )));
+        }
+        let path = whole_as("DDS file", &path, "a file").map_err(EngineError::Usage)?;
+        // As in discovery, resolve aliases only for comparison. Report the first spelling.
+        let key = std::fs::canonicalize(&path)
+            .unwrap_or_else(|_| engine::publish::path_key(&path).into());
+        if seen.insert(key) {
+            named.push(path);
+        }
+    }
+    if let Some(file) = named.first() {
+        if let Some(folder) = inputs.iter().find(|p| p.is_dir()) {
+            return Err(EngineError::Usage(folder_conflict(folder, file)));
+        }
+    }
+    let config = a.project.config.is_some();
     let mut req = if inputs.is_empty() {
         StatusRequest::default()
-    } else if inputs.len() == 1 && !inputs[0].exists() {
-        StatusRequest {
-            folder: whole("The project folder", &inputs[0]).map_err(EngineError::Usage)?,
-            ..Default::default()
-        }
     } else {
-        let req = crate::export::request(&crate::args::ExportArgs {
-            inputs,
-            project: a.project,
-            dry_run: true,
-            ..Default::default()
-        })
+        let req = crate::export::request_for(
+            &crate::args::ExportArgs {
+                inputs,
+                project: a.project,
+                dry_run: true,
+                ..Default::default()
+            },
+            true,
+        )
         .map_err(EngineError::Usage)?;
         StatusRequest {
             folder: req.folder,
@@ -48,11 +72,7 @@ pub fn run(a: StatusArgs) -> Result<i32, EngineError> {
             ..Default::default()
         }
     };
-    req.dds = dds
-        .iter()
-        .map(|p| whole("DDS file", p))
-        .collect::<Result<_, _>>()
-        .map_err(EngineError::Usage)?;
+    req.dds = named;
     let command = Command::Status(Box::new(req));
     crate::export::check_size("status", command.clone())?;
     let program = hidden::find().map_err(EngineError::Usage)?;
@@ -81,12 +101,12 @@ pub fn run(a: StatusArgs) -> Result<i32, EngineError> {
         let object = serde_json::to_string(&r).map_err(|e| EngineError::Fatal(e.to_string()))?;
         out!("{object}");
     } else {
-        err_raw!("{}", text(&r, a.verbose));
+        err_raw!("{}", text(&r, a.verbose, config));
     }
     Ok(r.exit_code)
 }
 
-fn text(r: &StatusResult, verbose: bool) -> String {
+fn text(r: &StatusResult, verbose: bool, config: bool) -> String {
     if let Some(why) = &r.message {
         return format!("sdc: {why}\n");
     }
@@ -134,11 +154,7 @@ fn text(r: &StatusResult, verbose: bool) -> String {
     if verbose {
         use crate::verbs::tag;
         for i in textures {
-            if i.subtype.is_none()
-                && std::path::Path::new(&i.key)
-                    .extension()
-                    .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
-            {
+            if i.kept_dds {
                 continue;
             }
             t.line(&i.key);
@@ -173,7 +189,7 @@ fn text(r: &StatusResult, verbose: bool) -> String {
         if rows.is_empty() {
             t.line(&format!("{title} 0"));
         } else {
-            t.list(title, rows.iter().map(|i| issue(i, true)), "");
+            t.list(title, rows.iter().map(|i| issue(i, true, config)), "");
         }
     }
     if !verbose || r.problems.is_empty() {

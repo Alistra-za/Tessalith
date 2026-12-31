@@ -91,6 +91,9 @@ pub struct SetStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TextureStatus {
     pub key: String,
+    /// A source DDS the project keeps as it is. Failed and waiting DDS inputs still get a verbose row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept_dds: bool,
     pub subtype: Option<String>,
     pub format: Option<String>,
     pub waits: bool,

@@ -82,20 +82,34 @@ fn project_above(
     Ok(None)
 }
 
-fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
+pub(super) fn folder_conflict(folder: &Path, file: &Path) -> String {
+    format!(
+        "Give one folder or files, not {} and {}",
+        folder.display(),
+        file.display()
+    )
+}
+
+fn inputs(given: &[PathBuf], status: bool) -> Result<(PathBuf, Vec<PathBuf>), String> {
     let mut files = given
         .iter()
-        .map(|p| whole("The project folder", p))
+        .map(|p| {
+            if status {
+                whole_as("Input", p, "a file or folder")
+            } else {
+                whole("The project folder", p)
+            }
+        })
         .collect::<Result<Vec<_>, _>>()?;
+    // Status reports a single missing folder as a project result, after checking the flags.
+    if status && files.len() == 1 && !files[0].exists() {
+        return Ok((files.remove(0), vec![]));
+    }
     if let Some(dir) = files.iter().position(|p| p.is_dir()) {
         if files.len() == 1 {
             return Ok((files.remove(0), vec![]));
         }
-        return Err(format!(
-            "Give one folder or files, not {} and {}",
-            files[dir].display(),
-            files[usize::from(dir == 0)].display()
-        ));
+        return Err(folder_conflict(&files[dir], &files[usize::from(dir == 0)]));
     }
     let mut project: Option<PathBuf> = None;
     for file in &mut files {
@@ -143,7 +157,11 @@ fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
 }
 
 /// The request, with whole paths: the program has a working folder of its own.
-pub(super) fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
+fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
+    request_for(a, false)
+}
+
+pub(super) fn request_for(a: &ExportArgs, status: bool) -> Result<ExportRequest, String> {
     if a.project.config.is_some() {
         if a.manual {
             return Err("--config cannot be used with --manual".into());
@@ -185,7 +203,7 @@ pub(super) fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
             .collect::<Result<_, _>>()?;
         (std::env::current_dir().map_err(|e| e.to_string())?, files)
     } else {
-        inputs(&a.inputs)?
+        inputs(&a.inputs, status)?
     };
     let mut bad = vec![];
     let settings = crate::args::overrides(&a.project.set, &mut bad);
@@ -207,7 +225,7 @@ pub(super) fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
         .extra
         .preset_file
         .iter()
-        .map(|p| whole("--preset-file", p))
+        .map(|p| whole_as("--preset-file", p, "a file"))
         .collect::<Result<Vec<_>, _>>()?;
     let preset = a
         .project
@@ -237,7 +255,7 @@ pub(super) fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
                 .project
                 .config
                 .as_deref()
-                .map(|p| whole("--config", p))
+                .map(|p| whole_as("--config", p, "a file"))
                 .transpose()?,
             on_existing,
             accept: a.project.accept_suggestions.map(Into::into),
@@ -268,7 +286,7 @@ fn checked_preset(p: &str, extra: &[PathBuf]) -> Result<String, String> {
     files.extend_from_slice(extra);
     crate::args::check_selected_preset(p, id.as_deref(), &files)?;
     match selected {
-        Some(path) => Ok(whole("--preset", &path)?.display().to_string()),
+        Some(path) => Ok(whole_as("--preset", &path, "a file")?.display().to_string()),
         None => Ok(p.into()),
     }
 }
@@ -289,16 +307,20 @@ fn plain(path: PathBuf) -> PathBuf {
     }
 }
 
-pub(super) fn whole(what: &str, p: &Path) -> Result<PathBuf, String> {
+fn whole(what: &str, p: &Path) -> Result<PathBuf, String> {
+    whole_as(what, p, "a folder")
+}
+
+pub(super) fn whole_as(what: &str, p: &Path, expected: &str) -> Result<PathBuf, String> {
     // Windows reads a path of spaces as the current folder.
     if p.to_string_lossy().trim().is_empty() {
-        return Err(format!("{what} is blank. Give a folder"));
+        return Err(format!("{what} is blank. Give {expected}"));
     }
     let whole = std::path::absolute(p);
     let whole = whole.map_err(|e| format!("{what} is {}, which is no path: {e}", p.display()))?;
     if whole.parent().is_none() {
         return Err(format!(
-            "{what} is {}, a whole drive. Give a folder on it",
+            "{what} is {}, a whole drive. Give {expected} on it",
             whole.display()
         ));
     }
@@ -749,11 +771,8 @@ impl Text {
     }
 }
 
-pub(super) fn issue(i: &Issue, fix: bool) -> String {
-    issue_with(i, fix, words)
-}
-
-fn issue_with(i: &Issue, fix: bool, words: crate::human::Words) -> String {
+pub(super) fn issue(i: &Issue, fix: bool, config: bool) -> String {
+    let words: crate::human::Words = if config { config_words } else { words };
     let named = i.sets.iter().all(|s| i.text.contains(s));
     let sets = match named {
         true => String::new(),
@@ -790,17 +809,7 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
         _ if a.overwrite_foreign => STILL_KEPT_HINT,
         _ => KEPT_HINT,
     };
-    let issue = |i: &Issue, fix| {
-        issue_with(
-            i,
-            fix,
-            if a.project.config.is_some() {
-                config_words
-            } else {
-                words
-            },
-        )
-    };
+    let issue = |i: &Issue, fix| issue(i, fix, a.project.config.is_some());
     t.list("Blocks", r.blocks.iter().map(|i| issue(i, true)), "");
     let (title, fix) = match a.accept_questions {
         true => ("Questions accepted", a.verbose),

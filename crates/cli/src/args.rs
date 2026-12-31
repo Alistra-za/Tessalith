@@ -504,6 +504,9 @@ pub struct ProjectArgs {
 
 #[derive(Args)]
 pub struct StatusArgs {
+    /// The first project option in command-line order, for DDS-only diagnostics.
+    #[arg(skip)]
+    pub first_project_flag: Option<String>,
     /// One folder, or files. Images select whole sets and their lenders in one project.
     /// Named DDS files get header and mip statistics. A folder gets a count and header problems.
     #[arg(required = true, value_name = "INPUT")]

@@ -1273,6 +1273,19 @@ mod tests {
             }
             b
         };
+        let dx10 = |lit: bool| {
+            use engine::dds::{dds_bytes_cube, DdsDesc, ResolvedHeader};
+            let desc = DdsDesc {
+                width: 1,
+                height: 1,
+                format: engine::config::Format::Rgba8,
+                srgb: false,
+                header: ResolvedHeader::Dx10,
+            };
+            let mut faces = vec![vec![0, 0, 0, 255]; 6];
+            faces[2][0] = if lit { 255 } else { 0 };
+            dds_bytes_cube(&desc, &faces).unwrap()
+        };
         let good = dds(None);
         let mut odd = good.clone();
         odd[10] = 0;
@@ -1284,6 +1297,8 @@ mod tests {
             ("junk.dds", b"no dds", 0, "not a DDS"),
             ("dark.dds", &dds(Some(false)), 0, ""),
             ("lit.dds", &dds(Some(true)), 0, "non-black +Y"),
+            ("dx10-dark.dds", &dx10(false), 0, ""),
+            ("dx10-lit.dds", &dx10(true), 0, "non-black +Y"),
         ] {
             let path = d.path().join(name);
             std::fs::write(&path, bytes).unwrap();

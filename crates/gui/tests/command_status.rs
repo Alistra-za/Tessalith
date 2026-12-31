@@ -669,15 +669,20 @@ fn status_settings_apply_once_and_leave_the_project_and_app_data_alone() {
             .unwrap();
         assert_eq!(untouched(&at), before);
         let t = String::from_utf8(o.stderr).unwrap();
-        for detail in [
-            "suggested normal",
-            "confidence:",
-            " tag ",
-            " alpha ",
-            " output ",
-            "wall_n.png",
-        ] {
+        for detail in ["suggested normal", "confidence:", "wall_n.png"] {
             assert!(t.contains(detail), "{detail}: {t}");
+        }
+        if level == "high" {
+            let path: PathBuf = at.join("out/textures/a/iron_n.dds").components().collect();
+            let line = format!(
+                "  type normal  format bc7  tag unorm  alpha remove  output {}",
+                path.display()
+            );
+            assert!(t.lines().any(|s| s == line), "{t}");
+            assert!(
+                t.contains("warning DIM-SMALL base dimension below 4 px"),
+                "{t}"
+            );
         }
     }
 }
@@ -732,6 +737,23 @@ fn status_files_select_whole_sets_and_lenders_only() {
     let at = long(d.path());
     crate::export_parity::named_project(&at,"steel steel_rmaos iron iron_n iron_rmaos spare spare_n","","[[sets]]\nid='textures/pbr/a/steel'\nshader='pbr'\n[sets.borrow]\nslot2='textures/pbr/a/iron'\n");
     give_folder(&at.join("Mod"), &at.join("out"));
+    std::fs::write(at.join("Mod/textures/pbr/a/spare_g.png"), []).unwrap();
+    support::colour(&at.join("Mod/spare_1.png"), 9);
+    let all = looked(&at, &["Mod"], 1);
+    assert!(all["problems"].to_string().contains("spare_g.png"), "{all}");
+    assert!(
+        all["questions"].to_string().contains("spare_1.png"),
+        "{all}"
+    );
+    assert!(all["choices"].to_string().contains("spare.png"), "{all}");
+    assert!(
+        all["loose"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["key"] == "spare_1.png" && i["waits"] == true),
+        "{all}"
+    );
     let file = "Mod/textures/pbr/a/steel.png";
     let r = looked(&at, &[file], 0);
     let sets = r["sets"].as_array().unwrap();
@@ -894,4 +916,272 @@ fn status_dds_large_folder_checks_headers_only() {
     assert_eq!(WHOLE_READS.with(std::cell::Cell::get), 0);
     assert_eq!(r.exit_code, 0, "{:?}", r.blocks);
     assert_eq!(json!(r)["dds_in_folders"]["count"], 1000);
+}
+
+#[test]
+fn review34_dds_alone_names_the_first_project_flag() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::bc1_dds(&at.join("map.dds"));
+    for (flag, value) in [
+        ("--target", "vanilla"),
+        ("--preset", "bogus"),
+        ("--preset-file", "absent.toml"),
+        ("--set", "bad=1"),
+        ("--allow", "BAD"),
+        ("--accept-suggestions", "none"),
+        ("--config", "missing.toml"),
+    ] {
+        let r = looked(&at, &["map.dds", flag, value], 2);
+        assert_eq!(
+            r["message"],
+            format!("{flag} needs a project folder or image files")
+        );
+    }
+    let r = looked(&at, &["--allow=BAD", "map.dds", "--target", "vanilla"], 2);
+    assert_eq!(
+        r["message"],
+        "--allow needs a project folder or image files"
+    );
+}
+
+#[test]
+fn review34_missing_folder_still_checks_settings() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for (flag, value) in [
+        ("--allow", "NOT-A-CODE"),
+        ("--set", "unknown=bad"),
+        ("--preset", "bad-id"),
+    ] {
+        let bad = looked(&at, &["gone", flag, value], 2);
+        let existing = looked(&at, &[".", flag, value], 2);
+        assert_eq!(bad["message"], existing["message"], "{flag} {bad}");
+    }
+    let r = looked(&at, &["gone"], 2);
+    assert_eq!(r["project"], json!(at.join("gone")));
+}
+
+#[test]
+fn review34_missing_dds_precedes_folder_conflict() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for args in [&["missing.dds"][..], &[".", "missing.dds"]] {
+        let r = looked(&at, args, 2);
+        assert_eq!(r["message"], "input not found: missing.dds");
+    }
+}
+
+#[test]
+fn review34_folder_named_dds_and_file_conflict() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::bc1_dds(&at.join("x.dds/light.dds"));
+    support::bc1_dds(&at.join("wall.dds"));
+    let r = looked(&at, &["x.dds"], 0);
+    assert_eq!(r["dds_in_folders"]["count"], 1, "{r}");
+    assert_eq!(r["dds"], json!([]));
+    let r = looked(&at, &["wall.dds", "x.dds"], 2);
+    let why = r["message"].as_str().unwrap();
+    assert!(
+        why.contains("Give one folder or files")
+            && why.contains("x.dds")
+            && why.contains("wall.dds"),
+        "{why}"
+    );
+}
+
+#[test]
+fn review34_input_advice_allows_files() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let drive = at.ancestors().last().unwrap().to_str().unwrap();
+    for path in [" ", drive] {
+        let r = looked(&at, &[path], 2);
+        let why = r["message"].as_str().unwrap();
+        assert!(
+            why.contains("file") && !why.contains("Give a folder"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn review34_duplicate_dds_keep_argument_order_even_when_empty() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::bc1_dds(&at.join("real/z.dds"));
+    crate::command_check::dir_link(&at.join("link"), &at.join("real"));
+    std::fs::write(at.join("a.dds"), []).unwrap();
+    let r = looked(
+        &at,
+        &[
+            "real/z.dds",
+            "a.dds",
+            "./real/z.dds",
+            "A.DDS",
+            "real/z.dds",
+            "link/z.dds",
+        ],
+        1,
+    );
+    let files = r["dds"].as_array().unwrap();
+    assert_eq!(files.len(), 2, "{r}");
+    assert!(files[0]["path"].as_str().unwrap().ends_with("/real/z.dds"));
+    assert!(files[1]["path"].as_str().unwrap().ends_with("/a.dds"));
+    assert!(files[1]["error"].is_string(), "{r}");
+}
+
+#[test]
+fn review34_folder_counts_reencoded_and_failed_dds() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root=small(&at,"[files.'textures/a/light_e.dds']\nreencode=true\n[files.'textures/a/bad.dds']\nreencode=true\n","");
+    support::bc1_dds(&root.join("textures/a/light_e.dds"));
+    support::bc1_dds(&root.join("textures/a/kept.DDS"));
+    std::fs::write(root.join("textures/a/bad.dds"), []).unwrap();
+    let r = looked(&at, &["mods/Mod"], 1);
+    let counts = &r["dds_in_folders"];
+    assert_eq!(counts["count"], 3, "{r}");
+    assert_eq!(counts["issues"], 1, "{counts}");
+    assert_eq!(counts["unreadable"], 1, "{counts}");
+    let rows = counts["rows"].to_string();
+    assert!(
+        rows.contains("light_e.dds") && rows.contains("bad.dds"),
+        "{rows}"
+    );
+}
+
+#[test]
+fn review34_verbose_includes_waiting_dds() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = at.join("Mod");
+    support::bc1_dds(&root.join("textures/a/wall_n.dds"));
+    support::bc1_dds(&root.join("textures/a/kept.dds"));
+    support::bc1_dds(&root.join("textures/a/wall_1.dds"));
+    let flags = [
+        "--set",
+        "file:**/wall_*.dds.reencode=true",
+        "--accept-suggestions",
+        "none",
+        "--verbose",
+    ];
+    let text = String::from_utf8(call(&root, &flags).stderr).unwrap();
+    assert!(
+        text.lines().any(|l| l == "textures/a/wall_1.dds")
+            && text.lines().any(|l| l == "textures/a/wall_n.dds")
+            && text.contains("suggested normal")
+            && !text.lines().any(|l| l == "textures/a/kept.dds"),
+        "{text}"
+    );
+}
+
+#[test]
+fn review34_config_question_uses_export_wording() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = small(&at, "", "");
+    support::colour(&root.join("textures/a/steel.png"), 83);
+    std::fs::write(
+        root.join("other.toml"),
+        "target='vanilla'\n[files.'textures/a/steel.png']\nsubtype='pbr_albedo'",
+    )
+    .unwrap();
+    let text = String::from_utf8(call(&root, &["--config", "Mod/other.toml"]).stderr).unwrap();
+    assert!(
+        text.contains("--allow CFG-UNAVAILABLE") && !text.contains("sdc.toml"),
+        "{text}"
+    );
+}
+
+#[test]
+fn review34_overlap_advice_is_for_status() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    small(&at, "", &destination(&at, true));
+    let config = "out/textures/a/wall_n.dds";
+    std::fs::create_dir_all(at.join("out/textures/a")).unwrap();
+    std::fs::write(at.join(config), "# alternate").unwrap();
+    let r = looked(&at, &["mods/Mod", "--config", config], 2);
+    let why = r["message"].as_str().unwrap();
+    assert!(
+        why.contains("also an output") && !why.contains("Choose a different output folder"),
+        "{why}"
+    );
+}
+
+#[test]
+fn review34_allow_changes_a_block_to_a_warning() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = small(&at, "", "");
+    image::RgbImage::from_pixel(2, 2, image::Rgb([128, 128, 255]))
+        .save(root.join("textures/a/wall_n.png"))
+        .unwrap();
+    for allow in [false, true] {
+        let mut args = vec!["mods/Mod"];
+        if allow {
+            args.extend(["--allow", "DIM-SMALL"]);
+        }
+        let r = looked(&at, &args, i32::from(!allow));
+        let texture = &r["sets"][0]["textures"][0];
+        assert_eq!(texture["waits"], !allow, "{r}");
+        assert_eq!(
+            r["questions"].to_string().contains("DIM-SMALL"),
+            !allow,
+            "{r}"
+        );
+        let w = texture["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["code"] == "DIM-SMALL")
+            .unwrap();
+        assert_eq!(w["severity"], if allow { "warning" } else { "blocking" });
+    }
+}
+
+#[test]
+fn review34_config_sets_the_format_without_an_override() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = small(&at, "", "");
+    support::colour(&root.join("textures/a/door.png"), 93);
+    std::fs::write(
+        root.join("other.toml"),
+        "[files.'textures/a/door.png']\nformat='bc7'\n",
+    )
+    .unwrap();
+    for (preset, config, format) in [
+        ("vanilla-quality", false, "bc7"),
+        ("vanilla-compact", false, "bc1"),
+        ("vanilla-compact", true, "bc7"),
+    ] {
+        let mut args = vec!["mods/Mod", "--target", "vanilla", "--preset", preset];
+        if config {
+            args.extend(["--config", "mods/Mod/other.toml"]);
+        }
+        let r = looked(&at, &args, 0);
+        let i = &r["sets"][0]["textures"][0];
+        assert_eq!(i["key"], "textures/a/door.png", "{r}");
+        assert_eq!(i["format"], format, "{r}");
+    }
+}
+
+#[test]
+fn review34_six_dds_faces_count_once_each() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for face in ["px", "nx", "py", "ny", "pz", "nz"] {
+        let name = format!("Mod/textures/cubemaps/chrome_e_{face}.dds");
+        support::bc1_dds(&at.join(name));
+    }
+    let r = looked(
+        &at,
+        &["Mod", "--set", "reencode=true", "--set", "subtype=cubemap"],
+        0,
+    );
+    assert_eq!(r["sets"][0]["textures"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["dds_in_folders"]["count"], 6, "{r}");
 }

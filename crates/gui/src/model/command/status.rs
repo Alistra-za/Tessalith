@@ -1,7 +1,7 @@
 //! Read the settled project and Review, without starting a run.
 use super::super::{
     bottom::{self, At, Level, Problem},
-    items::{ItemKind, ItemStatus},
+    items::{key_of, ItemStatus},
     sets, AppModel, TextureItem,
 };
 use super::{check, inventory, ready, run};
@@ -50,6 +50,7 @@ fn texture(i: &TextureItem) -> TextureStatus {
     let profile = job.filter(|_| !i.waiting).map(|j| &j.profile);
     TextureStatus {
         key: i.key.clone(),
+        kept_dds: i.kept_dds(),
         subtype: profile.map(|p| p.subtype.id().into()),
         format: profile.map(|p| p.format.id().into()),
         waits: i.status == ItemStatus::NeedsDecision,
@@ -123,14 +124,27 @@ pub fn status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -> St
         r.dds.push(info);
     }
     if req.files.is_empty() && req.dds.is_empty() {
-        for item in m.items.iter().filter(|i| i.kind == ItemKind::Dds) {
+        // Skipped and failed items can have no job. One job can read six cube faces
+        // and several jobs can share the same source.
+        let inputs = m.items.iter().flat_map(|item| {
+            let sources = super::super::planned_sources(item).map(|(path, _)| path);
+            std::iter::once(item.input.as_path()).chain(sources)
+        });
+        let mut seen = HashSet::new();
+        for path in inputs {
             if cancel.is_cancelled() {
                 return cancelled();
             }
-            r.dds_in_folders.add(
-                || item.key.clone(),
-                engine::dds_report::dds_issues(&item.input),
-            );
+            if path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
+                && seen.insert(path)
+            {
+                r.dds_in_folders.add(
+                    || key_of(&req.folder, path),
+                    engine::dds_report::dds_issues(path),
+                );
+            }
         }
         r.dds_in_folders.rows.sort();
         if r.dds_in_folders.unreadable > 0 {
@@ -162,7 +176,8 @@ fn project_status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -
         Err(why) => return status_error(req, 2, why),
     };
     if let Err(why) = run::check_config(m, &seen) {
-        return status_error(req, 2, why);
+        let why = why.trim_end_matches(run::OUTPUT_ADVICE);
+        return status_error(req, 2, why.into());
     }
     let mut checked = check::checked(m, &seen, destination);
     if cancel.is_cancelled() {
