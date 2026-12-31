@@ -119,10 +119,7 @@ fn the_cli_command_reproduces_the_export() {
         Path::new("D:/out dir"),
         false,
     );
-    assert_eq!(
-        c,
-        r#"sdc convert "C:/mods/x/textures" --recursive -o "D:/out dir" --accept-suggestions high"#
-    );
+    assert_eq!(c, r#"sdc export "C:/mods/x/textures" -o "D:/out dir""#);
     assert!(!c.contains("--validate"));
     assert!(
         !c.contains("--jobs"),
@@ -143,7 +140,20 @@ fn copy_cli_command_uses_no_removed_flag() {
 #[test]
 fn the_cli_command_names_validate_when_it_is_on() {
     let c = cli_command(Path::new("C:/a"), Path::new("C:/b"), true);
-    assert!(c.ends_with(" --validate"), "{c}");
+    assert_eq!(c, r#"sdc export "C:/a" -o "C:/b" --validate"#);
+    let d = tempfile::tempdir().unwrap();
+    use std::os::windows::process::CommandExt;
+    let at = crate::export_parity::long(d.path());
+    let root = at.join("my project");
+    let out = at.join("out dir");
+    support::colour(&root.join("textures/cup.png"), 73);
+    let c = cli_command(&root, &out, true);
+    let o = crate::export_parity::sdc(&at, &at.join("app"), &[])
+        .raw_arg(c.strip_prefix("sdc ").unwrap())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
+    assert!(out.join("textures/cup.dds").is_file());
 }
 
 fn ev(seq: u64, job: &str, path: &str, kind: EventKind) -> EngineEvent {

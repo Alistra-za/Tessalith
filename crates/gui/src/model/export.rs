@@ -1313,15 +1313,12 @@ pub fn export_folder_problem(root: &Path, export: &Path) -> Option<String> {
     engine::also::export_folder_problem(root, export)
 }
 
-/// The `sdc convert` command that reproduces the export from the saved `sdc.toml` (M3a spec §2.5). The GUI plans
-/// with High suggestions accepted (Note U3), so the command does too (audit 08c-2). Set edits in
-/// `sdc-project.toml` and mesh evidence are not carried: the CLI reads neither. `--validate` follows the Validate
-/// exported DDS setting as it is now (Note LG); like the rest of the command it is rebuilt from the current saved
-/// state, not read from the export the Files tab shows.
+/// `sdc export` reads both saved project documents, including set edits, and uses the last mesh scan.
+/// The folders and Validate exported DDS setting are the current ones, even for an earlier report (XA13).
 pub fn cli_command(root: &Path, export: &Path, validate: bool) -> String {
     let q = |p: &Path| format!("\"{}\"", p.to_string_lossy().replace('\\', "/"));
     format!(
-        "sdc convert {} --recursive -o {} --accept-suggestions high{}",
+        "sdc export {} -o {}{}",
         q(root),
         q(export),
         if validate { " --validate" } else { "" }

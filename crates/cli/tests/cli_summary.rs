@@ -73,6 +73,61 @@ const CONVERT: [&str; 7] = [
 
 const MORE: &str = "Add --verbose for a line per file, or --json for every event.\n";
 
+const CONVERT_NOTICE: &str = "sdc convert will be removed in Tessalith 4.0. Use sdc export for a project, or sdc export --manual for single images.\n";
+const INSPECT_NOTICE: &str = "sdc inspect will be removed in Tessalith 4.0. Use sdc status, or sdc export --dry-run to see what an export would write.\n";
+
+#[test]
+fn replacement_notice_ends_each_run_except_usage_errors() {
+    let d = tempfile::tempdir().unwrap();
+    png(d.path(), "wall.png", [116, 80, 75]);
+    write(d.path(), "bad.dds", b"broken");
+    for (verb, notice) in [("convert", CONVERT_NOTICE), ("inspect", INSPECT_NOTICE)] {
+        let help = run(d.path(), &[verb, "--help"]);
+        assert!(help.stderr.is_empty());
+        assert!(text(&help.stdout)
+            .split("Usage:")
+            .next()
+            .unwrap()
+            .contains(notice.trim()));
+        for bad in ["--bogus", "missing.png"] {
+            let e = said(d.path(), &[verb, bad], 2);
+            assert!(!e.contains("will be removed"), "{e}");
+        }
+        for json in [false, true] {
+            for failed in [false, true] {
+                let mut args = vec![verb];
+                if verb == "convert" {
+                    args.extend(["-o", "out"]);
+                    if !failed {
+                        args.extend(["--accept-suggestions", "high"]);
+                    }
+                }
+                args.push(if failed && verb == "inspect" {
+                    "bad.dds"
+                } else {
+                    "wall.png"
+                });
+                if json {
+                    args.push("--json");
+                }
+                let o = run(d.path(), &args);
+                assert_eq!(code(&o), i32::from(failed), "{args:?} {o:?}");
+                let e = text(&o.stderr);
+                assert!(e.ends_with(notice), "{args:?} {e}");
+                assert_eq!(e.matches(notice).count(), 1);
+                let out = text(&o.stdout);
+                assert!(!out.contains("will be removed"));
+                if json {
+                    assert!(!out.is_empty());
+                    for line in out.lines() {
+                        serde_json::from_str::<serde_json::Value>(line).unwrap();
+                    }
+                }
+            }
+        }
+    }
+}
+
 const BODY: &str = "\
 mod: 510 files, 110 sets (100 pbr, 10 default)
 
@@ -118,7 +173,10 @@ fn convert_prints_a_short_summary() {
     assert_eq!(code(&o), 1);
     assert!(o.stdout.is_empty());
     let done = "done: 300 converted, 0 up to date, 10 skipped (0 on purpose), 0 failed, validation off, 0 cancelled\n";
-    assert_eq!(text(&o.stderr), format!("{BODY}{done}{MORE}"));
+    assert_eq!(
+        text(&o.stderr),
+        format!("{BODY}{done}{MORE}{CONVERT_NOTICE}")
+    );
     assert!(o.stderr.len() < 2048, "{} bytes", o.stderr.len());
     // Again: nothing converted, and the ten files left out keep "Nothing to do" away.
     let again = said(d.path(), &CONVERT, 1);
@@ -129,7 +187,7 @@ fn convert_prints_a_short_summary() {
     assert!(!again.contains("Nothing to do"), "{again}");
     let dry = said(d.path(), &[&CONVERT[..], &["--dry-run"]].concat(), 1);
     let plan = "plan: 300 ready, 10 skipped (0 on purpose), 0 failed, 0 cancelled\n";
-    assert_eq!(dry, format!("{BODY}{plan}{MORE}"));
+    assert_eq!(dry, format!("{BODY}{plan}{MORE}{CONVERT_NOTICE}"));
     let v = ["--verbose", "--on-existing", "overwrite"];
     let v = said(d.path(), &[&CONVERT[..], &v].concat(), 1);
     assert_eq!(v.lines().filter(|l| l.starts_with("ok    ")).count(), 300);
@@ -205,7 +263,7 @@ done: 1 converted, 0 up to date, 2 skipped (0 on purpose), 1 failed, validation 
 {MORE}Not written (1):
   {floor}: exists, and Tessalith has no record of writing it
 run again with --overwrite-foreign
-"
+{CONVERT_NOTICE}"
     );
     assert_eq!(
         e.split_once("\n\nFailed (1):").unwrap().1,
@@ -222,20 +280,23 @@ fn an_empty_folder_and_a_finished_project_say_so() {
     let done = "done: 0 converted, 0 up to date, 0 skipped (0 on purpose), 0 failed, validation off, 0 cancelled\n";
     let e = said(d.path(), &["convert", "empty", "-o", "out"], 0);
     let hint = " Add --recursive to read its subfolders.";
-    assert_eq!(e, format!("{nothing}{hint}\n\n{done}{MORE}"));
+    assert_eq!(
+        e,
+        format!("{nothing}{hint}\n\n{done}{MORE}{CONVERT_NOTICE}")
+    );
     let e = said(
         d.path(),
         &["convert", "empty", "-o", "out", "--recursive"],
         0,
     );
-    assert_eq!(e, format!("{nothing}\n\n{done}{MORE}"));
+    assert_eq!(e, format!("{nothing}\n\n{done}{MORE}{CONVERT_NOTICE}"));
 
     pbr_set(d.path(), "mod/textures/pbr/a/iron");
     let first = said(d.path(), &CONVERT, 0);
     assert!(!first.contains("Nothing to do"), "{first}");
     let e = said(d.path(), &CONVERT, 0);
     let last = "\n\nNothing to do: every output is up to date.\ndone: 0 converted, 3 up to date, 0 skipped (0 on purpose), 0 failed, validation off, 0 cancelled\n";
-    assert!(e.ends_with(&format!("{last}{MORE}")), "{e}");
+    assert!(e.ends_with(&format!("{last}{MORE}{CONVERT_NOTICE}")), "{e}");
     // A dry run does not look at the outputs, so it can't say it.
     let e = said(d.path(), &[&CONVERT[..], &["--dry-run"]].concat(), 0);
     assert!(!e.contains("Nothing to do"), "{e}");
@@ -666,7 +727,7 @@ fn cancelled_files_are_listed_and_counted_once() {
         let b = ["  textures/b.png", "  textures/b.png -> textures/b.dds"];
         assert!(b.contains(&list[1]), "{e}");
         assert_eq!(list[2], "  textures/c.png", "{e}");
-        assert!(e.ends_with(&format!("\n\n{totals}{MORE}")), "{e}");
+        assert!(e.ends_with(&format!("\n\n{totals}{MORE}{CONVERT_NOTICE}")), "{e}");
     }
 }
 
@@ -1445,7 +1506,7 @@ fn inspected(dir: &Path, args: &[&str], exit: i32) -> String {
     let o = run(dir, &[&["inspect"], args].concat());
     let (t, e) = (text(&o.stdout), text(&o.stderr));
     assert_eq!(code(&o), exit, "{args:?}\n{t}{e}");
-    assert_eq!(e, "", "{args:?}");
+    assert_eq!(e, INSPECT_NOTICE, "{args:?}");
     t
 }
 
@@ -1457,7 +1518,7 @@ fn inspect_prints_the_same_summary_as_a_dry_run() {
     for input in ["mod", "mod/textures"] {
         let t = inspected(d.path(), &[&[input], &HIGH[..]].concat(), 0);
         let dry = [&["convert", input, "-o", "out", "--dry-run"], &HIGH[..]].concat();
-        assert_eq!(t, said(d.path(), &dry, 1));
+        assert_eq!(format!("{t}{CONVERT_NOTICE}"), said(d.path(), &dry, 1));
         if input == "mod" {
             let plan = "plan: 300 ready, 10 skipped (0 on purpose), 0 failed, 0 cancelled\n";
             assert_eq!(t, format!("{BODY}{plan}{MORE}"));
@@ -1529,7 +1590,7 @@ fn inspect_says_which_fill_of_a_helper_cannot_land() {
     let t = inspected(d.path(), &[&["mod"], &HIGH[..], &sets].concat(), 0);
     assert!(t.starts_with("helper x_mask.png: n.a not filled: "), "{t}");
     let dry = [&CONVERT[..], &sets, &["--dry-run"]].concat();
-    assert_eq!(t, said(d.path(), &dry, 0));
+    assert_eq!(format!("{t}{CONVERT_NOTICE}"), said(d.path(), &dry, 0));
 }
 
 /// The output of a run that says that it still works as often as it can, both streams in the order they were written. Its
@@ -1607,7 +1668,15 @@ fn no_working_line_is_in_or_after_the_report() {
             let t = merged(d.path(), &args);
             let (lines, report) = split_report(&t, first);
             assert!(!lines.is_empty(), "{args:?}\n{report}");
-            assert!(report.ends_with(end), "{args:?}\n{report}");
+            let notice = if args[0] == "convert" {
+                CONVERT_NOTICE
+            } else {
+                INSPECT_NOTICE
+            };
+            assert!(
+                report.ends_with(&format!("{end}{notice}")),
+                "{args:?}\n{report}"
+            );
         }
     }
 }

@@ -83,13 +83,34 @@ fn gaps_config_conflicts() {
 #[test]
 fn gaps_flag_errors() {
     let b = Bench::new();
-    for mode in ["skip", "overwrite"] {
-        for flag in ["--ev", "--overwrite-foreign"] {
-            b.refuses(
-                &["export", r"..\project", "--on-existing", mode, flag],
-                &format!("{flag} applies only with --on-existing if-changed"),
-            );
-        }
+    for inputs in [&[][..], &[r"..\project"]] {
+        let args = [&["export", "--on-existing", "overwrite"][..], inputs].concat();
+        let (code, out, err) = b.run(&args);
+        assert_eq!((code, out), (2, String::new()));
+        let want = "error: invalid value 'overwrite' for '--on-existing <ON_EXISTING>': use --on-existing reencode to re-encode Tessalith's outputs and add --overwrite-foreign to replace other files\n\nFor more information, try '--help'.\n";
+        assert_eq!(err, want);
+        let (code, out, err) = b.run(&[&args[..], &["--json"]].concat());
+        assert_eq!((code, err.as_str()), (2, want));
+        assert_eq!(
+            serde_json::from_str::<Value>(&out).unwrap(),
+            serde_json::json!({"schema": 1, "kind": "error", "exit_code": 2, "message": want.trim_end()})
+        );
+    }
+    b.refuses(
+        &[
+            "export",
+            r"..\project",
+            "--on-existing",
+            "skip",
+            "--overwrite-foreign",
+        ],
+        "--overwrite-foreign applies only with --on-existing if-changed or reencode",
+    );
+    for mode in ["skip", "reencode"] {
+        b.refuses(
+            &["export", r"..\project", "--on-existing", mode, "--ev"],
+            "--ev applies only with --on-existing if-changed",
+        );
     }
     b.refuses(
         &[
@@ -120,6 +141,7 @@ fn the_arguments_of_the_command() {
         "-o, --output",
         "--dry-run",
         "--accept-questions",
+        "if-changed, skip, reencode",
         "--overwrite-foreign",
         "--ev",
         "--encoder-version",
@@ -228,7 +250,7 @@ fn sdc_has_no_protocol_in_its_resource() {
 
 /// `export` says the engine's texts in words of its own, and `convert` shares the code: its flags stay in its text.
 #[test]
-fn converts_text_is_unchanged() {
+fn convert_keeps_its_own_advice_before_the_replacement_notice() {
     let b = Bench::new();
     let textures = b.at.join("work/in/textures/a");
     std::fs::create_dir_all(&textures).unwrap();
@@ -264,7 +286,8 @@ fn converts_text_is_unchanged() {
              textures/a/odd_zork: odd_zork.dds is not used by the default shader; it is still converted\n\n\
              Not converted (1):\n  textures/a/odd_zork.png: {TYPE}\n\n\
              done: 1 converted, 0 up to date, 1 skipped (0 on purpose), 0 failed, validation off, 0 cancelled\n\
-             Add --verbose for a line per file, or --json for every event.\n"
+             Add --verbose for a line per file, or --json for every event.\n\
+             sdc convert will be removed in Tessalith 4.0. Use sdc export for a project, or sdc export --manual for single images.\n"
         )
     );
     let (code, _, err) = b.run(&[&command[..], &["--verbose"]].concat());

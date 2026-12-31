@@ -1846,6 +1846,9 @@ ARCHIVED (wording before the edit; superseded in part by Note JY, 2026-11-20)
 
 ## Note JA — if-changed keeps outputs of an older encode version or a lower target; --ev re-encodes them (main team, 2026-11-14)
 
+ARCHIVED (wording before the edit; superseded in part by Note XA, 2026-12-31)
+- **JA11 This plan's additions beyond the request.** `OnExisting::Reencode` (serde `reencode`) encodes every output that has a record again and keeps one without (`OUT-UNKNOWN-EXISTING`); the Also export treats it as `IfChanged` (the twin was just encoded, so its copy is redone). It backs the GUI's one-shot "Re-encode every output" item (see JA12 for its location), which does not use `Overwrite` because that replaces files Tessalith did not write. The CLI has no value for it; `--encoder-version` is a visible alias of `--ev`.
+
 ARCHIVED (wording before the edit; superseded in part by Note JL6, 2026-11-16)
 - **JA12 Re-encode every output is a one-shot item in Export to ▾ (controller ruling, Task 8 review).** It is a checkable item in the header's **Export to ▾** menu, below the Also export ticks, not a header checkbox: every user sees the default 1400 pt window at first launch, and a box in the header moved CD2's one-row threshold from about 1280 pt to about 1450 pt, so that window wrapped. The menu belongs to Export, which meets "beside Export"; the cost is one click to reach it. The header keeps CD1's Save/Export grouping and CD2's 1280 pt threshold. The item is off at start, never saved, greyed with no folder open, and the menu stays open on a tick (egui 0.36's `CloseOnClickOutside`, as for the Also export ticks). It turns itself off when an export pass starts with it ticked (one-shot, any export kind: **Export**, **Export set**, **Export group**), so a tick hidden in the closed menu never carries over to a later export. A tick during a running export applies to the next one.
 
@@ -4228,6 +4231,13 @@ ARCHIVED (wording before the edit; superseded in part by backlog fix L249, 2026-
 - **RB1 One id, one height (amends FB10, FI18's default).** Problems, Review, Messages and Files share the panel id `bottom`; a drag on any of them holds for all. Until a drag the height is a third of the window's height, at least 240 px. The height the user dragged to (`bottom::chosen_height`) is the one source: the panel is given it every frame, and the Meshes cap (FI18), the lowest height or a low window only limits what is drawn, however many follow each other. A drag that ends at a limit is the user's height. The collapsed strip keeps its own id.
 
 ## Note PX - What an export records and reports, and the target mod (main team, 2026-12-23)
+
+ARCHIVED (wording before the edit; superseded in part by Note XA, 2026-12-31)
+Of PX17:
+  - `DecidedByRun` is a Vanilla file that is there and whose PBR twin this run writes, when nothing known decides sooner: an encode of its own that still stands (PB3) is judged as any file, a destination that stops the write is `Failed` or `Kept`, `--on-existing skip` keeps the file and `overwrite` replaces it. One that is missing is `WillWrite`, because it is copied or encoded. A CM file and a derived Vanilla file are made from the sources alone, so their own look decides. So is any file that is there, read-only and due a write ("the file is read-only"): the run fails there only when the new bytes differ.
+
+Of PX51:
+  - Not built: a scan snapshot, a record flush after a hard stop, and any change to **Copy CLI command**, which gives the line for `convert`.
 
 ARCHIVED (wording before the edit; superseded in part by Note TO, 2026-12-28)
   - `sdc convert` leaves the list empty. There an Also folder named `textures` in the project can still change the paths of the others, and with Also ticks an export folder inside a `textures` folder can still move between phases and runs (SK4).

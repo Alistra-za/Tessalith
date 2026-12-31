@@ -1646,6 +1646,17 @@ fn a_failed_plan_keeps_its_code() {
 }
 
 #[test]
+fn convert_overwrite_is_refused_before_any_export() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let mut req = request(&root);
+    req.flags.on_existing = engine::api::OnExisting::Overwrite;
+    let r = run(&req);
+    assert_eq!(r.exit_code, 2, "{r:?}");
+    assert!(!d.path().join("out").exists());
+}
+
+#[test]
 fn gaps_review_and_dry_run_approve_the_same_json() {
     let d = tempfile::tempdir().unwrap();
     let (root, path) = case(&CASES[0], d.path());
@@ -1654,9 +1665,8 @@ fn gaps_review_and_dry_run_approve_the_same_json() {
     let mut req = request(&root);
     req.accept_questions = true;
     req.dry_run = true;
-    let mut flags = serde_json::to_value(&req.flags).unwrap();
-    flags["on_existing"] = json!("overwrite");
-    req.flags = serde_json::from_value(flags).unwrap();
+    req.flags.on_existing = engine::api::OnExisting::Reencode;
+    req.overwrite_foreign = true;
     let mut m = model();
     let dry = export(&mut m, &req, CancelToken::default(), &mut |_| {});
     assert!(
