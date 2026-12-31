@@ -214,3 +214,32 @@ fn render_through_sdc_keeps_the_shaders_in_the_app_data() {
     assert!(files.count() > 0, "no compiled shader in {}", app.display());
     assert!(!temp.join("sdc-shader-cache").exists());
 }
+
+/// The notes of an `animate.` line come out of the command, not only out of `animation_notes`.
+#[test]
+fn set_prints_what_the_controller_keeps() {
+    let b = Bench::new();
+    // A shape below a root node, which the Animated bit needs.
+    let mut n = builder::Nif::new(100);
+    let (root, s) = (n.string("Root"), n.string("S"));
+    n.block("BSTriShape", scenes::bstri_named(s, 1, -1));
+    n.block("BSLightingShaderProperty", scenes::lsp(0, -1));
+    n.block("NiNode", scenes::node(root, &[], &[0]));
+    n.roots = vec![2];
+    b.put("in/a.nif", &n.bytes());
+    let line = "animate.emissive_multiple=0:1,2:2";
+    let (code, out, err) = b.run(&["set", "in/a.nif", line, "-o", "made"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let made = std::fs::read(b.at.join("work/made/a.nif")).unwrap();
+    let h = nif::header::Header::parse(&made).unwrap();
+    let at = scenes::block_of(&h, "BSLightingShaderPropertyFloatController");
+    let mut doc = nif::write::NifDoc::open(&made).unwrap();
+    // The frequency.
+    doc.patch(at as u32, 6, &4.0f32.to_le_bytes()).unwrap();
+    b.put("in/slow.nif", &doc.bytes());
+    let line = "animate.emissive_multiple=0:1,2:3";
+    let (code, out, err) = b.run(&["set", "in/slow.nif", line, "-o", "out"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let note = "animate.emissive_multiple: the controller keeps its frequency of 4";
+    assert!(out.contains(note), "{out}{err}");
+}
