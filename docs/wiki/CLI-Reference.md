@@ -590,7 +590,7 @@ Keep `tessalith.exe` from the same release beside `sdc.exe`: `sdc` runs it witho
 |---|---|---|
 | `--target` | project setting | Pick `cs` or `vanilla` for this run. |
 | `--preset` | project setting | Pick a preset by name, or give the path to its TOML file. |
-| `--preset-file <file>` | none | Load a preset and its suffix aliases without selecting it. Repeat for more files. <!-- D:XA5 --> |
+| `--preset-file <file>` | none | As in [`convert`](#flags-shared-by-convert-and-inspect). Repeat for more files. <!-- D:XA5 --> |
 | `--config <file>` | project `sdc.toml` | Use [another config](#try-another-config) for this run. |
 | `--allow <CODE>` | none | [Accept a blocking code](#acknowledging-blocking-codes) for this run. Repeat for more codes. |
 | `--accept-suggestions` | `high` | Take sure [type suggestions](#why-you-usually-want---accept-suggestions-high). Choose `none` to leave those files waiting. Leave this flag off with `--manual`. |
