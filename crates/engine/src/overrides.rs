@@ -759,7 +759,7 @@ pub fn file_setting(path: &str, field: &str, value: &str) -> String {
     let mut line = String::from("--set file:'");
     for c in path.chars() {
         match c {
-            '\'' => line.push_str("'\"'\"'"),
+            '\'' | '\u{2018}'..='\u{201b}' => line.extend(['\'', '"', c, '"', '\'']),
             '=' | '*' | '?' | '[' | ']' | '{' | '}' => line.extend(['[', c, ']']),
             _ => line.push(c),
         }

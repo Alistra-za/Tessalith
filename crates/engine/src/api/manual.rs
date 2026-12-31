@@ -6,7 +6,7 @@ use crate::config::Subtype;
 use crate::discover::{InputFile, InputKind};
 use crate::events::{Reporter, Stage};
 use crate::group::{split_suffix_with, SuffixSplit, TextureSet};
-use crate::manifest::{planned_record, sha256_file, Manifest};
+use crate::manifest::{planned_record, Manifest};
 use crate::overrides::{Scope, SetOverride};
 use crate::policy::{self, FileFacts, JobStatus, Need, ResolveCtx, ResolvedJob, SubtypeDecision};
 use crate::presets::{PresetRegistry, Provenance};
@@ -73,39 +73,71 @@ impl Manual {
     }
 }
 
-/// A walk can meet a DDS from a previous run beside its source. Check the actual path
-/// before laying it out as a new input. An explicitly named DDS always stays an input.
+/// An unchanged manual output beside its source can also be a walked DDS.
+/// A named file, a link or an input headed for another output stays an input.
 pub(super) fn omit_outputs(files: &mut Vec<InputFile>, req: &super::BatchRequest) {
+    use crate::publish::{fold_key, hash_reader, link_at, link_count, same_file};
+    use std::cell::LazyCell;
+    use std::collections::{HashMap, HashSet};
+
     if !files.iter().any(|f| f.kind == InputKind::Dds) || !req.inputs.iter().any(|p| p.is_dir()) {
         return;
     }
-    let Ok(root) = std::fs::canonicalize(&req.output_root) else {
-        return;
-    };
-    let records =
-        std::cell::LazyCell::new(|| Manifest::for_request(req).read().unwrap_or_default());
-    let named: std::collections::HashSet<_> = req
+    let records = LazyCell::new(|| Manifest::for_request(req).read().unwrap_or_default());
+    // A differently cased walk can find the same Windows file. A folded key
+    // only finds candidates. It cannot prove two entries are the same file.
+    let folded = LazyCell::new(|| {
+        let mut index = HashMap::new();
+        for entry in records.values() {
+            index
+                .entry(fold_key(&entry.output))
+                .or_insert_with(Vec::new)
+                .push(entry);
+        }
+        index
+    });
+    let named: HashSet<_> = req
         .inputs
         .iter()
         .filter(|p| p.is_file())
         .filter_map(|p| std::fs::canonicalize(p).ok())
         .collect();
     files.retain(|f| {
-        if f.kind != InputKind::Dds {
+        if f.kind != InputKind::Dds || !matches!(link_at(&f.path), Ok(false)) {
             return true;
         }
-        let Ok(path) = std::fs::canonicalize(&f.path) else {
-            return true;
+        let same = |path: &Path| {
+            path == f.path
+                || matches!(link_at(path), Ok(false)) && same_file(path, &f.path).unwrap_or(false)
         };
-        let Ok(rel) = path.strip_prefix(&root) else {
-            return true;
-        };
-        if named.contains(&path) {
+        if !same(&f.output)
+            || !named.is_empty()
+                && std::fs::canonicalize(&f.path).map_or(true, |p| named.contains(&p))
+        {
             return true;
         }
-        let hash = planned_record(&records, req, &req.output_root.join(rel))
-            .and_then(|entry| entry.output_sha256.as_deref());
-        !hash.is_some_and(|sha| sha256_file(&path).is_ok_and(|now| now == sha))
+        let entry = planned_record(&records, req, &f.output).or_else(|| {
+            if !cfg!(windows) {
+                return None;
+            }
+            let rel = f.output.strip_prefix(&req.output_root).ok()?.to_str()?;
+            folded
+                .get(&fold_key(rel))?
+                .iter()
+                .copied()
+                .find(|e| same(&req.output_root.join(&e.output)))
+        });
+        let Some(sha) = entry.and_then(|e| e.output_sha256.as_deref()) else {
+            return true;
+        };
+        let Ok(file) = std::fs::File::open(&f.path) else {
+            return true;
+        };
+        if !matches!(link_count(&file), Ok(1)) {
+            return true;
+        }
+        crate::publish::hashing(&f.path);
+        !hash_reader(file).is_ok_and(|now| now == sha)
     });
 }
 

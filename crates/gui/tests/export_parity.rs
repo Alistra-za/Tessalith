@@ -3299,23 +3299,31 @@ fn save_reports_the_plan_before_selecting() {
     plan_refusal(STEEL_PNG, &["--set", "set:missing.shader=pbr"]);
 }
 
-/// Paste the printed flag, including its quotes, into Windows PowerShell.
+/// Paste the printed flag, including its quotes, into both PowerShell versions when installed.
 fn paste(at: &Path, inputs: &str, arg: &str, want: i32) {
     let script = format!(
         "& $env:SDC_TEST_EXE export --manual {inputs} -o out --set {arg}\nexit $LASTEXITCODE"
     );
-    let (code, out, err) = ended(
-        command(
-            Path::new("powershell.exe"),
+    for shell in ["powershell.exe", "pwsh.exe"] {
+        let output = command(
+            Path::new(shell),
             at,
             &at.join("app"),
             &["-NoProfile", "-NonInteractive", "-Command", &script],
         )
         .env("SDC_TEST_EXE", support::exes::stage_exes().join("sdc.exe"))
-        .output()
-        .unwrap(),
-    );
-    assert_eq!(code, want, "{script}\n{out} {err}");
+        .output();
+        if shell == "pwsh.exe"
+            && output
+                .as_ref()
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            eprintln!("skipped: pwsh is not installed");
+            continue;
+        }
+        let (code, out, err) = ended(output.unwrap());
+        assert_eq!(code, want, "{shell} {script}\n{out} {err}");
+    }
 }
 
 #[test]
@@ -3326,6 +3334,18 @@ fn manual_answer_survives_powershell() {
     support::colour(&at.join(format!("src/{name}.png")), 96);
     answer(&at, "subtype=");
     assert!(at.join(format!("out/{name}.dds")).is_file());
+}
+
+#[test]
+fn manual_curly_quotes_survive_powershell() {
+    for quote in ['\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        let name = format!("king{quote}s_zzz");
+        support::colour(&at.join(format!("src/{name}.png")), 96);
+        answer(&at, "subtype=");
+        assert!(at.join(format!("out/{name}.dds")).is_file());
+    }
 }
 
 #[test]
@@ -3406,12 +3426,7 @@ fn manual_walk_skips_only_its_own_unchanged_outputs() {
         ("nested/textures/b", "nested/textures/b"),
     ] {
         support::colour(&at.join(dir).join("wall.png"), 96);
-        let run = || manual(&at, &[dir], out, &["--set", "reencode=true"]);
-        assert_eq!(run().exit_code, 0);
-        let again = run();
-        assert_eq!(again.exit_code, 0, "{again:?}");
-        assert_eq!(again.files.len(), 1);
-        assert_eq!(again.files[0].state, FileState::Current);
+        walk_twice(&at, dir, out);
     }
     let flags = ["--set", "reencode=true", "--overwrite-foreign"];
     let named = manual(&at, &["src", "src/wall.dds"], "src", &flags);
@@ -3421,6 +3436,90 @@ fn manual_walk_skips_only_its_own_unchanged_outputs() {
     let changed = manual(&at, &["src"], "src", &["--overwrite-foreign"]);
     assert_eq!(changed.exit_code, 1, "{changed:?}");
     assert_eq!(std::fs::read(dds).unwrap(), b"mine");
+}
+
+fn walk_twice(at: &Path, dir: &str, out: &str) {
+    let run = || manual(at, &[dir], out, &["--set", "reencode=true"]);
+    assert_eq!(run().exit_code, 0);
+    let again = run();
+    assert_eq!(again.exit_code, 0, "{again:?}");
+    assert_eq!(again.files.len(), 1);
+    assert_eq!(again.files[0].state, FileState::Current);
+}
+
+#[test]
+fn manual_walk_uses_the_written_case() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("work/Textures/Armor/wall.png"), 96);
+    walk_twice(&at, "work/textures/armor", "work");
+    let changed = manual(
+        &at,
+        &["work/Textures/Armor"],
+        "work",
+        &["--set", "reencode=true"],
+    );
+    assert_eq!(changed.files.len(), 1, "{changed:?}");
+    assert!(changed.questions.is_empty(), "{changed:?}");
+}
+
+#[test]
+fn manual_walk_uses_the_written_junction() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("outside/a/wall.png"), 96);
+    std::fs::create_dir_all(at.join("mod/textures")).unwrap();
+    crate::command_check::dir_link(&at.join("mod/textures/a"), &at.join("outside/a"));
+    walk_twice(&at, "mod/textures/a", "mod");
+}
+
+#[test]
+fn manual_walk_keeps_a_dds_bound_for_another_path() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("other/work/a.png"), 96);
+    assert_eq!(manual(&at, &["other"], "out", &[]).exit_code, 0);
+    let r = manual(
+        &at,
+        &["out/work"],
+        "out",
+        &["--set", "reencode=true", "--set", "format=bc1"],
+    );
+    assert!(at.join("out/a.dds").is_file(), "{r:?}");
+}
+
+#[test]
+fn manual_walk_keeps_a_link_at_the_recorded_path() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join("other/a.png"), 96);
+    assert_eq!(manual(&at, &["other"], "out", &[]).exit_code, 0);
+    let file = at.join("out/a.dds");
+    let target = at.join("other/target.dds");
+    std::fs::rename(&file, &target).unwrap();
+    std::fs::hard_link(&target, &file).unwrap();
+    let check = || {
+        let r = manual(
+            &at,
+            &["out"],
+            "out",
+            &["--set", "reencode=true", "--dry-run"],
+        );
+        assert_eq!(r.exit_code, 1, "{r:?}");
+        assert!(
+            r.planned.iter().any(|p| p.source.as_ref() == Some(&file)),
+            "{r:?}"
+        );
+    };
+    check();
+    std::fs::remove_file(&file).unwrap();
+    match std::os::windows::fs::symlink_file(&target, &file) {
+        Ok(()) => check(),
+        Err(e) if e.raw_os_error() == Some(1314) => {
+            eprintln!("skipped: no privilege for a file symlink ({e})")
+        }
+        Err(e) => panic!("{e}"),
+    }
 }
 
 fn manual_text(at: &Path, args: &[&str]) -> String {
