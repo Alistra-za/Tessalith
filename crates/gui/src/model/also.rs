@@ -282,13 +282,14 @@ impl AppModel {
         self.export_folder_chosen().map(|_| self.output_root())
     }
 
-    /// What "Copy CLI command" passes as `-o` (P14): the location while a tick is on (the CLI reads `[export]`).
-    pub fn cli_output(&self) -> PathBuf {
+    /// The chosen destination for "Copy CLI command" (XA13). Never offer the fallback sdc-out.
+    pub fn cli_output(&self) -> Option<PathBuf> {
         if self.also_on() {
-            self.also_location()
-        } else {
-            self.export_root()
+            if let Some(location) = self.chosen_also_location() {
+                return Some(location);
+            }
         }
+        self.export_folder_chosen()
     }
 
     /// Re-check A5: the file a Problems `At::File` key names when it is a Vanilla or CM row of the last Also export

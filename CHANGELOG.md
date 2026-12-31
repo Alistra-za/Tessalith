@@ -13,6 +13,8 @@
 - Fixed: On the Archives page, dropping a file or an archive no longer cancels a dropped or chosen Mod folder that is still being checked, and **Open folder** says so when it can't look.
 - Improved: `sdc export` can export selected sets with the mesh scan, keep settings with `--save` or compress pictures with `--manual`. Try another config or preset file, allow blocking codes or turn off type suggestions. Use `--on-existing skip` to keep existing DDS files or `--on-existing reencode` to rebuild Tessalith’s own outputs. Replacing other files requires `--overwrite-foreign`.
 - New: `sdc status` checks a project or selected sets with your settings. See failed textures, questions and clashes even without an export folder. With one, see which files need work. Check DDS headers or name a DDS for details by mip. Reports go to stdout. The JSON object has `"kind":"status"`.
+- Improved: **Copy CLI command** gives you `sdc export` with your folders and validation setting. The command uses your saved set edits and the last mesh scan.
+- Changed: `sdc convert` and `sdc inspect` name their replacements in help and on stderr after a run. Tessalith 4.0 will remove both commands.
 - New: `sdc nif shape` puts a static shape from Blender into a mesh, from an `.npz` file with its vertices and triangles: `--replace` gives a shape of the mesh a new form, `--like` adds a shape that looks like one it has. The manual has the Blender script.
 - New: `sdc nif shape` also takes skinned shapes, armour and bodies, with the weights of the `.npz` file: `--replace` and `--like` as for static ones, the bones found by name. FaceGen heads are not among them.
 - New: `sdc nif move` puts nodes and shapes under another node; they stay where they are in the world. `--as-skeleton` moves every bone of an animated mesh to where its skeleton has it, which repairs what `check` warns about. Its notes say when a part can start or stop moving with a clip or controller.
@@ -180,8 +182,6 @@
 - Fixed: After a restart with all scan sources disabled, the set and Problems no longer say that no mesh uses the diffuse.
 - Fixed: Review lists a removed hair normal’s JSON once when the DDS is gone and the records differ only in case.
 - Fixed: `sdc export --dry-run` no longer reports a path conflict between two spellings of one hair JSON after its DDS is gone.
-- Improved: **Copy CLI command** gives you `sdc export` with your folders and validation setting. The command uses your saved set edits and the last mesh scan.
-- Changed: `sdc convert` and `sdc inspect` name their replacements in help and on stderr after a run. Tessalith 4.0 will remove both commands.
 
 ### `sdc nif` tells what it passed over
 

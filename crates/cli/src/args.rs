@@ -579,8 +579,8 @@ pub struct ExportArgs {
     #[command(flatten)]
     pub project: ProjectArgs,
     /// Choose from if-changed, skip, reencode. The default (if-changed) updates Tessalith's DDS outputs as needed.
-    /// Use skip to keep existing DDS files or reencode to write Tessalith's own DDS files again, even current ones.
-    /// Includes Also copies and --manual.
+    /// Use skip to keep existing DDS files or reencode to encode Tessalith's own DDS files again, even current ones.
+    /// Unchanged Also copies stay current. All three modes apply to --manual.
     #[arg(long, value_parser = ExportExisting::parse)]
     pub on_existing: Option<ExportExisting>,
     /// Write nothing, and say what the export would do with each file.

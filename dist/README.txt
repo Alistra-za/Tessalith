@@ -35,7 +35,7 @@ Start
           .\sdc export --manual Pictures -o DDS
 
 SmartScreen
------------
+The exes are code-signed. Windows SmartScreen may still warn on first run.
 The exes are not code-signed, so Windows SmartScreen may warn on first run.
 Click "More info", then "Run anyway".
 

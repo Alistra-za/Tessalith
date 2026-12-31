@@ -467,6 +467,9 @@ fn report<W: Write + Send>(
     if a.validate {
         r.settings.push("--validate".into());
     }
+    if a.ev {
+        r.settings.push("--ev".into());
+    }
     r.settings
         .extend(a.property.iter().map(|s| format!("--property {s}")));
     // Nor is there anyone to tell when stderr is closed.
@@ -496,7 +499,7 @@ const STILL_KEPT_HINT: &str =
 
 /// What the engine's texts say about `convert`'s flags, and what holds for this command. A row is for the texts of its
 /// code, which hold no name of a file; one without a code holds a sign that no name of a file can have.
-const WORDS: [(Option<Code>, &str, &str); 8] = [
+const WORDS: [(Option<Code>, &str, &str); 7] = [
     (
         Some(Code::SugLowConfidence),
         " or with --set; --accept-suggestions high takes the sure suggestions",
@@ -527,11 +530,6 @@ const WORDS: [(Option<Code>, &str, &str); 8] = [
         None,
         "Nothing to do: every output is up to date.",
         "Nothing to do: every texture is up to date.",
-    ),
-    (
-        Some(Code::OutKeptOlderEncode),
-        ", --ev --property <words> only the matching ones",
-        "",
     ),
     (
         Some(Code::OutKeptLowerTarget),
@@ -1381,6 +1379,29 @@ mod tests {
         fn kinds(&self) -> Vec<String> {
             let kind = |v: &Value| v["kind"].as_str().unwrap().to_string();
             self.lines().iter().map(kind).collect()
+        }
+    }
+
+    #[test]
+    fn settings_include_ev_with_and_without_a_property() {
+        for extra in [&[][..], &["--property", "bc7"]] {
+            let a = args(&[&[".", "--json", "--ev"][..], extra].concat());
+            let (out, err) = (Out::default(), Out::default());
+            report(
+                &a,
+                asked(&a),
+                || out.clone(),
+                err.clone(),
+                |_, _| Ok(CommandResult::Export(Box::new(nothing()))),
+            )
+            .unwrap();
+            let mut expected = vec!["--ev"];
+            if !extra.is_empty() {
+                expected.push("--property bc7");
+            }
+            assert_eq!(out.lines()[0]["settings"], serde_json::json!(expected));
+            let line = format!("Settings of this run: {}", expected.join(" "));
+            assert!(err.text().lines().any(|s| s == line), "{}", err.text());
         }
     }
 
@@ -2687,7 +2708,9 @@ mod tests {
             let older = format!("{n} written by an older encode version and kept (bc7 2)");
             let ev = format!("; --ev re-encodes {them}");
             let some = ", --ev --property <words> only the matching ones";
-            assert_eq!(words(line, &format!("{older}{ev}{some}")), older + &ev);
+            let hint = format!("{older}{ev}{some}");
+            assert_eq!(words(line, &hint), hint);
+            check(&hint);
             let higher = format!("{n} encoded at a higher quality target than asked and kept");
             let again = format!("; --on-existing overwrite re-encodes {them}");
             let line = Some(Code::OutKeptLowerTarget);

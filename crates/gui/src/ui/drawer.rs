@@ -141,6 +141,7 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel) {
             });
     }
     let state = model.export_folder_state(ui.ctx());
+    let destination = model.cli_output();
     ui.horizontal(|ui| {
         if running {
             cancel = ui.button("Cancel").clicked();
@@ -153,12 +154,20 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel) {
             r
         })
         .clicked();
-        copy = ui
-            .button("Copy CLI command")
-            .on_hover_text(
+        let blocked = if model.root.is_none() {
+            Some("Open a project first")
+        } else if destination.is_none() {
+            Some("Choose an export folder first")
+        } else {
+            None
+        };
+        let r = ui.add_enabled(blocked.is_none(), egui::Button::new("Copy CLI command"));
+        copy = match blocked {
+            Some(why) => super::disabled_reason(r, why),
+            None => r.on_hover_text(
                 "Export the saved project with sdc export, including set edits and the last mesh scan",
-            )
-            .clicked();
+            ),
+        }.clicked();
         let r = super::header::open_folder_button(ui, state.folder.is_ok(), state.label)
             .accessible_name(format!("Files: {}", state.label));
         open = match &state.folder {
@@ -195,8 +204,8 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel) {
         let _ = model.open_export_folder(ui.ctx());
     }
     if copy {
-        if let Some(root) = &model.root {
-            let cmd = cli_command(root, &model.cli_output(), model.settings.validate_exports);
+        if let (Some(root), Some(out)) = (&model.root, destination) {
+            let cmd = cli_command(root, &out, model.settings.validate_exports);
             ui.ctx().copy_text(cmd);
         }
     }

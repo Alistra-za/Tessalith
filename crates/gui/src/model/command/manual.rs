@@ -67,6 +67,9 @@ pub fn manual(
     cancel: &CancelToken,
     send: &mut dyn FnMut(FromProgram),
 ) -> ExportResult {
+    if let Some(r) = super::run::refused(req, true) {
+        return r;
+    }
     let mut r = nothing_yet(req);
     let mut run = || -> Result<(), Stopped> {
         let (batch, preset) = request(req, mode).map_err(EngineError::Usage)?;

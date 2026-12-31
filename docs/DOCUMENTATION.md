@@ -103,7 +103,7 @@ Every menu, context menu, panel and tab the guide documents has a screenshot on 
      - CLI is what only `sdc.exe` shows: a command, a flag, its output text.
      - Common is a change that touches more than one of them, or belongs to none: an `sdc.toml` key with its GUI control, the crates, the licences and the build.
   2. **A minor entry is one line:** one sentence of at most about 160 characters that says what the user now sees. Its measurements, reasons and edge cases are cut.
-  3. **What a user who upgrades must know or do is never cut:** a renamed option or output, a file to delete, and the `sdc convert … --ev` command of the next rule stay in full, whatever the length.
+  3. **What a user who upgrades must know or do is never cut:** a renamed option or output, a file to delete, and the `sdc export … --ev` command of the next rule stay in full, whatever the length.
   4. **Headline news keeps its lines.** A change that is a reason to update by itself, such as BC1 to BC5 encoding four times as fast, keeps several sentences or sub-bullets and comes first under its heading. A release has a few of these, not one per plan.
   5. **Similar bug fixes share one entry:** three or more fixes in one part of the program become one bullet, such as "Fixed in menus and lists:", with a short sub-bullet each. A lone fix is a one-line entry after the features under its heading.
   6. **The pass touches only the version being released, except for rule 7.** Every older section already has this shape. The long entries remain in git history (`git log -p CHANGELOG.md`).
@@ -137,9 +137,9 @@ Every menu, context menu, panel and tab the guide documents has a screenshot on 
   - It holds one version only. The release commit replaces the whole file: `## <version>` (the tag without its `v`), then the update in bullets, then a last line `Full changelog: https://github.com/Alistra-za/Tessalith/blob/main/CHANGELOG.md`. After a release the file keeps those notes until someone starts the next draft, headed `## Unreleased`; the release jobs refuse a draft and any other version's notes.
   - The bullets paraphrase the version's Main section and its headline entries, in the author's voice: what a user gets and what they must do, not how it was built. At most twelve bullets, each a sentence or three. A command a user must run after updating stays in full.
   - `tools/doc-lint.py` checks the shape (rule `release-notes`).
-- **A change to a texture type's output names the command that picks it up (Note JA10).** `if-changed` keeps outputs written by an older encode version unless the run has `--ev`, so the entry is how users learn to re-encode them. An entry for a change that moves an `encode_version` arm, `BC1_ENCODE_ID` or an encoder tag ends with the `sdc convert` command, scoped with `--property` to what the change touched, and says those outputs are otherwise kept. Two examples:
-  - a fix to alpha mipmaps: `sdc convert … --on-existing if-changed --ev --property cutout,mips`;
-  - a BC1 encoder change: `sdc convert … --on-existing if-changed --ev --property bc1 --property bc3`.
+- **A change to a texture type's output names the command that picks it up (Note JA10).** `if-changed` keeps outputs written by an older encode version unless the run has `--ev`, so the entry is how users learn to re-encode them. An entry for a change that moves an `encode_version` arm, `BC1_ENCODE_ID` or an encoder tag ends with the `sdc export` command, scoped with `--property` to what the change touched, and says those outputs are otherwise kept. Two examples:
+  - a fix to alpha mipmaps: `sdc export … --on-existing if-changed --ev --property cutout,mips`;
+  - a BC1 encoder change: `sdc export … --on-existing if-changed --ev --property bc1 --property bc3`.
   
   The words are listed in [CLI-Reference](wiki/CLI-Reference.md#property-words).
 

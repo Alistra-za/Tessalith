@@ -84,7 +84,7 @@ It describes the `foo_n.dds` on disk after the export, also when you cancelled o
 - **You removed the flow?** Delete the old `foo_flow.dds` too: with `false`, PGPatcher still matches it by name. <!-- D:PP11 -->
 - **You moved or renamed the export folder?** Delete the old `foo_n.json` before you export without the flow. Tessalith recorded the file under the old folder, so it leaves the JSON as it is and `true` can stay beside an ordinary normal. <!-- D:PP10 -->
 - **`false` doesn't remove a flow marker** the mesh's author set.
-- **`sdc.exe` packs the flow but writes no JSON** ([CLI reference](CLI-Reference.md#does-the-cli-use-my-gui-edits)).
+- **`sdc convert` packs the flow but writes no JSON** ([CLI reference](CLI-Reference.md#does-the-cli-use-my-gui-edits)).
 
 ### What changes in the panels
 

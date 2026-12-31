@@ -153,6 +153,8 @@ fn the_cli_command_names_validate_when_it_is_on() {
         .output()
         .unwrap();
     assert!(o.status.success(), "{o:?}");
+    let report = String::from_utf8(o.stderr).unwrap();
+    assert!(report.contains("0 failed validation"), "{report}");
     assert!(out.join("textures/cup.dds").is_file());
 }
 
