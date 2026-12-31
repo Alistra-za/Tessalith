@@ -2617,6 +2617,16 @@ impl AppModel {
     /// `open_folder`; `list` puts `root` first in Recent. Cancel goes back without it: it has put Recent back itself,
     /// and the user may have removed that folder since (Note RJ6).
     fn open_folder_listed(&mut self, root: PathBuf, list: bool) {
+        self.open_with_documents(root, list, None);
+    }
+
+    /// A dry run of --save opens the same documents it would have written.
+    fn open_with_documents(
+        &mut self,
+        root: PathBuf,
+        list: bool,
+        documents: Option<(ProjectDoc, crate::sets_doc::SetsDoc)>,
+    ) {
         self.cancel_opens("another folder opened");
         self.hand_edit_waiting = false;
         self.recent.opened(&root);
@@ -2699,9 +2709,21 @@ impl AppModel {
         self.never_saved =
             !root.join("sdc.toml").exists() && !root.join("sdc-project.toml").exists();
         let on_disk = self.disk_hashes();
-        let project = ProjectDoc::open(&root);
+        let (mut project, mut sets) = documents.unwrap_or_else(|| {
+            (
+                ProjectDoc::open(&root),
+                crate::sets_doc::SetsDoc::open(&root),
+            )
+        });
+        if let Some(mode) = &self.export_mode {
+            if let Some(target) = mode.settings.target {
+                project.set_target(target);
+            }
+            if let Some(id) = &mode.settings.preset {
+                project.set_preset(Some(id));
+            }
+        }
         self.project = Some(project);
-        let mut sets = crate::sets_doc::SetsDoc::open(&root);
         // Before anything reads the sets: a plan can rename one (Note PZ).
         self.project_cleaned = match self.export_mode {
             Some(_) => sets.clean(),
@@ -2952,6 +2974,16 @@ impl AppModel {
         let mut req = BatchRequest::new(vec![], PathBuf::new(), Target::Cs);
         req.inputs = vec![root];
         req.own_exports = self.own_exports();
+        if let Some(mode) = &self.export_mode {
+            req.jobs = mode.flags.jobs;
+            req.mem_budget = mode.flags.mem_budget;
+            req.preset_files
+                .extend(mode.settings.preset_file.iter().cloned());
+            req.overrides.clone_from(&mode.settings.set);
+            if !req.overrides.is_empty() {
+                req.override_files.clone_from(&mode.settings.files);
+            }
+        }
         req.own_layout_only = self.export_mode.is_none();
         req.set_export(self.output_root());
         // TA10, P15: while a tick is on the plan is the PBR phase's (its folder, the whole location skipped).
@@ -3938,7 +3970,10 @@ impl AppModel {
                 self.applied_seq = self.plan_sig.0;
                 self.partial_pending = false;
                 self.landing += 1;
-                match result {
+                match result.and_then(|view| {
+                    self.apply_run_shaders(&view)?;
+                    Ok(view)
+                }) {
                     Ok(view) => {
                         self.preview.resume_encodes();
                         self.landed_sig = Some(self.plan_sig.1);
@@ -5742,9 +5777,6 @@ impl AppModel {
         } else {
             engine::api::OnExisting::IfChanged
         };
-        if self.export_mode.as_ref().is_some_and(|mode| mode.ev) {
-            req.ev = engine::api::EvScope::All;
-        }
         req.low_detail = if self.settings.checks.low_detail {
             engine::api::LowDetailMode::Warn
         } else {
@@ -5752,6 +5784,10 @@ impl AppModel {
         };
         req.write_only = self.write_only();
         req.validate = self.settings.validate_exports;
+        if let Some(mode) = &self.export_mode {
+            req.ev.clone_from(&mode.ev);
+            req.validate |= mode.flags.validate;
+        }
         Some(req)
     }
 
@@ -6902,20 +6938,29 @@ impl AppModel {
             return;
         }
         self.auto_replans = 0;
-        // Task 9 (Z11): the final pass; a cleanup re-plans once.
-        if self.settle_types() {
-            return;
+        // Only a selection that updates shared JSON needs the window's decisions on the other sets.
+        if !self.has_run_settings()
+            || !self.keep_shared_json()
+                && self
+                    .export_mode
+                    .as_ref()
+                    .is_some_and(|m| !m.settings.files.is_empty())
+        {
+            // Task 9 (Z11): the final pass; a cleanup re-plans once.
+            if self.settle_types() {
+                return;
+            }
+            if self.run_follow_ups() {
+                return;
+            }
+            // Note FC1: the settled plan's own decisions go into the project; its re-plan finds nothing new to record. A
+            // queued export waits for that plan (the flags below are taken then). Fuzz-8: the switch on open writes
+            // first; its re-plan records and joins its step (FI3).
+            if self.switch_fuzz_sets() || self.record_auto_decisions() {
+                return;
+            }
+            self.finish_fuzz_switch();
         }
-        if self.run_follow_ups() {
-            return;
-        }
-        // Note FC1: the settled plan's own decisions go into the project; its re-plan finds nothing new to record. A
-        // queued export waits for that plan (the flags below are taken then). Fuzz-8: the switch on open writes
-        // first; its re-plan records and joins its step (FI3).
-        if self.switch_fuzz_sets() || self.record_auto_decisions() {
-            return;
-        }
-        self.finish_fuzz_switch();
         // E8: the settled plan says which type choices made a set; the post-open next step below still wins the note.
         self.note_new_sets();
         if std::mem::take(&mut self.next_step_pending) {

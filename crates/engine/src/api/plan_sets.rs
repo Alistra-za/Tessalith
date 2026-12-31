@@ -56,6 +56,10 @@ impl Engine {
         cache: &AnalysisCache,
     ) -> Result<(Plan, BTreeSet<String>, BTreeSet<String>), EngineError> {
         let req = &p.req;
+        #[cfg(feature = "test-hooks")]
+        if let Some(observer) = cache.plan_requests.get() {
+            let _ = observer.send(req.clone());
+        }
         let registry = &p.registry;
         let (target, target_src, preset_id) = (p.target, &p.target_src, &p.preset_id);
         let (files, file_scopes) = (&p.files, &p.file_scopes);
@@ -127,6 +131,9 @@ impl Engine {
         let mut work: Vec<(&TextureSet, &InputFile)> = vec![];
         // Shared by pass 1, the 6c re-resolve and the skip below (which reads only the suffix).
         let split_for = |(set, f): (&TextureSet, &InputFile)| -> SuffixSplit {
+            if let Some(mode) = req.manual {
+                return super::manual::split(mode, f, registry);
+            }
             visit!(MemberSplits, 1);
             let stem = f
                 .rel
@@ -138,7 +145,9 @@ impl Engine {
         };
         // Note NS19: each skipped `.dds` the planner would type into slot 1, by set key, for `plan_references`.
         let mut kept_colour: Vec<(String, PathBuf)> = vec![];
-        for set in &sets {
+        // In a manual plan no sets exist. Only the worker queue and FileFacts need an index and context.
+        let manual = req.manual.map(|_| super::manual::inputs(files.len()));
+        for set in sets.iter().chain(&manual) {
             for &i in &set.members {
                 if dup_idx.contains(&i) {
                     continue;
@@ -146,22 +155,26 @@ impl Engine {
                 if files[i].kind == InputKind::Dds {
                     if !reencodes(&ctx, &files[i]) {
                         // The classification a planned file gets (a kept DDS never waits, Note GY4).
-                        let slot1 = crate::policy::subtype_override(&ctx, &files[i])
-                            .or_else(|| {
-                                crate::suggest::suggest(&SuggestContext {
-                                    target,
-                                    suffix: split_for((set, &files[i])).suffix.as_deref(),
-                                    game_path: &files[i].game_path,
-                                    set_suffixes: &set.suffixes,
-                                    alpha: AlphaContent::None,
-                                    is_float: false,
-                                    advanced_skin: false,
-                                    may_wait: false,
+                        let slot1 = if req.manual.is_some() {
+                            None
+                        } else {
+                            crate::policy::subtype_override(&ctx, &files[i])
+                                .or_else(|| {
+                                    crate::suggest::suggest(&SuggestContext {
+                                        target,
+                                        suffix: split_for((set, &files[i])).suffix.as_deref(),
+                                        game_path: &files[i].game_path,
+                                        set_suffixes: &set.suffixes,
+                                        alpha: AlphaContent::None,
+                                        is_float: false,
+                                        advanced_skin: false,
+                                        may_wait: false,
+                                    })
+                                    .first()
+                                    .map(|s| s.subtype)
                                 })
-                                .first()
-                                .map(|s| s.subtype)
-                            })
-                            .and_then(|st| st.txst_slot());
+                                .and_then(|st| st.txst_slot())
+                        };
                         if slot1 == Some(1) {
                             kept_colour.push((set.key.clone(), files[i].path.clone()));
                         }
@@ -175,7 +188,7 @@ impl Engine {
                         skipped.push(SkippedFile {
                             path: files[i].path.clone(),
                             output: files[i].output.clone(),
-                            set: Some(set.key.clone()),
+                            set: req.manual.is_none().then(|| set.key.clone()),
                             code: Some(Code::InDdsSkipped),
                             reason: "DDS inputs are not re-encoded by default".into(),
                         });
@@ -281,10 +294,15 @@ impl Engine {
                     analysis: &a,
                     info: &info,
                 };
-                let gras_diffuse = gras.contains(&crate::shader::gras_key(&f.game_path, &f.output));
                 let mut job = {
                     let _span = profile::span(Timing::PlanResolve);
-                    resolve_file_with(&ctx, &facts, gras_diffuse)
+                    if let Some(mode) = req.manual {
+                        super::manual::resolve(mode, &ctx, &facts)
+                    } else {
+                        let gras_diffuse =
+                            gras.contains(&crate::shader::gras_key(&f.game_path, &f.output));
+                        resolve_file_with(&ctx, &facts, gras_diffuse)
+                    }
                 };
                 job.provenance.insert("target".into(), target_src.clone());
                 job.source = source;
@@ -366,7 +384,8 @@ impl Engine {
         // Note PX53. A plan that is only looked at asks the disk nothing for it.
         let dds = files.iter().filter(|f| f.kind == InputKind::Dds);
         let dds = dds.filter(|_| !req.plan_only);
-        let sources = Sources::new(dds.map(|f| (f.path.as_path(), reencodes(&ctx, f))));
+        let mut sources = Sources::new(dds.map(|f| (f.path.as_path(), reencodes(&ctx, f))));
+        sources.manual = req.manual.is_some();
         let mut failed = vec![];
         failed.extend(self_overwrite);
         let mut cancelled = vec![];
@@ -407,6 +426,38 @@ impl Engine {
                 }),
                 Err(PlanFailure::Pack(_)) => unreachable!("pass 1 never assembles"),
             }
+        }
+        if req.manual.is_some() {
+            let mut plan = Plan::of_jobs(
+                req.clone(),
+                PresetRegistry::clone(registry),
+                preset_id.clone(),
+                target,
+                pass1_jobs,
+            );
+            plan.skipped = skipped;
+            plan.kept_dds = kept_paths;
+            plan.failed = failed;
+            plan.cancelled = cancelled;
+            plan.sources = Arc::new(sources);
+            plan.peak_admitted_bytes = budget.peak.load(Ordering::Relaxed);
+            let scopes = crate::overrides::FileScopes {
+                globs: crate::overrides::GlobHits::of(&req.overrides),
+                ..crate::overrides::FileScopes::NONE
+            };
+            // Use the real inputs, including skipped DDS files, never a neutral name from resolution.
+            if scopes.globs.is_some() && !cancel.is_cancelled() {
+                for f in files.iter() {
+                    scopes.note_globs(f);
+                }
+                plan.notices = scopes.glob_warnings();
+            }
+            if !p.outputs.is_empty() {
+                plan.notices
+                    .extend(crate::discover::skipped_sources(p, &mut vec![], cancel));
+            }
+            super::manual::finish(&mut plan, rep);
+            return Ok((plan, BTreeSet::new(), BTreeSet::new()));
         }
         // 6a. Explicit shader choices: the GUI map, then `--set set:<id>.shader` (the command line wins).
         for id in p.stale_shaders.iter().filter(|_| scope.is_none()) {
@@ -1759,16 +1810,10 @@ impl Engine {
             unmatched_keys.clear();
         }
         // Lines for stderr, never events, so the event stream stays as it is.
-        let mut notices: Vec<String> = match &file_scopes.globs {
-            Some(globs) if scope.is_none() && !unsure => globs
-                .unmatched()
-                .map(|g| {
-                    format!(
-                        "warning: --set \"file:{g}\" matches no input file. A glob is compared with the path below the input folder and the path from textures/; without a / it is compared with the file name."
-                    )
-                })
-                .collect(),
-            _ => vec![],
+        let mut notices = if scope.is_none() && !unsure {
+            file_scopes.glob_warnings()
+        } else {
+            vec![]
         };
         notices.extend((unmatched_keys.iter()).filter(|k| k.contains(['*', '?', '[', '{'])).map(|k| {
             format!(
@@ -1927,22 +1972,7 @@ impl Engine {
             );
         }
         for job in &jobs {
-            rep.emit_job(
-                Some(&key(&job.output)),
-                Some(&job.set_key),
-                Some(&job.input),
-                EventKind::FilePlanned {
-                    job: Box::new(job.clone()),
-                },
-            );
-            for w in &job.warnings {
-                rep.emit_job(
-                    Some(&key(&job.output)),
-                    Some(&job.set_key),
-                    Some(&job.input),
-                    EventKind::Warning(w.clone()),
-                );
-            }
+            emit_job(req, rep, job);
         }
         // Review 4 I1: a consumed helper that no surviving job, skip, failure or cancellation ends (a helper-free plan
         // skips the walk).
@@ -2040,5 +2070,26 @@ impl Engine {
             cancelled_to,
         };
         Ok((plan, pbr_sets, f_sets))
+    }
+}
+
+pub(super) fn emit_job(req: &super::BatchRequest, rep: &Reporter, job: &ResolvedJob) {
+    let key = |out: &Path| output_key(&req.output_root, out);
+    let set = req.manual.is_none().then_some(job.set_key.as_str());
+    rep.emit_job(
+        Some(&key(&job.output)),
+        set,
+        Some(&job.input),
+        EventKind::FilePlanned {
+            job: Box::new(job.clone()),
+        },
+    );
+    for w in &job.warnings {
+        rep.emit_job(
+            Some(&key(&job.output)),
+            set,
+            Some(&job.input),
+            EventKind::Warning(w.clone()),
+        );
     }
 }

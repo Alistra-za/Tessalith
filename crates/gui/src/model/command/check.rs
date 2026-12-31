@@ -42,12 +42,17 @@ pub struct Checked {
 
 /// Of a settled model with Review open; `seen` is what `inspect` said of it. A cancelled command gets a part of the lists.
 pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
-    let usage = usage(m).or_else(|| seen.usage.clone());
+    checked(m, seen, true)
+}
+
+/// Without a destination status still reports project problems and decisions.
+pub(super) fn checked(m: &AppModel, seen: &Inspected, destination: bool) -> Checked {
+    let usage = usage_for(m, destination).or_else(|| seen.usage.clone());
     let (blocks, questions) = match usage {
         Some(_) => (vec![], vec![]),
         // The model still holds the plan before it.
         None if m.plan_failed => (vec![plan_failure(m)], vec![]),
-        None => (blocks(m, seen), questions(m)),
+        None => (blocks(m, seen, destination), questions(m)),
     };
     let mut notes = slot_paths::unchecked(m);
     if !m.plan_failed && !blocks.iter().any(|b| b.text == REVIEW_NOTHING) {
@@ -71,8 +76,24 @@ pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
     }
 }
 
+pub(super) fn skipped_settings(m: &AppModel) -> Vec<String> {
+    // One that waits for a choice stops the export, and `usage` says it.
+    let other = m.skipped_settings();
+    let other = other.iter().filter(|s| s.ask().is_none());
+    let skipped = m.project_cleaned.skipped.iter().chain(other);
+    skipped.map(|s| s.text()).collect()
+}
+
+pub(super) fn usage_for(m: &AppModel, destination: bool) -> Option<String> {
+    if destination {
+        usage(m)
+    } else {
+        documents(m).or_else(|| also_settings(m, false).err())
+    }
+}
+
 /// Where an export's folder is named.
-const WHERE: &str =
+pub(super) const WHERE: &str =
     "-o, or export_folder (with Also export also_location) in [project] of sdc-project.toml";
 
 /// Reads the two documents and how the folders resolve, never an output: `inspect` asks it before it looks at one.
@@ -80,6 +101,10 @@ pub(super) fn usage(m: &AppModel) -> Option<String> {
     let Some(root) = m.root.as_deref() else {
         return Some("no project folder is open".into());
     };
+    documents(m).or_else(|| folders(m, root).err().map(stops_for))
+}
+
+fn documents(m: &AppModel) -> Option<String> {
     let unusable = [
         ("sdc.toml", m.project.as_ref().and_then(|p| p.error())),
         (
@@ -103,10 +128,7 @@ pub(super) fn usage(m: &AppModel) -> Option<String> {
     let open = skipped.iter().filter_map(|s| s.ask());
     let open = open.map(|ask| format!("The export stops: {ask}"));
     let all: Vec<String> = unusable.chain(stops).chain(open).collect();
-    if !all.is_empty() {
-        return Some(all.join("\n"));
-    }
-    folders(m, root).err().map(stops_for)
+    (!all.is_empty()).then(|| all.join("\n"))
 }
 
 /// `usage` for a folder.
@@ -220,10 +242,24 @@ pub(super) fn written(m: &AppModel) -> Vec<PathBuf> {
         true => m.also_outputs(),
         false => m
             .export_folder_ref()
-            .map(PathBuf::from)
+            .map(|_| m.output_root())
             .into_iter()
             .collect(),
     }
+}
+
+fn also_settings(m: &AppModel, destination: bool) -> Result<(), String> {
+    if m.also_runs() {
+        m.also_settings(destination)
+            .map_err(|why| match why.as_str() {
+                also::NEEDS_CS => {
+                    format!("{why}. In sdc.toml, set target = \"cs\" or remove also from [export]")
+                }
+                _ if !destination => format!("{why}. Correct [export] in sdc.toml"),
+                _ => format!("{why}. Correct [export] in sdc.toml, or the folder: {WHERE}"),
+            })?;
+    }
+    Ok(())
 }
 
 /// Design 6: the export's folders as they resolve on the disk. `Err`: why it may not write there.
@@ -237,7 +273,9 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
     let named = match out {
         Some(out) => vec![("-o", out)],
         None => {
-            let location = location.as_deref().filter(|_| also);
+            let location = location
+                .as_deref()
+                .filter(|_| also || m.also_root().is_some());
             let location = location.map(|l| ("also_location in [project] of sdc-project.toml", l));
             let export = ("export_folder in [project] of sdc-project.toml", export);
             [export].into_iter().chain(location).collect()
@@ -251,14 +289,7 @@ fn folders(m: &AppModel, root: &Path) -> Result<(), String> {
             ));
         }
     }
-    if also {
-        m.also_gate_with(None).map_err(|why| match why.as_str() {
-            also::NEEDS_CS => {
-                format!("{why}. In sdc.toml, set target = \"cs\" or remove also from [export]")
-            }
-            _ => format!("{why}. Correct [export] in sdc.toml, or the folder: {WHERE}"),
-        })?;
-    }
+    also_settings(m, true)?;
 
     let own = root.join("_sdc");
     let folder = |p: &Path| {
@@ -342,7 +373,7 @@ fn of_model(i: &ExportIssue) -> Issue {
     }
 }
 
-fn plan_failure(m: &AppModel) -> Issue {
+pub(super) fn plan_failure(m: &AppModel) -> Issue {
     let said = Some(m.status_line.as_str()).filter(|s| s.starts_with("Planning failed"));
     let fix = match &m.root {
         Some(root) if !root.is_dir() => format!(
@@ -357,7 +388,7 @@ fn plan_failure(m: &AppModel) -> Issue {
     general(said.unwrap_or("Planning failed"), fix)
 }
 
-fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
+fn blocks(m: &AppModel, seen: &Inspected, destination: bool) -> Vec<Issue> {
     let mut out: Vec<Issue> = export_blocks(m).iter().map(of_model).collect();
     let views = views(m);
     let in_run = views.iter().filter(|v| m.view_in_run(v));
@@ -377,7 +408,7 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
     out.extend(cs_pbr_clashes(m));
     out.extend(seen.refused.iter().cloned());
     if out.is_empty() {
-        if let Err(why) = m.review_gate() {
+        if let Err(why) = m.review_checks(destination) {
             let fix = match why.as_str() {
                 REVIEW_NOTHING => m
                     .skipped_sources
@@ -390,7 +421,7 @@ fn blocks(m: &AppModel, seen: &Inspected) -> Vec<Issue> {
         }
     }
     // Last, for the plan it asks needs a look that nothing blocks.
-    if out.is_empty() {
+    if destination && out.is_empty() {
         out.extend(unrecordable(m, seen));
     }
     out

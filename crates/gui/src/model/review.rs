@@ -1613,11 +1613,7 @@ impl AppModel {
 
     /// Ok((files, skipped_undecided)) or Err(the reason the button shows), in A9's order.
     pub fn review_gate(&self) -> Result<(usize, usize), String> {
-        // Note NW8: the rows on screen are not the plan running; a press now could not write what it was made over.
-        if self.planning.is_some() {
-            return Err(REVIEW_PLANNING.into());
-        }
-        self.live_gate()?;
+        self.review_checks(true)?;
         Ok(if self.root.is_none() {
             (0, 0)
         } else {
@@ -1625,9 +1621,18 @@ impl AppModel {
         })
     }
 
+    /// Status checks the project even before the user chooses an export folder.
+    pub(super) fn review_checks(&self, destination: bool) -> Result<(), String> {
+        if self.planning.is_some() {
+            return Err(REVIEW_PLANNING.into());
+        }
+        self.live_gate(destination)
+    }
+
     /// `review_gate` without the running plan (Note NW8): the header's button stays live then (ruling 3c-21).
-    fn live_gate(&self) -> Result<(), String> {
+    fn live_gate(&self, destination: bool) -> Result<(), String> {
         self.gate_check(
+            destination,
             || pbr_export::export_blocks(self).len(),
             || {
                 self.slot_paths_wait(self.export_scope(), || {
@@ -1649,6 +1654,7 @@ impl AppModel {
     /// own sources (`whole_gate`), everything else live.
     fn gate_check(
         &self,
+        destination: bool,
         blocks: impl FnOnce() -> usize,
         slot_paths: impl FnOnce() -> Option<String>,
         also: impl FnOnce() -> Result<(), String>,
@@ -1694,7 +1700,7 @@ impl AppModel {
             return Err(nif.unread.unwrap_or(REVIEW_NOTHING).into());
         }
         // Note FB1: never write to a folder nobody chose (the `sdc-out` fallback is only a name).
-        if self.export_folder_chosen().is_none() {
+        if destination && self.export_folder_chosen().is_none() {
             return Err(NO_EXPORT_FOLDER.into());
         }
         if self.export.running.is_some() {
@@ -1710,7 +1716,9 @@ impl AppModel {
             return Err(format!("Fix {} first", counted(n, "blocker", "blockers")));
         }
         // Note CN: the Also rows, after the blocks and before the overwrite questions (A9); nothing writes (7.1, 7.2).
-        also()?;
+        if destination {
+            also()?;
+        }
         // Note FC5: then every overwrite question (supersedes CA7's "no choice made: asked after the export").
         if let Some(name) = unanswered().first() {
             return Err(format!("Answer Keep or Overwrite for {name}"));
@@ -2048,9 +2056,10 @@ impl AppModel {
     /// whole-project preparation.
     fn whole_gate(&self, whole: Option<&(super::ViewKey, WholeTerms)>) -> Result<(), String> {
         let Some((view, t)) = whole else {
-            return self.live_gate();
+            return self.live_gate(true);
         };
         self.gate_check(
+            true,
             || t.blocks,
             || self.slot_paths_wait(None, || t.questions),
             || {

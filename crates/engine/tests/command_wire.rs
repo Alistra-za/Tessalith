@@ -155,6 +155,7 @@ fn result(run: RunTotals, at: &dyn Fn(&str) -> PathBuf) -> ExportResult {
             field: "subtype".into(),
             value: Some(json!("normal")),
         }],
+        settings: vec![],
         skipped_settings: vec!["colour".into()],
         notes: vec!["said".into()],
         recovery: vec![at("one.toml")],
@@ -180,20 +181,35 @@ fn sent(result: ExportResult) -> FromProgram {
 fn every_message_makes_the_round_trip() {
     let request = |out: Option<&str>| ToProgram::Request {
         protocol: PROTOCOL,
-        command: Command::Export(ExportRequest {
+        command: Command::Export(Box::new(ExportRequest {
             folder: "p q".into(),
             out: out.map(PathBuf::from),
             dry_run: true,
             accept_questions: false,
             overwrite_foreign: true,
             ev: true,
-        }),
+            files: vec![],
+            manual: None,
+            save: false,
+            flags: Default::default(),
+            settings: Default::default(),
+        })),
     };
+    let mut json = serde_json::to_value(request(Some("o"))).unwrap();
+    let mode = serde_json::json!({"ignore_suffixes":true});
+    json["request"]["command"]["export"]["manual"] = mode.clone();
+    let manual: ToProgram = serde_json::from_value(json).unwrap();
+    assert_eq!(
+        serde_json::to_value(back(&manual)).unwrap()["request"]["command"]["export"]["manual"],
+        mode
+    );
     assert_eq!(
         line(&request(Some("o"))),
         concat!(
-            r#"{"request":{"protocol":1,"command":{"export":{"folder":"p q","out":"o","dry_run":true,"#,
-            r#""accept_questions":false,"overwrite_foreign":true,"ev":true}}}}"#,
+            r#"{"request":{"protocol":2,"command":{"export":{"folder":"p q","files":[],"save":false,"out":"o","dry_run":true,"#,
+            r#""accept_questions":false,"overwrite_foreign":true,"ev":true,"#,
+            r#""flags":{"jobs":0,"mem_budget":0,"validate":false,"property":[]},"#,
+            r#""settings":{"target":null,"preset":null,"set":[]}}}}}"#,
             "\n"
         )
     );
@@ -208,7 +224,7 @@ fn every_message_makes_the_round_trip() {
     };
     assert_eq!(
         line(&hello),
-        "{\"hello\":{\"protocol\":1,\"version\":\"3.7.0\"}}\n"
+        "{\"hello\":{\"protocol\":2,\"version\":\"3.7.0\"}}\n"
     );
     let mut all = vec![hello];
     use RunPhase::*;
@@ -315,14 +331,19 @@ fn a_failure_after_the_run_keeps_its_totals() {
 fn a_cut_or_oversized_line_is_refused() {
     let whole = line(&ToProgram::Request {
         protocol: PROTOCOL,
-        command: Command::Export(ExportRequest {
+        command: Command::Export(Box::new(ExportRequest {
             folder: "p".into(),
             out: None,
             dry_run: false,
             accept_questions: false,
             overwrite_foreign: false,
             ev: false,
-        }),
+            files: vec![],
+            manual: None,
+            save: false,
+            flags: Default::default(),
+            settings: Default::default(),
+        })),
     });
     let read = |bytes: &[u8], limit| {
         let mut left = bytes;
@@ -552,14 +573,19 @@ fn a_path_that_is_not_unicode_can_be_sent() {
 
     let request = ToProgram::Request {
         protocol: PROTOCOL,
-        command: Command::Export(ExportRequest {
+        command: Command::Export(Box::new(ExportRequest {
             folder: odd("project"),
             out: None,
             dry_run: false,
             accept_questions: false,
             overwrite_foreign: false,
             ev: false,
-        }),
+            files: vec![],
+            manual: None,
+            save: false,
+            flags: Default::default(),
+            settings: Default::default(),
+        })),
     };
     let mut out = vec![];
     let refused = write_frame(&mut out, &request).unwrap_err();

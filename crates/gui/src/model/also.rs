@@ -445,13 +445,20 @@ impl AppModel {
         if let Some(why) = toml_unwritable {
             return Err(why.to_string());
         }
+        self.also_settings(true)
+    }
+
+    /// Status can check the saved names and target before a location is chosen.
+    pub(super) fn also_settings(&self, destination: bool) -> Result<(), String> {
         if self.target != Target::Cs {
             return Err(NEEDS_CS.into());
         }
         // The engine refuses an input with no folder name (a drive root) when it names the folders.
         let project = self.also_project()?;
-        let root = self.root.clone().unwrap_or_default();
-        engine::also::check_location(&[root], &self.also_location(), &self.also_folders())?;
+        if destination {
+            let root = self.root.clone().unwrap_or_default();
+            engine::also::check_location(&[root], &self.also_location(), &self.also_folders())?;
+        }
         let cfg = self.also_config();
         cfg.check()?;
         // Review M3: a custom name equal to another folder's default, refused here rather than at run time.

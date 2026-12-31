@@ -51,7 +51,7 @@ struct Foretold<'a> {
 }
 
 /// One row per output, JSON file and copy of the next export, and what becomes of each set's entry in the PGPatcher JSON.
-/// `seen` is the look at its files that `check` found no block in, so every folder was read. A file the finishers were to
+/// Status lists the inspected outputs even with blocks. A file the finishers were to
 /// look at only, and are not to write, has no row. The entries are those the JSON gets, in its order, then the sets without
 /// one; an entry with a `why` too is one the run decides about. Delete sections belong to no set and are not there. `None`
 /// when `stopped` says so, which is asked before each writer's preparation and each texture that is read.
@@ -71,7 +71,10 @@ pub fn plan(
         state: o.state.clone(),
     };
     let mut out: Vec<PlannedFile> = seen.outputs.iter().map(output).collect();
-    let (mut contents, entries) = contents(m, seen, &Foretold::new(m, seen), stopped)?;
+    let (mut contents, mut entries) = contents(m, seen, &Foretold::new(m, seen), stopped)?;
+    if m.export_scope().is_some() {
+        entries.retain(|e| m.in_run_id(&e.set));
+    }
     let approved = approved_files(m, seen);
     let vanilla = m.also_runs().then(|| m.also_folders()[1].clone());
     let root = m.output_root();

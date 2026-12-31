@@ -215,7 +215,7 @@ impl Plan {
         self.recipe_names.get(&job.set_key).cloned()
     }
 
-    /// Tests: a plan of `jobs` alone.
+    /// A plan of `jobs` alone, before adding skips, failures and source protection.
     #[doc(hidden)]
     pub fn of_jobs(
         request: BatchRequest,

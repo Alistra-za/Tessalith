@@ -118,16 +118,10 @@ fn set_example(job: &ResolvedJob) -> Option<String> {
     } else {
         return None;
     };
-    let mut line = String::from("Example:\n    --set file:'");
-    for c in job.game_path.chars() {
-        match c {
-            '\'' => line.push_str("'\"'\"'"),
-            '=' | '*' | '?' | '[' | ']' | '{' | '}' => line.extend(['[', c, ']']),
-            _ => line.push(c),
-        }
-    }
-    let _ = write!(line, "'.{field}={value}");
-    Some(line)
+    Some(format!(
+        "Example:\n    {}",
+        engine::overrides::file_setting(&job.game_path, field, value)
+    ))
 }
 
 impl Counts {
@@ -338,7 +332,7 @@ impl Summary {
         if end.sum.is_none() && lists.is_empty() {
             return (lists, outputs);
         }
-        let mut t = self.first_line(&c, end.unmade);
+        let mut t = self.first_line(&c, end.unmade, self.export && end.project.is_none());
         t.push_str("\n\n");
         let problems = self.problems(&c, end);
         if !problems.is_empty() {
@@ -385,7 +379,7 @@ impl Summary {
         (t, outputs)
     }
 
-    fn input(&self) -> String {
+    pub(super) fn input(&self) -> String {
         match self.inputs.as_slice() {
             [one] => one.display().to_string(),
             many => format!("{} inputs", many.len()),
@@ -402,7 +396,7 @@ impl Summary {
         format!("Nothing to {verb}: no images or DDS files in {input}.{hint}")
     }
 
-    fn first_line(&self, c: &Counts, unmade: &[Unmade]) -> String {
+    fn first_line(&self, c: &Counts, unmade: &[Unmade], manual: bool) -> String {
         let input = self.input();
         let files = c.batch.as_ref().map_or(0, |(_, n)| *n);
         if files == 0 {
@@ -410,6 +404,9 @@ impl Summary {
                 return format!("{input}: 0 files");
             }
             return self.nothing("convert");
+        }
+        if manual {
+            return format!("{input}: {}", plural(files, "file"));
         }
         let mut shaders: Vec<(&str, usize)> = c.shaders.iter().map(|(s, n)| (*s, *n)).collect();
         // Stable, so shaders of one count stay by name.

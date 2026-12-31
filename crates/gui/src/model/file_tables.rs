@@ -122,6 +122,12 @@ pub(super) fn unusable_in(place: &str, file: &str) -> String {
 /// Note PV, the one rule for automatic writes: whether `key`'s entry, or one of a six-file cube's, holds text that can't be
 /// used. Such an entry is left alone, asked before anything is listed or noted.
 pub(super) fn spared(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
+    let skipped = skipped_text(m);
+    move |key| m.uses_engine_types(key) || skipped(key)
+}
+
+/// Scan evidence also needs a usable table, even when the command forbids automatic edits.
+pub(super) fn skipped_text(m: &AppModel) -> impl Fn(&str) -> bool + '_ {
     let faces = std::cell::LazyCell::new(|| {
         let cubes = m.cube_face_keys().into_iter();
         cubes.collect::<HashMap<String, Vec<String>>>()
@@ -434,7 +440,7 @@ impl RowTables<'_> {
     }
 
     /// The table an edit of the field `f` writes, in its exact spelling. The caller has asked `why`.
-    fn table(&self, doc: &ProjectDoc, f: &str) -> Option<String> {
+    pub(super) fn table(&self, doc: &ProjectDoc, f: &str) -> Option<String> {
         match (self.decide(doc, f), self) {
             (Some(table), _) => table.ok(),
             (None, RowTables::Own(t)) => t.write.clone(),
@@ -672,18 +678,30 @@ impl AppModel {
         let (Some(i), Some(doc)) = (self.item(item), &self.project) else {
             return FileTables::default();
         };
-        let name = match_name(&i.key, i.job.as_ref());
+        self.tables_for(doc, &i.key, i.job.as_ref())
+    }
+
+    /// Five of a cube's six faces have no row. Their table names can still be shared.
+    pub(super) fn save_tables<'a>(&self, key: &'a str, doc: &ProjectDoc) -> RowTables<'a> {
+        match self.row_tables(key) {
+            RowTables::Key(_) => RowTables::Own(self.tables_for(doc, key, None)),
+            own => own,
+        }
+    }
+
+    fn tables_for(&self, doc: &ProjectDoc, item: &str, job: Option<&ResolvedJob>) -> FileTables {
+        let name = match_name(item, job);
         let all = tables_of(doc, &name);
         let own: Vec<String> = all.iter().filter(|k| self.alone(k)).cloned().collect();
         let loose = self.packed_job(item).is_none().then(|| Loose {
-            key: i.key.clone(),
-            full: self.alone(&i.key),
-            stem: without_ext(&i.key).is_some_and(|s| self.alone(s)),
+            key: item.to_owned(),
+            full: self.alone(item),
+            stem: without_ext(item).is_some_and(|s| self.alone(s)),
         });
         let new = || match &loose {
             Some(l) => l.new_names().into_iter().next(),
             None => {
-                let names = [&i.key, &*name].map(String::from);
+                let names = [item, &*name].map(String::from);
                 names.into_iter().find(|k| self.alone(k))
             }
         };

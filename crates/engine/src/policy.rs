@@ -164,6 +164,15 @@ pub(crate) fn glob_match_input(glob: &str, input: &InputFile) -> bool {
 
 /// [`glob_match_input`]; `game_path_only` matches the path in the game alone (Note SD1).
 fn glob_match_paths(glob: &str, input: &InputFile, game_path_only: bool) -> bool {
+    file_glob(glob, &input.rel, &input.game_path, game_path_only)
+}
+
+/// Match a --set glob on a planned texture when expanding it to [files] entries.
+pub fn matches_file_glob(glob: &str, rel: &std::path::Path, game_path: &str) -> bool {
+    file_glob(glob, rel, game_path, false)
+}
+
+fn file_glob(glob: &str, rel: &std::path::Path, game_path: &str, game_path_only: bool) -> bool {
     // The cache's hasher counts its hashes under test-hooks (`visits::CountingHasher`): one per map operation.
     #[cfg(feature = "test-hooks")]
     type GlobHasher = std::hash::BuildHasherDefault<crate::visits::CountingHasher>;
@@ -189,22 +198,17 @@ fn glob_match_paths(glob: &str, input: &InputFile, game_path_only: bool) -> bool
     }
     FOLDED.with_borrow_mut(|(slots, next)| {
         let at = slots.iter().position(|s| {
-            s.as_ref().is_some_and(|l| {
-                l.rel_from == input.rel.as_os_str() && l.game_from == input.game_path
-            })
+            s.as_ref()
+                .is_some_and(|l| l.rel_from == rel.as_os_str() && l.game_from == game_path)
         });
         let at = at.unwrap_or_else(|| {
             let i = *next;
             *next = (i + 1) % slots.len();
             slots[i] = Some(Folded {
-                rel_from: input.rel.as_os_str().to_owned(),
-                game_from: input.game_path.clone(),
-                rel: input
-                    .rel
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .to_lowercase(),
-                game: input.game_path.to_lowercase(),
+                rel_from: rel.as_os_str().to_owned(),
+                game_from: game_path.to_owned(),
+                rel: rel.to_string_lossy().replace('\\', "/").to_lowercase(),
+                game: game_path.to_lowercase(),
             });
             i
         });
@@ -257,6 +261,13 @@ pub fn rule_matches(
     st: Option<Subtype>,
     alpha: Option<AlphaContent>,
 ) -> bool {
+    // --ignore-suffixes supplies no physical or game path. Even a catch-all glob can't match.
+    if f.input.game_path.is_empty()
+        && f.input.path.as_os_str().is_empty()
+        && (m.glob.is_some() || m.suffix.is_some() || m.set_has.is_some())
+    {
+        return false;
+    }
     m.glob
         .as_deref()
         .is_none_or(|g| glob_match_paths(g, f.input, m.game_path_only))
@@ -378,7 +389,11 @@ fn ranked_overrides<'a>(
         Scope::Path(_) => 3,
         Scope::Set(_) => 4,
     };
-    let mut cli: Vec<&SetOverride> = ctx.overrides.iter().collect();
+    let mut cli: Vec<&SetOverride> = if ctx.files.accepts_overrides(input) {
+        ctx.overrides.iter().collect()
+    } else {
+        vec![]
+    };
     cli.sort_by_key(|o| rank(o));
     let mut files = forms
         .get_or_init(|| ctx.files.forms_of(input))
@@ -474,15 +489,7 @@ pub fn decide_subtype(ctx: &ResolveCtx, f: &FileFacts) -> SubtypeDecision {
     decide_subtype_with(ctx, f, false)
 }
 
-/// [`decide_subtype`] for a file the plugin scanner may name as a GRAS model's diffuse (`resolve_file_with`).
-fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> SubtypeDecision {
-    // An invalid chain is reported by `layered_profile`; here it only contributes no rules.
-    let chain = preset_chain(ctx, f).unwrap_or_default();
-    // Note GY6: a scanned mesh that uses the file in slot 0, or a GRAS model, says it is a diffuse, as a path does.
-    let mesh_diffuse = gras_diffuse
-        || crate::shader::colour_mesh_key(&f.input.game_path, &f.input.output, None)
-            .is_some_and(|k| ctx.mesh_alpha.contains_key(&k));
-    let may_wait = f.set.members.len() == 1 && !mesh_diffuse;
+pub(crate) fn name_suggestions(ctx: &ResolveCtx, f: &FileFacts, may_wait: bool) -> Vec<Suggestion> {
     let mut suggestions = suggest(&SuggestContext {
         target: ctx.target,
         suffix: f.suffix,
@@ -510,6 +517,19 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
     if let Some(v) = vocab_for(f) {
         apply_vocabulary(&mut suggestions, v);
     }
+    suggestions
+}
+
+/// [`decide_subtype`] for a file the plugin scanner may name as a GRAS model's diffuse (`resolve_file_with`).
+fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> SubtypeDecision {
+    // An invalid chain is reported by `layered_profile`; here it only contributes no rules.
+    let chain = preset_chain(ctx, f).unwrap_or_default();
+    // Note GY6: a scanned mesh that uses the file in slot 0, or a GRAS model, says it is a diffuse, as a path does.
+    let mesh_diffuse = gras_diffuse
+        || crate::shader::colour_mesh_key(&f.input.game_path, &f.input.output, None)
+            .is_some_and(|k| ctx.mesh_alpha.contains_key(&k));
+    let may_wait = f.set.members.len() == 1 && !mesh_diffuse;
+    let mut suggestions = name_suggestions(ctx, f, may_wait);
     // Note DV: a set whose chosen shader is Advanced Skin (cs only: elsewhere the pick falls back) reads its diffuse
     // member (no suffix, or `_d`) as `skin_albedo` when plain `diffuse`, written or inferred. A written choice keeps
     // its provenance, so it stays protected from packing; other members and other written sub-types stay. Not while
@@ -1720,12 +1740,15 @@ fn filter_ignored_notice(
 ) -> Warning {
     let id = serde_json::to_value(dropped).unwrap_or_default();
     let id = id.as_str().unwrap_or("?");
-    let file = f
-        .input
-        .rel
-        .file_name()
-        .unwrap_or_default()
-        .to_string_lossy();
+    let file = if f.input.game_path.is_empty() && f.input.path.as_os_str().is_empty() {
+        "this texture".into()
+    } else {
+        f.input
+            .rel
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+    };
     let mut msg = format!("{key} = {id} only affects colour maps; {file} uses box");
     // A cutout, linear or HDR colour map is a colour map: say what bars the filter there.
     if matches!(p.category, Category::Color | Category::Hdr) {
@@ -3656,7 +3679,10 @@ pub(crate) fn resolve_file_read_by(
     let mut d = decide_subtype_with(ctx, f, gras_diffuse);
     // Note DY (rulings 12, 13): a hand-set helper role on an image wins over its name and a requested sub-type;
     // `none` makes it an ordinary file.
-    let role = (f.input.kind == crate::discover::InputKind::Image)
+    let role = f
+        .input
+        .kind
+        .is_image()
         .then(|| helper_requested(ctx, f.input).role)
         .flatten();
     match role {
@@ -3934,6 +3960,11 @@ fn resolve_unhinted(
             needs.push(Need::Subtype);
         }
         reasons.push(match d.suggestions.first() {
+            Some(s) if s.confidence == Confidence::High => format!(
+                "type '{}' is only suggested ({}). Accept it with --accept-suggestions high",
+                s.subtype.id(),
+                s.reason
+            ),
             Some(s) => format!(
                 "type '{}' is a {:?}-confidence suggestion ({})",
                 s.subtype.id(),

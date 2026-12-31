@@ -5,7 +5,8 @@ use engine::codes::Code;
 use engine::config::Target;
 use engine::overrides::{is_selector, parse_set, Scope, SetOverride, SUBTYPE_FIELD};
 use engine::policy::AcceptSuggestions;
-use engine::presets::{PresetError, PresetRegistry};
+#[cfg(test)]
+use engine::presets::PresetRegistry;
 use engine::schemas::SchemaKind;
 use std::path::PathBuf;
 
@@ -63,9 +64,19 @@ pub enum Command {
     Convert(ConvertArgs),
     /// Export a project as the window's Export does: the DDS files, and the JSON files for PGPatcher and Community Shaders.
     ///
-    /// It uses the project's sdc.toml and sdc-project.toml and changes neither. It needs the tessalith.exe of the same
-    /// release beside sdc.exe, and opens no window.
+    /// A file selects whole sets, including the sets they borrow from. The nearest sdc.toml or
+    /// sdc-project.toml names the project, otherwise the file's own folder does. With files, --set
+    /// applies to the named files, and a shader applies to a set in this export. With files and
+    /// no --save, --target and --preset leave the shared PGPatcher JSON untouched.
+    ///
+    /// With --manual, each file stands alone. Give files or folders and -o. No project is read.
+    /// Use --set subtype=diffuse or --set file:<path>.subtype=normal to choose a type.
+    ///
+    /// It leaves sdc.toml and sdc-project.toml unchanged unless you pass --save. It needs the
+    /// tessalith.exe of the same release beside sdc.exe, and opens no window.
     Export(ExportArgs),
+    /// Show the project's sets, problems, questions and planned outputs without writing anything.
+    Status(StatusArgs),
     /// Summarise what convert would do, and list the DDS files with a problem; writes nothing.
     ///
     /// A DDS file named on the command line gets its header and mip statistics. --verbose prints those for every DDS file,
@@ -341,6 +352,7 @@ pub struct BatchArgs {
     /// coat_normal; for complex_material it is off, and `true` turns it on).
     #[arg(long = "set")]
     pub set: Vec<String>,
+    /// none leaves suggested types waiting. high accepts only High-confidence types.
     #[arg(long, value_enum, default_value = "none")]
     pub accept_suggestions: AcceptArg,
     /// Acknowledge a blocking warning code (repeatable).
@@ -399,19 +411,66 @@ pub struct ConvertArgs {
     pub dry_run: bool,
 }
 
+fn checked_property(s: &str) -> Result<String, String> {
+    s.parse::<PropertyGroup>()?;
+    Ok(s.to_owned())
+}
+
+#[derive(Args)]
+pub struct StatusArgs {
+    pub folder: PathBuf,
+    /// List every problem and show the full lists.
+    #[arg(long, conflicts_with = "json")]
+    pub verbose: bool,
+    /// Print one JSON object.
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[derive(Args)]
 pub struct ExportArgs {
-    /// The project folder.
-    pub folder: PathBuf,
+    /// One project folder, or files in the same project. Files select whole sets and their lenders.
+    /// With --manual, any mix of files and folders, including their subfolders.
+    #[arg(required = true, value_name = "INPUT")]
+    pub inputs: Vec<PathBuf>,
+    /// Compress files and folders one image at a time. Requires -o. Ignores projects and sets.
+    #[arg(long)]
+    pub manual: bool,
+    /// With --manual, ignore types and conventions from names and folders. Give a type with --set.
+    #[arg(long)]
+    pub ignore_suffixes: bool,
+    /// Save --set, --target and --preset (id only) in the project before exporting.
+    /// They stay saved even if a question or block stops export. --dry-run only previews the edit.
+    #[arg(long)]
+    pub save: bool,
     /// Export folder for this run (default: export_folder in sdc-project.toml). With `[export] also` in `sdc.toml`, the
     /// folder the PBR, Vanilla and CM folders go in (default: also_location, else export_folder).
     #[arg(short = 'o', long)]
     pub output: Option<PathBuf>,
+    /// Target (default: from the configs or the selected preset, finally `cs`).
+    #[arg(long, value_enum)]
+    pub target: Option<TargetArg>,
+    /// Preset id (built-in, or from %APPDATA%\sdc\presets\*.toml), or a path to a preset .toml file.
+    #[arg(long)]
+    pub preset: Option<String>,
+    /// Field override: field=value, subtype:<id>.field=value, file:<glob>.field=value. `set:<id>.shader=<shader>`
+    /// picks a set's shader (an id is the set's path below the input folder, such as textures/armor/iron).
+    ///
+    /// Use `--set channels.green_convention=opengl` for OpenGL normal maps.
+    /// Use `--set encoder.effort=fast` (ultrafast, fast, default, max),
+    /// `--set encoder.bc1_search=default` (fast, default),
+    /// `--set encoder.bc45_search_radius=max` (fast, default, max).
+    /// `--set subtype:rmaos.mips.bake_clamp=0.4` sets how strongly the normal bake can raise roughness (above 0, up to
+    /// 1; default 0.25), and `--set subtype:rmaos.mips.variance_bake=false` turns that bake off (rmaos, skin_rfaos,
+    /// coat_normal; for complex_material it is off, and `true` turns it on).
+    #[arg(long = "set")]
+    pub set: Vec<String>,
     /// Write nothing, and say what the export would do with each file.
     #[arg(long)]
     pub dry_run: bool,
-    /// Export although questions are open. No setting changes: a texture without a decision is left out, and so is a
-    /// PGPatcher entry that matches nothing. Without it open questions are listed and nothing is written.
+    /// Export although questions are open. Leave out a texture without a decision and a
+    /// PGPatcher entry that matches nothing. Otherwise open questions stop the export
+    /// after any requested --save.
     #[arg(long)]
     pub accept_questions: bool,
     /// Also replace the files in the way that are not Tessalith's (changed since written, or never recorded). Without it
@@ -422,6 +481,21 @@ pub struct ExportArgs {
     /// output). Without it such outputs are kept and counted.
     #[arg(long, visible_alias = "encoder-version")]
     pub ev: bool,
+    /// Worker threads (default 0 = all cores).
+    #[arg(long)]
+    pub jobs: Option<usize>,
+    /// Memory budget, e.g. 8G or 512M (default 50% of RAM).
+    #[arg(long)]
+    pub mem_budget: Option<String>,
+    /// With --ev, re-encode only outputs that have every listed property (comma-separated); repeat the flag for
+    /// alternatives. Words: a format (bc1, bc3, bc7, ...), alpha, cutout, mips, or a texture type (as --set subtype=
+    /// takes it).
+    #[arg(long = "property", requires = "ev", value_parser = checked_property)]
+    pub property: Vec<String>,
+    /// Decode and check each DDS this run encodes, and check current outputs left unchecked (VAL-* codes,
+    /// exit 4 on a validation error). Otherwise the Validate exported DDS setting applies.
+    #[arg(long)]
+    pub validate: bool,
     /// Print a line per file, and all details, instead of the summary.
     #[arg(long, conflicts_with = "json")]
     pub verbose: bool,
@@ -565,6 +639,38 @@ pub fn keys_root(req: &BatchRequest) -> Option<PathBuf> {
     engine::api::project_root(req).or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned())
 }
 
+pub fn overrides(set: &[String], bad: &mut Vec<String>) -> Vec<SetOverride> {
+    let mut checked = vec![];
+    for s in set {
+        match parse_set(s) {
+            Ok(o) => match check_value(&o) {
+                Ok(()) => checked.push(o),
+                Err(e) => bad.push(format!("--set '{s}': {e}")),
+            },
+            Err(e) => bad.push(e),
+        }
+    }
+    checked
+}
+
+/// An explicit file can register successfully even if its chain or one of its rules is invalid.
+pub fn check_selected_preset(
+    given: &str,
+    id: Option<&str>,
+    files: &[PathBuf],
+) -> Result<(), String> {
+    use engine::presets::{user_presets_dir, PresetError, PresetRegistry};
+    let why = |e: PresetError| format!("--preset {given}: {e}");
+    let mut registry = PresetRegistry::builtin().map_err(why)?;
+    registry
+        .add_user(user_presets_dir().as_deref(), files)
+        .map_err(why)?;
+    let id = id.ok_or_else(|| format!("--preset {given}: no preset id"))?;
+    registry
+        .check_preset(id)
+        .map_err(|e| why(registry.name_refused(e)))
+}
+
 /// Translate the shared batch flags into a `BatchRequest`. Errors are usage or configuration errors (exit 2).
 pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, String> {
     // `BatchRequest::new` takes a target; `--target` is optional, so reset it to "not given".
@@ -573,16 +679,8 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
     match &b.preset {
         Some(p) if p.to_ascii_lowercase().ends_with(".toml") => {
             // `--preset <file.toml>` loads the file and selects the id it declares.
-            let path = PathBuf::from(p);
-            let mut reg = PresetRegistry::builtin().map_err(|e| format!("--preset {p}: {e}"))?;
-            r.preset_files.push(path);
-            match reg.add_user(None, &r.preset_files) {
-                // What it needs the user to choose is asked with the choices of the configs.
-                Ok(_) | Err(PresetError::NeedsChoice(_)) => {}
-                Err(e) => return Err(format!("--preset {p}: {e}")),
-            }
-            let loaded = reg.user_presets().first().map(|(id, _)| id.to_string());
-            r.preset = loaded.or_else(|| reg.refused().first()?.id.clone());
+            r.preset = engine::presets::preset_file_id(p)?;
+            r.preset_files.push(PathBuf::from(p));
         }
         Some(p) => r.preset = Some(p.clone()),
         None => {}
@@ -598,15 +696,7 @@ pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, Str
     r.user_presets = engine::presets::user_presets_dir();
     // Ruling FR-a: every bad `--set` and `--allow` in one error, so a pasted 1.x command is fixed in one pass.
     let mut bad = vec![];
-    for s in &b.set {
-        match parse_set(s) {
-            Ok(o) => match check_value(&o) {
-                Ok(()) => r.overrides.push(o),
-                Err(e) => bad.push(format!("--set '{s}': {e}")),
-            },
-            Err(e) => bad.push(e),
-        }
-    }
+    r.overrides = overrides(&b.set, &mut bad);
     for a in &b.allow {
         match Code::parse_allow(a) {
             Ok(c) => {

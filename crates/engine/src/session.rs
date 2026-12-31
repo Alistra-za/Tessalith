@@ -109,6 +109,9 @@ pub struct AnalysisCache {
     pub checks: bool,
     /// The on-disk store behind the maps below (Note DZ); `None` unless [`Session::with_disk_cache`] turned it on.
     pub disk: Option<AnalysisStore>,
+    /// Test observer for plans made on this session, including the opening plan and Also phases.
+    #[cfg(feature = "test-hooks")]
+    pub plan_requests: std::sync::OnceLock<std::sync::mpsc::Sender<BatchRequest>>,
     files: Mutex<HashMap<PathBuf, FileEntry>>,
     packs: Mutex<HashMap<String, PackEntry>>,
     loads: AtomicU64,

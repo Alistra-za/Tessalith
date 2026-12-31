@@ -38,6 +38,11 @@ pub(crate) fn request(root: &Path) -> ExportRequest {
         accept_questions: false,
         overwrite_foreign: false,
         ev: false,
+        files: vec![],
+        manual: None,
+        save: false,
+        flags: Default::default(),
+        settings: Default::default(),
     }
 }
 
@@ -243,7 +248,11 @@ fn phase_of(path: &Path) -> Phase {
 /// decides on one that was left to it; it makes no other one and has the same exit code. The dry run leaves `dir` as it is.
 #[track_caller]
 fn foretold(dir: &Path, req: &ExportRequest) -> (BTreeMap<PathBuf, OutputState>, i32) {
+    if let Some(out) = &req.out {
+        crate::command_status::give_folder(&req.folder, out);
+    }
     let before = disk(dir);
+    crate::command_status::agree(&req.folder);
     let said = dry(req);
     assert_eq!(disk(dir), before, "the dry run changed the disk");
     assert_eq!((&said.run, said.files.len()), (&RunTotals::None, 0));
@@ -1060,7 +1069,7 @@ fn without_borrowed_copies_nothing_is_built_for_them() {
 
 /// `n` PBR sets, each with a normal its entry needs and a slot path that has no file: what a dry run of the whole command
 /// folds and compares, ids and job keys, and the rows it goes past.
-fn work(n: usize) -> u64 {
+pub(crate) fn work(n: usize, status: bool) -> u64 {
     use std::fmt::Write;
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("textures");
@@ -1088,6 +1097,24 @@ fn work(n: usize) -> u64 {
     };
     let done = || engine::sets::id_folds() + sdc_gui::model::pbr_export::key_looks();
     let before = done();
+    if status {
+        let out = crate::command_check::project("export_folder", &d.path().join("out"), "");
+        let file = root.join("sdc-project.toml");
+        std::fs::write(&file, out + &std::fs::read_to_string(&file).unwrap()).unwrap();
+        let mut m = model();
+        m.scan_db = Some(d.path().join("scan.db"));
+        let r = crate::command_status::read(&mut m, &root, CancelToken::default());
+        assert_eq!(r.sets.len(), n);
+        assert_eq!(
+            r.questions
+                .iter()
+                .filter(|q| q.text.contains("no file at"))
+                .count(),
+            n
+        );
+        assert!(r.outputs.unwrap().len() >= 2 * n);
+        return done() - before;
+    }
     let r = scanned(d.path(), &req);
     let done = done() - before;
     assert_eq!(r.blocks, [], "guard");
@@ -1104,7 +1131,7 @@ fn work(n: usize) -> u64 {
 /// Catches a search through every row for every texture an entry needs, and one through every set for every answer.
 #[test]
 fn a_dry_run_of_many_sets_is_linear() {
-    let (few, many) = (work(100), work(1_000));
+    let (few, many) = (work(100, false), work(1_000, false));
     eprintln!("{few} at 100 sets, {many} at 1,000");
     assert!(many <= few * 11, "{few} at 100, {many} at 1,000");
 }
@@ -2855,5 +2882,534 @@ fn trial_sources_inside_the_output() {
             !text.contains("matches no file") && !text.contains("Put the source"),
             "{text}"
         );
+    }
+}
+
+#[test]
+fn jobs_and_memory_reach_every_plan_and_phase() {
+    let d = tempfile::tempdir().unwrap();
+    let root = also(d.path());
+    let mut raw = serde_json::to_value(request(&root)).unwrap();
+    raw["flags"] = json!({"jobs": 2, "mem_budget": 536870912, "validate":true, "property":[]});
+    let req = serde_json::from_value(raw).unwrap();
+    let session = support::session();
+    let (send, seen) = std::sync::mpsc::channel();
+    session.cache().plan_requests.set(send).unwrap();
+    let mut m = AppModel::new(GuiSettings::default(), None, session);
+    let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+    assert_eq!(r.exit_code, 0, "{r:#?}");
+    let plans: Vec<_> = seen.try_iter().collect();
+    assert!(plans[0].plan_only);
+    for plan in &plans {
+        assert_eq!((plan.jobs, plan.mem_budget), (2, 536870912));
+        if !plan.plan_only {
+            assert!(plan.validate);
+        }
+    }
+    for name in ["Mod PBR", "Mod Vanilla", "Mod CM"] {
+        assert!(
+            plans
+                .iter()
+                .any(|p| !p.plan_only && p.output_root.ends_with(name)),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_plan_with_flags_is_what_the_run_does() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    let root = small(
+        dir,
+        "target = 'cs'",
+        &project("export_folder", &dir.join("out"), ""),
+    );
+    let mut raw = serde_json::to_value(request(&root)).unwrap();
+    raw["settings"] =
+        json!({"target":"vanilla","preset":null,"set":["file:**/wall_n.png.mips.levels=none"]});
+    let req = serde_json::from_value(raw).unwrap();
+    let (plan, code) = foretold(dir, &req);
+    assert_eq!((plan.len(), code), (1, 0));
+    let files = records(&dir.join("out"));
+    let profile = &files[0].1["profile"];
+    assert_eq!(profile["target"], "vanilla", "{profile}");
+    assert_eq!(profile["mips"]["levels"], "none");
+}
+
+fn selected(req: ExportRequest, files: &[&str]) -> ExportRequest {
+    let mut raw = serde_json::to_value(&req).unwrap();
+    raw["files"] = json!(files.iter().map(|s| req.folder.join(s)).collect::<Vec<_>>());
+    serde_json::from_value(raw).unwrap()
+}
+
+#[test]
+fn a_dry_run_of_files_is_what_the_run_does() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let req = selected(request(&root), &["textures/clutter/cup.png"]);
+    let preview = dry(&req);
+    assert!(preview.entries.is_empty(), "{:?}", preview.entries);
+    let (plan, code) = foretold(d.path(), &req);
+    assert_eq!(code, 0);
+    assert_eq!(plan.len(), 2, "{plan:?}");
+    assert!(plan
+        .keys()
+        .all(|f| f.ends_with("cup.dds") || f.ends_with("cup_n.dds")));
+}
+
+#[test]
+fn a_file_in_no_set_exits_2() {
+    for excluded in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        if excluded {
+            exclude_steel(&root);
+        } else {
+            let path = root.join("sdc-project.toml");
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::write(
+                &path,
+                text.replacen(
+                    "[project]",
+                    "[project]\nno_set=['textures/pbr/arm/steel.png']",
+                    1,
+                ),
+            )
+            .unwrap();
+        }
+        let before = disk(d.path());
+        let r = run(&selected(request(&root), &["textures/pbr/arm/steel.png"]));
+        assert_eq!(r.exit_code, 2, "{r:?}");
+        assert!(r.message.unwrap().contains("steel.png"));
+        assert_eq!(disk(d.path()), before);
+    }
+}
+
+#[test]
+fn a_lender_comes_along() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, normal, copy) = crate::pbr_export::vanilla_borrow(d.path());
+    let leaf = m
+        .items
+        .iter()
+        .find(|i| i.name == "leaf.png")
+        .unwrap()
+        .key
+        .clone();
+    m.decide(
+        &leaf,
+        sdc_gui::model::Answer::Alpha(engine::config::AlphaPolicy::Cutout),
+    );
+    for key in [&leaf[..], "landscape/rock01.png"] {
+        idle_long(&mut m);
+        m.decide(
+            key,
+            sdc_gui::model::Answer::Acknowledge(engine::codes::Code::CfgUnavailable),
+        );
+    }
+    let root = saved(m);
+    let r = run(&selected(request(&root), &[&leaf]));
+    assert_eq!(r.exit_code, 0, "{r:#?}");
+    assert!(normal.exists() && copy.exists());
+    assert!(
+        r.files.iter().all(|f| f.path.ends_with("leaf.dds")
+            || f.path == copy
+            || f.path
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("rock01")),
+        "{r:#?}"
+    );
+    assert_eq!(
+        r.files
+            .iter()
+            .filter_map(|f| f.set.as_ref())
+            .collect::<BTreeSet<_>>()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn the_folder_is_the_real_one() {
+    for flag in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let root = also(d.path());
+        let loc = d.path().join("location");
+        let path = root.join("sdc-project.toml");
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(
+            &path,
+            text.replacen("[project]\n", &project("also_location", &loc, ""), 1),
+        )
+        .unwrap();
+        let mut req = selected(request(&root), &["textures/clutter/cup.png"]);
+        req.out = flag.then(|| d.path().join("given"));
+        let pbr = req.out.as_ref().unwrap_or(&loc).join("Mod PBR");
+        let r = run(&req);
+        assert_eq!(r.roots.as_slice(), std::slice::from_ref(&pbr), "{r:?}");
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        assert!(pbr.join("textures/clutter/cup.dds").exists());
+        assert!(r
+            .files
+            .iter()
+            .all(|f| f.path.starts_with(&pbr) && f.set.as_deref() == Some("textures/clutter/cup")));
+        crate::command_check::protect(&root, &pbr);
+        let r = run(&req);
+        assert_eq!(r.exit_code, 2, "{r:?}");
+        assert!(r.message.unwrap().contains("target mod"));
+    }
+}
+
+#[test]
+fn a_dead_drive_elsewhere_holds_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let req = selected(wrong_slot(d.path(), &[]), &["textures/armor/plate.png"]);
+    let session = support::session();
+    let (send, seen) = std::sync::mpsc::channel();
+    session.cache().plan_requests.set(send).unwrap();
+    let mut m = AppModel::new(GuiSettings::default(), None, session);
+    m.scan_db = Some(d.path().join("scan.db"));
+    m.hold_slot_look = true;
+    let cancel = CancelToken::default();
+    let late = cancel.clone();
+    let (done, ended) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        if ended.recv_timeout(Duration::from_secs(20))
+            == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        {
+            late.cancel();
+        }
+    });
+    let r = export(&mut m, &req, cancel, &mut |_| {});
+    drop(done);
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    let requests: Vec<_> = seen
+        .try_iter()
+        .filter(|p| !p.plan_only && !p.dry_run)
+        .collect();
+    assert!(!requests.is_empty());
+    for req in requests {
+        let keys = req.write_only.unwrap();
+        assert_eq!(keys.len(), 1);
+        assert!(keys.first().unwrap().ends_with("/plate"));
+    }
+}
+
+fn saving(mut req: ExportRequest, settings: &[&str]) -> ExportRequest {
+    req.settings.set = settings.iter().map(|s| s.to_string()).collect();
+    let mut raw = serde_json::to_value(req).unwrap();
+    raw["save"] = json!(true);
+    serde_json::from_value(raw).unwrap()
+}
+
+const BOTH: &[&str] = &["encoder.effort=fast", "set:cup.shader=pbr"];
+
+#[test]
+fn a_file_changed_meanwhile_is_kept() {
+    for name in ["sdc-project.toml", "sdc.toml"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        let changed = root.join(name);
+        let mut before = disk(d.path());
+        let mut once = false;
+        let r = told(&saving(request(&root), BOTH), &mut |msg| {
+            if !once
+                && matches!(
+                    msg,
+                    FromProgram::Progress {
+                        phase: RunPhase::Checking,
+                        ..
+                    }
+                )
+            {
+                once = true;
+                let mut text = std::fs::read_to_string(&changed).unwrap();
+                text.push_str("\n# other editor\n");
+                std::fs::write(&changed, text).unwrap();
+                before = disk(d.path());
+            }
+        });
+        assert!(once);
+        assert_eq!(r.exit_code, 1, "{r:?}");
+        assert!(r.message.unwrap().contains(name));
+        assert_eq!(disk(d.path()), before);
+    }
+}
+
+#[test]
+fn a_read_only_project_exits_1() {
+    for name in ["sdc-project.toml", "sdc.toml"] {
+        for broken in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let root = clean(d.path());
+            let path = root.join(name);
+            let permissions = std::fs::metadata(&path).unwrap().permissions();
+            if broken {
+                std::fs::write(&path, "[broken\n").unwrap();
+            } else {
+                let mut ro = permissions.clone();
+                ro.set_readonly(true);
+                std::fs::set_permissions(&path, ro).unwrap();
+            }
+            let before = disk(d.path());
+            let r = run(&saving(request(&root), BOTH));
+            std::fs::set_permissions(&path, permissions).unwrap();
+            assert_eq!(r.exit_code, 1, "{r:?}");
+            assert!(r.message.unwrap().contains(name));
+            assert_eq!(disk(d.path()), before);
+        }
+    }
+}
+
+#[test]
+fn an_open_window_notices_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let mut m = model();
+    m.open_folder(root.clone());
+    idle_long(&mut m);
+    m.project.as_mut().unwrap().set_preset(Some("cs-compact"));
+    let r = run(&saving(request(&root), &["encoder.effort=fast"]));
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(m.save(), Err(sdc_gui::project::SaveError::ChangedOnDisk));
+    assert!(matches!(
+        m.dialog,
+        Some(sdc_gui::model::Dialog::ExternalChange(_))
+    ));
+    assert_eq!(
+        m.project.as_ref().unwrap().preset().as_deref(),
+        Some("cs-compact")
+    );
+}
+
+#[test]
+fn cancel_before_save_keeps_both_documents() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let before = disk(d.path());
+    let token = CancelToken::default();
+    let r = export(
+        &mut model(),
+        &saving(request(&root), BOTH),
+        token.clone(),
+        &mut |msg| {
+            if matches!(
+                msg,
+                FromProgram::Progress {
+                    phase: RunPhase::Checking,
+                    ..
+                }
+            ) {
+                token.cancel();
+            }
+        },
+    );
+    assert_eq!(r.exit_code, 1);
+    assert!(r.message.unwrap().contains("before saving"));
+    assert_eq!(disk(d.path()), before);
+}
+
+#[test]
+fn a_late_edit_beats_each_document_save() {
+    for name in ["sdc.toml", "sdc-project.toml"] {
+        let d = tempfile::tempdir().unwrap();
+        let root = clean(d.path());
+        let changed = root.join(name);
+        let other = root.join("sdc-project.toml");
+        let sets = std::fs::read(&other).unwrap();
+        let at = changed.clone();
+        let _hook = engine::publish::on_before_swap(&changed, move || {
+            std::fs::write(&at, "# late edit\n").unwrap()
+        });
+        let r = run(&saving(request(&root), BOTH));
+        assert_eq!(r.exit_code, 1, "{r:?}");
+        assert_eq!(std::fs::read_to_string(changed).unwrap(), "# late edit\n");
+        assert!(r.files.is_empty());
+        let why = r.message.unwrap();
+        assert!(why.contains(name), "{why}");
+        if name == "sdc.toml" {
+            assert_eq!(std::fs::read(&other).unwrap(), sets);
+        } else {
+            assert!(why.contains("sdc.toml") && why.contains("saved"), "{why}");
+            assert!(std::fs::read_to_string(root.join("sdc.toml"))
+                .unwrap()
+                .contains("fast"));
+        }
+    }
+}
+
+#[test]
+fn save_cancellation_knows_what_was_written() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let mut req = saving(selected(request(&root), &["textures/clutter/cup.png"]), &[]);
+    req.settings.target = Some(engine::config::Target::Vanilla);
+    let token = CancelToken::default();
+    let mut checking = false;
+    let r = export(&mut model(), &req, token.clone(), &mut |msg| {
+        if let FromProgram::Progress { phase, .. } = msg {
+            if phase == RunPhase::Checking {
+                checking = true;
+            }
+            if checking && phase == RunPhase::Opening {
+                token.cancel();
+            }
+        }
+    });
+    assert_eq!(r.exit_code, 1, "{r:?}");
+    assert!(r.message.as_ref().unwrap().contains("saved"), "{r:?}");
+    assert!(r.files.is_empty() && !r.notes.iter().any(|n| n.contains("out of date")));
+    assert!(std::fs::read_to_string(root.join("sdc.toml"))
+        .unwrap()
+        .contains("vanilla"));
+}
+
+#[test]
+fn manual_wire_asks_for_no_project_or_set() {
+    let d = tempfile::tempdir().unwrap();
+    let missing = d.path().join("no-project");
+    let input = d.path().join("a.png");
+    support::colour(&input, 97);
+    let mut req = request(&missing);
+    req.files.push(input);
+    req.out = Some(d.path().join("out"));
+    req.settings.set.push("subtype=diffuse".into());
+    req.flags.validate = true;
+    let mut json = serde_json::to_value(&req).unwrap();
+    json["manual"] = serde_json::json!({"ignore_suffixes":true});
+    let req = serde_json::from_value(json).unwrap();
+    let mut planned = 0;
+    let r = told(&req, &mut |m| {
+        if let FromProgram::Event(e) = m {
+            match &e.kind {
+                engine::events::EventKind::SetResolved { .. } => panic!("a set was made"),
+                engine::events::EventKind::FilePlanned { job } => {
+                    planned += 1;
+                    assert!(job.suggestions.is_empty());
+                }
+                _ => {}
+            }
+        }
+    });
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(planned, 1);
+    assert!(r.validated && matches!(r.run, engine::command_wire::RunTotals::Plain { .. }));
+    assert!(d.path().join("out/a.dds").exists());
+}
+
+#[test]
+fn named_choices_are_only_for_the_run() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    support::colour(&root.join("textures/clutter/extra.png"), 91);
+    support::colour(&root.join("textures/clutter/other.png"), 93);
+    let req = selected(request(&root), &["textures/clutter/extra.png"]);
+    for r in [dry(&req), run(&req)] {
+        assert!(
+            !r.choices.is_empty() && r.choices.iter().all(|c| c.key.ends_with("extra.png")),
+            "{:?}",
+            r.choices
+        );
+    }
+}
+
+#[test]
+fn named_flags_leave_window_cleanup_and_recording_on_the_rest() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("textures");
+    for stem in ["iron", "steel"] {
+        support::colour(&root.join(format!("{stem}.png")), 91);
+        support::flat(&root.join(format!("{stem}_n.png")));
+    }
+    let text =
+        "[files.'iron.png']\nsubtype='pbr_albedo'\nformat='bc7'\ncolor.tag='unorm'\nencoder.bc1_weights='channel'\n";
+    std::fs::write(root.join("sdc.toml"), text).unwrap();
+    std::fs::write(
+        root.join("sdc-project.toml"),
+        "[[sets]]\nid='iron'\nshader='pbr'\n[[sets]]\nid='steel'\nshader='pbr'\n",
+    )
+    .unwrap();
+    let mut req = selected(request(&root), &["steel_n.png"]);
+    req.out = Some(d.path().join("out"));
+    req.settings.set.push("encoder.effort=fast".into());
+    let mut m = model();
+    let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    let doc = m.project.as_ref().unwrap();
+    for field in ["format", "color.tag", "encoder.bc1_weights"] {
+        assert_eq!(
+            doc.file_value("iron.png", field),
+            None,
+            "{field} {}",
+            doc.text()
+        );
+    }
+    assert_eq!(
+        doc.file_value("iron_n.png", "subtype"),
+        Some(json!("pbr_normal")),
+        "{}",
+        doc.text()
+    );
+    assert_eq!(doc.file_value("steel_n.png", "subtype"), None);
+    assert_eq!(
+        std::fs::read_to_string(root.join("sdc.toml")).unwrap(),
+        text
+    );
+    let files = records(&d.path().join("out"));
+    let normal = files
+        .iter()
+        .find(|(_, _, p)| p.ends_with("steel_n.dds"))
+        .unwrap();
+    assert_eq!(normal.1["profile"]["subtype"], "normal");
+}
+
+#[test]
+fn save_baseline_leaves_named_types_to_the_engine() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("Mod");
+    support::colour(&root.join("steel.png"), 91);
+    let mut req = selected(request(&root), &["steel.png"]);
+    req.settings.target = Some(engine::config::Target::Cs);
+    req.save = true;
+    req.dry_run = true;
+    req.out = Some(d.path().join("out"));
+    // A window recording would add a replan only to the untyped file's baseline.
+    let plans = |config: &str| {
+        std::fs::write(root.join("sdc.toml"), config).unwrap();
+        let mut m = model();
+        let r = export(&mut m, &req, CancelToken::default(), &mut |_| {});
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        m.plan_marks().1
+    };
+    assert_eq!(plans(""), plans("[files.'steel.png']\nsubtype='diffuse'\n"));
+}
+
+#[test]
+fn manual_wire_rejects_bad_inputs_before_loading_any() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    support::colour(&root.join("good.png"), 95);
+    std::fs::write(root.join("note.txt"), "hello").unwrap();
+    let mut req = request(root);
+    req.out = Some(root.join("out"));
+    req.manual = Some(engine::command_wire::Manual {
+        ignore_suffixes: false,
+    });
+    for name in ["note.txt", "missing.dds", "missing"] {
+        req.files = vec![root.join("good.png"), root.join(name)];
+        for dry in [false, true] {
+            req.dry_run = dry;
+            let mut started = false;
+            let r = told(&req, &mut |m| started |= matches!(m, FromProgram::Event(_)));
+            assert_eq!(r.exit_code, 2, "{r:?}");
+            assert!(
+                !started
+                    && r.message.as_ref().unwrap().contains(name)
+                    && !root.join("out").exists()
+            );
+        }
     }
 }

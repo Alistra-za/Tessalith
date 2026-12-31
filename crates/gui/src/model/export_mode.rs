@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 
 /// Set before `open_folder` and left as it is until the model is dropped: no cached view is keyed by it.
+#[derive(Default)]
 pub struct ExportMode {
     /// `-o`, absolute: the export folder and the Also export location in one, whatever the project saved.
     pub out: Option<PathBuf>,
@@ -19,10 +20,51 @@ pub struct ExportMode {
     pub events: Option<Sender<EngineEvent>>,
     /// Replace files Tessalith did not write (`OverwriteScope::Foreign`).
     pub foreign: bool,
-    /// Encode the outputs of an older encode version again (`EvScope::All`).
-    pub ev: bool,
+    pub ev: engine::api::EvScope,
+    pub flags: engine::command_wire::RunFlags,
+    pub settings: ExportSettings,
     /// What the JSON and copy finishers may replace.
     pub approvals: Approvals,
+}
+
+/// Resolve the file and parse the overrides once, before the opening plan.
+#[derive(Default)]
+pub struct ExportSettings {
+    /// After --save, the same engine type decisions apply but the document now supplies the values.
+    pub(super) saved: bool,
+    pub(super) files: BTreeSet<String>,
+    /// A shader flag chooses the type policy of every member, without extending file overrides.
+    pub(super) shader_sets: BTreeSet<String>,
+    pub(super) target: Option<engine::config::Target>,
+    pub(super) preset: Option<String>,
+    pub(super) preset_file: Option<PathBuf>,
+    pub(super) set: Vec<engine::overrides::SetOverride>,
+}
+
+impl TryFrom<&engine::command_wire::RunSettings> for ExportSettings {
+    type Error = String;
+
+    fn try_from(s: &engine::command_wire::RunSettings) -> Result<Self, String> {
+        let (preset, preset_file) = match &s.preset {
+            Some(p) if p.to_ascii_lowercase().ends_with(".toml") => {
+                (engine::presets::preset_file_id(p)?, Some(PathBuf::from(p)))
+            }
+            id => (id.clone(), None),
+        };
+        Ok(Self {
+            saved: false,
+            files: BTreeSet::new(),
+            shader_sets: BTreeSet::new(),
+            target: s.target,
+            preset,
+            preset_file,
+            set: s
+                .set
+                .iter()
+                .map(|s| engine::overrides::parse_set(s))
+                .collect::<Result<_, _>>()?,
+        })
+    }
 }
 
 /// Tests: what `AppModel::before_finishers` and `before_walk` run once.
@@ -55,10 +97,19 @@ impl AppModel {
     /// tile images are not waited for: they are only shown. Of a look at the slot paths only the answers count that a
     /// question or a note needs.
     pub fn settled(&self) -> bool {
-        !self.working()
-            && !self.export_queued()
-            && !self.known_pending
-            && !super::slot_paths::look_due(self)
+        self.plan_settled() && !super::slot_paths::look_due(self)
+    }
+
+    pub(super) fn plan_settled(&self) -> bool {
+        !self.working() && !self.export_queued() && !self.known_pending
+    }
+
+    /// A temporary project-wide mode or preset must not change another set's shared JSON.
+    pub(super) fn keep_shared_json(&self) -> bool {
+        self.export_mode.as_ref().is_some_and(|mode| {
+            let s = &mode.settings;
+            !s.files.is_empty() && (s.target.is_some() || s.preset.is_some())
+        })
     }
 
     /// The export reached its end: every file is written, and an Also export's folders are walked.
@@ -66,19 +117,101 @@ impl AppModel {
         self.export.finished
     }
 
+    pub(super) fn has_run_settings(&self) -> bool {
+        self.export_mode.as_ref().is_some_and(|mode| {
+            let s = &mode.settings;
+            s.saved || s.target.is_some() || s.preset.is_some() || !s.set.is_empty()
+        })
+    }
+
+    /// File flags leave the rest of the plan to the window, including other sets' shared JSON entries.
+    pub(super) fn uses_engine_types(&self, key: &str) -> bool {
+        self.export_mode.as_ref().is_some_and(|mode| {
+            let files = &mode.settings.files;
+            !files.is_empty()
+                && self.has_run_settings()
+                && self.item(key).is_some_and(|i| {
+                    i.set_key
+                        .as_ref()
+                        .is_some_and(|set| mode.settings.shader_sets.contains(set))
+                        || i.export_inputs()
+                            .any(|p| files.contains(&engine::publish::path_key(p)))
+                })
+        })
+    }
+
+    /// The first plan already used the picks for joins. Give the JSON writers the same picks, under
+    /// their full ids, without the follow-up edits that a change in the window would make.
+    pub(super) fn apply_run_shaders(
+        &mut self,
+        view: &super::items::PlanView,
+    ) -> Result<(), crate::worker::PlanFailure> {
+        let Some(mode) = &mut self.export_mode else {
+            return Ok(());
+        };
+        let (picks, stale) = engine::api::match_shaders(
+            &view.output_root,
+            view.sets.iter().map(|s| &s.key),
+            &BTreeMap::new(),
+            &mode.settings.set,
+        );
+        if let Some(id) = stale.first() {
+            return Err(crate::worker::PlanFailure {
+                message: format!("--set set:{id}.shader: no set named '{id}' in this project"),
+                exit_code: 2,
+            });
+        }
+        if !mode.settings.files.is_empty() && !mode.settings.saved {
+            mode.settings.shader_sets = picks.keys().cloned().collect();
+        }
+        if let Some(doc) = &mut self.sets_doc {
+            for (key, shader) in picks {
+                doc.set_shader(&engine::sets::set_id(&view.output_root, &key), Some(shader));
+            }
+        }
+        Ok(())
+    }
+
     /// The `[files]` settings the app made by itself since `sdc.toml` was read, by full key and field. Compared with the
     /// text as read, never with the file: another program's later edit is none.
     pub fn choices_made(&self) -> Vec<Choice> {
-        let Some(doc) = self.project.as_ref() else {
-            return vec![];
-        };
-        let (mut read, now) = (file_settings(doc.saved_text()), file_settings(&doc.text()));
-        let mut made: BTreeMap<_, _> = now
-            .into_iter()
-            .filter(|(at, value)| read.remove(at).as_ref() != Some(value))
-            .map(|(at, value)| (at, Some(value)))
-            .collect();
-        made.extend(read.into_keys().map(|at| (at, None)));
+        let mut made = BTreeMap::new();
+        let selected = self
+            .export_mode
+            .as_ref()
+            .is_some_and(|mode| !mode.settings.files.is_empty());
+        if !self.has_run_settings() || selected {
+            if let Some(doc) = self.project.as_ref() {
+                let mut read = file_settings(doc.saved_text());
+                for (at, value) in file_settings(&doc.text()) {
+                    if read.remove(&at).as_ref() != Some(&value) {
+                        made.insert(at, Some(value));
+                    }
+                }
+                made.extend(read.into_keys().map(|at| (at, None)));
+            }
+        }
+        if self.has_run_settings() {
+            use super::items::{ItemKind, ItemStatus};
+            for item in &self.items {
+                let own = matches!(item.kind, ItemKind::Image | ItemKind::Dds)
+                    && !matches!(
+                        item.status,
+                        ItemStatus::PackedInto(_) | ItemStatus::Skipped(_)
+                    );
+                let Some(job) = item.job.as_ref().filter(|_| own) else {
+                    continue;
+                };
+                if selected && !self.uses_engine_types(&item.key) {
+                    continue;
+                }
+                for (field, value) in self.automatic_values(&item.key, job) {
+                    if value.is_some() {
+                        made.insert((item.key.clone(), field.into()), value);
+                    }
+                }
+            }
+        }
         let choice = |((key, field), value)| Choice { key, field, value };
         made.into_iter().map(choice).collect()
     }

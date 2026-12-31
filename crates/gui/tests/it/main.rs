@@ -86,6 +86,8 @@ mod column_widths;
 mod command_check;
 #[path = "../command_run.rs"]
 mod command_run;
+#[path = "../command_status.rs"]
+mod command_status;
 #[path = "../complex_grass.rs"]
 mod complex_grass;
 #[path = "../contrast.rs"]

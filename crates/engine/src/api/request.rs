@@ -96,6 +96,8 @@ pub struct SharedRoughness {
 /// `output {path, on_existing}` batch settings.
 #[derive(Debug, Clone)]
 pub struct BatchRequest {
+    /// Independent images without project or set operations.
+    pub manual: Option<crate::command_wire::Manual>,
     pub inputs: Vec<PathBuf>,
     pub output_root: PathBuf,
     /// `--target`. `None` lets the project config, then the user config, then the selected preset decide, and
@@ -125,6 +127,9 @@ pub struct BatchRequest {
     /// (Note PV).
     pub plan_only: bool,
     pub overrides: Vec<SetOverride>,
+    /// Absolute path keys that may take a command-line file setting. Empty means all inputs.
+    /// Separate from write_only, since a selected set must still export its other members.
+    pub override_files: BTreeSet<String>,
     pub accept: AcceptSuggestions,
     pub allow: BTreeSet<Code>,
     /// Per-file acknowledgements (DECISIONS N2): `[files]` key → codes. Merged with the project config's
@@ -281,6 +286,7 @@ impl BatchRequest {
     /// `export` is the export folder; the request plans under `set_export`'s output root inside it (Note HQ1).
     pub fn new(inputs: Vec<PathBuf>, export: PathBuf, target: Target) -> Self {
         let mut r = BatchRequest {
+            manual: None,
             inputs,
             output_root: PathBuf::new(),
             target: Some(target),
@@ -293,6 +299,7 @@ impl BatchRequest {
             project_skips: vec![],
             plan_only: false,
             overrides: vec![],
+            override_files: BTreeSet::new(),
             accept: AcceptSuggestions::None,
             allow: BTreeSet::new(),
             file_allow: BTreeMap::new(),
@@ -358,7 +365,8 @@ impl BatchRequest {
     // A conversion has one output root. Inspection can still list unrelated folders (Note TI1).
     pub(super) fn check_prefixes(&self) -> Result<(), EngineError> {
         // `prepare` names an input that doesn't exist; its prefix would only hide that.
-        if self.inputs.len() < 2 || self.inputs.iter().any(|i| !i.exists()) {
+        if self.manual.is_some() || self.inputs.len() < 2 || self.inputs.iter().any(|i| !i.exists())
+        {
             return Ok(());
         }
         let export = self.export_root.as_ref().unwrap_or(&self.output_root);
@@ -432,6 +440,7 @@ impl BatchRequest {
         let mut h = Sink(Default::default());
         // Destructured, so a new field fails to compile until it is hashed or left out on purpose.
         let BatchRequest {
+            manual,
             inputs,
             output_root,
             target,
@@ -445,6 +454,7 @@ impl BatchRequest {
             project_skips: _,
             plan_only,
             overrides,
+            override_files,
             accept,
             allow,
             file_allow,
@@ -489,7 +499,10 @@ impl BatchRequest {
             folder_guard: _,
             shown: _,
         } = self;
-        let fields: [&dyn std::fmt::Debug; 42] = [
+        if let Some(mode) = manual {
+            let _ = write!(h, "{mode:?};");
+        }
+        let fields: [&dyn std::fmt::Debug; 43] = [
             inputs,
             output_root,
             target,
@@ -500,6 +513,7 @@ impl BatchRequest {
             project_config,
             plan_only,
             overrides,
+            override_files,
             accept,
             allow,
             file_allow,

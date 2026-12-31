@@ -1541,7 +1541,7 @@ fn drop_used(phases: &mut [(Phase, BatchSummary)], next: &Plan) {
     }
 }
 
-/// Note PX: puts each file an Also export of `base`, a dry run, would write into `list`, and says nothing. An error of a
+/// Note PX: lists the files of an Also dry run and returns the lines common to its phases. An error of a
 /// later phase is an error here too, because the list would lack that folder.
 pub(crate) fn list_phases(
     engine: &Engine,
@@ -1550,7 +1550,7 @@ pub(crate) fn list_phases(
     spec: &AlsoSpec,
     list: &mut Listing,
     cancel: &CancelToken,
-) -> Result<(), Stopped> {
+) -> Result<Vec<String>, Stopped> {
     let sink: Arc<dyn EventSink> = Arc::new(NullSink);
     let rep = Reporter::new(sink.clone(), new_batch_id());
     let recorder = |_: usize, inner: Arc<dyn EventSink>| inner;
@@ -1566,7 +1566,7 @@ pub(crate) fn list_phases(
         Some(list),
     )?;
     let Some((_, message, code)) = s.error else {
-        return Ok(());
+        return Ok(s.helper_lines);
     };
     Err(Stopped {
         error: match code {

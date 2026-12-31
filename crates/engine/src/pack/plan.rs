@@ -40,7 +40,7 @@ fn list(paths: &[PathBuf]) -> String {
 
 /// The raw-map role of an input file, from its name (spec §4.4).
 pub fn raw_role(f: &InputFile) -> Option<RawMap> {
-    if f.kind != InputKind::Image {
+    if !f.kind.is_image() {
         return None;
     }
     let stem = f.rel.file_stem()?.to_string_lossy().into_owned();
@@ -75,7 +75,7 @@ pub(crate) fn virtual_input_as(first: &InputFile, suffix: &str) -> InputFile {
         rel: first.rel.with_file_name(&file),
         game_path,
         output: first.output.with_file_name(format!("{stem}.dds")),
-        kind: InputKind::Image,
+        kind: InputKind::Virtual,
         real_rel: None,
     }
 }
@@ -284,7 +284,7 @@ fn joined_helper_names(
         .iter()
         .map(|&i| &files[i])
         .filter(|f| {
-            f.kind == InputKind::Image
+            f.kind.is_image()
                 && !own(f)
                 && crate::policy::helper_requested(ctx, f)
                     .role
@@ -311,7 +311,7 @@ fn shared_stand_in(set: &TextureSet, files: &[InputFile], f: &InputFile) -> Opti
     let anchor = members
         .clone()
         .find(|m| source_base(&m.rel).to_lowercase() == key_base)
-        .or_else(|| members.clone().find(|m| m.kind == InputKind::Image))
+        .or_else(|| members.clone().find(|m| m.kind.is_image()))
         .or_else(|| members.next())?;
     let stem = anchor.rel.file_stem().unwrap_or_default().to_string_lossy();
     let ext = f.rel.extension().unwrap_or_default().to_string_lossy();
@@ -771,7 +771,7 @@ fn prepacked_image<'a>(
     files: &'a [InputFile],
 ) -> Option<&'a InputFile> {
     set.members.iter().map(|&i| &files[i]).find(|f| {
-        f.kind == InputKind::Image
+        f.kind.is_image()
             && raw_role(f).is_none()
             && matches!(
                 split_suffix_with(
@@ -1330,7 +1330,7 @@ pub fn skin_f_candidate(ctx: &ResolveCtx, set: &TextureSet, f: &InputFile) -> bo
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    f.kind == InputKind::Image
+    f.kind.is_image()
         && split_suffix_with(&stem, ctx.registry.alias_table())
             .suffix
             .as_deref()
@@ -1519,7 +1519,7 @@ pub fn plan_packing(
             let f = &files[i];
             // Images only: a re-encoded raw-map DDS keeps its old behaviour (no part in packing). The job's role comes
             // first: a hand-set `helper.role` (Note DY) overrides the name's.
-            let image = f.kind == InputKind::Image;
+            let image = f.kind.is_image();
             let by_name = || {
                 raw_role(f).or_else(|| {
                     // A failed or cancelled file has no job, so a skin `_f` is recognised by the same test as policy.
@@ -2099,7 +2099,7 @@ pub fn plan_packing(
                                 .get_or_init(|| {
                                     visit!(PackBuilds, 1);
                                     let mut by_path: HashMap<&Path, &InputFile> = HashMap::new();
-                                    for f in files.iter().filter(|f| f.kind == InputKind::Image) {
+                                    for f in files.iter().filter(|f| f.kind.is_image()) {
                                         visit!(PackImages, 1);
                                         by_path.entry(f.path.as_path()).or_insert(f);
                                     }

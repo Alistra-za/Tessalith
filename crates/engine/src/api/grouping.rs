@@ -8,7 +8,7 @@ use crate::codes::Code;
 use crate::config::*;
 use crate::discover::{InputFile, InputKind};
 use crate::group::{group_only_with, join_detail_n, join_skin_wet, member_split, TextureSet};
-use crate::overrides::{FileScopes, GlobHits, Scope};
+use crate::overrides::{FileScopes, GlobHits, Scope, SetOverride};
 use crate::pack;
 use crate::policy::*;
 use crate::presets::*;
@@ -29,6 +29,7 @@ pub(crate) struct GroupInputs<'a> {
 }
 
 /// The sets of a plan's files, and what making them worked out.
+#[derive(Default)]
 pub(crate) struct Grouping {
     pub(crate) file_scopes: FileScopes,
     pub(crate) hand: Vec<Option<crate::helper::HelperRole>>,
@@ -92,6 +93,7 @@ pub(crate) fn group_files(
     };
     let mut file_scopes = FileScopes {
         root: scope_root.map(Path::to_path_buf),
+        override_files: req.override_files.clone(),
         overrides: file_overrides,
         allow: file_allow,
         skin_pinned,
@@ -264,7 +266,7 @@ pub(crate) fn waiting_images(
                     pack::plan::raw_role(f).is_some() || pack::plan::is_skin_f(ctx, &predicted, f)
                 }
             };
-            if f.kind == InputKind::Image && writes_nothing {
+            if f.kind.is_image() && writes_nothing {
                 waits.insert(f.path.clone());
             }
         }
@@ -282,7 +284,8 @@ pub(crate) fn skin_fuzz(ctx: &ResolveCtx, set: &TextureSet, files: &[InputFile])
 
 /// Note DY: an image's hand-set `helper.role`.
 pub(crate) fn hand_role(ctx: &ResolveCtx, f: &InputFile) -> Option<crate::helper::HelperRole> {
-    (f.kind == InputKind::Image)
+    f.kind
+        .is_image()
         .then(|| crate::policy::helper_requested(ctx, f).role)
         .flatten()
 }
@@ -476,7 +479,7 @@ pub(crate) fn set_is_pbr(target: Target, set: &TextureSet, files: &[InputFile]) 
     let &first = set
         .members
         .iter()
-        .find(|&&i| files[i].kind == InputKind::Image)
+        .find(|&&i| files[i].kind.is_image())
         // Note FI2: an all-DDS set resolves too; `first` only feeds `is_pbr_set`'s game path.
         .or_else(|| set.members.first())?;
     Some(is_pbr_set(&SuggestContext {
@@ -514,8 +517,23 @@ pub(crate) fn explicit_shaders(
     req: &BatchRequest,
     sets: &[TextureSet],
 ) -> (BTreeMap<String, Shader>, Vec<String>) {
-    let gui = req.set_shaders.iter().map(|(k, s)| (k, *s, false));
-    let cli = req.overrides.iter().filter_map(|o| match &o.scope {
+    match_shaders(
+        &req.output_root,
+        sets.iter().map(|s| &s.key),
+        &req.set_shaders,
+        &req.overrides,
+    )
+}
+
+/// The planner and the project's JSON writers must resolve short ids and repeated picks alike.
+pub fn match_shaders<'a>(
+    root: &Path,
+    keys: impl ExactSizeIterator<Item = &'a String> + Clone,
+    saved: &BTreeMap<String, Shader>,
+    overrides: &[SetOverride],
+) -> (BTreeMap<String, Shader>, Vec<String>) {
+    let gui = saved.iter().map(|(k, s)| (k, *s, false));
+    let cli = overrides.iter().filter_map(|o| match &o.scope {
         Scope::Set(id) => Some((
             id,
             serde_json::from_value::<Shader>(o.value.clone()).ok()?,
@@ -531,13 +549,13 @@ pub(crate) fn explicit_shaders(
     }
     // Folded set id → its sets, so a choice finds its sets without testing every set. A short slice (one renamed set,
     // a fast re-plan's one set) is cheaper to test directly than to index.
-    let by_id = (sets.len() >= SHADER_INDEX_FROM).then(|| {
+    let by_id = (keys.len() >= SHADER_INDEX_FROM).then(|| {
         visit!(ShaderBuilds, 1);
-        let mut by_id: HashMap<String, Vec<&TextureSet>> = HashMap::new();
-        for s in sets {
+        let mut by_id: HashMap<String, Vec<&String>> = HashMap::new();
+        for key in keys.clone() {
             visit!(ExplicitShaders, 1);
-            let id = crate::sets::fold_id(&crate::sets::set_id(&req.output_root, &s.key));
-            by_id.entry(id).or_default().push(s);
+            let id = crate::sets::fold_id(&crate::sets::set_id(root, key));
+            by_id.entry(id).or_default().push(key);
         }
         by_id
     });
@@ -546,25 +564,25 @@ pub(crate) fn explicit_shaders(
         let mut hit = false;
         let folded = crate::sets::fold_id(id);
         if let Some(by_id) = &by_id {
-            for s in by_id.get(&folded).into_iter().flatten() {
-                out.insert(s.key.clone(), shader);
+            for &key in by_id.get(&folded).into_iter().flatten() {
+                out.insert(key.clone(), shader);
                 hit = true;
             }
         } else {
-            for s in sets {
+            for key in keys.clone() {
                 visit!(ExplicitShaders, 1);
-                let own = crate::sets::fold_id(&crate::sets::set_id(&req.output_root, &s.key));
+                let own = crate::sets::fold_id(&crate::sets::set_id(root, key));
                 if own == folded {
-                    out.insert(s.key.clone(), shader);
+                    out.insert(key.clone(), shader);
                     hit = true;
                 }
             }
         }
         if tail_match && !id.contains('/') {
             let tail = format!("/{}", crate::sets::fold_id(id));
-            visit!(ExplicitShaders, sets.len());
-            for s in sets.iter().filter(|s| s.key.ends_with(&tail)) {
-                out.insert(s.key.clone(), shader);
+            visit!(ExplicitShaders, keys.len());
+            for key in keys.clone().filter(|k| k.ends_with(&tail)) {
+                out.insert(key.clone(), shader);
                 hit = true;
             }
         }

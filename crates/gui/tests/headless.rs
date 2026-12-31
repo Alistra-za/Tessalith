@@ -146,7 +146,7 @@ impl Program {
 }
 
 fn request(protocol: u32, req: &ExportRequest) -> Vec<u8> {
-    let command = Command::Export(req.clone());
+    let command = Command::Export(Box::new(req.clone()));
     let mut line = vec![];
     write_frame(&mut line, &ToProgram::Request { protocol, command }).unwrap();
     line
@@ -195,6 +195,11 @@ fn export_of(folder: &Path) -> ExportRequest {
         accept_questions: false,
         overwrite_foreign: false,
         ev: false,
+        files: vec![],
+        manual: None,
+        save: false,
+        flags: Default::default(),
+        settings: Default::default(),
     }
 }
 

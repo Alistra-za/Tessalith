@@ -557,6 +557,43 @@ fn set_scopes_rank_by_specificity_not_command_line_order() {
 }
 
 #[test]
+fn accept_suggestions_help_explains_both_values() {
+    let o = Fx::new()
+        .sdc()
+        .args(["convert", "--help"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0);
+    let help = text(&o.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        help.contains(
+            "none leaves suggested types waiting. high accepts only High-confidence types"
+        ),
+        "{help}"
+    );
+}
+
+#[test]
+fn a_suggested_type_names_the_flag_that_accepts_it() {
+    let fx = Fx::new();
+    fx.normal("wall_n.png");
+    let o = fx
+        .sdc()
+        .arg("convert")
+        .arg(fx.p("in/textures/a/wall_n.png"))
+        .arg("-o")
+        .arg(fx.p("out"))
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 1);
+    let summary = text(&o.stderr);
+    assert!(summary.contains("SUG-LOW-CONFIDENCE type 'normal' is only suggested (_n, non-PBR set). Accept it with --accept-suggestions high"), "{summary}");
+}
+
+#[test]
 fn accepted_suggestion_loses_to_rules_which_lose_to_set() {
     let fx = Fx::new();
     fx.normal("wall_n.png");

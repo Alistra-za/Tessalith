@@ -9,6 +9,8 @@
 - Fixed: Pack no longer refuses to write an archive again when its bytes haven't changed, just because another name's record lists it for Create.
 - Fixed: The Pack question says when another pack record can't be read, and still names Create after a stopped replacement.
 - Fixed: On the Archives page, dropping a file or an archive no longer cancels a dropped or chosen Mod folder that is still being checked, and **Open folder** says so when it can't look.
+- Improved: `sdc export` can export the sets of named files with the project's mesh scan, try settings for one run, keep them with `--save` or compress pictures one at a time with `--manual`.
+- New: `sdc status` shows why a texture failed, lists open questions and checks for clashes even before you choose an export folder. With a folder it also shows which files need exporting.
 - New: `sdc nif shape` puts a static shape from Blender into a mesh, from an `.npz` file with its vertices and triangles: `--replace` gives a shape of the mesh a new form, `--like` adds a shape that looks like one it has. The manual has the Blender script.
 - New: `sdc nif shape` also takes skinned shapes, armour and bodies, with the weights of the `.npz` file: `--replace` and `--like` as for static ones, the bones found by name. FaceGen heads are not among them.
 - New: `sdc nif move` puts nodes and shapes under another node; they stay where they are in the world. `--as-skeleton` moves every bone of an animated mesh to where its skeleton has it, which repairs what `check` warns about.

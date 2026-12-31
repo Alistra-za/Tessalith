@@ -67,28 +67,28 @@ fn the_arguments_of_the_command() {
     let (code, out, _) = b.run(&["export", "--help"]);
     assert_eq!(code, 0);
     for flag in [
+        "unless you pass --save",
+        "whole sets",
         "-o, --output",
         "--dry-run",
         "--accept-questions",
         "--overwrite-foreign",
         "--ev",
         "--encoder-version",
+        "--preset",
+        "--target",
+        "--set",
+        "--validate",
+        "--property",
+        "--jobs",
+        "--mem-budget",
         "--verbose",
         "--json",
     ] {
         assert!(out.contains(flag), "{flag}: {out}");
     }
     for (args, want) in [
-        (&["export"][..], "<FOLDER>"),
-        (&["export", "a", "b"], "unexpected argument 'b'"),
-        (
-            &["export", "a", "--set", "x=1"],
-            "unexpected argument '--set'",
-        ),
-        (
-            &["export", "a", "--ev", "--property", "bc7"],
-            "unexpected argument '--property'",
-        ),
+        (&["export"][..], "<INPUT>"),
         (
             &["export", "a", "--verbose", "--json"],
             "cannot be used with",
@@ -110,7 +110,7 @@ fn a_folder_it_cannot_use_is_a_usage_error() {
     let missing = format!("There is no folder {}", work.join("project").display());
     b.refuses(&["export", "project"], &missing);
     let file = b.at.join(r"project\a.txt");
-    let file = format!("There is no folder {}", file.display());
+    let file = format!("{} is not an image or a DDS file", file.display());
     b.refuses(&["export", r"..\project\a.txt"], &file);
     let drive = Path::new(project).ancestors().last().unwrap();
     let drive = drive.to_str().unwrap();
@@ -226,5 +226,231 @@ fn converts_text_is_unchanged() {
         "done: 0 converted, 1 up to date, 1 skipped (0 on purpose), 0 failed, validation off, 0 cancelled",
     ] {
         assert!(err.replace('/', "\\").contains(&line.replace('/', "\\")), "{line}\n{err}");
+    }
+}
+
+#[test]
+fn a_bad_flag_starts_no_program() {
+    let b = Bench::new();
+    for flags in [
+        &["--mem-budget", "0"][..],
+        &["--ev", "--property", "nonsense"],
+        &["--property", "bc7"],
+    ] {
+        let error = |verb| {
+            let (code, _, err) = b.run(&[&[verb, r"..\project"][..], flags].concat());
+            assert_eq!(code, 2, "{err}");
+            err.split("Usage:").next().unwrap().trim().to_string()
+        };
+        assert_eq!(error("export"), error("convert"), "{flags:?}");
+    }
+}
+
+#[test]
+fn a_bad_set_starts_no_program() {
+    let b = Bench::new();
+    let bad = [
+        "formt=bc1",
+        "file:**/a.png.subtype=norml",
+        "encoder.effort=wrong",
+        "set:iron.shader=no",
+    ];
+    let error = |verb| {
+        let mut args = vec![verb, r"..\project"];
+        for flag in bad {
+            args.extend(["--set", flag]);
+        }
+        let (code, _, err) = b.run(&args);
+        assert_eq!(code, 2);
+        for flag in bad {
+            assert!(err.contains(flag), "{err}");
+        }
+        err
+    };
+    assert_eq!(error("export"), error("convert"));
+}
+
+#[test]
+fn a_bad_preset_starts_no_program() {
+    let b = Bench::new();
+    for preset in ["cs-missing", "missing.toml"] {
+        let error = |verb| {
+            let (code, _, err) = b.run(&[verb, r"..\project", "--preset", preset, "--dry-run"]);
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains(preset), "{err}");
+            err
+        };
+        assert_eq!(error("convert"), error("export"));
+    }
+}
+
+#[test]
+fn invalid_preset_contents_start_no_program() {
+    let b = Bench::new();
+    for (name, body) in [
+        ("cycle", "base='cycle'"),
+        (
+            "glob",
+            "base='cs-quality'\n[[rules]]\nmatch={glob='['}\noverrides={}",
+        ),
+        ("profile", "base='cs-quality'\n[defaults]\nformat='invalid'"),
+    ] {
+        let path = format!("{name}.toml");
+        std::fs::write(
+            b.at.join("work").join(&path),
+            format!("schema_version=1\nid='{name}'\nversion='1.0.0'\n{body}\n"),
+        )
+        .unwrap();
+        let (code, _, why) = b.run(&["export", r"..\project", "--preset", &path]);
+        assert_eq!(code, 2);
+        assert!(
+            why.contains(&format!("--preset {path}")) && !why.contains("tessalith.exe"),
+            "{why}"
+        );
+    }
+}
+
+#[test]
+fn preset_errors_name_the_flag_in_both_commands() {
+    let b = Bench::new();
+    let presets = b.at.join("roaming/sdc/presets");
+    std::fs::create_dir_all(&presets).unwrap();
+    for path in [presets.join("installed.toml"), b.at.join("work/dup.toml")] {
+        std::fs::write(
+            path,
+            "schema_version=1\nid='mine'\nversion='1.0.0'\nbase='cs-quality'\n",
+        )
+        .unwrap();
+    }
+    for id in ["cs-missing", "", "dup.toml"] {
+        let why = |verb| b.run(&[verb, r"..\project", "--preset", id, "--dry-run"]);
+        let (code, _, err) = why("convert");
+        assert_eq!(why("export"), (code, String::new(), err.clone()));
+        assert!(
+            code == 2 && err.contains("--preset") && err.contains(id),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn files_of_two_projects_exit_2() {
+    let b = Bench::new();
+    for dir in ["a", "b"] {
+        std::fs::create_dir_all(b.at.join("work").join(dir)).unwrap();
+        std::fs::write(b.at.join("work").join(dir).join(format!("{dir}.png")), []).unwrap();
+    }
+    for (first, second, why) in [
+        ("a/a.png", "b/b.png", "same project"),
+        ("a", "b/b.png", "one folder"),
+        ("a", "b", "one folder"),
+    ] {
+        let (code, _, err) = b.run(&["export", first, second]);
+        assert_eq!(code, 2);
+        assert!(
+            err.contains(why)
+                && err.contains(first.split('/').next_back().unwrap())
+                && err.contains(second.split('/').next_back().unwrap()),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn a_request_too_long_is_refused() {
+    let b = Bench::new();
+    let file = "long-file-name.png";
+    std::fs::write(b.at.join("work").join(file), []).unwrap();
+    let mut args = vec![file; 1500];
+    args[0] = "export";
+    let (code, _, err) = b.run(&args);
+    assert_eq!(code, 2);
+    assert!(
+        err.contains("too long") && !err.contains("tessalith.exe"),
+        "{err}"
+    );
+}
+
+#[test]
+fn ignore_suffixes_without_a_type_exits_2() {
+    let b = Bench::new();
+    for flags in [&[][..], &["--set", "subtype:normal.format=bc7"]] {
+        let (code, _, err) = b.run(
+            &[
+                &[
+                    "export",
+                    "missing",
+                    "-o",
+                    "out",
+                    "--manual",
+                    "--ignore-suffixes",
+                ][..],
+                flags,
+            ]
+            .concat(),
+        );
+        assert_eq!(code, 2);
+        for word in ["--set subtype=diffuse", "normal", "generic_data"] {
+            assert!(err.contains(word), "{err}");
+        }
+    }
+}
+
+#[test]
+fn manual_refuses_options_that_need_a_project_or_another_file() {
+    let b = Bench::new();
+    for (flags, why) in [
+        (&["--ignore-suffixes"][..], "--manual"),
+        (&["--manual"], "-o"),
+        (
+            &["--manual", "-o", "out", "--save", "--target", "cs"],
+            "--save",
+        ),
+        (
+            &["--manual", "-o", "out", "--accept-questions"],
+            "--accept-questions",
+        ),
+        (
+            &["--manual", "-o", "out", "--set", "set:x.shader=pbr"],
+            "shader",
+        ),
+        (
+            &[
+                "--manual",
+                "-o",
+                "out",
+                "--set",
+                "file:x.png.helper.role=ao",
+            ],
+            "helper.role",
+        ),
+        (
+            &["--manual", "-o", "out", "--set", "resize_relative_to=slot1"],
+            "resize_relative_to",
+        ),
+    ] {
+        let (code, _, err) = b.run(&[&["export", "missing"][..], flags].concat());
+        assert_eq!(code, 2);
+        assert!(
+            err.contains(why) && !err.contains("unexpected argument"),
+            "{flags:?} {err}"
+        );
+    }
+}
+
+#[test]
+fn manual_checks_inputs_before_starting_the_program() {
+    let b = Bench::new();
+    std::fs::write(b.at.join("work/note.txt"), "hello").unwrap();
+    for name in ["missing.dds", "missing", "note.txt"] {
+        for dry in [false, true] {
+            let mut args = vec!["export", "--manual", name, "-o", "out"];
+            if dry {
+                args.push("--dry-run");
+            }
+            let (code, _, err) = b.run(&args);
+            assert_eq!(code, 2, "{err}");
+            assert!(err.contains(name), "{err}");
+        }
     }
 }

@@ -1344,6 +1344,9 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingJson>
             outside: BTreeSet::new(),
         });
     }
+    if m.keep_shared_json() {
+        return None;
+    }
     // Review E1 (Task 15a): the local files the JSON names (`json_files`): a link that names a set's output is a dep as
     // a borrow is; an own or borrowed file a `slotN` overrides is none (the set still converts its own).
     let roots = super::sets::output_roots(m);

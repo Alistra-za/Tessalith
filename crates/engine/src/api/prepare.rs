@@ -244,9 +244,7 @@ impl Engine {
         let found = found.map_or_else(|| self.find_inputs(req), Ok)?;
         let unreadable = found.unreadable_entries();
         let (mut files, unread) = (found.files, found.unread);
-        let layout_warning = req
-            .export_root
-            .is_none()
+        let layout_warning = (req.manual.is_none() && req.export_root.is_none())
             .then(|| {
                 crate::discover::mixed_layout(
                     &req.inputs,
@@ -264,7 +262,12 @@ impl Engine {
             _ => vec![],
         };
         // Task 26a: canonical output names before grouping, so alias/canonical collisions are IN-DUPLICATE.
-        canonicalise_outputs(&mut files, registry.alias_table());
+        if req.manual.is_some() {
+            super::manual::layout(&mut files, &req.output_root);
+            super::manual::omit_outputs(&mut files, req);
+        } else {
+            canonicalise_outputs(&mut files, registry.alias_table());
+        }
         rep.emit(
             None,
             None,
@@ -315,18 +318,22 @@ impl Engine {
             explicit,
             stale_shaders,
             stale,
-        } = group_files(
-            &GroupInputs {
-                req,
-                target,
-                registry: &registry,
-                preset_id: &preset_id,
-                user_config: user_config.as_ref(),
-                project_config: project_config.as_ref(),
-                scope_root: scope_root.as_deref(),
-            },
-            &files,
-        )?;
+        } = if req.manual.is_some() {
+            Grouping::default()
+        } else {
+            group_files(
+                &GroupInputs {
+                    req,
+                    target,
+                    registry: &registry,
+                    preset_id: &preset_id,
+                    user_config: user_config.as_ref(),
+                    project_config: project_config.as_ref(),
+                    scope_root: scope_root.as_deref(),
+                },
+                &files,
+            )?
+        };
         let made = sets.clone();
         for s in &stale {
             rep.emit(

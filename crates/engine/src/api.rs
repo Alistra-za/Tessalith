@@ -10,6 +10,7 @@ mod budget;
 mod current;
 mod error;
 mod grouping;
+mod manual;
 mod plan;
 mod plan_sets;
 mod planning;
@@ -27,6 +28,7 @@ pub(crate) use current::{
 };
 pub(crate) use error::lock;
 pub use error::{CancelToken, EngineError};
+pub use grouping::match_shaders;
 pub(crate) use grouping::{
     drop_typed_roles, explicit_shaders, group_files, hand_role, is_typed, join_members,
     pre_edit_shaders, predict_suffixes, reencodes, set_is_pbr, skin_fuzz, untyped_fuzz_map,

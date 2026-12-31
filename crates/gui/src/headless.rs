@@ -3,11 +3,11 @@
 use engine::api::CancelToken;
 use engine::command_wire::{
     read_frame, write_frame, Command, CommandResult, ExportRequest, ExportResult, FromProgram,
-    ToProgram, MAX_REQUEST, PROTOCOL,
+    StatusRequest, StatusResult, ToProgram, MAX_REQUEST, PROTOCOL,
 };
 use engine::nif_wire::{NifRequest, NifResult, Usage};
 use engine::session::Session;
-use sdc_gui::model::command::{cancelled_dry_run, export, nothing_yet};
+use sdc_gui::model::command::{cancelled_dry_run, export, nothing_yet, status, status_error};
 use sdc_gui::model::viewport3d::default_cache_dir;
 use sdc_gui::model::AppModel;
 use sdc_gui::nif_cmd;
@@ -98,6 +98,7 @@ fn answer(out: &Sender<Vec<u8>>, command: Command) -> CommandResult {
             });
             CommandResult::Export(Box::new(done))
         }
+        Command::Status(req) => CommandResult::Status(Box::new(run_status(&req))),
         Command::Nif(req) => CommandResult::Nif(Box::new(run_nif(out, *req))),
     }
 }
@@ -158,12 +159,47 @@ fn listen(cancel: CancelToken) -> Result<(), String> {
     started.map(|_| ()).map_err(failed)
 }
 
+fn run_status(req: &StatusRequest) -> StatusResult {
+    let cancel = CancelToken::default();
+    let done = catch_unwind(AssertUnwindSafe(|| -> Result<_, String> {
+        listen(cancel.clone())?;
+        let mut notes = vec![];
+        let mut m = model(&mut notes)?;
+        let mut r = status(&mut m, req, &cancel);
+        #[cfg(feature = "test-hooks")]
+        if held().is_some_and(|(place, _)| place == "result") {
+            wait(&m);
+        }
+        r.notes.splice(0..0, notes);
+        Ok(r)
+    }));
+    match done {
+        Ok(Ok(_)) if cancel.is_cancelled() => status_error(req, 1, "Status cancelled".into()),
+        Ok(Ok(r)) => r,
+        Ok(Err(why)) => status_error(req, 3, why),
+        Err(panic) => {
+            cancel.cancel();
+            status_error(req, 3, format!("Tessalith failed: {}", panic_text(&*panic)))
+        }
+    }
+}
+
 fn run_export(out: &Sender<Vec<u8>>, req: &ExportRequest) -> ExportResult {
     let (mut notes, mut unsent) = (vec![], 0);
     let cancel = CancelToken::default();
     let token = cancel.clone();
     let done = catch_unwind(AssertUnwindSafe(|| {
         listen(token.clone())?;
+        if let Some(mode) = req.manual {
+            return Ok(sdc_gui::model::command::manual(
+                req,
+                mode,
+                &token,
+                &mut |said| {
+                    unsent += usize::from(!send(out, &said));
+                },
+            ));
+        }
         let mut m = model(&mut notes)?;
         #[cfg(feature = "test-hooks")]
         hold(&mut m);

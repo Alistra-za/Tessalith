@@ -89,13 +89,36 @@ pub struct Owner {
 pub fn inventory(
     engine: &Engine,
     cache: &AnalysisCache,
+    req: BatchRequest,
+    also: Option<&AlsoSpec>,
+    cancel: &CancelToken,
+) -> Result<Inventory, Stopped> {
+    collect(engine, cache, req, also, cancel, true)
+}
+
+/// Only the project's competing paths and detail slots. Do not look for a manifest
+/// or any output under the temporary root used by the window's plan.
+pub fn project_conflicts(
+    engine: &Engine,
+    cache: &AnalysisCache,
+    req: BatchRequest,
+    cancel: &CancelToken,
+) -> Result<Inventory, Stopped> {
+    collect(engine, cache, req, None, cancel, false)
+}
+
+fn collect(
+    engine: &Engine,
+    cache: &AnalysisCache,
     mut req: BatchRequest,
     also: Option<&AlsoSpec>,
     cancel: &CancelToken,
+    compare: bool,
 ) -> Result<Inventory, Stopped> {
     refuse_plan_only(&req)?;
     req.dry_run = true;
     req.keep_lost = true;
+    let manual = req.manual.is_some();
     let checked = engine.check(req)?;
     let memory = cache.disk.is_some().then(|| cache.in_memory());
     let cache = memory.as_ref().unwrap_or(cache);
@@ -103,13 +126,32 @@ pub fn inventory(
         pbr_writes: also.map(|_| HashSet::new()),
         ..Default::default()
     };
-    if let Some(spec) = also {
-        crate::also::list_phases(engine, cache, checked, spec, &mut list, cancel)?;
+    let mut unread = vec![];
+    let mut notices = if let Some(spec) = also {
+        crate::also::list_phases(engine, cache, checked, spec, &mut list, cancel)?
     } else {
         let rep = Reporter::new(Arc::new(NullSink), new_batch_id());
         let plan = engine.plan_checked(checked, &rep, cancel, cache)?;
+        if plan.request.manual.is_some() {
+            unread.extend(plan.unread.iter().map(|(_, s)| s.clone()));
+        }
         list.note_claims(Phase::Pbr, &plan);
-        list.plan(engine, Phase::Pbr, &plan, cancel)?;
+        if compare {
+            list.plan(engine, Phase::Pbr, &plan, cancel)?;
+        } else {
+            list.not_ready(Phase::Pbr, &plan);
+            list.rows
+                .retain(|o| matches!(o.state, OutputState::Duplicate(_)));
+            for row in &mut list.rows {
+                if let Ok(relative) = row.output.strip_prefix(&row.root) {
+                    row.output = relative.to_owned();
+                }
+            }
+        }
+        plan.notices
+    };
+    if !manual {
+        notices.retain(|line| line.starts_with("warning: --set "));
     }
     if cancel.is_cancelled() {
         return Err(cancelled().into());
@@ -121,13 +163,22 @@ pub fn inventory(
     });
     Ok(Inventory {
         outputs: rows,
+        unread,
+        notices,
         lost_details: list.lost_details,
+        unreadable: list.unreadable,
     })
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Inventory {
+    /// A whole phase could not be compared. Its jobs carry the reason.
+    pub unreadable: bool,
     pub outputs: Vec<PlannedOutput>,
+    /// Manual inputs discovery could not read. The project model has its own list.
+    pub unread: Vec<String>,
+    /// Globs that missed every phase (Note PT), and sources omitted from a manual walk.
+    pub notices: Vec<String>,
     /// The detail maps competing for one slot per set in this run, across all its folders (Note GW1).
     pub lost_details: BTreeMap<String, BTreeSet<PathBuf>>,
 }
@@ -135,6 +186,7 @@ pub struct Inventory {
 /// The rows of the phases seen so far.
 #[derive(Default)]
 pub(crate) struct Listing {
+    unreadable: bool,
     rows: Vec<PlannedOutput>,
     /// Vanilla copies that require an append, including a refresh reported as current.
     copy_records: Vec<usize>,
@@ -375,7 +427,7 @@ impl Listing {
         if cancel.is_cancelled() {
             return Err(cancelled());
         }
-        let manifest = Manifest::at(&plan.request.output_root);
+        let manifest = Manifest::for_request(&plan.request);
         match manifest.read() {
             Ok(existing) => self.judge(engine, phase, plan, &existing, cancel),
             Err(e) => {
@@ -414,8 +466,9 @@ impl Listing {
         };
         let copies = std::mem::take(&mut self.copy_records);
         if !copies.is_empty() || judged.iter().any(needs_record) {
-            let manifest = Manifest::at(root);
+            let manifest = Manifest::for_request(req);
             if let Err(e) = manifest.check_appendable() {
+                self.unreadable = true;
                 let text = format!("manifest {}: {e}", manifest.path().display());
                 for &index in &copies {
                     self.rows[index].state = OutputState::Failed(text.clone());
@@ -454,6 +507,7 @@ impl Listing {
         plan: &Plan,
         e: EngineError,
     ) -> Result<(), EngineError> {
+        self.unreadable = true;
         for job in plan.ready_jobs() {
             let state = OutputState::Failed(e.to_string());
             self.job(phase, &plan.request, job, None, state);

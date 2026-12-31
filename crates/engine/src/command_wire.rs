@@ -16,8 +16,8 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 /// Moves with any change that `sdc` or the program can't read from the other.
-pub const PROTOCOL: u32 = 1;
-/// `ExportResult::schema`.
+pub const PROTOCOL: u32 = 2;
+/// The result schema for export and status.
 pub const RESULT_SCHEMA: u32 = 1;
 /// The longest line the program reads, in bytes with its newline.
 pub const MAX_REQUEST: usize = 65_536;
@@ -33,23 +33,118 @@ pub enum ToProgram {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {
-    Export(ExportRequest),
+    Export(Box<ExportRequest>),
+    Status(StatusRequest),
     /// Note OA.
     Nif(Box<NifRequest>),
 }
 
-/// Its paths are absolute. One that is not valid Unicode can't be sent: a stand-in would name another folder.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ExportRequest {
-    /// The project folder.
+pub struct StatusRequest {
     pub folder: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatusResult {
+    pub schema: u32,
+    pub command: String,
+    pub exit_code: i32,
+    pub message: Option<String>,
+    #[serde(serialize_with = "unicode")]
+    pub project: PathBuf,
+    pub target: crate::config::Target,
+    pub preset: String,
+    pub sets: Vec<SetStatus>,
+    /// Textures without a set card, including files waiting for a type.
+    pub loose: Vec<TextureStatus>,
+    pub blocks: Vec<Issue>,
+    pub questions: Vec<Issue>,
+    pub problems: Vec<ProblemRow>,
+    /// No comparison when the project has no export folder.
+    pub outputs: Option<Vec<PlannedFile>>,
+    pub choices: Vec<Choice>,
+    pub skipped_settings: Vec<String>,
+    #[serde(serialize_with = "unicode")]
+    pub recovery: Vec<PathBuf>,
+    #[serde(serialize_with = "unicode")]
+    pub nif_drafts: Vec<PathBuf>,
+    pub scan: ScanState,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SetStatus {
+    pub id: String,
+    pub shader: String,
+    pub excluded: bool,
+    pub textures: Vec<TextureStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TextureStatus {
+    pub key: String,
+    pub subtype: Option<String>,
+    pub format: Option<String>,
+    pub waits: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProblemRow {
+    pub level: String,
+    pub set: Option<String>,
+    pub file: Option<String>,
+    pub text: String,
+    pub codes: Vec<String>,
+    pub intended: bool,
+}
+
+/// Compress each image on its own, without a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Manual {
+    pub ignore_suffixes: bool,
+}
+
+/// Its paths are absolute. One that is not valid Unicode can't be sent: a stand-in would name another folder.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ExportRequest {
+    /// The project folder, or the working directory for a manual run.
+    pub folder: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manual: Option<Manual>,
+    /// Named inputs, or empty for the whole project. All inputs for a manual run.
+    pub files: Vec<PathBuf>,
+    pub save: bool,
     /// `-o`; `None` for the project's own export folder.
     pub out: Option<PathBuf>,
     pub dry_run: bool,
     pub accept_questions: bool,
     pub overwrite_foreign: bool,
-    /// Encode the outputs of an older encode version again (`EvScope::All`).
+    /// Encode the outputs of an older encode version again, limited by any property groups.
     pub ev: bool,
+    pub flags: RunFlags,
+    pub settings: RunSettings,
+}
+
+/// Settings of one run, above the project's.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunSettings {
+    pub target: Option<crate::config::Target>,
+    /// An id or the absolute path of a preset file.
+    pub preset: Option<String>,
+    /// As typed, checked by sdc.
+    pub set: Vec<String>,
+}
+
+/// What the flags of one run change. The default changes nothing.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RunFlags {
+    /// Zero uses all cores.
+    pub jobs: usize,
+    /// Bytes. Zero uses half of RAM.
+    pub mem_budget: u64,
+    pub validate: bool,
+    /// As typed, before PropertyGroup sorts its words.
+    pub property: Vec<String>,
 }
 
 /// To `sdc`: `Hello` at once, and one `Result` as the last message.
@@ -87,6 +182,7 @@ pub enum RunPhase {
 #[serde(rename_all = "snake_case")]
 pub enum CommandResult {
     Export(Box<ExportResult>),
+    Status(Box<StatusResult>),
     Nif(Box<NifResult>),
     /// There is no command to have a result of, and why: the request can't be read or isn't one. Exit 3.
     NoCommand(String),
@@ -97,6 +193,7 @@ impl CommandResult {
     pub fn exit_code(&self) -> i32 {
         match self {
             CommandResult::Export(r) => r.exit_code,
+            CommandResult::Status(r) => r.exit_code,
             CommandResult::Nif(r) => r.exit_code,
             CommandResult::NoCommand(_) => 3,
         }
@@ -105,6 +202,7 @@ impl CommandResult {
     pub fn message(&self) -> Option<&str> {
         match self {
             CommandResult::Export(r) => r.message.as_deref(),
+            CommandResult::Status(r) => r.message.as_deref(),
             CommandResult::Nif(r) => r.error.as_ref().map(|e| e.text.as_str()),
             CommandResult::NoCommand(why) => Some(why),
         }
@@ -144,6 +242,9 @@ pub struct ExportResult {
     pub entries: Vec<EntryPreview>,
     /// The automatic choices of this run, which are not saved.
     pub choices: Vec<Choice>,
+    /// The settings given on the command line, with the user's spelling.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub settings: Vec<String>,
     /// The settings of the two toml files that could not be used.
     pub skipped_settings: Vec<String>,
     pub notes: Vec<String>,

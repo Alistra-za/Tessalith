@@ -48,6 +48,7 @@ mod nif_args;
 mod not_written;
 mod pack;
 mod png;
+mod status;
 mod summary;
 mod uv;
 mod verbs;
@@ -222,7 +223,19 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     // Track A (Note CN): `[export] also` in the project `sdc.toml` writes the three folders under `-o`. A bad
     // `[export.legacy]` value is an error on this path only (O2): `run_also` checks it, `Checked::export` does not. A choice
     // the user still has to make ends the command here, before anything is written or created (Note PV).
-    let checked = engine.check(req)?;
+    let selected = req.preset.clone();
+    let files = req.preset_files.clone();
+    let checked = engine.check(req).map_err(|e| {
+        // Only qualify an error of the supplied preset. A broken project can fail this same check.
+        if let Some(p) = &a.batch.preset {
+            if let Err(why) = args::check_selected_preset(p, selected.as_deref(), &files) {
+                if why.ends_with(&e.to_string()) {
+                    return EngineError::Usage(why);
+                }
+            }
+        }
+        e
+    })?;
     // The folder is made with the report, which only a run that was accepted gets.
     if let Some((dir, _)) = &profile {
         let full = std::path::absolute(dir).unwrap_or_default();
@@ -350,6 +363,7 @@ fn run(cli: Cli) -> Result<i32, EngineError> {
     match cli.cmd {
         Command::Convert(a) => convert(a),
         Command::Export(a) => export::run(&a),
+        Command::Status(a) => status::run(a),
         Command::Nif(a) => nif::run(a),
         Command::Inspect(a) => verbs::inspect(a),
         Command::Validate(a) => verbs::validate_files(a),

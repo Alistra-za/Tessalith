@@ -2,12 +2,15 @@
 use super::super::also::phase_name;
 use super::super::export::{ExportDetail, RowKind, RunDetail};
 use super::super::export_mode::ExportMode;
+use super::super::export_mode::ExportSettings;
 use super::super::review::DiskState;
 use super::super::{AppModel, Approvals, PLAN_CHANGED};
 use super::check::{check, written};
 use super::inventory::{inspect, stopped, Inspected};
 use super::ready;
-use engine::api::{BatchSummary, CancelToken, CHECKED_IN_PLACE_FAILED};
+use crate::project::ProjectDoc;
+use crate::sets_doc::SetsDoc;
+use engine::api::{BatchSummary, CancelToken, EvScope, CHECKED_IN_PLACE_FAILED};
 use engine::command_wire::{
     ExportRequest, ExportResult, FromProgram, PlannedFile, RunPhase, RunTotals, ScanState,
     RESULT_SCHEMA,
@@ -16,6 +19,7 @@ use engine::events::{EngineEvent, EventKind, SkipKind};
 use engine::inventory::OutputState;
 use engine::manifest::output_key;
 use engine::outcome::{FileKind, FileOutcome, FileState};
+use engine::overrides::Scope;
 use engine::publish::{observe, path_key, Observation};
 use engine::sets::set_id;
 use engine::unmade::Why;
@@ -43,6 +47,9 @@ pub fn export(
     cancel: CancelToken,
     send: &mut dyn FnMut(FromProgram),
 ) -> ExportResult {
+    if let Some(mode) = req.manual {
+        return super::manual(req, mode, &cancel, send);
+    }
     let r = result(m, req, cancel.clone(), send);
     cancelled_dry_run(req, &cancel).unwrap_or(r)
 }
@@ -55,6 +62,22 @@ pub fn cancelled_dry_run(req: &ExportRequest, cancel: &CancelToken) -> Option<Ex
         message: Some(CANCELLED.into()),
         ..nothing_yet(req)
     })
+}
+
+pub(super) fn ev_scope(req: &ExportRequest) -> Result<EvScope, String> {
+    if !req.ev {
+        return Ok(EvScope::Off);
+    }
+    if req.flags.property.is_empty() {
+        return Ok(EvScope::All);
+    }
+    let groups = req
+        .flags
+        .property
+        .iter()
+        .map(|s| s.parse())
+        .collect::<Result<_, _>>()?;
+    EvScope::matching(groups)
 }
 
 fn result(
@@ -75,13 +98,33 @@ fn result(
         (r.exit_code, r.message) = (code, Some(why));
         return r;
     }
+    let ev = match ev_scope(req) {
+        Ok(ev) => ev,
+        Err(why) => {
+            r.exit_code = 2;
+            r.message = Some(why);
+            return r;
+        }
+    };
     let (to, events) = channel();
     m.export_mode = Some(ExportMode {
         out: req.out.clone(),
         cancel: cancel.clone(),
         events: Some(to),
         foreign: req.overwrite_foreign,
-        ev: req.ev,
+        ev,
+        settings: match ExportSettings::try_from(&req.settings) {
+            Ok(mut settings) => {
+                settings.files = req.files.iter().map(|p| path_key(p)).collect();
+                settings
+            }
+            Err(why) => {
+                r.exit_code = 2;
+                r.message = Some(why);
+                return r;
+            }
+        },
+        flags: req.flags.clone(),
         approvals: Approvals::new(),
     });
     let mut c = Export {
@@ -100,13 +143,40 @@ fn result(
         };
         files.iter().map(one).collect()
     };
+    let mut preview = None;
+    let mut save = None;
+    if req.save {
+        match c.prepare_save(&files) {
+            Ok((edits, docs)) => {
+                save = Some(edits);
+                preview = docs;
+            }
+            Err(Stop::Refused(code, why)) => {
+                r.exit_code = code;
+                r.message = Some(why);
+                return r;
+            }
+            Err(_) => {
+                r.exit_code = 1;
+                r.message = Some("The export was cancelled before saving".into());
+                return r;
+            }
+        }
+    }
     let mut read = vec![];
     let mut attempt = |r: &mut ExportResult| {
         read = look(true)?;
-        c.attempt(r, &|| Ok(look(true)? == read))
+        c.attempt(r, &|| Ok(look(true)? == read), preview.take())
     };
     let mut end = attempt(&mut r);
     // Once more, from the start: the choices, blocks and approvals are those of the files as they are then.
+    if req.save && req.dry_run && matches!(end, Err(Stop::Changed)) {
+        r = nothing_yet(req);
+        end = Err(Stop::Refused(
+            1,
+            "The project changed while previewing --save. Run it again".into(),
+        ));
+    }
     if matches!(end, Err(Stop::Changed)) {
         r = nothing_yet(req);
         end = attempt(&mut r);
@@ -123,12 +193,17 @@ fn result(
             r.changed_on_disk = changed.map(|(p, _)| p.clone()).collect();
         }
     }
+    let interrupted = matches!(end, Err(Stop::Changed | Stop::Cancelled));
     match end {
         Ok(_) if req.dry_run => {}
         Ok(skipped) => ended(&mut r, m, skipped, &cancel),
         Err(stop) => {
             let (code, why) = match stop {
                 Stop::Refused(code, why) => (code, why),
+                Stop::Cancelled if req.save && !req.dry_run => (
+                    1,
+                    "The settings were saved. Export was cancelled before writing outputs".into(),
+                ),
                 Stop::Cancelled => (1, CANCELLED.into()),
                 Stop::Changed => (
                     1,
@@ -139,6 +214,9 @@ fn result(
             };
             (r.exit_code, r.message) = (code, Some(why));
         }
+    }
+    if let Some(edits) = save {
+        edits.report(m, &mut r, interrupted);
     }
     r
 }
@@ -163,6 +241,7 @@ pub fn nothing_yet(req: &ExportRequest) -> ExportResult {
         planned: vec![],
         entries: vec![],
         choices: vec![],
+        settings: vec![],
         skipped_settings: vec![],
         notes: vec![],
         recovery: vec![],
@@ -171,6 +250,283 @@ pub fn nothing_yet(req: &ExportRequest) -> ExportResult {
         scan: ScanState::None,
         changed_on_disk: vec![],
     }
+}
+
+type Documents = (ProjectDoc, SetsDoc);
+
+/// Previous profiles are needed only for a project-wide change beside named files.
+struct Saved {
+    flags: ExportSettings,
+    previous: BTreeMap<String, engine::config::Profile>,
+}
+
+impl Saved {
+    fn report(&self, m: &AppModel, r: &mut ExportResult, interrupted: bool) {
+        use engine::presets::Provenance;
+        if !r.dry_run {
+            r.notes
+                .push("The settings were saved in the project.".into());
+        }
+        if interrupted || m.plan_failed || !m.plan_settled() {
+            return;
+        }
+        let mut kept = vec![];
+        let mut stale = 0;
+        for item in &m.items {
+            let Some(job) = &item.job else {
+                continue;
+            };
+            if self
+                .previous
+                .get(&item.key)
+                .is_some_and(|was| *was != job.profile)
+            {
+                stale += 1;
+            }
+            if !m.item_in_run(item) {
+                continue;
+            }
+            if !self.flags.files.is_empty() {
+                continue;
+            }
+            let beats = |o: &engine::overrides::SetOverride| {
+                let applies = match o.scope {
+                    Scope::All => true,
+                    Scope::Subtype(st) => job.profile.subtype == st,
+                    _ => false,
+                };
+                applies
+                    && matches!(
+                        job.provenance.get(&o.field),
+                        Some(Provenance::ProjectFile | Provenance::Rule(_))
+                    )
+            };
+            if self.flags.set.iter().any(beats) {
+                kept.push(item.key.as_str());
+            }
+        }
+        if !kept.is_empty() {
+            r.notes.push(format!("For {} textures a file setting or rule takes precedence over a default or subtype setting. {}",kept.len(),kept[..kept.len().min(20)].join(", ")));
+        }
+        if self.count_others() {
+            r.notes.push(format!(
+                "{stale} other textures are out of date with these project settings."
+            ));
+        }
+    }
+
+    fn count_others(&self) -> bool {
+        !self.flags.files.is_empty() && (self.flags.preset.is_some() || self.flags.target.is_some())
+    }
+
+    fn edit(
+        &mut self,
+        m: &AppModel,
+        project: &mut ProjectDoc,
+        sets: &mut SetsDoc,
+    ) -> Result<(), Stop> {
+        let flags = &self.flags;
+        let usage = |s| Stop::Refused(2, s);
+        if let Some(t) = flags.target {
+            if project.has_skipped(&["target"]) {
+                return Err(usage(
+                    "Cannot replace an unusable target in sdc.toml".into(),
+                ));
+            }
+            if project.target() != Some(t) {
+                project.set_target(t);
+            }
+        }
+        if let Some(id) = &flags.preset {
+            if project.has_skipped(&["preset"]) {
+                return Err(usage(
+                    "Cannot replace an unusable preset in sdc.toml".into(),
+                ));
+            }
+            if project.preset().as_ref() != Some(id) {
+                project.set_preset(Some(id));
+            }
+        }
+        let root = m.sets_root();
+        let (shaders, stale) = engine::api::match_shaders(
+            &root,
+            m.sets.iter().map(|s| &s.key),
+            &Default::default(),
+            &flags.set,
+        );
+        if let Some(id) = stale.first() {
+            return Err(usage(format!("--save: --set names no set: {id}")));
+        }
+        for (key, shader) in shaders {
+            let id = set_id(&root, &key);
+            if !flags.files.is_empty() && !m.in_run(&key) {
+                return Err(usage(format!(
+                    "--set names a set outside this export: {id}"
+                )));
+            }
+            if !sets.save_shader(&id, shader) {
+                return Err(usage(format!(
+                    "Cannot save a shader for {id} in sdc-project.toml"
+                )));
+            }
+        }
+        if self.count_others() {
+            self.previous
+                .retain(|key, _| m.item(key).is_some_and(|i| !m.item_in_run(i)));
+        }
+        let faces: BTreeMap<_, _> = m.cube_face_keys().into_iter().collect();
+        let mut fields: Vec<_> = flags
+            .set
+            .iter()
+            .filter(|o| !matches!(o.scope, Scope::Set(_)))
+            .collect();
+        // Once narrowed to a file these have equal rank in the document. Apply them in engine order.
+        fields.sort_by_key(|o| match o.scope {
+            Scope::All => 0,
+            Scope::Subtype(_) => 1,
+            _ => 2,
+        });
+        for o in fields {
+            let field = &o.field;
+            if flags.files.is_empty() && matches!(o.scope, Scope::All | Scope::Subtype(_)) {
+                let subtype = if let Scope::Subtype(st) = o.scope {
+                    if !m.items.iter().any(|item| {
+                        item.job
+                            .as_ref()
+                            .is_some_and(|job| job.profile.subtype == st)
+                    }) {
+                        return Err(usage(format!("--save: no input has subtype {}", st.id())));
+                    }
+                    Some(st.id())
+                } else {
+                    None
+                };
+                project
+                    .save_profile_field(subtype, field, &o.value)
+                    .ok_or_else(|| {
+                        usage(format!(
+                            "--save: {field} cannot go in that table in sdc.toml"
+                        ))
+                    })?;
+                continue;
+            }
+            let mut matched = false;
+            for i in &m.items {
+                use super::super::items::{virtual_key, ItemKind};
+                let packed = i.kind == ItemKind::Packed;
+                if !flags.files.is_empty() && (packed || !flags.files.contains(&path_key(&i.input)))
+                {
+                    continue;
+                }
+                let keys = std::iter::once(&i.key).chain(faces.get(&i.key).into_iter().flatten());
+                for key in keys {
+                    let applies = match &o.scope {
+                        Scope::All => true,
+                        Scope::Subtype(st) => {
+                            i.job.as_ref().is_some_and(|j| j.profile.subtype == *st)
+                        }
+                        Scope::File(glob) if packed => i.job.as_ref().is_some_and(|job| {
+                            engine::policy::matches_file_glob(
+                                glob,
+                                Path::new(&virtual_key(key, job)),
+                                &job.game_path,
+                            )
+                        }),
+                        Scope::File(glob) => {
+                            let rel = PathBuf::from(m.read_as_of(key).as_deref().unwrap_or(key));
+                            let game = engine::discover::game_path(
+                                &project.path().with_file_name(&rel),
+                                &rel,
+                            );
+                            engine::policy::matches_file_glob(glob, &rel, &game)
+                        }
+                        _ => false,
+                    };
+                    if !applies {
+                        continue;
+                    }
+                    matched = true;
+                    let refused = || {
+                        usage(format!(
+                            "--save: cannot write {field} for {key} alone in sdc.toml"
+                        ))
+                    };
+                    let tables = m.save_tables(key, project);
+                    if tables.why(project, field).is_some()
+                        || m.packed_field(key, field)
+                        || packed && (field == "subtype" || engine::overrides::is_selector(field))
+                    {
+                        return Err(refused());
+                    }
+                    let table = tables.table(project, field).ok_or_else(refused)?;
+                    let alias = super::super::fields::GUARD_A_ALIAS;
+                    if field == "alpha.exact_opaque" && project.exact_value(&table, alias).is_some()
+                    {
+                        // Update either spelling in place so the user's inline comments survive.
+                        project.set_exact_file_value(&table, alias, &o.value);
+                        if project.exact_value(&table, alias).as_ref() != Some(&o.value) {
+                            return Err(refused());
+                        }
+                        if project.exact_value(&table, field).is_none() {
+                            continue;
+                        }
+                    }
+                    project.set_exact_file_value(&table, field, &o.value);
+                    if project.exact_value(&table, field).as_ref() != Some(&o.value) {
+                        return Err(refused());
+                    }
+                }
+            }
+            if !matched {
+                let scope = match &o.scope {
+                    Scope::File(glob) => format!("file:{glob}."),
+                    Scope::Subtype(st) => format!("subtype:{}.", st.id()),
+                    _ => String::new(),
+                };
+                return Err(usage(format!(
+                    "--save: --set {scope}{field} matches no input"
+                )));
+            }
+        }
+        project.check();
+        if project.read_only() {
+            return Err(usage("These settings cannot be saved in sdc.toml".into()));
+        }
+        Ok(())
+    }
+}
+
+/// The opening plan and the text to publish must describe the same two files.
+fn unchanged_document(
+    path: &Path,
+    was: &Observation,
+    sha: Option<&str>,
+    unusable: bool,
+) -> Result<(), Stop> {
+    let refuse = |why: &str| Stop::Refused(1, format!("Cannot save {}: {why}", path.display()));
+    let expected = match was {
+        Observation::Present { sha256 } => Some(sha256.as_str()),
+        Observation::Absent => None,
+        Observation::Unreadable(why) => return Err(refuse(why)),
+    };
+    if unusable {
+        return Err(refuse("the document cannot be read or has errors"));
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(meta)
+            if !meta.is_file()
+                || engine::publish::is_reparse_point(&meta)
+                || meta.permissions().readonly() =>
+        {
+            return Err(refuse("read-only, a link or not a regular file"))
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(refuse(&e.to_string())),
+        _ => {}
+    }
+    if expected != sha || observe(path) != *was {
+        return Err(refuse("changed on disk"));
+    }
+    Ok(())
 }
 
 struct Export<'a> {
@@ -183,7 +539,160 @@ struct Export<'a> {
     said: Option<(RunPhase, usize, usize)>,
 }
 
+/// Open exactly as for a whole-project dry run, without any run options or progress stream.
+pub(super) fn open_for_status(
+    m: &mut AppModel,
+    folder: &Path,
+    cancel: &CancelToken,
+) -> Result<(), (i32, String)> {
+    m.export_mode = Some(ExportMode {
+        cancel: cancel.clone(),
+        ..Default::default()
+    });
+    let req = ExportRequest {
+        folder: folder.into(),
+        dry_run: true,
+        ..Default::default()
+    };
+    let mut c = Export {
+        m,
+        req: &req,
+        cancel,
+        events: channel().1,
+        send: &mut |_| {},
+        said: None,
+    };
+    c.review(None).map_err(|stop| match stop {
+        Stop::Refused(code, why) => (code, why),
+        Stop::Cancelled => (1, "Status cancelled".into()),
+        Stop::Changed => unreachable!("opening has no write guard"),
+    })
+}
+
+/// Both comparisons read their settings from the project. Keep the engine's type choices
+/// for the same named files in each pass.
+fn take_flags(mode: &mut ExportMode) -> ExportSettings {
+    let flags = std::mem::take(&mut mode.settings);
+    mode.settings.saved = true;
+    mode.settings.files.clone_from(&flags.files);
+    mode.settings.shader_sets.clone_from(&flags.shader_sets);
+    flags
+}
+
 impl Export<'_> {
+    /// Only this pair of fresh documents may be written. The model remains in export mode,
+    /// including its normal ban on saving automatic decisions, recovery and preferences.
+    fn prepare_save(&mut self, files: &[PathBuf; 2]) -> Result<(Saved, Option<Documents>), Stop> {
+        let mode = self
+            .m
+            .export_mode
+            .as_mut()
+            .expect("export mode set before opening");
+        let flags = &mode.settings;
+        if flags.preset_file.is_some()
+            || (flags.target.is_none() && flags.preset.is_none() && flags.set.is_empty())
+        {
+            return Err(Stop::Refused(
+                2,
+                "--save needs --set, --target or --preset with a preset id".into(),
+            ));
+        }
+        let was = files.each_ref().map(|p| observe(p));
+        let root = &self.req.folder;
+        // Only the stale count needs the old project. Resolve joins, groups and types with
+        // the same settings as the requested export before choosing a destination for each edit.
+        let mut previous = BTreeMap::new();
+        if !flags.files.is_empty() && (flags.target.is_some() || flags.preset.is_some()) {
+            let settings = take_flags(mode);
+            self.m.open_folder(root.clone());
+            self.m.refresh_known_paths();
+            self.settle(RunPhase::Opening)?;
+            for item in &self.m.items {
+                if let Some(job) = &item.job {
+                    previous.insert(item.key.clone(), job.profile.clone());
+                }
+            }
+            self.m.export_mode.as_mut().unwrap().settings = settings;
+        }
+        self.m.open_folder(root.clone());
+        self.m.refresh_known_paths();
+        self.settle(RunPhase::Opening)?;
+        let mut project = ProjectDoc::open(root);
+        let mut sets = SetsDoc::open_text(root);
+        self.progress(RunPhase::Checking);
+        self.go_on()?;
+        let check = |p: &ProjectDoc, s: &SetsDoc| {
+            unchanged_document(&files[0], &was[0], p.disk_sha256(), p.read_only())?;
+            unchanged_document(&files[1], &was[1], s.disk_sha256(), s.read_only())
+        };
+        check(&project, &sets)?;
+        if self.m.plan_failed {
+            return Err(Stop::Refused(
+                self.m.plan_exit_code.unwrap_or(3),
+                super::check::plan_failure(self.m).text,
+            ));
+        }
+        if !self.req.files.is_empty() {
+            self.m
+                .select_export_files(&self.req.files)
+                .map_err(|why| Stop::Refused(2, why))?;
+        }
+        let mode = self.m.export_mode.as_mut().unwrap();
+        let flags = take_flags(mode);
+        let mut edits = Saved { flags, previous };
+        let skipped = project.skip_paths();
+        project.hold();
+        sets.hold();
+        edits.edit(self.m, &mut project, &mut sets)?;
+        self.m.set_scope(None);
+        project.release();
+        sets.release();
+        if let Some(bad) = project.skip_paths().difference(&skipped).next() {
+            return Err(Stop::Refused(
+                2,
+                format!(
+                    "--save: the project cannot use {} in sdc.toml",
+                    bad.join(".")
+                ),
+            ));
+        }
+        check(&project, &sets)?;
+        self.go_on()?;
+        if self.req.dry_run {
+            project.preview_saved();
+            return Ok((edits, Some((project, sets.with_records()))));
+        }
+        let wrote = project.is_dirty();
+        if wrote {
+            project
+                .save(false)
+                .map_err(|e| Stop::Refused(1, format!("Cannot save sdc.toml: {e}")))?;
+        }
+        if sets.is_dirty() {
+            sets.save(false).map_err(|e| {
+                let first = if wrote { "sdc.toml was saved. " } else { "" };
+                Stop::Refused(1, format!("{first}Cannot save sdc-project.toml: {e}"))
+            })?;
+        }
+        Ok((edits, None))
+    }
+
+    fn review(&mut self, preview: Option<Documents>) -> Result<(), Stop> {
+        self.go_on()?;
+        self.m
+            .open_with_documents(self.req.folder.clone(), true, preview);
+        self.m.refresh_known_paths();
+        self.settle(RunPhase::Opening)?;
+        if !self.req.files.is_empty() && !self.m.plan_failed {
+            // Open Review before polling again: an idle scope ends on the next poll.
+            self.m
+                .select_export_files(&self.req.files)
+                .map_err(|why| Stop::Refused(2, why))?;
+        }
+        self.m.open_review();
+        self.settle(RunPhase::Checking)
+    }
+
     /// One export from the opened folder on. `Ok`: its run started and ended, and whether it left undecided textures out;
     /// or the plan of a dry run is in `r`, with its exit code.
     /// `unchanged`: the two toml files are still as they were before this call.
@@ -191,13 +700,9 @@ impl Export<'_> {
         &mut self,
         r: &mut ExportResult,
         unchanged: &dyn Fn() -> Result<bool, Stop>,
+        preview: Option<Documents>,
     ) -> Result<bool, Stop> {
-        self.go_on()?;
-        self.m.open_folder(self.req.folder.clone());
-        self.m.refresh_known_paths();
-        self.settle(RunPhase::Opening)?;
-        self.m.open_review();
-        self.settle(RunPhase::Checking)?;
+        self.review(preview)?;
         let seen = inspect(self.m, self.cancel).map_err(|_| Stop::Cancelled)?;
         self.check(r, &seen)?;
         if self.req.dry_run {
@@ -252,7 +757,8 @@ impl Export<'_> {
             if let Some(why) = self.m.take_error().filter(|_| !self.m.plan_failed) {
                 return Err(Stop::Refused(3, why));
             }
-            if self.m.settled() {
+            let selecting = phase == RunPhase::Opening && !self.req.files.is_empty();
+            if (selecting && self.m.plan_settled()) || (!selecting && self.m.settled()) {
                 return self.go_on();
             }
             std::thread::sleep(POLL);
@@ -277,11 +783,11 @@ impl Export<'_> {
         self.go_on()?;
         r.roots = written(m);
         r.choices = m.choices_made();
-        // One that waits for a choice stops the export, and `usage` says it.
-        let other = m.skipped_settings();
-        let other = other.iter().filter(|s| s.ask().is_none());
-        let skipped = m.project_cleaned.skipped.iter().chain(other);
-        r.skipped_settings = skipped.map(|s| s.text()).collect();
+        if m.export_scope().is_some() {
+            r.choices
+                .retain(|choice| m.item(&choice.key).is_some_and(|i| m.item_in_run(i)));
+        }
+        r.skipped_settings = super::check::skipped_settings(m);
         r.blocks = checked.blocks;
         r.questions = checked.questions;
         r.recovery = checked.recovery;
@@ -289,6 +795,12 @@ impl Export<'_> {
         r.nif_drafts = checked.nif_drafts;
         r.scan = checked.scan;
         r.notes = checked.notes;
+        if m.keep_shared_json() {
+            r.notes.push("PGPatcher JSON left unchanged. A set without an entry gets one on the next export without --preset or --target.".into());
+        }
+        if self.req.dry_run {
+            r.notes.extend_from_slice(&seen.notices);
+        }
         let stop = |code, why: &str| Err(Stop::Refused(code, why.to_string()));
         if let Some(why) = checked.usage {
             return stop(2, &why);

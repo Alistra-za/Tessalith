@@ -1027,7 +1027,7 @@ impl Engine {
         if cancel.is_cancelled() {
             return Err(EngineError::Fatal("currency preview cancelled".into()));
         }
-        let manifest = Manifest::at(&plan.request.output_root);
+        let manifest = Manifest::for_request(&plan.request);
         let existing = manifest.read().map_err(|e| {
             EngineError::Fatal(format!("manifest {}: {e}", manifest.path().display()))
         })?;

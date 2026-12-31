@@ -23,7 +23,9 @@ fn mode(out: Option<&Path>) -> ExportMode {
         cancel: CancelToken::default(),
         events: None,
         foreign: false,
-        ev: false,
+        ev: Default::default(),
+        flags: Default::default(),
+        settings: Default::default(),
         approvals: BTreeMap::new(),
     }
 }

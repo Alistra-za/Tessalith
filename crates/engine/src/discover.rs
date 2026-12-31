@@ -24,6 +24,17 @@ const SDC_DIR: &str = "_sdc";
 pub enum InputKind {
     Image,
     Dds,
+    /// A packed or derived image borrows the path of a source, even when their names coincide.
+    #[serde(rename = "image")]
+    Virtual,
+}
+
+impl InputKind {
+    /// Packed and derived images use the same policy as source images.
+    /// Only named-file overrides distinguish their borrowed paths.
+    pub fn is_image(self) -> bool {
+        matches!(self, Self::Image | Self::Virtual)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -334,7 +345,7 @@ pub(crate) fn skipped_sources(
             !hit
         });
     }
-    let deep = !p.files.iter().any(|f| f.kind == InputKind::Image);
+    let deep = !p.files.iter().any(|f| f.kind.is_image());
     let mut queue: VecDeque<_> = p.outputs.values().map(|p| (p.clone(), p)).collect();
     let mut counts = BTreeMap::new();
     let mut left = if deep { 2000 } else { usize::MAX };
@@ -367,6 +378,9 @@ pub(crate) fn skipped_sources(
                 let ext = ext_lower(&path);
                 let ext = ext.as_str();
                 if IMAGE_EXTS.contains(&ext) && !matches!(ext, "kra" | "ora") && !listed(&path) {
+                    if p.req.manual.is_some() {
+                        lines.push(format!("Skipped source: {}", path.display()));
+                    }
                     let n = counts.entry(out).or_insert(0);
                     *n += 1;
                     if !deep && *n == 5 {

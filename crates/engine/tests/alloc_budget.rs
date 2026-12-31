@@ -230,6 +230,7 @@ fn a_result_is_written_without_a_copy_of_its_lists() {
         planned: vec![],
         entries: vec![],
         choices: vec![],
+        settings: vec![],
         skipped_settings: vec![],
         notes: vec![],
         recovery: vec![],

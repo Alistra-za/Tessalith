@@ -141,6 +141,7 @@ pub struct FileScopes {
     pub root: Option<PathBuf>,
     /// `[files]` field values, every one `Scope::Path`, in key order then field order.
     pub overrides: Vec<SetOverride>,
+    pub(crate) override_files: BTreeSet<String>,
     /// Key → codes acknowledged for that file only.
     pub allow: BTreeMap<String, BTreeSet<Code>>,
     /// The planned files' match forms by path (`index`), with the file name they were worked out for. `None` until
@@ -229,6 +230,7 @@ impl FileScopes {
     pub const NONE: FileScopes = FileScopes {
         root: None,
         overrides: Vec::new(),
+        override_files: BTreeSet::new(),
         allow: BTreeMap::new(),
         forms: None,
         skin_pinned: BTreeSet::new(),
@@ -239,12 +241,37 @@ impl FileScopes {
         globs: None,
     };
 
+    pub(crate) fn accepts_overrides(&self, input: &InputFile) -> bool {
+        self.override_files.is_empty()
+            || (input.kind != crate::discover::InputKind::Virtual
+                && self
+                    .override_files
+                    .contains(&crate::publish::path_key(&input.path)))
+    }
+
+    pub(crate) fn glob_warnings(&self) -> Vec<String> {
+        match &self.globs {
+            Some(globs) => globs
+                .unmatched()
+                .map(|g| {
+                    format!(
+                        "warning: --set \"file:{g}\" matches no input file. A glob is compared with the path below the input folder and the path from textures/; without a / it is compared with the file name."
+                    )
+                })
+                .collect(),
+            _ => vec![],
+        }
+    }
+
     /// Records which `--set file:` globs match `input`'s name. It runs for every file and every settings resolution,
     /// so a glob that has matched once is not tried again.
     pub(crate) fn note_globs(&self, input: &InputFile) {
         let Some(globs) = &self.globs else {
             return;
         };
+        if !self.accepts_overrides(input) {
+            return;
+        }
         for (glob, hit) in &globs.0 {
             if !hit.load(Ordering::Relaxed) && crate::policy::glob_match_input(glob, input) {
                 hit.store(true, Ordering::Relaxed);
@@ -724,6 +751,21 @@ pub fn to_patch(field: &str, value: &Value) -> Value {
         v = Value::Object(m);
     }
     v
+}
+
+/// A literal file glob and a PowerShell-safe argument for a suggested setting.
+pub fn file_setting(path: &str, field: &str, value: &str) -> String {
+    use std::fmt::Write;
+    let mut line = String::from("--set file:'");
+    for c in path.chars() {
+        match c {
+            '\'' | '\u{2018}'..='\u{201b}' => line.extend(['\'', '"', c, '"', '\'']),
+            '=' | '*' | '?' | '[' | ']' | '{' | '}' => line.extend(['[', c, ']']),
+            _ => line.push(c),
+        }
+    }
+    let _ = write!(line, "'.{field}={value}");
+    line
 }
 
 #[cfg(test)]

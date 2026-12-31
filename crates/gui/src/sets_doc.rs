@@ -1473,11 +1473,20 @@ pub(crate) struct CrashPreferences {
 
 impl SetsDoc {
     pub fn open(root: &Path) -> SetsDoc {
+        Self::open_text(root).with_records()
+    }
+
+    /// A shader edit from the command must not save migration or record housekeeping.
+    pub(crate) fn open_text(root: &Path) -> SetsDoc {
         let mut d = Self::of(TomlFile::open(root.join(FILE_NAME)));
         d.refuse_unusable();
-        d.load_sidecar();
-        d.drop_removed_keys();
         d
+    }
+
+    pub(crate) fn with_records(mut self) -> Self {
+        self.load_sidecar();
+        self.drop_removed_keys();
+        self
     }
 
     /// The sets and their settings, to try an edit on.
@@ -3233,6 +3242,27 @@ impl SetsDoc {
         self.tables_mut(SETS).get_mut(i).expect("index in range")
     }
 
+    /// --save has no question at which to agree to dropping unreadable or ambiguous text.
+    pub(crate) fn save_shader(&mut self, id: &str, shader: engine::shader::Shader) -> bool {
+        if let Some(tables) = self.f.doc.get(SETS) {
+            let Some(tables) = tables.as_array_of_tables() else {
+                return false;
+            };
+            let lower = fold_id(id);
+            let mut matches = tables.iter().filter(|t| is_id(t, &lower));
+            if let Some(table) = matches.next() {
+                if matches.next().is_some()
+                    || (table.contains_key("shader")
+                        && entry_of(table).and_then(|s| s.shader).is_none())
+                {
+                    return false;
+                }
+            }
+        }
+        self.set_shader(id, Some(shader));
+        true
+    }
+
     pub fn create_set(&mut self, id: &str) {
         if self.read_only() {
             return;
@@ -3898,7 +3928,7 @@ impl SetsDoc {
         let t = self.table_mut(id);
         match shader {
             Some(s) => {
-                t.insert("shader", toml_edit::value(s.id()));
+                crate::project::set_value(t, "shader", toml_edit::Value::from(s.id()));
             }
             None => {
                 t.remove("shader");
