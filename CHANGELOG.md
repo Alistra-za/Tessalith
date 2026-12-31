@@ -3,6 +3,7 @@
 ## Unreleased
 
 - Fixed: A scan and `sdc nif` stop with the reason when `plugins.txt`, `Skyrim.ccc`, a game INI or the profile's `settings.ini` can't be read, for example while another program has it locked. Before, archives were left out without a word, so another file could win.
+- New: `sdc mip` can resize a DDS using its existing levels, add missing mips or rebuild the smaller levels in a copy.
 
 ## 3.8.0
 
