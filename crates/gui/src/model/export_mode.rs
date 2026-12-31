@@ -87,6 +87,14 @@ fn file_settings(text: &str) -> BTreeMap<(String, String), serde_json::Value> {
 pub(super) const SAVES_NOTHING: &str = "sdc export changes no project file";
 
 impl AppModel {
+    pub(super) fn config_name(&self) -> &str {
+        self.export_mode
+            .as_ref()
+            .and_then(|mode| mode.flags.config.as_deref())
+            .and_then(Path::to_str)
+            .unwrap_or("sdc.toml")
+    }
+
     /// Note PX19: export mode writes no document, no gui.toml, no crash backup and no read-only flag of theirs. Each call
     /// of the model that would asks here itself, so none relies on not being called.
     pub(super) fn saves_nothing(&self) -> bool {
@@ -104,11 +112,12 @@ impl AppModel {
         !self.working() && !self.export_queued() && !self.known_pending
     }
 
-    /// A temporary project-wide mode or preset must not change another set's shared JSON.
+    /// A temporary project-wide mode, preset or config must not change another set's shared JSON.
     pub(super) fn keep_shared_json(&self) -> bool {
         self.export_mode.as_ref().is_some_and(|mode| {
             let s = &mode.settings;
-            !s.files.is_empty() && (s.target.is_some() || s.preset.is_some())
+            !s.files.is_empty()
+                && (s.target.is_some() || s.preset.is_some() || mode.flags.config.is_some())
         })
     }
 

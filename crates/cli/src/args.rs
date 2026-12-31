@@ -519,6 +519,10 @@ pub struct ExportArgs {
     /// coat_normal; for complex_material it is off, and `true` turns it on).
     #[arg(long = "set")]
     pub set: Vec<String>,
+    /// Use this file in place of the project's sdc.toml for this run. A file with [files] entries
+    /// must be in the project folder. Unavailable with --save and --manual.
+    #[arg(long, value_name = "FILE")]
+    pub config: Option<PathBuf>,
     #[command(flatten)]
     pub extra: ExtraPresets,
     #[command(flatten)]

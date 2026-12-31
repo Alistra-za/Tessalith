@@ -2016,6 +2016,165 @@ fn metal(at: &Path) {
 const STEEL_PNG: &str = "Mod/textures/a/steel.png";
 
 #[test]
+fn gaps_config_replaces_only_the_project_config() {
+    for (file, body) in [
+        ("Mod/other.toml", "[files.'textures/a/steel.png']\nmips.levels='none'\n"),
+        ("other.toml", "[inputs.'Mod/textures/a/iron.png']\nas='Mod/textures/a/brass.png'\n[[rules]]\nmatch.glob='textures/a/steel.png'\noverrides.mips.levels='none'\n"),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        metal(&at);
+        let own = at.join("Mod/sdc.toml");
+        let original = "[defaults]\nmips.levels=2\n";
+        std::fs::write(&own, original).unwrap();
+        std::fs::write(at.join(file), body).unwrap();
+        let lock = locked(&own);
+        let flags = ["--config", file];
+        let dry = selected_run(&at, &["Mod"], "out", &["--config", file, "--dry-run"]);
+        assert_eq!(dry.exit_code, 0, "{dry:?}");
+        assert!(!at.join("out").exists());
+        compare_dds(&at, &flags);
+        if file == "other.toml" {
+            assert!(at.join("out/textures/a/brass.dds").is_file());
+        }
+        let bytes = std::fs::read(at.join("out/textures/a/steel.dds")).unwrap();
+        assert_eq!(bytes[28..32], 1u32.to_le_bytes(), "{file}");
+        std::fs::write(at.join("Mod/sdc-project.toml"), "[").unwrap();
+        let bad = selected_run(&at, &["Mod"], "other", &flags);
+        assert_eq!(bad.exit_code, 2, "{bad:?}");
+        assert!(bad.message.unwrap().contains("sdc-project.toml"));
+        drop(lock);
+        assert_eq!(std::fs::read_to_string(own).unwrap(), original);
+        assert_eq!(std::fs::read_to_string(at.join(file)).unwrap(), body);
+    }
+}
+
+#[test]
+fn gaps_config_is_an_input_even_with_overwrite() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let path = "out/textures/a/steel.dds";
+    let config = at.join(path);
+    std::fs::create_dir_all(config.parent().unwrap()).unwrap();
+    std::fs::write(&config, "# config").unwrap();
+    for dry in [true, false] {
+        let mut flags = vec!["--config", path, "--on-existing", "overwrite"];
+        if dry {
+            flags.push("--dry-run");
+        }
+        let r = selected_run(&at, &["Mod"], "out", &flags);
+        assert_eq!(r.exit_code, 2, "{r:?}");
+        assert!(r.message.unwrap().contains("steel.dds"));
+        assert_eq!(std::fs::read(&config).unwrap(), b"# config");
+    }
+}
+
+#[test]
+fn gaps_config_warning_advice_keeps_the_given_name() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    support::colour(&at.join(STEEL_PNG), 83);
+    let name = "Mod/other.toml";
+    std::fs::write(
+        at.join(name),
+        "target='vanilla'\n[files.'textures/a/steel.png']\nsubtype='pbr_albedo'",
+    )
+    .unwrap();
+    for extra in [
+        &[][..],
+        &["--dry-run"],
+        &["--accept-questions"],
+        &["--allow", "CFG-UNAVAILABLE", "--verbose"],
+    ] {
+        let cmd = sdc(
+            &at,
+            &at.join("app"),
+            &["export", "Mod", "-o", "out", "--config", name],
+        )
+        .args(extra)
+        .output()
+        .unwrap();
+        let (code, _, err) = ended(cmd);
+        assert_eq!(code, i32::from(!extra.contains(&"--allow")), "{err}");
+        assert!(
+            err.contains("other.toml")
+                && err.contains("CFG-UNAVAILABLE")
+                && !err.contains("sdc.toml"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn gaps_config_diagnostics_name_the_supplied_file() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    metal(&at);
+    let config = at.join("Mod/alternate.toml");
+    let check = |file: &str, code, contains: &str| {
+        for extra in [&[][..], &["--json"]] {
+            let dry = if code == 0 { &["--dry-run"][..] } else { &[] };
+            let cmd = sdc(
+                &at,
+                &at.join("app"),
+                &["export", "Mod", "-o", "out", "--config", file],
+            )
+            .args(dry)
+            .args(extra)
+            .output()
+            .unwrap();
+            let (exit, stdout, stderr) = ended(cmd);
+            if !extra.is_empty() {
+                let row: Value = serde_json::from_str(stdout.lines().last().unwrap()).unwrap();
+                let reason = match code {
+                    2 => &row["message"],
+                    1 => &row["questions"][0]["fix"],
+                    _ => &row["skipped_settings"][0],
+                };
+                assert!(reason.as_str().unwrap().contains("alternate.toml"), "{row}");
+            }
+            let text = stdout + &stderr;
+            assert_eq!(exit, code, "{text}");
+            assert!(
+                text.contains("alternate.toml")
+                    && text.contains(contains)
+                    && !text.contains("sdc.toml"),
+                "{text}"
+            );
+            assert!(!at.join("out").exists());
+        }
+    };
+    let name = "Mod/alternate.toml";
+    check(name, 2, "does not exist");
+    std::fs::create_dir(&config).unwrap();
+    check(name, 2, "folder");
+    std::fs::remove_dir(&config).unwrap();
+    std::fs::write(&config, "[").unwrap();
+    check(name, 2, "alternate.toml");
+    std::fs::write(&config, "preset='nobody'").unwrap();
+    check(name, 2, "nobody");
+    let lock = locked(&config);
+    check(name, 2, "alternate.toml");
+    drop(lock);
+    std::fs::write(
+        &config,
+        "[files.'textures/a/steel.png']\nsubtype='not-a-type'",
+    )
+    .unwrap();
+    check(name, 0, "not-a-type");
+    std::fs::write(
+        at.join("alternate.toml"),
+        "[files.'Mod/textures/a/steel.png']\nmips.levels=1",
+    )
+    .unwrap();
+    check("alternate.toml", 2, "[files]");
+    std::fs::write(&config, "").unwrap();
+    image::RgbImage::new(2, 2).save(at.join(STEEL_PNG)).unwrap();
+    check(name, 1, "DIM-SMALL");
+}
+
+#[test]
 fn one_file_exports_its_set() {
     let d = tempfile::tempdir().unwrap();
     let at = long(d.path());
@@ -2169,11 +2328,13 @@ fn the_other_sets_entries_stay() {
     assert_eq!(kept.len(), 2);
     let record = at.join("Mod/_sdc/generated.json");
     let sha = std::fs::read(&record).unwrap();
+    std::fs::write(at.join("Mod/one.toml"), "target='cs'").unwrap();
     for flags in [
         &[][..],
         &["--set", "format=bc7"],
         &["--on-existing", "overwrite"],
         &["--on-existing", "skip"],
+        &["--config", "Mod/one.toml"],
         &["--preset", "cs-compact"],
         &["--target", "vanilla"],
         &["--target", "cs"],
@@ -2182,7 +2343,8 @@ fn the_other_sets_entries_stay() {
         assert_eq!(r.exit_code, 0, "{flags:?}: {r:?}");
         assert!(others() == kept);
         assert_eq!(bytes(), before);
-        if flags.contains(&"--target") || flags.contains(&"--preset") {
+        if flags.contains(&"--target") || flags.contains(&"--preset") || flags.contains(&"--config")
+        {
             assert!(
                 r.notes
                     .iter()

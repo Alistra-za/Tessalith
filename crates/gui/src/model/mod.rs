@@ -2706,8 +2706,13 @@ impl AppModel {
                 self.bottom.filter = None;
             }
         }
-        self.never_saved =
-            !root.join("sdc.toml").exists() && !root.join("sdc-project.toml").exists();
+        let config = self
+            .export_mode
+            .as_ref()
+            .and_then(|mode| mode.flags.config.as_deref());
+        self.never_saved = config.is_none()
+            && !root.join("sdc.toml").exists()
+            && !root.join("sdc-project.toml").exists();
         let on_disk = self.disk_hashes();
         let (mut project, mut sets) = documents.unwrap_or_else(|| {
             (
@@ -2977,6 +2982,7 @@ impl AppModel {
         if let Some(mode) = &self.export_mode {
             req.jobs = mode.flags.jobs;
             req.allow.clone_from(&mode.flags.allow);
+            req.project_config.clone_from(&mode.flags.config);
             req.mem_budget = mode.flags.mem_budget;
             req.preset_files.extend(
                 mode.settings

@@ -255,7 +255,13 @@ impl Engine {
             })
             .flatten();
         // F3b: `[inputs]` aliases rename files before anything reads their names.
-        let read_as_warnings = match (&project_config, project_root(req)) {
+        let alias_root = req
+            .project_config
+            .as_deref()
+            .and_then(Path::parent)
+            .map(crate::overrides::absolute_or_same)
+            .or_else(|| project_root(req));
+        let read_as_warnings = match (&project_config, alias_root) {
             (Some(c), Some(root)) if !c.inputs.is_empty() => {
                 crate::discover::apply_read_as(&mut files, &root, &req.output_root, &c.inputs)
             }

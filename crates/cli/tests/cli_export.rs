@@ -62,6 +62,25 @@ impl Bench {
 }
 
 #[test]
+fn gaps_config_conflicts() {
+    let b = Bench::new();
+    for flag in ["--manual", "--save"] {
+        b.refuses(
+            &[
+                "export",
+                r"..\project",
+                "-o",
+                "out",
+                "--config",
+                "alt.toml",
+                flag,
+            ],
+            &format!("--config cannot be used with {flag}"),
+        );
+    }
+}
+
+#[test]
 fn gaps_flag_errors() {
     let b = Bench::new();
     for mode in ["skip", "overwrite"] {

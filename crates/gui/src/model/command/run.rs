@@ -45,6 +45,18 @@ pub fn export(
     cancel: CancelToken,
     send: &mut dyn FnMut(FromProgram),
 ) -> ExportResult {
+    if req.flags.config.is_some() && (req.save || req.manual.is_some()) {
+        let flag = if req.manual.is_some() {
+            "--manual"
+        } else {
+            "--save"
+        };
+        return ExportResult {
+            exit_code: 2,
+            message: Some(format!("--config cannot be used with {flag}")),
+            ..nothing_yet(req)
+        };
+    }
     if let Some(mode) = req.manual {
         return super::manual(req, mode, &cancel, send);
     }
@@ -138,7 +150,13 @@ fn result(
         send,
         said: None,
     };
-    let files = ["sdc.toml", "sdc-project.toml"].map(|name| req.folder.join(name));
+    let files = [
+        req.flags
+            .config
+            .clone()
+            .unwrap_or_else(|| req.folder.join("sdc.toml")),
+        req.folder.join("sdc-project.toml"),
+    ];
     let look = |stoppable: bool| -> Result<Vec<Observation>, Stop> {
         let one = |p: &PathBuf| match stoppable && cancel.is_cancelled() {
             true => Err(Stop::Cancelled),
@@ -682,8 +700,35 @@ impl Export<'_> {
 
     fn review(&mut self, preview: Option<Documents>) -> Result<(), Stop> {
         self.go_on()?;
-        self.m
-            .open_with_documents(self.req.folder.clone(), true, preview);
+        let root = &self.req.folder;
+        let documents = if let Some(path) = &self.req.flags.config {
+            let name = path.display();
+            if path.is_dir() {
+                return Err(Stop::Refused(
+                    2,
+                    format!("--config needs a file. {name} is a folder"),
+                ));
+            }
+            let doc = ProjectDoc::open_file(path.clone());
+            if let Some(why) = doc.error() {
+                return Err(Stop::Refused(2, format!("--config can't be used: {why}")));
+            }
+            if doc.disk_sha256().is_none() {
+                return Err(Stop::Refused(2, format!("--config {name} does not exist")));
+            }
+            // The model's generated [files] entries and sdc-project.toml share the input root.
+            if !doc.file_keys().is_empty()
+                && !path
+                    .parent()
+                    .is_some_and(|p| engine::publish::same_file(p, root).unwrap_or(false))
+            {
+                return Err(Stop::Refused(2, format!("--config {name} has [files] entries. Use a config in the project folder {}", root.display())));
+            }
+            Some((doc, SetsDoc::open(root)))
+        } else {
+            preview
+        };
+        self.m.open_with_documents(root.clone(), true, documents);
         self.m.refresh_known_paths();
         self.settle(RunPhase::Opening)?;
         if !self.req.files.is_empty() && !self.m.plan_failed {
@@ -786,6 +831,26 @@ impl Export<'_> {
     /// What the settled model says of the project, and whether that stops the export.
     fn check(&mut self, r: &mut ExportResult, seen: &Inspected) -> Result<(), Stop> {
         let m = &*self.m;
+        if let Some(config) = &self.req.flags.config {
+            let dds = seen.outputs.iter().map(|o| &o.output);
+            let other = seen.json.iter().map(|f| &f.path);
+            let real = std::fs::canonicalize(config).unwrap_or_else(|_| config.clone());
+            let overlaps = dds.chain(other).any(|path| {
+                path.file_name()
+                    .zip(real.file_name())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                    && engine::publish::same_file(path, config).unwrap_or(false)
+            });
+            if overlaps {
+                return Err(Stop::Refused(
+                    2,
+                    format!(
+                        "--config {} is also an output. Choose a different output folder",
+                        config.display()
+                    ),
+                ));
+            }
+        }
         let checked = check(m, seen);
         // A cancelled check has a part of its lists.
         self.go_on()?;
@@ -804,7 +869,12 @@ impl Export<'_> {
         r.scan = checked.scan;
         r.notes = checked.notes;
         if m.keep_shared_json() {
-            r.notes.push("PGPatcher JSON left unchanged. A set without an entry gets one on the next export without --preset or --target.".into());
+            let flags = if self.req.flags.config.is_some() {
+                "--config, --preset or --target"
+            } else {
+                "--preset or --target"
+            };
+            r.notes.push(format!("PGPatcher JSON left unchanged. A set without an entry gets one on the next export without {flags}."));
         }
         if self.req.dry_run {
             r.notes.extend_from_slice(&seen.notices);

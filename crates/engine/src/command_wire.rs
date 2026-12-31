@@ -143,6 +143,9 @@ fn if_changed(mode: &crate::api::OnExisting) -> bool {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RunFlags {
+    /// The absolute path to read instead of sdc.toml.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<PathBuf>,
     #[serde(skip_serializing_if = "if_changed")]
     pub on_existing: crate::api::OnExisting,
     #[serde(skip_serializing_if = "Option::is_none")]

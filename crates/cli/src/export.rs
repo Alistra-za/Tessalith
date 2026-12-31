@@ -139,6 +139,14 @@ fn inputs(given: &[PathBuf]) -> Result<(PathBuf, Vec<PathBuf>), String> {
 
 /// The request, with whole paths: the program has a working folder of its own.
 fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
+    if a.config.is_some() {
+        if a.manual {
+            return Err("--config cannot be used with --manual".into());
+        }
+        if a.save {
+            return Err("--config cannot be used with --save".into());
+        }
+    }
     let on_existing = a
         .on_existing
         .unwrap_or(OnExistingArg::IfChanged)
@@ -217,6 +225,11 @@ fn request(a: &ExportArgs) -> Result<ExportRequest, String> {
             set: a.set.clone(),
         },
         flags: RunFlags {
+            config: a
+                .config
+                .as_deref()
+                .map(|p| whole("--config", p))
+                .transpose()?,
             on_existing,
             accept: a.accept_suggestions.map(Into::into),
             allow,
@@ -308,12 +321,16 @@ fn report<W: Write + Send>(
         } else {
             manual_words
         })
+    } else if a.config.is_some() {
+        Summary::new(std::slice::from_ref(&request.folder), true).for_export(config_words)
     } else {
         summary_of(&request.folder)
     });
     let each = a.verbose.then(|| {
         if a.manual {
             HumanSink::new().wording(manual_words)
+        } else if a.config.is_some() {
+            HumanSink::new().wording(config_words)
         } else {
             each_line()
         }
@@ -386,6 +403,9 @@ fn report<W: Write + Send>(
     );
     r.settings
         .extend(a.warnings.allow.iter().map(|c| format!("--allow {c}")));
+    if let Some(path) = &a.config {
+        r.settings.push(format!("--config {}", path.display()));
+    }
     if let Some(level) = a.accept_suggestions {
         r.settings.push(format!(
             "--accept-suggestions {}",
@@ -497,6 +517,23 @@ fn words(code: Option<Code>, text: &str) -> Cow<'_, str> {
     said
 }
 
+/// With --config the engine's --allow and --set advice applies directly. Never substitute
+/// the default document name into a question, file event or summary.
+fn config_words(code: Option<Code>, text: &str) -> Cow<'_, str> {
+    match code {
+        Some(c @ (Code::SugLowConfidence | Code::CfgInvalid))
+            if text == crate::summary::fix_sentence(c) =>
+        {
+            manual_words(code, text)
+        }
+        Some(Code::CfgUnavailable) => crate::human::words(code, text),
+        _ if text.contains(ALLOW) || text.contains("--set file:<path>") => {
+            crate::human::words(code, text)
+        }
+        _ => words(code, text),
+    }
+}
+
 fn unnamed_words(code: Option<Code>, text: &str) -> Cow<'_, str> {
     if code == Some(Code::SugContradiction)
         && text == crate::summary::fix_sentence(Code::SugContradiction)
@@ -541,7 +578,7 @@ fn summary_of(project: &Path) -> Summary {
 }
 
 /// A question can quote the engine's message, behind the name of its file.
-fn quoted(text: &str) -> Cow<'_, str> {
+fn quoted(text: &str, words: crate::human::Words) -> Cow<'_, str> {
     let unavailable = Code::CfgUnavailable;
     match text.split_once(": ") {
         Some((file, said)) if said.contains(&format!("{}: ", unavailable.as_str())) => {
@@ -581,7 +618,8 @@ fn state_name(state: FileState) -> &'static str {
 }
 
 /// The word for a planned file, and why it is not simply written.
-fn plan_state(state: &OutputState, manual: bool) -> (&'static str, String) {
+fn plan_state(state: &OutputState, args: Option<&ExportArgs>) -> (&'static str, String) {
+    let manual = args.is_some_and(|a| a.manual);
     match state {
         OutputState::WillWrite { exists: false } => (TO_CREATE, String::new()),
         OutputState::WillWrite { exists: true } => (TO_REPLACE, String::new()),
@@ -589,7 +627,13 @@ fn plan_state(state: &OutputState, manual: bool) -> (&'static str, String) {
         OutputState::DecidedByRun(why) => (BY_RUN, why.clone()),
         OutputState::Kept(why) => (KEPT, why.clone()),
         OutputState::NotMade { code, reason, .. } => {
-            let words: crate::human::Words = if manual { manual_words } else { words };
+            let words: crate::human::Words = if manual {
+                manual_words
+            } else if args.is_some_and(|a| a.config.is_some()) {
+                config_words
+            } else {
+                words
+            };
             (NOT_MADE, skip_line(*code, &words(*code, reason)))
         }
         OutputState::Duplicate(owners) => {
@@ -683,6 +727,10 @@ impl Text {
 }
 
 pub(super) fn issue(i: &Issue, fix: bool) -> String {
+    issue_with(i, fix, words)
+}
+
+fn issue_with(i: &Issue, fix: bool, words: crate::human::Words) -> String {
     let named = i.sets.iter().all(|s| i.text.contains(s));
     let sets = match named {
         true => String::new(),
@@ -692,7 +740,7 @@ pub(super) fn issue(i: &Issue, fix: bool) -> String {
         true => format!("\nFix: {}", i.fix),
         false => String::new(),
     };
-    format!("{sets}{}{fix}", quoted(&i.text))
+    format!("{sets}{}{fix}", quoted(&i.text, words))
 }
 
 fn count_sets(rows: &[(String, String)]) -> usize {
@@ -718,6 +766,17 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
         }
         _ if a.overwrite_foreign => STILL_KEPT_HINT,
         _ => KEPT_HINT,
+    };
+    let issue = |i: &Issue, fix| {
+        issue_with(
+            i,
+            fix,
+            if a.config.is_some() {
+                config_words
+            } else {
+                words
+            },
+        )
     };
     t.list("Blocks", r.blocks.iter().map(|i| issue(i, true)), "");
     let (title, fix) = match a.accept_questions {
@@ -846,7 +905,7 @@ fn why(r: &ExportResult) -> Option<String> {
         }
     };
     if r.dry_run {
-        let states = Vec::from_iter(r.planned.iter().map(|f| plan_state(&f.state, false).0));
+        let states = Vec::from_iter(r.planned.iter().map(|f| plan_state(&f.state, None).0));
         for state in [KEPT, NOT_MADE, FAILING] {
             let n = states.iter().filter(|s| **s == state).count();
             count(n, "file", &format!(" {state}"));
@@ -1008,10 +1067,7 @@ fn plan(t: &mut Text, a: &ExportArgs, r: &ExportResult, hint: &str, summary: &Su
             r.project.display().to_string()
         }
     ));
-    let files = r
-        .planned
-        .iter()
-        .map(|f| (f, plan_state(&f.state, a.manual)));
+    let files = r.planned.iter().map(|f| (f, plan_state(&f.state, Some(a))));
     let files: Vec<(&PlannedFile, (&str, String))> = files.collect();
     let of = |state: &'static str| {
         let files = files.iter().filter(move |(_, (s, _))| *s == state);
@@ -2022,7 +2078,7 @@ mod tests {
         // Nothing is wrong and nothing hangs on the run, so only the counts are left.
         let mut r = dry();
         r.planned
-            .retain(|f| matches!(plan_state(&f.state, false).0, "to create" | "to replace"));
+            .retain(|f| matches!(plan_state(&f.state, None).0, "to create" | "to replace"));
         r.entries.truncate(1);
         assert_eq!(
             said(&["--dry-run"], &[], &r),

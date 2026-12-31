@@ -348,7 +348,6 @@ fn missing_preset(
         (Origin::Project, "--preset".to_string())
     } else if project.is_some_and(|c| c.preset.is_some()) {
         let given = req.project_config.as_deref();
-        let given = given.filter(|_| req.project_config_inline.is_none());
         let name = given.and_then(Path::file_name);
         let name = name.map(|n| n.to_string_lossy().into_owned());
         (Origin::Project, name.unwrap_or_else(|| "sdc.toml".into()))

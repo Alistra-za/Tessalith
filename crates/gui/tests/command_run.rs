@@ -2086,6 +2086,41 @@ fn edit(root: &Path, (name, text): Edit, n: usize) {
     }
 }
 
+#[test]
+fn gaps_config_is_watched_in_place_of_the_project_file() {
+    let d = tempfile::tempdir().unwrap();
+    let root = with_files(d.path(), &["sdc.toml"]);
+    let other = root.join("another.toml");
+    std::fs::write(&other, "").unwrap();
+    let mut req = request(&root);
+    req.out = Some(d.path().join("out"));
+    let mut flags = serde_json::to_value(&req.flags).unwrap();
+    flags["config"] = json!(other);
+    req.flags = serde_json::from_value(flags).unwrap();
+    let (backup, _) =
+        sdc_gui::crash_log::write_recovery_one(&root.join("sdc.toml"), "target='vanilla'").unwrap();
+    let before = std::fs::read(&backup).unwrap();
+    let (r, attempts) = at_the_start(&req, |n| {
+        if n == 1 {
+            std::fs::write(&other, "# new").unwrap();
+        }
+    });
+    assert_eq!((attempts, r.exit_code), (2, 0), "{r:?}");
+    assert!(
+        r.recovery.is_empty() && r.recovery_unread.is_empty(),
+        "{r:?}"
+    );
+    assert_eq!(std::fs::read(&backup).unwrap(), before);
+    let r = told(&req, &mut |message| {
+        if matches!(message, FromProgram::Event(_)) {
+            std::fs::write(&other, "# newer").unwrap();
+            std::fs::write(root.join("sdc.toml"), "[").unwrap();
+        }
+    });
+    assert_eq!(r.exit_code, 0, "{r:?}");
+    assert_eq!(r.changed_on_disk, [other]);
+}
+
 const EDITS: [(&[&str], Edit); 7] = [
     (&[], (PNG, None)),
     (&["sdc.toml"], ("sdc.toml", Some(""))),
