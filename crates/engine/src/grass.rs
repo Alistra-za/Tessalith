@@ -394,7 +394,15 @@ mod tests {
         assert_eq!(on.mips.edge, MipEdge::Wrap);
         let (_, plain) = build(src.clone(), &off, SourceTransfer::Stored).unwrap();
         let (_, ranked) = build(src.clone(), &on, SourceTransfer::Stored).unwrap();
-        // (a) The standalone top half, built and fitted with the key.
+        let mut sampled = off.clone();
+        sampled.mips.coverage_target = CoverageTarget::Sampled;
+        let (_, fitted) = build(src.clone(), &sampled, SourceTransfer::Stored).unwrap();
+        assert_ne!(plain, fitted);
+        assert_eq!(plain[0], fitted[0]);
+        for (l, fit) in plain.iter().zip(&fitted) {
+            let n = (l.width * l.width) as usize;
+            assert_eq!(codes(l)[n..], codes(fit)[n..]);
+        }
         let (top, _) = split(src);
         let tp = half_profile(&on, false);
         let tw = preprocess_with(top, &tp, SourceTransfer::Stored);

@@ -4013,6 +4013,26 @@ two""" # beside the value
         assert!(p.f.doc.to_string().contains("# mine"), "{}", p.f.doc);
     }
 
+    #[test]
+    fn saving_another_mip_setting_keeps_the_sampled_target() {
+        let d = tempfile::tempdir().unwrap();
+        let key = "leaf.png";
+        std::fs::write(
+            d.path().join("sdc.toml"),
+            "[files.\"leaf.png\"]\nmips.coverage_target = 'sampled'\n",
+        )
+        .unwrap();
+        let mut project = ProjectDoc::open(d.path());
+        project.set_file_value(key, "mips.filter", &json!("tent"));
+        project.save(false).unwrap();
+        let saved = ProjectDoc::open(d.path());
+        assert_eq!(
+            saved.file_value(key, "mips.coverage_target"),
+            Some(json!("sampled"))
+        );
+        assert_eq!(saved.file_value(key, "mips.filter"), Some(json!("tent")));
+    }
+
     /// Note RC7: an edit in a list names its settings and keeps the others as written, each with its comments.
     #[test]
     fn an_edit_of_a_listed_mips_keeps_the_other_settings_as_written() {

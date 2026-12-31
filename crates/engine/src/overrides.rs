@@ -500,6 +500,7 @@ pub const FIELD_PATHS: &[&str] = &[
     "mips.variance_bake",
     "mips.coverage",
     "mips.coverage_rank",
+    "mips.coverage_target",
     "format",
     "header",
     "resize",

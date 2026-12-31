@@ -336,10 +336,8 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
         }
     }
     let resized = crate::resize::target_dims((img.width, img.height), p) != (img.width, img.height);
-    let source_coverage = (resized && alpha_present && p.coverage_enabled()).then(|| {
-        let alpha = img.px.iter().map(|q| q[3]);
-        crate::coverage::coverage_fraction(alpha, p.alpha.threshold, p.alpha.compare)
-    });
+    let source_coverage = (resized && alpha_present && p.coverage_enabled())
+        .then(|| crate::coverage::reference(&img, p));
     let mut work = Work {
         img,
         alpha_present,

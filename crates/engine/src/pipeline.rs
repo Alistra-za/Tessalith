@@ -10,7 +10,7 @@ use crate::api::{BatchRequest, CancelToken, LowDetailMode};
 use crate::bake::NormalVariance;
 use crate::checks::low_detail_profile_eligible;
 use crate::config::{Format, Profile, RdoLevel, Subtype};
-use crate::coverage::{coverage_fraction, fit_coverage};
+use crate::coverage::fit_coverage;
 use crate::dds::{
     dds_bytes, dds_bytes_cube, read_dds_header, resolve_header, DdsDesc, DDS_HEADER_MAX,
 };
@@ -35,7 +35,7 @@ use crate::reuse::{Donor, Donors};
 use crate::session::first_level_within;
 use crate::sources::Sources;
 use crate::validate::{
-    always_validated, validate, ValidationInput, ValidationReport, ValidationSummary,
+    always_validated, validate_with_edges, ValidationInput, ValidationReport, ValidationSummary,
 };
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -110,19 +110,7 @@ fn apply_coverage(
     if !(alpha_present && p.coverage_enabled()) {
         return None;
     }
-    let (threshold, compare) = (p.alpha.threshold, p.alpha.compare);
-    match source_coverage {
-        Some(src) => {
-            fit_coverage(chain, p, Some(src));
-            Some(src)
-        }
-        None => {
-            let base =
-                coverage_fraction(chain.first()?.px.iter().map(|q| q[3]), threshold, compare);
-            fit_coverage(chain, p, None);
-            Some(base)
-        }
-    }
+    fit_coverage(chain, p, source_coverage)
 }
 
 /// Peak Rec. 709 luminance of the HDR base level as the encoder sees it: its stored values (`quantize::stored_rgb`,
@@ -287,6 +275,8 @@ pub(crate) struct Prepared {
     /// BC6H search inputs in the same order as `inputs`. Empty for other formats.
     pub bc6h: Vec<Bc6hMipRef>,
     pub base_coverage: Option<f64>,
+    /// The working RGB seam can change on encode, or mip 0 can be absent from a preview.
+    pub coverage_edges: Option<crate::coverage::Edges>,
     pub source_peak: Option<f32>,
     /// Check 3's ratio, when measuring was asked for and the texture is eligible.
     pub detail_ratio: Option<f64>,
@@ -493,6 +483,9 @@ fn prepare_stamped(
         let _span = profile::span(Timing::Coverage);
         apply_coverage(&mut chain, p, alpha_present, work.source_coverage)
     };
+    let coverage_edges = (base_coverage.is_some()
+        && p.mips.coverage_target == crate::config::CoverageTarget::Sampled)
+        .then(|| crate::mips::resolve_edges(&chain[0], p));
     // Check 3 runs on the finished chain. An eligible job has `resize = none`, so `chain[0]` is the power-of-two size.
     let detail_ratio = (detail
         && crate::checks::low_detail_eligible(p, (chain[0].width, chain[0].height)))
@@ -544,6 +537,7 @@ fn prepare_stamped(
         inputs,
         bc6h,
         base_coverage,
+        coverage_edges,
         source_peak,
         detail_ratio,
         faces: 1,
@@ -1038,14 +1032,17 @@ fn levels_per_face(prep: &Prepared) -> u32 {
 }
 
 fn validate_prepared(bytes: &[u8], profile: &Profile, prep: &Prepared) -> ValidationReport {
-    validate(&ValidationInput {
-        bytes,
-        profile,
-        encoder_input: Some(&prep.inputs),
-        base_coverage: prep.base_coverage,
-        source_peak: prep.source_peak,
-        expected_levels: Some(levels_per_face(prep)),
-    })
+    validate_with_edges(
+        &ValidationInput {
+            bytes,
+            profile,
+            encoder_input: Some(&prep.inputs),
+            base_coverage: prep.base_coverage,
+            source_peak: prep.source_peak,
+            expected_levels: Some(levels_per_face(prep)),
+        },
+        prep.coverage_edges,
+    )
 }
 
 /// Rebuild the encoder input for a current DDS and append its verdict without writing the DDS.
@@ -1261,6 +1258,68 @@ mod tests {
         img
     }
 
+    #[test]
+    fn sampled_single_level_validates_encoder_drift_without_fitting() {
+        let d = tempfile::tempdir().unwrap();
+        let input = d.path().join("hair.png");
+        ::image::RgbaImage::from_fn(64, 64, |x, _| {
+            ::image::Rgba([50, 30, 10, 127 + (x % 2) as u8])
+        })
+        .save(&input)
+        .unwrap();
+        let plan = crate::mip_quality::plan(
+            &input,
+            &d.path().join("out"),
+            "subtype=diffuse;alpha.policy=cutout;alpha.threshold=127;alpha.compare=gt;format=rgba8;mips.levels=none;mips.coverage_target=sampled",
+        );
+        let job = &plan.jobs[0];
+        let prep = crate::mip_quality::prepare_job(job).unwrap();
+        let [EncoderInput::Ldr(px)] = prep.inputs.as_slice() else {
+            panic!("expected one LDR level");
+        };
+        assert!(px
+            .iter()
+            .enumerate()
+            .all(|(i, p)| p[3] == 127 + (i % 2) as u8));
+        // Simulate the encoder shifting every 127 to 128, independent of the BC implementation.
+        let desc = dds_desc(&job.profile, 64, 64);
+        let bytes = dds_bytes(&desc, &[[50, 30, 10, 128].repeat(64 * 64)]).unwrap();
+        let report = validate_prepared(&bytes, &job.profile, &prep);
+        assert_eq!(report.summary.coverage, [1.0]);
+        assert_eq!(prep.base_coverage, Some(0.5));
+        assert!(report
+            .warnings
+            .iter()
+            .any(|w| w.code == crate::codes::Code::ValCoverage));
+    }
+
+    #[test]
+    fn sampled_coverage_uses_the_source_before_resize() {
+        let mut p = cutout_profile();
+        p.resize = ResizeMode::Half;
+        p.mips.coverage_target = crate::config::CoverageTarget::Sampled;
+        let mut src = uneven_tiled(8, 8);
+        for (i, q) in src.px.iter_mut().enumerate() {
+            q[3] = if i % 2 == 0 && i / 8 % 2 == 0 {
+                1.0
+            } else {
+                0.0
+            };
+        }
+        let mask: Vec<_> = src.px.iter().map(|q| crate::analyse::code8(q[3])).collect();
+        let target =
+            crate::mip_metrics::bilinear_coverage(&mask, 8, 8, p.alpha.threshold, p.alpha.compare);
+        assert_ne!(target, 0.25);
+        let work = preprocess_with(src, &p, SourceTransfer::Stored);
+        assert_eq!(work.source_coverage, Some(target));
+        let mut chain = build_chain_with(&work, &p, None);
+        assert_eq!(
+            apply_coverage(&mut chain, &p, true, work.source_coverage),
+            Some(target)
+        );
+        assert_ne!(chain[0], work.img);
+    }
+
     /// Per level: RGB as bits, and the alpha-test pass count under `p`.
     fn rgb_bits_and_count(l: &Rgba32F, p: &Profile) -> (Vec<[u32; 3]>, usize) {
         let rgb =
@@ -1358,6 +1417,43 @@ mod tests {
             moved += usize::from(a != b);
         }
         assert!(moved > 0, "a BC1 one-bit blend was not ranked");
+        p.mips.coverage_target = crate::config::CoverageTarget::Sampled;
+        // A centred threshold makes 130/125 interpolate like 255/0. Here both
+        // the source reference and the choice of k depend on one-bit storage.
+        p.alpha.threshold = 170;
+        let mut src = uneven_tiled(32, 8);
+        for (i, q) in src.px.iter_mut().enumerate() {
+            q[3] = if i % 2 == 0 && i / 32 % 2 == 0 {
+                0.9
+            } else {
+                0.4
+            };
+        }
+        let work = preprocess_with(src, &p, SourceTransfer::Stored);
+        let mut fitted = build_chain_with(&work, &p, None);
+        let target = apply_coverage(&mut fitted, &p, true, None).unwrap();
+        let codes = |l: &Rgba32F| {
+            let EncoderInput::Ldr(px) = crate::quantize::to_encoder_input(l, &work, &p) else {
+                panic!()
+            };
+            let a: Vec<_> = px.iter().map(|q| q[3]).collect();
+            crate::mip_metrics::bilinear_coverage(
+                &a,
+                l.width,
+                l.height,
+                p.alpha.threshold,
+                p.alpha.compare,
+            )
+        };
+        let base = codes(&fitted[0]);
+        assert_eq!(base, 1. / 16.);
+        assert_eq!((target, codes(&fitted[1])), (base, base));
+
+        // A wrong reference and wrong trial codes can cancel. Also test the
+        // lower level with the binary reference supplied independently (HR6).
+        let mut resized = build_chain_with(&work, &p, None);
+        apply_coverage(&mut resized, &p, true, Some(base));
+        assert_eq!(codes(&resized[1]), base);
     }
 
     /// A folder under `root` deep enough that a file in it has a full path over MAX_PATH (260 characters), built

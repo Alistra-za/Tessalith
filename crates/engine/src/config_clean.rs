@@ -808,7 +808,7 @@ pub fn judge_files(c: &ConfigFile) -> Result<(), PresetError> {
 
 /// The settings of `mips` and of `mips.alpha_filter` in the order serde takes them from a list, which is the one they are
 /// declared in (`config::MipSpec`, `config::AlphaFilters`).
-const MIP_KEYS: [&str; 12] = [
+const MIP_KEYS: [&str; 13] = [
     "levels",
     "filter",
     "edge",
@@ -821,6 +821,7 @@ const MIP_KEYS: [&str; 12] = [
     "coverage",
     "coverage_rank",
     "alpha_filter",
+    "coverage_target",
 ];
 const ALPHA_FILTER_KEYS: [&str; 3] = ["cutout", "blend", "cutout_blend"];
 
@@ -1769,7 +1770,8 @@ mod tests {
             true,
             "off",
             "tent",
-            ["box", "tent", "kaiser"]
+            ["box", "tent", "kaiser"],
+            "sampled"
         ]);
         let named = named_list("mips", &list).unwrap();
         assert_eq!(named.as_object().unwrap().len(), MIP_KEYS.len());

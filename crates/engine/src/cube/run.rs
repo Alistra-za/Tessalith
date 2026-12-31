@@ -153,6 +153,7 @@ pub(crate) fn prepare(
         inputs: vec![],
         bc6h: vec![],
         base_coverage: None,
+        coverage_edges: None,
         source_peak: None,
         detail_ratio: None,
         faces: 6,
