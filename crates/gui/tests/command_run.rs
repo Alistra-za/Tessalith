@@ -1646,6 +1646,54 @@ fn a_failed_plan_keeps_its_code() {
 }
 
 #[test]
+fn convert_overwrite_is_refused_before_any_export() {
+    let d = tempfile::tempdir().unwrap();
+    let root = clean(d.path());
+    let mut req = request(&root);
+    req.flags.on_existing = engine::api::OnExisting::Overwrite;
+    let r = run(&req);
+    assert_eq!(r.exit_code, 2, "{r:?}");
+    assert!(!d.path().join("out").exists());
+
+    // The headless dispatcher calls manual directly, without opening a model.
+    let mode = engine::command_wire::Manual {
+        ignore_suffixes: false,
+    };
+    req.manual = Some(mode);
+    req.files = vec![d.path().join("cup.png")];
+    support::colour(&req.files[0], 90);
+    let out = d.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let file = out.join("cup.dds");
+    std::fs::write(&file, b"foreign").unwrap();
+    req.out = Some(out);
+    for config in [false, true] {
+        if config {
+            req.flags.on_existing = engine::api::OnExisting::IfChanged;
+            req.flags.config = Some(root.join("sdc.toml"));
+        }
+        for dry in [true, false] {
+            req.dry_run = dry;
+            let direct =
+                sdc_gui::model::command::manual(&req, mode, &CancelToken::default(), &mut |_| {});
+            for r in [direct, run(&req)] {
+                assert_eq!(r.exit_code, 2, "{r:?}");
+                let why = r.message.unwrap();
+                if config {
+                    assert_eq!(why, "--config cannot be used with --manual");
+                } else {
+                    assert!(
+                        why.contains("reencode") && why.contains("--overwrite-foreign"),
+                        "{why}"
+                    );
+                }
+            }
+            assert_eq!(std::fs::read(&file).unwrap(), b"foreign");
+        }
+    }
+}
+
+#[test]
 fn gaps_review_and_dry_run_approve_the_same_json() {
     let d = tempfile::tempdir().unwrap();
     let (root, path) = case(&CASES[0], d.path());
@@ -1654,9 +1702,8 @@ fn gaps_review_and_dry_run_approve_the_same_json() {
     let mut req = request(&root);
     req.accept_questions = true;
     req.dry_run = true;
-    let mut flags = serde_json::to_value(&req.flags).unwrap();
-    flags["on_existing"] = json!("overwrite");
-    req.flags = serde_json::from_value(flags).unwrap();
+    req.flags.on_existing = engine::api::OnExisting::Reencode;
+    req.overwrite_foreign = true;
     let mut m = model();
     let dry = export(&mut m, &req, CancelToken::default(), &mut |_| {});
     assert!(

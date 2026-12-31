@@ -921,7 +921,7 @@ pub(crate) fn copy_value(
         return None;
     }
     if !is_weighting(f) {
-        if f == "encoder.bc1_alpha" {
+        if matches!(f, "encoder.bc1_alpha" | "alpha.keep_hidden_color") {
             job.filter(|j| hidden_reason(&j.profile, f).is_none())?;
         }
         return row_value(p, job, k, f);
@@ -1379,6 +1379,8 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
     // A texture of a selection that is all cubemaps, for the rows that change none of their pixels.
     let mut cube = None;
     let mut all_cubes = true;
+    let mut show_keep_hidden = false;
+    let mut keep_hidden_idle: Option<Option<&'static str>> = None;
     let target = m.type_target();
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
@@ -1386,6 +1388,8 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
             .map(|j| &j.profile)
             .filter(|p| p.subtype == Subtype::Cubemap);
         all_cubes &= cube.is_some();
+        show_keep_hidden |=
+            job.is_some_and(|j| hidden_reason(&j.profile, "alpha.keep_hidden_color").is_none());
         let type_wait = m.type_wait(&dirty, k);
         if type_wait.is_some() {
             // A texture that becomes a receiver shows the rows at once, with the reason they wait. With no type of its
@@ -1445,6 +1449,11 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
                 },
                 None => {
                     row.applies += 1;
+                    if row.field == "alpha.keep_hidden_color" {
+                        let why = job.and_then(|j| no_effect_reason(&j.profile, row.field));
+                        keep_hidden_idle =
+                            Some(keep_hidden_idle.map_or(why, |same| same.filter(|_| same == why)));
+                    }
                     if row.field == "resize" {
                         // The job of a pending edit is the one from before it: no answer yet.
                         let landed = job.filter(|_| !m.plan_behind(&dirty, k));
@@ -1512,6 +1521,11 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
             .find(|w| row.applies == 0 && row.skipped.iter().any(|s| s.0 == *w));
         if let Some(why) = wait {
             row.hover = format!("{} · {}", why.trim_end_matches('.'), row.hover);
+        } else if let Some(why) = keep_hidden_idle
+            .flatten()
+            .filter(|_| row.field == "alpha.keep_hidden_color")
+        {
+            row.hover = format!("{why} · {}", row.hover);
         } else if row.field == BAKE_LIMIT && receives_variance && all_off {
             row.hover = format!("{BAKE_OFF} · {}", row.hover);
         } else if let Some(why) = cube
@@ -1524,6 +1538,9 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
     // Notes PS4, PU: no bake rows over textures no bake can write; a receiver in a locked slot keeps them.
     if !receives_variance {
         rows.retain(|r| ![VARIANCE_BAKE, BAKE_LIMIT].contains(&r.field));
+    }
+    if !show_keep_hidden {
+        rows.retain(|r| r.field != "alpha.keep_hidden_color");
     }
     (rows, idle.flatten())
 }
@@ -2251,10 +2268,12 @@ impl AppModel {
                 break;
             }
         }
-        // Notes NF4, NH6: a copied format can change whether 1-bit alpha applies and whether it locks Channel
-        // weighting. Check both against the projected destination even if the first plan let them through.
+        // The copied format or policy can hide a setting even when the first plan let it through (NF4, NH6, XB2).
         self.rejudge(&mut writes, to, |f| {
-            matches!(f, BC1_WEIGHTING | "encoder.bc1_alpha")
+            matches!(
+                f,
+                BC1_WEIGHTING | "encoder.bc1_alpha" | "alpha.keep_hidden_color"
+            )
         });
         // Notes PS4, PU: a copied Texture type can leave a destination that no bake writes, so its own limit and switch
         // stay.
@@ -2293,26 +2312,34 @@ impl AppModel {
         }
         // Notes NF4, NH7: a new Texture type brings preset and rule values that make the old format and alpha
         // unreliable for deciding these writes. An inherited `subtype` can have rule values an own pin changes.
-        let typed: Vec<bool> = to
+        let typed: Vec<_> = to
             .iter()
             .enumerate()
             .map(|(n, k)| {
-                writes.iter().any(|(f, v, plan)| {
+                let retyped = writes.iter().any(|(f, v, plan)| {
                     f == "subtype"
                         && plan[n].1 == Change::Write
                         && self.own_type(k).is_none_or(|own| {
                             serde_json::from_value::<Subtype>(v.clone()).ok() != Some(own)
                         })
-                })
+                });
+                let policy = writes
+                    .iter()
+                    .any(|(f, _, plan)| f == "alpha.policy" && plan[n].1 == Change::Write);
+                (retyped, policy)
             })
             .collect();
         for (field, _, plan) in &mut writes {
             let setting = match field.as_str() {
                 BC1_WEIGHTING => "weighting",
                 "encoder.bc1_alpha" => "1-bit alpha setting",
+                "alpha.keep_hidden_color" => "Keep hidden colour setting",
                 _ => continue,
             };
-            for ((_, c), _) in plan.iter_mut().zip(&typed).filter(|(_, t)| **t) {
+            for ((_, c), &(retyped, policy)) in plan.iter_mut().zip(&typed) {
+                if !retyped || (field == "alpha.keep_hidden_color" && policy) {
+                    continue;
+                }
                 *c = Change::Skip(format!(
                     "{TYPE_COPIED}; copy the {setting} again once the new type is applied"
                 ));

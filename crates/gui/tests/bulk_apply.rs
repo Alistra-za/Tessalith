@@ -605,6 +605,88 @@ fn is_cutout(m: &AppModel, k: &str) -> bool {
     )
 }
 
+const KEEP_HIDDEN: &str = "alpha.keep_hidden_color";
+
+fn hidden_source(dir: &Path) -> AppModel {
+    let mut m = opened(dir);
+    m.set_field(LEAF, "subtype", json!("diffuse"));
+    m.set_field(LEAF, "alpha.policy", json!("cutout"));
+    m.set_field(LEAF, KEEP_HIDDEN, json!(true));
+    m.set_field(ROCK, "alpha.policy", json!("blend"));
+    idle_long(&mut m);
+    m
+}
+
+#[test]
+fn hidden_colour_copy_rechecks_a_pending_policy() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = hidden_source(d.path());
+    m.set_field(LEAF, "alpha.policy", json!("remove"));
+    m.apply_copy_settings(
+        LEAF,
+        &strings(&[ROCK]),
+        &strings(&[KEEP_HIDDEN, "alpha.policy"]),
+    );
+    assert_eq!(file(&m, ROCK, "alpha.policy"), Some(json!("remove")));
+    assert_eq!(file(&m, ROCK, KEEP_HIDDEN), None);
+}
+
+#[test]
+fn hidden_colour_copy_needs_the_new_types_policy() {
+    for policy in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = hidden_source(d.path());
+        let mut fields = strings(&["subtype", KEEP_HIDDEN]);
+        if policy {
+            fields.push("alpha.policy".into());
+        }
+        m.apply_copy_settings(LEAF, &strings(&[ROCK]), &fields);
+        assert_eq!(file(&m, ROCK, "subtype"), Some(json!("diffuse")));
+        assert_eq!(file(&m, ROCK, KEEP_HIDDEN), policy.then_some(json!(true)));
+    }
+}
+
+#[test]
+fn hidden_colour_bulk_note_counts_only_applicable_textures() {
+    use sdc_gui::model::bulk::bulk_fields;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = hidden_source(d.path());
+    m.set_field(LEAF, "format", json!("bc1"));
+    m.set_field(LEAF, "encoder.bc1_alpha", json!(true));
+    m.set_field(ROCK, "format", json!("bc7"));
+    idle_long(&mut m);
+    let row = |m: &AppModel, keys: &[&str]| {
+        bulk_fields(m, &strings(keys))
+            .into_iter()
+            .find(|r| r.field == KEEP_HIDDEN)
+            .unwrap()
+    };
+    assert!(row(&m, &[LEAF]).hover.contains("BC1"));
+    let mixed = row(&m, &[LEAF, ROCK]);
+    assert_eq!(mixed.applies, 2);
+    let set = m.set_of_item_probe(ROCK).unwrap().id;
+    m.set_slot_lock(&set, 1, true).unwrap();
+    idle_long(&mut m);
+    let one = row(&m, &[LEAF, ROCK]);
+    assert_eq!(one.applies, 1, "{}", one.hover);
+    assert!(one.hover.contains("BC1"), "{}", one.hover);
+    m.set_slot_lock(&set, 1, false).unwrap();
+    let leaf = m.set_of_item_probe(LEAF).unwrap().id;
+    m.set_slot_lock(&leaf, 1, true).unwrap();
+    idle_long(&mut m);
+    let unlocked = row(&m, &[LEAF, ROCK]);
+    assert_eq!(unlocked.applies, 1, "{}", unlocked.hover);
+    assert!(!unlocked.hover.contains("BC1"), "{}", unlocked.hover);
+    assert!(!row(&m, &[LEAF]).hover.contains("BC1"));
+    m.set_slot_lock(&leaf, 1, false).unwrap();
+    idle_long(&mut m);
+    m.set_field(LEAF, "subtype", json!("normal"));
+    let wait = row(&m, &[LEAF]);
+    assert!(wait.hover.starts_with("Wait"), "{}", wait.hover);
+    assert!(!mixed.hover.contains("BC1"), "{}", mixed.hover);
+    assert!(!wait.hover.contains("BC1"), "{}", wait.hover);
+}
+
 /// Note HS8 (I13): Copy settings plans the threshold against the target as the copied cutout policy leaves it.
 #[test]
 fn copy_settings_writes_a_field_that_another_copied_field_unlocks() {
@@ -614,16 +696,22 @@ fn copy_settings_writes_a_field_that_another_copied_field_unlocks() {
     m.set_field(LEAF, "alpha.policy", json!("cutout"));
     idle_long(&mut m);
     m.set_field(LEAF, "alpha.threshold", json!(100));
+    m.set_field(LEAF, "alpha.keep_hidden_color", json!(true));
     idle_long(&mut m);
     let steps = m.history.undo.len();
     m.apply_copy_settings(
         LEAF,
         &strings(&[ROCK]),
-        &["alpha.policy".into(), "alpha.threshold".into()],
+        &[
+            "alpha.policy".into(),
+            "alpha.threshold".into(),
+            "alpha.keep_hidden_color".into(),
+        ],
     );
     idle_long(&mut m);
     assert_eq!(file(&m, ROCK, "alpha.policy"), Some(json!("cutout")));
     assert_eq!(file(&m, ROCK, "alpha.threshold"), Some(json!(100)));
+    assert_eq!(file(&m, ROCK, "alpha.keep_hidden_color"), Some(json!(true)));
     let report = m.bulk.report.clone().unwrap();
     assert!(!report.contains("locked"), "{report}");
     assert_eq!(m.history.undo.len(), steps + 1, "one undo step");
@@ -2191,8 +2279,12 @@ fn a_selection_of_cubes_says_the_filter_and_edge_do_nothing() {
     let mut m = opened(d.path());
     for k in [ROCK, LEAF] {
         m.set_field(k, "subtype", json!("cubemap"));
+        m.set_field(k, "alpha.policy", json!("blend"));
         idle_long(&mut m);
     }
+    assert!(bulk_fields(&m, &strings(&[ROCK, LEAF]))
+        .iter()
+        .all(|r| r.field != KEEP_HIDDEN));
     let idle = |m: &AppModel, keys: &[&str]| {
         bulk_fields(m, &strings(keys))
             .into_iter()

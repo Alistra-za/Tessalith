@@ -42,7 +42,7 @@ Download the zip from [Releases](https://github.com/Alistra-za/Tessalith/release
 - Fields, shader flags, controllers, a key editor and clip playback with an in-game preview.
 
 **Command line**
-- Batch convert, inspect and validate, or export a whole project with its JSON files. Read, change, convert and draw meshes with `sdc nif`. See the [CLI reference](docs/wiki/CLI-Reference.md).
+- Check a project or a DDS with `sdc status`. Use `sdc export` for a project or `sdc export --manual` for loose images. Read, change, convert and draw meshes with `sdc nif`. See the [CLI reference](docs/wiki/CLI-Reference.md).
 
 **What sets it apart.** It starts from what the file is: suffix and folder give a type, and the type sets format, tag, alpha and mips. Unclear files are skipped until you decide them. It blocks combinations Skyrim mishandles, such as `_SRGB` outside TruePBR colour under `cs`, or BC4/BC5 on a normal map. A manifest lets re-runs redo only what changed.
 
@@ -65,7 +65,7 @@ Each format has its own images, so compare bars within a format only.
 ## Quick start
 
 - **GUI:** run `tessalith.exe`, **Open folder…**, pick the **Mode**, settle any amber-bordered texture, **Export**.
-- **CLI:** `sdc export textures -o out`
+- **CLI:** `sdc status textures`, then `sdc export textures -o out`
 - Back up your mod folders before you convert in place.
 
 ## Documentation

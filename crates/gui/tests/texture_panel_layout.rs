@@ -1158,6 +1158,31 @@ fn render_help_shots() {
 
 /// Note HI18: the strip keeps its label room (no `?`); the label still shows the row's help.
 #[test]
+fn hidden_colour_strip_has_one_hover_with_the_bc1_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = model(d.path());
+    m.set_format(KEY, Format::Bc1, ColorTag::Unorm);
+    m.set_field(KEY, "encoder.bc1_alpha", serde_json::json!(true));
+    m.set_field(KEY, "alpha.policy", serde_json::json!("cutout"));
+    idle_long(&mut m);
+    m.expand(KEY);
+    idle_long(&mut m);
+    let mut h = sized_harness(m, 1600.0, 1200.0);
+    let strip = support::panel(&h.ctx, "preview-settings");
+    let name = "Keep hidden colour";
+    let at = control(&h, Role::CheckBox, name, strip);
+    h.query_all(by().role(Role::CheckBox).label(name))
+        .find(|n| n.rect() == at)
+        .unwrap()
+        .hover();
+    h.run();
+    let tips = shown_containing(&h, "cannot store colour");
+    assert_eq!(tips.len(), 1);
+    let text = tips[0].value().unwrap();
+    assert!(text.contains("another mesh"), "{text}");
+}
+
+#[test]
 fn the_strip_has_help_on_its_labels() {
     let d = tempfile::tempdir().unwrap();
     let (mut h, strip) = strip_harness(d.path());

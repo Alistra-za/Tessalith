@@ -101,7 +101,7 @@ impl Game {
         let inst = modscan::mo2::Instance::load(acherus, None).unwrap();
         let (mut origins, _) = modscan::mo2::loose_origins(&inst).unwrap();
         origins.sort_by_key(|o| std::cmp::Reverse(o.priority));
-        let (active, _) = modscan::archives::active_bsas(&inst, &origins);
+        let (active, ..) = modscan::archives::active_bsas(&inst, &origins).unwrap();
         let (mut bsas, mut index) = (Vec::new(), HashMap::new());
         // active_bsas is lowest rank first: later inserts win.
         for a in &active {

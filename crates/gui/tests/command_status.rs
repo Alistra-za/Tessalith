@@ -28,6 +28,7 @@ fn status(root: &Path, code: i32) -> Value {
     let r: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(r["exit_code"], code, "{r}");
     assert_eq!(r["command"], "status", "{r}");
+    assert_eq!(r["kind"], "status", "{r}");
     r
 }
 
@@ -38,7 +39,8 @@ fn a_clean_project_exits_0() {
     let r = status(&root, 0);
     assert!(!r["outputs"].as_array().unwrap().is_empty());
     let o = call(&root, &[]);
-    let text = String::from_utf8(o.stderr).unwrap();
+    assert!(o.stderr.is_empty(), "{o:?}");
+    let text = String::from_utf8(o.stdout).unwrap();
     for label in [
         "Sets",
         "Textures",
@@ -62,7 +64,7 @@ fn the_json_is_one_object_with_these_fields() {
         keys.sort();
         keys.join(" ")
     };
-    assert_eq!(keys(&r),"blocks choices command dds dds_in_folders exit_code loose message nif_drafts notes outputs preset problems project questions recovery scan schema sets skipped_settings target");
+    assert_eq!(keys(&r),"blocks choices command dds dds_in_folders exit_code kind loose message nif_drafts notes outputs preset problems project questions recovery scan schema sets skipped_settings target");
     assert_eq!(r["schema"], 1);
     assert_eq!(r["target"], "vanilla");
     assert!(r["preset"].as_str().unwrap().contains("vanilla"));
@@ -139,7 +141,7 @@ fn a_loose_folder_has_a_status() {
     assert!(r["outputs"].is_null());
     assert_eq!(r["loose"].as_array().unwrap().len(), 22, "{r}");
     assert_eq!(r["loose"][0]["waits"], true);
-    let text = |flags: &[&str]| String::from_utf8(call(&root, flags).stderr).unwrap();
+    let text = |flags: &[&str]| String::from_utf8(call(&root, flags).stdout).unwrap();
     let brief = text(&[]);
     assert!(
         brief.contains("and 2 more") && brief.contains("subtype"),
@@ -157,6 +159,12 @@ fn a_broken_toml_exits_2() {
         std::fs::write(root.join(file), "[").unwrap();
         let r = status(&root, 2);
         assert!(r["message"].as_str().unwrap().contains(file), "{r}");
+        let o = call(&root, &[]);
+        assert!(o.stdout.is_empty(), "{o:?}");
+        assert_eq!(
+            String::from_utf8(o.stderr).unwrap(),
+            format!("sdc: {}\n", r["message"].as_str().unwrap())
+        );
         assert!(!r.to_string().contains("The export stops"), "{r}");
     }
     assert!(status(&at.join("gone"), 2)["message"]
@@ -192,7 +200,7 @@ fn failed_rows(chosen: bool) {
     );
     let r = status(&root, 1);
     assert_eq!(r["outputs"].is_array(), chosen);
-    let brief = String::from_utf8(call(&root, &[]).stderr).unwrap();
+    let brief = String::from_utf8(call(&root, &[]).stdout).unwrap();
     for row in failed {
         let At::Texture(key) = &row.at else {
             panic!("{row:?}")
@@ -309,7 +317,7 @@ fn pitfall(marked: bool) {
             found.unwrap(),
             &json!({"file": null,"set": id, "level": format!("{:?}", intended.level).to_ascii_lowercase(), "intended": true, "text":intended.shown(), "codes":[]})
         );
-        let text = String::from_utf8(call(&root, &["--verbose"]).stderr).unwrap();
+        let text = String::from_utf8(call(&root, &["--verbose"]).stdout).unwrap();
         assert!(
             text.lines()
                 .any(|l| l.contains("are both on") && l.contains("(intended)")),
@@ -364,7 +372,7 @@ fn unreadable_manifest(ready: bool) {
         r["outputs"].is_null() && r["blocks"].to_string().contains("manifest.jsonl"),
         "{r}"
     );
-    let brief = String::from_utf8(call(&root, &[]).stderr).unwrap();
+    let brief = String::from_utf8(call(&root, &[]).stdout).unwrap();
     assert!(
         brief.contains("Outputs not compared") && brief.contains("manifest.jsonl"),
         "{brief}"
@@ -401,7 +409,7 @@ fn blocked_manifest_lock(settings: &str, folder: &str) {
     let r = status(&root, 1);
     assert_eq!(r["blocks"][0]["text"], dry.blocks[0].text);
     assert_eq!(r.get("outputs"), Some(&Value::Null), "{r}");
-    let brief = String::from_utf8(call(&root, &[]).stderr).unwrap();
+    let brief = String::from_utf8(call(&root, &[]).stdout).unwrap();
     assert!(
         brief.contains("Outputs not compared") && brief.contains(why),
         "{brief}"
@@ -668,7 +676,7 @@ fn status_settings_apply_once_and_leave_the_project_and_app_data_alone() {
             .output()
             .unwrap();
         assert_eq!(untouched(&at), before);
-        let t = String::from_utf8(o.stderr).unwrap();
+        let t = String::from_utf8(o.stdout).unwrap();
         for detail in ["suggested normal", "confidence:", "wall_n.png"] {
             assert!(t.contains(detail), "{detail}: {t}");
         }
@@ -817,11 +825,15 @@ fn status_dds_named_and_mixed_match_inspect() {
     let r = looked(&at, &names, 0);
     assert_eq!(r["dds"], json!(expected));
     assert_eq!(r["sets"], json!([]));
-    let o = sdc(&at, &at.join("app"), &["status"])
-        .args(names)
-        .output()
-        .unwrap();
-    assert_eq!(String::from_utf8(o.stderr).unwrap(), inspect(false));
+    let expected_text = inspect(false);
+    for flags in [&["status"][..], &["status", "--verbose"]] {
+        let o = sdc(&at, &at.join("app"), flags)
+            .args(names)
+            .output()
+            .unwrap();
+        assert!(o.stderr.is_empty(), "{o:?}");
+        assert_eq!(String::from_utf8(o.stdout).unwrap(), expected_text);
+    }
     let root = small(&at, "", &destination(&at, true));
     std::fs::write(root.join("not_named.dds"), []).unwrap();
     let r = looked(
@@ -875,7 +887,7 @@ fn status_dds_folder_counts_good_files_and_names_problems_like_inspect() {
             .unwrap();
         let printed = String::from_utf8(inspect.stdout).unwrap();
         assert!(printed.starts_with("DDS files:"), "{printed}");
-        let text = String::from_utf8(call(&root, &[]).stderr).unwrap();
+        let text = String::from_utf8(call(&root, &[]).stdout).unwrap();
         assert!(text.contains(&printed), "{printed} in {text}");
     }
 }
@@ -1067,7 +1079,7 @@ fn review34_verbose_includes_waiting_dds() {
         "none",
         "--verbose",
     ];
-    let text = String::from_utf8(call(&root, &flags).stderr).unwrap();
+    let text = String::from_utf8(call(&root, &flags).stdout).unwrap();
     assert!(
         text.lines().any(|l| l == "textures/a/wall_1.dds")
             && text.lines().any(|l| l == "textures/a/wall_n.dds")
@@ -1088,7 +1100,7 @@ fn review34_config_question_uses_export_wording() {
         "target='vanilla'\n[files.'textures/a/steel.png']\nsubtype='pbr_albedo'",
     )
     .unwrap();
-    let text = String::from_utf8(call(&root, &["--config", "Mod/other.toml"]).stderr).unwrap();
+    let text = String::from_utf8(call(&root, &["--config", "Mod/other.toml"]).stdout).unwrap();
     assert!(
         text.contains("--allow CFG-UNAVAILABLE") && !text.contains("sdc.toml"),
         "{text}"

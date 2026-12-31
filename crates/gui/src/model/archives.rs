@@ -2149,10 +2149,13 @@ impl ArchivesModel {
             .name("archives look".into())
             .spawn(move || {
                 #[cfg(feature = "test-hooks")]
-                if let Some(gate) = gate {
+                if let Some(gate) = &gate {
                     gate();
                 }
                 let _ = tx.send(work());
+                // Dropped only here, so a test can see that the answer is queued.
+                #[cfg(feature = "test-hooks")]
+                drop(gate);
                 ctx.request_repaint();
             });
         #[cfg(feature = "test-hooks")]

@@ -1051,6 +1051,7 @@ fn without_refused<'a>(
             }),
             // A value that is no header form stays, for the profile's own error.
             "header" => serde_json::from_value::<HeaderForm>(value.clone()).is_ok(),
+            "alpha.keep_hidden_color" => own.pointer(&at).unwrap_or(&Value::Bool(false)) != value,
             p => p.starts_with("alpha.") && own.pointer(&at) != Some(value),
         };
         if !refused {

@@ -1,6 +1,6 @@
 # Meshes and mod scanning
 
-This page is for modders who want Tessalith to read their Mod Organizer 2 load order (or one folder) so it can decide alpha, shaders and grass for you, and to see which meshes use a texture. A scan reads meshes (NIFs, loose or in BSAs) and, for an MO2 instance, the active plugins. It is read-only: it never changes your mods, your MO2 instance or your game folder. Scanning is a GUI feature; the command line doesn't read it ([CLI reference](CLI-Reference.md#does-the-cli-use-my-gui-edits)).
+This page is for modders who want Tessalith to read their Mod Organizer 2 load order (or one folder) so it can decide alpha, shaders and grass for you, and to see which meshes use a texture. A scan reads meshes (NIFs, loose or in BSAs) and, for an MO2 instance, the active plugins. It is read-only: it never changes your mods, your MO2 instance or your game folder. Run the scan in the window. `sdc export`, `sdc status` and `sdc uv` can read the saved scan ([CLI reference](CLI-Reference.md#does-the-cli-use-my-gui-edits)).
 
 ## What the scan decides for you
 
@@ -84,4 +84,5 @@ On such a shape the 3D view takes Community Shaders' skin detail map, `Shaders\S
 | scan database version N, this build reads M: scan again in the Meshes view | Another version wrote the database. Scan again. |
 | … has no ModOrganizer.ini | The folder isn't an MO2 instance. Choose the one that holds `ModOrganizer.ini`. |
 | no MO2 instance: … | The profile has no `modlist.txt`, or `ModOrganizer.ini` could not be read. |
+| …\plugins.txt: …, or another file and the reason | `plugins.txt`, `Skyrim.ccc`, a game INI or the profile's `settings.ini` is there but can't be read, for example while another program has it locked. The scan stops and keeps the last results. Scan again once the file is free. |
 | MO2 settings: gamePath missing / selected_profile missing | `ModOrganizer.ini` lacks a required setting. |

@@ -98,18 +98,18 @@ pub fn run(a: StatusArgs) -> Result<i32, EngineError> {
         Err(e) => return Err(EngineError::Fatal(e.to_string())),
     };
     if a.json {
-        let object = serde_json::to_string(&r).map_err(|e| EngineError::Fatal(e.to_string()))?;
+        let mut object = serde_json::to_value(&r).map_err(|e| EngineError::Fatal(e.to_string()))?;
+        object["kind"] = "status".into();
         out!("{object}");
+    } else if let Some(why) = &r.message {
+        err!("sdc: {why}");
     } else {
-        err_raw!("{}", text(&r, a.verbose, config));
+        out_raw!("{}", text(&r, a.verbose, config));
     }
     Ok(r.exit_code)
 }
 
 fn text(r: &StatusResult, verbose: bool, config: bool) -> String {
-    if let Some(why) = &r.message {
-        return format!("sdc: {why}\n");
-    }
     let mut t = Text {
         t: String::new(),
         max: if verbose { usize::MAX } else { LIST_MAX },

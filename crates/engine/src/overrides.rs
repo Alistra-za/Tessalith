@@ -482,6 +482,7 @@ pub const FIELD_PATHS: &[&str] = &[
     "alpha.exact_opaque",
     "alpha.parallax",
     "alpha.exr_straight",
+    "alpha.keep_hidden_color",
     "channels.swizzle",
     "channels.flip_green",
     "channels.green_convention",

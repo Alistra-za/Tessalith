@@ -20,6 +20,7 @@ Every row writes keys of the texture's `[files]` entry; their values are in [Pro
 | Helper (images only) | `helper.role`: [Texture packing](Texture-Packing.md#helper-settings) |
 | Alpha, Threshold, Comparison | `alpha.policy`, `alpha.threshold`, `alpha.compare` |
 | Enable parallax (complex `_m` only) | `alpha.parallax`: ticked keeps the `_m` alpha as parallax height, unticked writes alpha 0 |
+| Keep hidden colour | Only for `cutout`, `blend` and `cutout_blend`, except on cubemaps. Tick [`alpha.keep_hidden_color`](Project-Config-Fields.md#alpha) if another mesh or shape uses the area without transparency. Pale or dark edges can show at a distance. With 1-bit BC1 the row explains why the setting has no effect. <!-- D:XB2 --> |
 | Coverage, 1-bit alpha | `mips.coverage`, `encoder.bc1_alpha` |
 | Variance bake, Bake limit (`_rmaos`, `_rfaos`, `_cnr`, complex `_m`) | `mips.variance_bake`, `mips.bake_clamp`: [Turning the bake on or off](Texture-Packing.md#turning-it-on-or-off) |
 | Normal base level | `mips.normal_base` |

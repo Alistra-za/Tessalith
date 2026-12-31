@@ -598,6 +598,41 @@ fn a_read_only_project_keeps_the_texture_panel_groups_openable() {
 }
 
 #[test]
+fn keep_hidden_colour_writes_and_resets_the_file_setting() {
+    use eframe::egui::accesskit::Role;
+    let d = tempfile::tempdir().unwrap();
+    let mut model = opened(d.path());
+    let leaf = "landscape/leaf.png";
+    model.decide(
+        leaf,
+        sdc_gui::model::Answer::Alpha(engine::config::AlphaPolicy::Blend),
+    );
+    assert!(model.wait_idle(std::time::Duration::from_secs(60)));
+    model.select_item(leaf);
+    open_texture_groups(&mut model);
+    let mut h = harness(model);
+    let own = |h: &Harness<'static, AppModel>| {
+        h.state()
+            .project
+            .as_ref()
+            .unwrap()
+            .file_value(leaf, "alpha.keep_hidden_color")
+    };
+    assert_eq!(own(&h), None);
+    widget(&h, Role::CheckBox, "Keep hidden colour").click();
+    h.step();
+    settle(&mut h);
+    assert_eq!(own(&h), Some(serde_json::json!(true)));
+    widget(&h, Role::Button, "Reset Keep hidden colour").click();
+    h.step();
+    settle(&mut h);
+    assert_eq!(own(&h), None);
+    h.state_mut().undo();
+    settle(&mut h);
+    assert_eq!(own(&h), Some(serde_json::json!(true)));
+}
+
+#[test]
 fn the_threshold_commits_when_the_drag_stops_not_while_dragging() {
     use eframe::egui::{Event, Modifiers, PointerButton};
     let d = tempfile::tempdir().unwrap();

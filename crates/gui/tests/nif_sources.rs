@@ -405,6 +405,17 @@ fn the_winner_of_a_load_order_is_read() {
     assert!(out.join("meshes/x/one.nif").is_file() && out.join("meshes/x/old.nif").is_file());
 }
 
+/// bug-257: a plugins.txt that can't be read stops the lookup; it is no empty list.
+#[test]
+fn an_unreadable_plugins_txt_is_said() {
+    let (m, lookup) = order();
+    let p = m.path().join("profiles/Default/plugins.txt");
+    let _ = std::fs::remove_file(&p);
+    std::fs::create_dir_all(&p).unwrap();
+    let e = rows(Path::new("meshes\\x\\one.nif"), &lookup).unwrap_err();
+    assert!(e.contains("plugins.txt"), "{e}");
+}
+
 #[test]
 fn a_wildcard_takes_each_game_path_once() {
     let (m, lookup) = order();

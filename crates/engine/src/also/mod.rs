@@ -1052,8 +1052,7 @@ fn look_at_copy(
     if dest_stamp.is_some() {
         match req.on_existing {
             OnExisting::Skip => look = CopyLook::Skip,
-            // Note JA: `reencode` keeps the `if-changed` copy rule; its PBR twin was just encoded again, so the
-            // copy is redone.
+            // JA11: re-encoding the PBR twin can leave its bytes and stamp unchanged.
             OnExisting::IfChanged | OnExisting::Reencode
                 if mine.is_some_and(|e| {
                     e.sources == c.twin.sources

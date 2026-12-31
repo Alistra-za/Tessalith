@@ -309,7 +309,7 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
             _ => {}
         }
     }
-    if alpha_present && p.alpha_weighted_mips() && !dilate_skipped_for_test() {
+    if p.dilates_under_zero_alpha() && !dilate_skipped_for_test() {
         let _span = profile::span(Timing::Dilate);
         dilate_under_zero_alpha(&mut img); // (4)
     }
@@ -357,6 +357,37 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
 pub(crate) mod tests {
     use super::*;
     use crate::test_support::profile;
+
+    #[test]
+    fn hidden_colour_on_data_maps_uses_a_plain_average() {
+        let mut p = profile(Subtype::GenericData);
+        p.alpha.policy = AlphaPolicy::Blend;
+        p.alpha.keep_hidden_color = true;
+        let mut img = Rgba32F::new(8, 8, [0.25, 0.4, 0.8, 1.0]);
+        img.px[0] = [0.9, 0.1, 0.3, 0.0];
+        let w = preprocess(img, &p);
+        let levels = crate::mips::build_chain(&w, &p);
+        assert!((levels[1].px[0][0] - 0.4125).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hidden_colour_is_ignored_on_cubes_only() {
+        let mut img = Rgba32F::new(8, 8, [0.25, 0.4, 0.8, 1.0]);
+        img.px[0] = [0.9, 0.1, 0.3, 0.0];
+        for st in [Subtype::Normal, Subtype::Rmaos, Subtype::Cubemap] {
+            let mut p = profile(st);
+            p.alpha.policy = AlphaPolicy::Blend;
+            let filled = preprocess(img.clone(), &p);
+            p.alpha.keep_hidden_color = true;
+            let kept = preprocess(img.clone(), &p);
+            assert_eq!(
+                filled.img.px == kept.img.px,
+                st == Subtype::Cubemap,
+                "{st:?}"
+            );
+            assert!(!crate::mips::weighted_rgb(&kept, &p) || st == Subtype::Cubemap);
+        }
+    }
 
     #[test]
     fn preprocess_resizes_last_after_srgb_decode() {

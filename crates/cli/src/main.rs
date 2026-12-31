@@ -1,4 +1,4 @@
-//! `sdc` command line (spec §8). Human output goes to stderr; with `--json`, stdout carries only JSON Lines.
+//! `sdc` command line (spec §8). With `--json`, stdout carries only JSON Lines.
 //! Exit codes, highest precedence first: 3 fatal > 2 usage/config > 1 partial > 4 validation failed > 0.
 /// `eprintln!` that ignores write errors: a closed stderr is not a crash, and a panic while reporting one would end
 /// the process with 101 outside `catch_unwind` (trace-debug #18, Note BQ).
@@ -412,14 +412,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    // The other commands keep their texts as they were (Note PT).
-    let hints = matches!(cli.cmd, Command::Convert(_) | Command::Inspect(_));
+    let notice = match cli.cmd {
+        Command::Convert(_) => Some(CONVERT_NOTICE),
+        Command::Inspect(_) => Some(INSPECT_NOTICE),
+        _ => None,
+    };
     // An internal error (panic) is a fatal exit 3, not Rust's 101 (spec §8).
-    match std::panic::catch_unwind(|| run(cli)) {
+    let exit = match std::panic::catch_unwind(|| run(cli)) {
         Ok(Ok(code)) => ExitCode::from(code as u8),
         Ok(Err(e)) => {
             let message = e.to_string();
-            let message = if hints {
+            let message = if notice.is_some() {
                 errors::explain(&message)
             } else {
                 message
@@ -427,7 +430,11 @@ fn main() -> ExitCode {
             fail(json, e.exit_code(), &message)
         }
         Err(_) => fail(json, 3, "internal error"),
+    };
+    if let Some(line) = notice.filter(|_| exit != ExitCode::from(2)) {
+        err!("{line}");
     }
+    exit
 }
 
 #[cfg(test)]

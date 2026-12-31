@@ -34,8 +34,8 @@ pub enum OnExisting {
     Overwrite,
     // Note JA: encode every recorded output that is still Tessalith's again; keep one without a record
     // (`OUT-UNKNOWN-EXISTING`) and one that is no longer Tessalith's (`OUT-CHANGED-EXISTING`, Note LY), as `if-changed`
-    // does, and write them under the request's `OverwriteScope` as `if-changed` does. The GUI's re-encode box; the CLI
-    // has no value for it.
+    // does, and write them under the request's `OverwriteScope` as `if-changed` does. The GUI's re-encode box and
+    // `sdc export --on-existing reencode` (XA2).
     Reencode,
 }
 

@@ -52,13 +52,14 @@ fn every_panel_field_has_one_place() {
 #[test]
 fn the_whole_field_to_group_table_is_pinned() {
     use PanelGroup::*;
-    let table: [(&str, Option<PanelGroup>); 38] = [
+    let table: [(&str, Option<PanelGroup>); 39] = [
         ("subtype", None),
         ("format", None),
         ("channels.green_convention", None),
         ("alpha.policy", Some(Alpha)),
         ("alpha.threshold", Some(Alpha)),
         ("alpha.compare", Some(Alpha)),
+        ("alpha.keep_hidden_color", Some(Alpha)),
         ("mips.coverage", Some(Alpha)),
         ("encoder.bc1_alpha", Some(Alpha)),
         ("alpha.parallax", Some(Alpha)),

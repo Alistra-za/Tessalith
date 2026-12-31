@@ -1,7 +1,7 @@
 //! esp scanner spec §2.2: the active load order, MO2 resolution of plugin files, and load-order FormIDs.
 mod common;
 use common::{instance_fixture, put};
-use modscan::archives::{active_plugins, ActivePlugin};
+use modscan::archives::{active_bsas, active_bsas_with, active_plugins, ActivePlugin};
 use modscan::mo2::{loose_origins, Instance};
 use modscan::plugins::{clamp_local, is_light, plugin_files, prefixes};
 use std::fs;
@@ -39,7 +39,7 @@ fn active_plugins_in_game_order() {
     );
     let inst = Instance::load(r, None).unwrap();
     assert_eq!(
-        active_plugins(&inst),
+        active_plugins(&inst).unwrap(),
         [
             ap("skyrim.esm", false),
             ap("update.esm", false),
@@ -272,7 +272,13 @@ fn try_scan(d: &tempfile::TempDir, cancel: bool) -> (Store, Result<PluginStats, 
     let inst = Instance::load(d.path(), None).unwrap();
     let (loose, _) = loose_origins(&inst).unwrap();
     let mut store = Store::open(&d.path().join("scan.db")).unwrap();
-    let r = scan_plugins(&inst, &loose, &mut store, &AtomicBool::new(cancel), &|_| {});
+    let r = scan_plugins(
+        &active_plugins(&inst).unwrap(),
+        &loose,
+        &mut store,
+        &AtomicBool::new(cancel),
+        &|_| {},
+    );
     (store, r)
 }
 
@@ -515,7 +521,13 @@ fn cancel_stops_the_plugin_pass() {
 fn scan_in(d: &tempfile::TempDir, s: &mut Store, cancel: bool) -> Result<PluginStats, ScanError> {
     let inst = Instance::load(d.path(), None).unwrap();
     let (loose, _) = loose_origins(&inst).unwrap();
-    scan_plugins(&inst, &loose, s, &AtomicBool::new(cancel), &|_| {})
+    scan_plugins(
+        &active_plugins(&inst).unwrap(),
+        &loose,
+        s,
+        &AtomicBool::new(cancel),
+        &|_| {},
+    )
 }
 
 fn orphan_winners(s: &Store) -> i64 {
@@ -607,9 +619,13 @@ fn cancel_set_during_progress_stops_before_resolution() {
     let inst = Instance::load(d.path(), None).unwrap();
     let (loose, _) = loose_origins(&inst).unwrap();
     let cancel = AtomicBool::new(false);
-    let r = scan_plugins(&inst, &loose, &mut s, &cancel, &|_| {
-        cancel.store(true, std::sync::atomic::Ordering::Relaxed)
-    });
+    let r = scan_plugins(
+        &active_plugins(&inst).unwrap(),
+        &loose,
+        &mut s,
+        &cancel,
+        &|_| cancel.store(true, std::sync::atomic::Ordering::Relaxed),
+    );
     assert!(matches!(r, Err(ScanError::Cancelled)), "{r:?}");
     assert_eq!(
         formid(&s, "ZStat"),
@@ -752,7 +768,14 @@ fn owner_load_order() {
     let mut store = Store::open(&db.path().join("scan.db")).unwrap();
     let go = |store: &mut Store| {
         let t = std::time::Instant::now();
-        let s = scan_plugins(&inst, &loose, store, &AtomicBool::new(false), &|_| {}).unwrap();
+        let s = scan_plugins(
+            &active_plugins(&inst).unwrap(),
+            &loose,
+            store,
+            &AtomicBool::new(false),
+            &|_| {},
+        )
+        .unwrap();
         (s, t.elapsed())
     };
     let (cold, cold_t) = go(&mut store);
@@ -863,7 +886,7 @@ fn active_plugins_survive_an_ansi_byte_and_a_bom_in_plugins_txt() {
         b"\xEF\xBB\xBF# Caf\xE9 list\n*A.esp\n",
     );
     let inst = Instance::load(r, None).unwrap();
-    assert!(active_plugins(&inst).contains(&ap("a.esp", false)));
+    assert!(active_plugins(&inst).unwrap().contains(&ap("a.esp", false)));
 }
 
 /// MATO preview (Note GG): a stored plugin's path by name, ASCII case-insensitive; an unknown name is `None`.
@@ -932,9 +955,13 @@ fn record_winners_are_gone_before_a_changed_plugin_is_read() {
     let inst = Instance::load(d.path(), None).unwrap();
     let (loose, _) = loose_origins(&inst).unwrap();
     let cancel = AtomicBool::new(false);
-    let r = scan_plugins(&inst, &loose, &mut s, &cancel, &|_| {
-        cancel.store(true, std::sync::atomic::Ordering::Relaxed)
-    });
+    let r = scan_plugins(
+        &active_plugins(&inst).unwrap(),
+        &loose,
+        &mut s,
+        &cancel,
+        &|_| cancel.store(true, std::sync::atomic::Ordering::Relaxed),
+    );
     assert!(matches!(r, Err(ScanError::Cancelled)));
     assert_eq!(record_winners(&s), 0);
 }
@@ -957,4 +984,117 @@ fn a_failed_drop_of_unseen_copies_leaves_no_old_record_winners() {
         .unwrap();
     assert!(matches!(go(&mut s), Err(ScanError::Db(_))));
     assert_eq!(record_winners(&s), 0);
+}
+
+/// bug-257: only "not there" is an empty list. Any other read error stops the scan before it touches the store.
+#[test]
+fn an_unreadable_plugins_txt_is_not_an_empty_list() {
+    let d = load_order(ORDER);
+    let mut store = Store::open(&d.path().join("scan.db")).unwrap();
+    let inst = Instance::load(d.path(), None).unwrap();
+    let scan = |store: &mut Store| {
+        let src = Source::Mo2(inst.clone());
+        run(&src, store, &AtomicBool::new(false), &|_| {}, &|| vec![])
+    };
+    put(d.path(), "Game/Data/meshes/a.nif", b"any");
+    scan(&mut store).unwrap();
+    // What is stored: mesh and texture winners, records and the load order's places.
+    let stored = |s: &Store| -> String {
+        let all = "SELECT ifnull((SELECT group_concat(path_id || ':' || copy_id) FROM nif_winner), '') || ';'
+            || ifnull((SELECT group_concat(path_id || ':' || origin_id) FROM tex_winner), '') || ';'
+            || ifnull((SELECT group_concat(formid || ':' || plugin_id) FROM rec_winner), '') || ';'
+            || ifnull((SELECT group_concat(name || ':' || ifnull(lo_index, '-')) FROM plugin), '')";
+        s.conn().query_row(all, [], |r| r.get(0)).unwrap()
+    };
+    let before = stored(&store);
+    assert!(
+        !before.starts_with(';') && !before.contains(";;;"),
+        "{before}"
+    );
+    // A folder where the file belongs reads as "access denied", as a locked file does.
+    let p = d.path().join("profiles/Default/plugins.txt");
+    fs::remove_file(&p).unwrap();
+    fs::create_dir(&p).unwrap();
+    let r = scan(&mut store);
+    let Err(ScanError::NotStarted(e)) = r else {
+        panic!("{r:?}")
+    };
+    assert!(e.to_string().contains("plugins.txt"), "{e}");
+    assert_eq!(stored(&store), before);
+    assert!(!store.plugins_unread().unwrap());
+    fs::remove_dir(&p).unwrap();
+    assert_eq!(
+        scan(&mut store).unwrap().plugins.unwrap().n,
+        1,
+        "only Skyrim.esm"
+    );
+}
+
+/// bug-257: a scan reads the load order once; what happens to the files later in the scan changes nothing.
+#[test]
+fn a_scan_reads_the_load_order_once() {
+    let d = load_order(ORDER);
+    let mut store = Store::open(&d.path().join("scan.db")).unwrap();
+    let src = Source::Mo2(Instance::load(d.path(), None).unwrap());
+    let list = d.path().join("profiles/Default/plugins.txt");
+    // The last step before the plugin pass.
+    let progress = |p: modscan::scan::Progress| {
+        if (p.phase, p.done) == ("resolve", 1) {
+            fs::remove_file(&list).unwrap();
+            fs::create_dir(&list).unwrap();
+            fs::create_dir(d.path().join("Game/Skyrim.ccc")).unwrap();
+        }
+    };
+    let r = run(
+        &src,
+        &mut store,
+        &AtomicBool::new(false),
+        &progress,
+        &|| vec![],
+    )
+    .unwrap();
+    assert!(list.is_dir(), "premise: the step was seen");
+    assert_eq!(r.plugins.unwrap().n, 5);
+    assert!(!store.plugins_unread().unwrap());
+}
+
+/// bug-257: the other files of the lookup, the same: only "not there" is empty, and only a file that is needed counts.
+#[test]
+fn an_unreadable_ccc_or_ini_is_not_an_empty_one() {
+    let d = load_order(ORDER);
+    let r = d.path();
+    let inst = Instance::load(r, None).unwrap();
+    let (loose, _) = loose_origins(&inst).unwrap();
+    let inis = r.join("inis");
+    let error = || {
+        let e = active_bsas_with(&inst, &loose, Some(&inis)).err();
+        e.map(|e| e.to_string()).unwrap_or_default()
+    };
+    assert_eq!(error(), "", "none of them is there");
+    for file in [
+        "Game/Skyrim.ccc",
+        "inis/Skyrim.ini",
+        "inis/SkyrimCustom.ini",
+        "Game/Skyrim_Default.ini",
+    ] {
+        fs::create_dir_all(r.join(file)).unwrap();
+        let name = file.rsplit('/').next().unwrap();
+        let said = error().to_ascii_lowercase();
+        assert!(said.contains(&name.to_ascii_lowercase()), "{file}: {said}");
+        fs::remove_dir(r.join(file)).unwrap();
+    }
+    put(
+        r,
+        "inis/Skyrim.ini",
+        b"[Archive]\nsResourceArchiveList=A.bsa\n",
+    );
+    fs::create_dir(r.join("Game/Skyrim_Default.ini")).unwrap();
+    assert_eq!(error(), "", "not needed");
+    let _ = fs::remove_file(r.join("profiles/Default/settings.ini"));
+    fs::create_dir(r.join("profiles/Default/settings.ini")).unwrap();
+    let e = active_bsas(&inst, &loose).err().map(|e| e.to_string());
+    assert!(
+        e.as_ref().is_some_and(|e| e.contains("settings.ini")),
+        "{e:?}"
+    );
 }

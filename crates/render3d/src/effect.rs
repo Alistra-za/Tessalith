@@ -275,6 +275,17 @@ pub fn around(points: impl Iterator<Item = [f32; 3]> + Clone) -> Option<(([f32; 
     any.then(|| ((c, points.map(far).fold(0.0, f32::max)), lo[2]))
 }
 
+/// [`around`] for bent points, asking for each once: a skinned vertex costs its bones each time. `buf` is scratch, kept
+/// by the caller so that no pose allocates.
+pub fn around_once(
+    points: impl Iterator<Item = [f32; 3]>,
+    buf: &mut Vec<[f32; 3]>,
+) -> Option<(([f32; 3], f32), f32)> {
+    buf.clear();
+    buf.extend(points);
+    around(buf.iter().copied())
+}
+
 /// The bounding sphere of a shape; `None` when it has no vertex, or its place is no finite number.
 pub fn sphere(mesh: &Mesh, world: &Mat3x4, bones: Option<&[Mat3x4]>) -> Option<([f32; 3], f32)> {
     if mesh.positions.is_empty() {
@@ -299,4 +310,91 @@ pub fn sphere(mesh: &Mesh, world: &Mat3x4, bones: Option<&[Mat3x4]>) -> Option<(
 pub(crate) fn distance(view: &View, at: [f32; 3]) -> f32 {
     let d = crate::scene::sub(at, view.eye);
     crate::scene::dot(d, d)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A strip of `n` vertices, each between two bones.
+    fn skinned(n: usize) -> (Mesh, [Mat3x4; 2]) {
+        let mesh = Mesh {
+            positions: (0..n)
+                .map(|i| {
+                    [
+                        i as f32 * 0.013,
+                        (i % 7) as f32 * 0.31,
+                        (i % 11) as f32 * -0.17,
+                    ]
+                })
+                .collect(),
+            bone_weights: (0..n)
+                .map(|i| {
+                    [
+                        0.1 + (i % 9) as f32 * 0.1,
+                        0.9 - (i % 9) as f32 * 0.1,
+                        0.0,
+                        0.0,
+                    ]
+                })
+                .collect(),
+            bone_indices: vec![[0, 1, 0, 0]; n],
+            ..Mesh::default()
+        };
+        let turned = [
+            [0.8, -0.6, 0.0, 0.3],
+            [0.6, 0.8, 0.0, 0.2],
+            [0.0, 0.0, 1.0, -0.4],
+        ];
+        let off = [
+            [1.0, 0.0, 0.0, 5.0],
+            [0.0, 1.0, 0.0, -2.0],
+            [0.0, 0.0, 1.0, 1.0],
+        ];
+        (mesh, [turned, off])
+    }
+
+    #[test]
+    fn around_once_bends_each_vertex_once_and_gives_the_same_bits() {
+        let (mesh, bones) = skinned(101);
+        let world = bones[0];
+        let asked = std::cell::Cell::new(0);
+        let all = || points(&mesh, &world, Some(&bones));
+        let bits = |b: Option<(([f32; 3], f32), f32)>| {
+            let ((c, r), low) = b.unwrap();
+            [c[0], c[1], c[2], r, low].map(f32::to_bits)
+        };
+        // What an earlier pose left there is no point of this one.
+        let mut buf = vec![[1e6; 3]];
+        let once = around_once(all().inspect(|_| asked.set(asked.get() + 1)), &mut buf);
+        assert_eq!(bits(once), bits(around(all())));
+        assert_eq!(asked.get(), 101);
+    }
+
+    #[test]
+    #[ignore = "a timing: cargo test -p render3d --release time_bounds -- --ignored --nocapture"]
+    fn time_bounds() {
+        for n in [5_000, 100_000] {
+            let (mesh, bones) = skinned(n);
+            let world = bones[0];
+            let all = || points(&mesh, &world, Some(std::hint::black_box(&bones[..])));
+            let mut twice = vec![];
+            let mut once = vec![];
+            let mut buf = vec![];
+            for _ in 0..201 {
+                let t = std::time::Instant::now();
+                std::hint::black_box(around(all()));
+                twice.push(t.elapsed().as_secs_f64() * 1000.0);
+                let t = std::time::Instant::now();
+                std::hint::black_box(around_once(all(), &mut buf));
+                once.push(t.elapsed().as_secs_f64() * 1000.0);
+            }
+            twice.sort_by(f64::total_cmp);
+            once.sort_by(f64::total_cmp);
+            println!(
+                "{n} vertices: around {:.3} ms, around_once {:.3} ms",
+                twice[100], once[100]
+            );
+        }
+    }
 }
