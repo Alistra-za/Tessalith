@@ -6870,3 +6870,125 @@ fn a_wanted_folder_leaves_archives_replace_unanswered() {
         .any(|e| e.text.contains(&other.display().to_string())));
     assert_eq!(std::fs::read(&archive).unwrap(), b"old archive");
 }
+
+/// bug-251: a Mod folder choice that a job makes the page throw away is told, once; a drop that chooses no folder, and
+/// one with no job, say nothing.
+#[test]
+fn a_folder_choice_thrown_away_for_a_job_is_told() {
+    use sdc_gui::model::archives::PageTab;
+    use std::sync::{Arc, Mutex};
+    let d = tempfile::tempdir().unwrap();
+    let (input, other) = (d.path().join("In"), d.path().join("Other"));
+    std::fs::create_dir_all(input.join("meshes")).unwrap();
+    std::fs::write(input.join("meshes").join("a.nif"), b"x").unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let file = input.join("meshes").join("a.nif");
+    // When the drop is made and answers, what it holds, and the lines that say so.
+    for (when, dropped, lines) in [
+        ("idle", &other, 0),
+        ("running", &other, 1),
+        ("running", &file, 0),
+        ("checking", &other, 1),
+        ("started", &other, 1),
+        ("started", &file, 0),
+    ] {
+        let mut h = app_harness::plain_harness(model());
+        app_harness::settle(&mut h, 1);
+        let gates: [Arc<Mutex<()>>; 2] = Default::default();
+        let held_create = gates[0].lock().unwrap();
+        let held_drop = gates[1].lock().unwrap();
+        let hold = |gate: &Arc<Mutex<()>>| {
+            let gate = gate.clone();
+            Some(Arc::new(move || drop(gate.lock())) as Arc<dyn Fn() + Send + Sync>)
+        };
+        let m = &mut h.state_mut().archives;
+        m.set_tab(PageTab::Create);
+        m.set_create_input(input.clone());
+        m.create.dest = Some(d.path().join(format!("out {when} {lines}")));
+        match when {
+            "running" => {
+                let options = vfs::archive::CreateOptions {
+                    input: input.clone(),
+                    name: "In".into(),
+                    dest: d.path().join("out"),
+                    max_size: 1 << 30,
+                    mode: vfs::archive::Mode::Lz4,
+                    loader_plugin: false,
+                    exclude: vec![],
+                    exclude_except: vec![],
+                    exclude_files: vec![],
+                };
+                m.show_question_for_tests(options, vec![]);
+            }
+            "checking" | "started" => {
+                m.look_gate = hold(&gates[0]);
+                m.start_create();
+                assert!(m.create_checking(), "guard: the run waits to start");
+            }
+            _ => {}
+        }
+        m.look_gate = hold(&gates[1]);
+        m.drop_folders(std::slice::from_ref(dropped));
+        m.look_gate = None;
+        if when == "started" {
+            drop(held_create);
+            let end = Instant::now() + Duration::from_secs(30);
+            while h.state().archives.create_checking() {
+                assert!(Instant::now() < end, "the run never started");
+                app_harness::settle(&mut h, 1);
+            }
+            drop(held_drop);
+            app_harness::settle(&mut h, 10);
+        } else {
+            drop(held_drop);
+            app_harness::settle(&mut h, 10);
+            drop(held_create);
+            app_harness::settle(&mut h, 5);
+        }
+        let said = (h.state().model.messages.entries())
+            .filter(|e| e.text.contains("folder choice was not used"))
+            .count();
+        assert_eq!(said, lines, "{when} {}", dropped.display());
+    }
+}
+
+/// Note QG3: each choice thrown away is told, whichever look answers first.
+#[test]
+fn every_folder_choice_thrown_away_is_told_in_either_order() {
+    use sdc_gui::model::archives::PageTab;
+    use std::sync::{Arc, Mutex};
+    let d = tempfile::tempdir().unwrap();
+    for first in [0, 1] {
+        let mut h = app_harness::plain_harness(model());
+        app_harness::settle(&mut h, 1);
+        let gates: [Arc<Mutex<()>>; 2] = Default::default();
+        let mut held = gates.each_ref().map(|g| Some(g.lock().unwrap()));
+        let m = &mut h.state_mut().archives;
+        m.set_tab(PageTab::Create);
+        let options = vfs::archive::CreateOptions {
+            input: d.path().to_path_buf(),
+            name: "In".into(),
+            dest: d.path().join("out"),
+            max_size: 1 << 30,
+            mode: vfs::archive::Mode::Lz4,
+            loader_plugin: false,
+            exclude: vec![],
+            exclude_except: vec![],
+            exclude_files: vec![],
+        };
+        m.show_question_for_tests(options, vec![]);
+        for gate in &gates {
+            let gate = gate.clone();
+            m.look_gate = Some(Arc::new(move || drop(gate.lock())));
+            m.drop_folders(&[d.path().to_path_buf()]);
+        }
+        for i in [first, 1 - first] {
+            held[i] = None;
+            app_harness::settle(&mut h, 10);
+        }
+        let said = (h.state().model.messages.entries())
+            .filter(|e| e.text.contains("folder choice was not used"))
+            .count();
+        assert_eq!(said, 2, "look {first} first");
+    }
+}

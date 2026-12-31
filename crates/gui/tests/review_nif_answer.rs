@@ -229,3 +229,101 @@ fn a_foreign_nif_rows_diff_fits_at_1100_px() {
         "Diff… {r:?} is clipped to {clipped:?}"
     );
 }
+
+/// A change to a row, and whether a press of Review's Export made before it is still good after it.
+type Change = fn(&mut NifReviewRow);
+
+/// Whether a press made over `from` alone still stands once the row reads as `change` leaves it.
+fn press_stands(from: &NifReviewRow, change: Change) -> bool {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = reviewing(d.path(), vec![from.clone()]);
+    let press = m.export_press();
+    let mut to = from.clone();
+    change(&mut to);
+    assert_ne!(&to, from, "guard: the change changes the row");
+    m.set_nif_review_rows(vec![to]);
+    press == m.export_press()
+}
+
+/// Note QG2: every field of a row Export writes drops the press. Of a row it leaves out, only what Review shows does.
+#[test]
+fn a_press_is_dropped_by_what_export_writes_or_review_shows() {
+    use sdc_gui::model::meshes::nif_edit::KeptBackup;
+    let written = row(r"meshes\a\x.nif");
+    let kept = NifReviewRow {
+        foreign: Some([7; 32]),
+        answer: Some(GuardChoice::KeepTheirs),
+        ..written.clone()
+    };
+    let blocked = NifReviewRow {
+        blocked: Some("can't".into()),
+        foreign: Some([7; 32]),
+        ..written.clone()
+    };
+    // What Review shows of no row that is left out.
+    let unshown: [Change; 12] = [
+        |r| r.export_note = Some("note".into()),
+        |r| r.draft_removals = vec!["old.json".into()],
+        |r| r.nif_matches = true,
+        |r| r.record = "other.json".into(),
+        |r| r.record_move_aside = Some("aside".into()),
+        |r| r.draft_backup = Some("backup".into()),
+        |r| r.draft = "draft".into(),
+        |r| r.draft_unsaved = true,
+        |r| {
+            r.kept_backup = Some(KeptBackup {
+                path: "kept".into(),
+                last_error: Some("no".into()),
+            })
+        },
+        |r| r.mod_name = "Other".into(),
+        |r| r.compaction = Some(3),
+        |r| r.answer = Some(GuardChoice::Overwrite),
+    ];
+    for (i, change) in unshown.iter().enumerate() {
+        assert!(!press_stands(&written, *change), "written row, change {i}");
+        // The last one turns the kept row into a written one.
+        let flips = i == unshown.len() - 1;
+        assert_eq!(press_stands(&kept, *change), !flips, "kept row, change {i}");
+        // A blocked row stays left out whatever its answer.
+        assert!(press_stands(&blocked, *change), "blocked row, change {i}");
+    }
+    // The file on disk went, or is another one, under a blocked row: it shows its reason alone.
+    assert!(press_stands(&blocked, |r| r.foreign = Some([8; 32])));
+    assert!(press_stands(&blocked, |r| r.foreign = None));
+    let shown: [Change; 3] = [
+        |r| r.path = r"meshes\a\y.nif".into(),
+        |r| r.blocked = Some("another reason".into()),
+        |r| r.foreign = Some([9; 32]),
+    ];
+    assert!(!press_stands(&written, shown[0]), "written row, path");
+    assert!(!press_stands(&written, shown[1]), "written row, blocked");
+    assert!(!press_stands(&written, shown[2]), "written row, foreign");
+    for (i, change) in shown.iter().enumerate() {
+        assert!(!press_stands(&kept, *change), "kept row, change {i}");
+    }
+    assert!(!press_stands(&blocked, shown[0]), "blocked row, path");
+    assert!(!press_stands(&blocked, shown[1]), "blocked row, reason");
+    assert!(
+        !press_stands(&blocked, |r| r.blocked = None),
+        "now asked about"
+    );
+}
+
+/// A row that comes or goes is one Review lists.
+#[test]
+fn a_press_is_dropped_by_a_row_that_comes_or_goes() {
+    let d = tempfile::tempdir().unwrap();
+    let left_out = NifReviewRow {
+        blocked: Some("can't".into()),
+        ..row(r"meshes\a\y.nif")
+    };
+    let both = vec![row(r"meshes\a\x.nif"), left_out];
+    let mut m = reviewing(d.path(), both.clone());
+    let press = m.export_press();
+    m.set_nif_review_rows(vec![both[0].clone()]);
+    assert_ne!(press, m.export_press());
+    let press = m.export_press();
+    m.set_nif_review_rows(both);
+    assert_ne!(press, m.export_press());
+}

@@ -41,6 +41,9 @@ pub const FILTER_SHOWS_NOTHING: &str = "The filter shows no files";
 pub const FOLDER_HAS_NO_FILES: &str = "This folder has no files";
 pub const EMPTY_ARCHIVE: &str = "The archive has no files";
 pub const JOB_RUNNING: &str = "An archive job is running";
+/// Told for each Mod folder choice thrown away for a job (Note QG3).
+pub const CHOICE_DROPPED: &str =
+    "an archive job was starting or running, so the folder choice was not used";
 pub const OVERWRITE_FIRST: &str = "Overwrite or dismiss the files listed below first.";
 /// What a create worker that ended without its result leaves.
 pub const CREATE_STOPPED: &str = "the create stopped";
@@ -1891,6 +1894,10 @@ pub struct ArchivesModel {
     open_look: Option<Instant>,
     /// A Create or Pack found no thread to check with, for `take_check_failed`.
     check_failed: bool,
+    /// The choices that still waited when a run started.
+    cut_choices: BTreeSet<u64>,
+    /// The Mod folder choices thrown away for a job, for `take_choice_dropped`.
+    choice_dropped: u32,
     /// The `draft_id` of each Leave out a file… look that has not answered.
     exclude_looks: Vec<u64>,
     /// Moves on every landed result.
@@ -2663,6 +2670,7 @@ impl ArchivesModel {
 
     /// `ticket`'s choice is made: those made before it no longer wait.
     fn supersede(&mut self, ticket: u64) {
+        self.cut_choices.retain(|&t| t > ticket);
         self.input_looks.retain(|&t| t > ticket);
     }
 
@@ -2689,6 +2697,8 @@ impl ArchivesModel {
                 None => paths.into_iter().find(|p| p.is_dir()),
             };
             Box::new(move |m: &mut ArchivesModel| {
+                let cut = ticket.is_some_and(|t| m.cut_choices.remove(&t));
+                m.choice_dropped += u32::from(cut && folder.is_some());
                 let current = ticket.is_some_and(|t| m.end_choice(t));
                 if let Some(p) = archive {
                     if seq > m.drop_done
@@ -2703,7 +2713,10 @@ impl ArchivesModel {
                 } else if let (Some(folder), Some(t), true) = (folder, ticket, current) {
                     if m.tab == PageTab::Create || m.drop_switched {
                         m.drop_done = m.drop_done.max(seq);
-                        m.supersede(t);
+                        // A choice thrown away replaces none: each is told.
+                        if m.no_job_runs() {
+                            m.supersede(t);
+                        }
                         m.apply_input(folder, t);
                     }
                 }
@@ -2747,6 +2760,11 @@ impl ArchivesModel {
     /// True once after a Create or Pack found no thread to check its destination with.
     pub fn take_check_failed(&mut self) -> bool {
         std::mem::take(&mut self.check_failed)
+    }
+
+    /// How many Mod folder choices were thrown away for a job since the last call.
+    pub fn take_choice_dropped(&mut self) -> u32 {
+        std::mem::take(&mut self.choice_dropped)
     }
 
     pub fn take_open_folder(&mut self) -> Option<(PathBuf, Option<bool>)> {
@@ -2816,8 +2834,12 @@ impl ArchivesModel {
         let Some((folder, ticket)) = self.use_export.take() else {
             return;
         };
+        let cut = self.cut_choices.remove(&ticket);
+        self.choice_dropped += u32::from(cut && self.project_export_there);
         if self.end_choice(ticket) && self.project_export_there {
-            self.supersede(ticket);
+            if self.no_job_runs() {
+                self.supersede(ticket);
+            }
             self.apply_input(folder, ticket);
         }
     }
@@ -3443,12 +3465,14 @@ impl ArchivesModel {
         }
         self.input_seq += 1;
         self.input_looks.clear();
+        self.cut_choices.clear();
         self.apply_input(folder, self.input_seq);
     }
 
     /// The choice `ticket` is made: `folder` becomes the Mod folder, at once or once it has been looked at.
     fn apply_input(&mut self, folder: PathBuf, ticket: u64) {
         if !self.no_job_runs() {
+            self.choice_dropped += 1;
             return;
         }
         let old = match &self.create.input {
@@ -3464,9 +3488,15 @@ impl ArchivesModel {
         let started = self.look(move || {
             let same = same_folder(&old, &folder) == Some(true);
             Box::new(move |m: &mut ArchivesModel| {
-                if m.end_choice(ticket) && m.no_job_runs() {
+                m.choice_dropped += u32::from(m.cut_choices.remove(&ticket));
+                if !m.end_choice(ticket) {
+                    return;
+                }
+                if m.no_job_runs() {
                     m.supersede(ticket);
                     m.choose_input(folder, same);
+                } else {
+                    m.choice_dropped += 1;
                 }
             })
         });
@@ -3853,7 +3883,7 @@ impl ArchivesModel {
         self.exclude_note = None;
         self.kept = None;
         // A choice made while this run waited to start is not for the form it leaves.
-        self.input_looks.clear();
+        self.cut_choices.extend(self.input_looks.drain(..));
         self.draft_id += 1;
         self.pick_generation += 1;
         self.exclude_pending = None;

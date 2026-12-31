@@ -1213,7 +1213,7 @@ sdc nif move bow.nif --as-skeleton --mo2 C:\MO2 -o out
 - **Nothing moves in the world:** the numbers are worked out from the new parent. `--keep-local` leaves them as they are instead. <!-- D:QB1 -->
 - **`--as-skeleton`** finds the skeleton as `check` does and gives each bone the parent it has there. <!-- D:QB2 -->
 - **Refused:** the root, a node below itself, and a place that can't be told, for example under a node with scale 0. <!-- D:QB1 -->
-- **Read the notes.** A clip that moves, turns or scales the node now means something else, and a shape can get another 3D index. A switch node keeps the place empty, and it can hide or show what goes below it. Below a `NiBillboardNode` a part turns with the camera. <!-- D:QB1 -->
+- **Read the notes.** A clip that moves, turns or scales the node can now mean something else, when the new parent is placed differently. A node that comes under or leaves a node that a clip or controller moves, shows or hides can start or stop doing so with it. A shape can get another 3D index. A switch node keeps the place empty, and it can hide or show what goes below it. Below a `NiBillboardNode` a part turns with the camera. <!-- D:QB1 -->
 
 ### Compare two meshes
 
