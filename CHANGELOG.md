@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Fixed: Review's Export no longer asks for a second press when only something it doesn't show changed in a NIF edit that it leaves out.
+- Fixed: Review no longer asks you to press Export again just because a skipped NIF's draft was saved or its hidden file details changed.
 - Fixed: The Archives page says when a dropped or linked Mod folder is not used because an archive job is running.
 - Fixed: Pack keeps a loader plugin while its archive stays under other capitals, in a folder that tells upper and lower case apart.
 - Fixed: Pack and Create stop before anything moves when a file they would replace or remove is open in another program (`sdc pack` then exits with 3, not 1).

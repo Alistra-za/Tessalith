@@ -323,6 +323,7 @@ fn a_press_is_dropped_by_a_row_that_comes_or_goes() {
     let press = m.export_press();
     m.set_nif_review_rows(vec![both[0].clone()]);
     assert_ne!(press, m.export_press());
+    let press = m.export_press();
     m.set_nif_review_rows(both);
     assert_ne!(press, m.export_press());
 }
