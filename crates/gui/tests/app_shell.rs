@@ -6952,13 +6952,13 @@ fn a_folder_choice_thrown_away_for_a_job_is_told() {
     }
 }
 
-/// Note QG3: each choice thrown away is told, whichever look answers first.
+/// Note QG3: each choice thrown away is told, whichever look answers first, and when one poll takes both answers.
 #[test]
 fn every_folder_choice_thrown_away_is_told_in_either_order() {
     use sdc_gui::model::archives::PageTab;
     use std::sync::{Arc, Mutex};
     let d = tempfile::tempdir().unwrap();
-    for first in [0, 1] {
+    for first in [Some(0), Some(1), None] {
         let mut h = app_harness::plain_harness(model());
         app_harness::settle(&mut h, 1);
         let gates: [Arc<Mutex<()>>; 2] = Default::default();
@@ -6977,18 +6977,37 @@ fn every_folder_choice_thrown_away_is_told_in_either_order() {
             exclude_files: vec![],
         };
         m.show_question_for_tests(options, vec![]);
-        for gate in &gates {
+        // Each look keeps its hook until its answer is queued.
+        let looks = gates.each_ref().map(|gate| {
             let gate = gate.clone();
-            m.look_gate = Some(Arc::new(move || drop(gate.lock())));
+            let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || drop(gate.lock()));
+            let look = Arc::downgrade(&hook);
+            m.look_gate = Some(hook);
             m.drop_folders(&[d.path().to_path_buf()]);
-        }
-        for i in [first, 1 - first] {
-            held[i] = None;
-            app_harness::settle(&mut h, 10);
+            m.look_gate = None;
+            look
+        });
+        match first {
+            Some(first) => {
+                for i in [first, 1 - first] {
+                    held[i] = None;
+                    app_harness::settle(&mut h, 10);
+                }
+            }
+            None => {
+                held = [None, None];
+                // Both answers are in before the one frame that polls them.
+                let end = Instant::now() + Duration::from_secs(30);
+                while looks.iter().any(|l| l.strong_count() > 0) {
+                    assert!(Instant::now() < end, "the looks never answered");
+                    std::thread::yield_now();
+                }
+                h.step();
+            }
         }
         let said = (h.state().model.messages.entries())
             .filter(|e| e.text.contains("folder choice was not used"))
             .count();
-        assert_eq!(said, 2, "look {first} first");
+        assert_eq!(said, 2, "first look {first:?}");
     }
 }

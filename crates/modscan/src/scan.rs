@@ -200,13 +200,14 @@ fn scan_body(
     let not_started = |e| ScanError::NotStarted(Box::new(e));
 
     // 2. Origins.
-    let (loose, bsas) = match src {
+    // The load order is read here alone, so archives and records can't come from two.
+    let (loose, bsas, order) = match src {
         Source::Mo2(inst) => {
             let (l, missing) = loose_origins(inst).map_err(not_started)?;
             report.missing_mods = missing;
-            let (b, notes) = active_bsas(inst, &l);
+            let (b, notes, order) = active_bsas(inst, &l).map_err(|e| not_started(e.into()))?;
             report.notes = notes;
-            (l, b)
+            (l, b, order)
         }
         // An unplugged drive must not read as an empty folder, which would drop its cached rows.
         Source::Folder(p) if !p.is_dir() => {
@@ -225,6 +226,7 @@ fn scan_body(
                 root: p.clone(),
                 priority: 0,
             }],
+            vec![],
             vec![],
         ),
     };
@@ -551,8 +553,8 @@ fn scan_body(
 
     // 8. Plugins (esp spec §2.2), after the NIF/texture pass, same cancel and progress. A Folder has no load order.
     match src {
-        Source::Mo2(inst) => {
-            match crate::plugins::scan_plugins(inst, &loose, store, cancel, progress) {
+        Source::Mo2(_) => {
+            match crate::plugins::scan_plugins(&order, &loose, store, cancel, progress) {
                 Ok(p) => {
                     report.phase_ms.push(("plugins", p.ms));
                     report.plugins = Some(p);

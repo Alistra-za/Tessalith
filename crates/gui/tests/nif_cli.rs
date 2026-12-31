@@ -2,6 +2,8 @@
 //! the way there and back.
 #[path = "../../nif/tests/builder/mod.rs"]
 mod builder;
+#[path = "../../modscan/tests/common/mod.rs"]
+mod mo2;
 
 use crate::export_parity::{long, sdc};
 use crate::support::exes::Started;
@@ -134,6 +136,19 @@ fn json_rows_and_exit_codes_come_through() {
         (code, &v["kind"], &v["exit_code"]),
         (2, &json!("error"), &json!(2))
     );
+}
+
+/// bug-257: the reason names the instance, the file and what Windows said, and the exit code is 2.
+#[test]
+fn an_unreadable_load_order_ends_it_with_2_and_says_why() {
+    let b = Bench::new();
+    let m = mo2::instance_fixture("");
+    std::fs::create_dir_all(m.path().join("profiles/Default/plugins.txt")).unwrap();
+    let at = m.path().to_str().unwrap();
+    let (code, _, err) = b.run(&["info", "meshes/x.nif", "--mo2", at]);
+    assert_eq!(code, 2, "{err}");
+    let said = [at, "plugins.txt", "os error 5"].map(|w| err.contains(w));
+    assert_eq!(said, [true; 3], "{err}");
 }
 
 /// Files that are done stay whole; the rest isn't begun. Catches a program that is ended in place of one that is asked.

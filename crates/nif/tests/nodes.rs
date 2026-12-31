@@ -1248,11 +1248,24 @@ fn with_two_managers_each_clip_goes_by_its_own_palette() {
     manager(&mut n, one, 5);
     manager(&mut n, two, 6);
     let b = n.bytes();
+    assert_eq!(played(&b, one), [1]);
     assert_eq!(played(&b, two), [2]);
     assert_eq!(
         carried(&b, b"A", b"Still"),
         ["A: can no longer move with Door in a clip or controller"]
     );
+}
+
+#[test]
+fn managers_that_share_a_palette_each_go_by_it() {
+    // Palettes 5 and 6; interpolator 7, sequence 8, then 9 and 10; managers 11 and 12, both with 6.
+    let mut n = two_doors(&[1, 2]);
+    let one = sequence(&mut n, "One", 11, "Door", AWAY);
+    let two = sequence(&mut n, "Two", 12, "Door", AWAY);
+    manager(&mut n, one, 6);
+    manager(&mut n, two, 6);
+    let b = n.bytes();
+    assert_eq!((played(&b, one), played(&b, two)), (vec![2], vec![2]));
 }
 
 /// As before: with one manager a name is what the first palette of the file says.
@@ -1289,6 +1302,52 @@ fn a_clip_of_a_sequence_and_a_visibility_controller_carry_too() {
             "A: can no longer move with M in a clip or controller"
         ]
     );
+}
+
+/// bug-254: a held value of 2 is none; without keys such a track plays nothing. One that can't be read counts.
+#[test]
+fn a_visibility_interpolator_without_a_value_or_keys_is_not_noted() {
+    let said_of = |interp: &str, value: u8, data: Option<(&str, Vec<u8>)>| {
+        let mut n = family();
+        let data = data.map_or(-1, |(kind, body)| n.block(kind, body));
+        let i = n.block(interp, W::default().u8(value).i32(data).0);
+        let vis = scenes::ctrl_body(-1, 0x68, 5, W::default().i32(i));
+        n.block("NiVisController", vis);
+        !carried(&n.bytes(), b"A", b"N").is_empty()
+    };
+    assert!(!said_of("NiBoolTimelineInterpolator", 2, None));
+    let said = |value, data| said_of("NiBoolInterpolator", value, data);
+    let keys = || ("NiBoolData", W::default().u32(1).u32(5).f(0.0).u8(0).0);
+    let none = || ("NiBoolData", W::default().u32(0).0);
+    assert!(!said(2, None));
+    assert!(!said(2, Some(none())));
+    assert!(said(2, Some(keys())));
+    let other = ("NiFloatData", W::default().u32(0).0);
+    assert!(said(2, Some(other)), "data that is no bool data");
+    assert!(said(0, None));
+    assert!(said(1, Some(none())));
+}
+
+/// Note QG: a place is a distance, so parents one unit apart differ however far from the origin they are.
+#[test]
+fn a_parent_one_unit_away_differs_far_from_the_origin() {
+    let note = |from: f32, x: f32| {
+        let mut n = Nif::new(100);
+        let [root, was, a, is] = ["Root", "Was", "A", "Is"].map(|s| n.string(s));
+        n.block("BSFadeNode", scenes::node(root, &[], &[1, 3]));
+        let at = |name, x| list(av(name, [x, 0.0, 0.0], PLAIN, 1.0, -1), &[]);
+        n.block(
+            "NiNode",
+            list(av(was, [from, 0.0, 0.0], PLAIN, 1.0, -1), &[2]),
+        );
+        n.block("BSTriShape", shape(a, [1.0; 3], -1));
+        n.block("NiNode", at(is, x));
+        controller(&mut n, 2, AWAY);
+        !carried(&n.bytes(), b"A", b"Is").is_empty()
+    };
+    assert!(!note(100000.0, 100000.0));
+    assert!(note(100000.0, 100001.0));
+    assert!(note(0.0, 0.001));
 }
 
 /// The block's own controller: what it sets reads the parent's place, turn or scale.

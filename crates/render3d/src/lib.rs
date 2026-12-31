@@ -69,19 +69,20 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use windows::Win32::Graphics::Direct3D::D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D11::{
-    ID3D11BlendState, ID3D11DepthStencilState, ID3D11Query, ID3D11RasterizerState,
-    ID3D11SamplerState, ID3D11ShaderResourceView, D3D11_BLEND, D3D11_BLEND_DESC,
-    D3D11_BLEND_DEST_ALPHA, D3D11_BLEND_DEST_COLOR, D3D11_BLEND_INV_DEST_ALPHA,
-    D3D11_BLEND_INV_DEST_COLOR, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC_COLOR,
-    D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_SRC_ALPHA_SAT,
-    D3D11_BLEND_SRC_COLOR, D3D11_BLEND_ZERO, D3D11_CLEAR_DEPTH, D3D11_COLOR_WRITE_ENABLE_ALL,
-    D3D11_COMPARISON_LESS_EQUAL, D3D11_COMPARISON_NEVER, D3D11_CULL_BACK, D3D11_CULL_MODE,
-    D3D11_CULL_NONE, D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_WRITE_MASK_ALL,
-    D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_FILL_SOLID, D3D11_FILTER_ANISOTROPIC,
-    D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_QUERY_DESC, D3D11_QUERY_EVENT,
+    ID3D11BlendState, ID3D11DepthStencilState, ID3D11RasterizerState, ID3D11SamplerState,
+    ID3D11ShaderResourceView, D3D11_BLEND, D3D11_BLEND_DESC, D3D11_BLEND_DEST_ALPHA,
+    D3D11_BLEND_DEST_COLOR, D3D11_BLEND_INV_DEST_ALPHA, D3D11_BLEND_INV_DEST_COLOR,
+    D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC_COLOR, D3D11_BLEND_ONE, D3D11_BLEND_OP_ADD,
+    D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_SRC_ALPHA_SAT, D3D11_BLEND_SRC_COLOR, D3D11_BLEND_ZERO,
+    D3D11_CLEAR_DEPTH, D3D11_COLOR_WRITE_ENABLE_ALL, D3D11_COMPARISON_LESS_EQUAL,
+    D3D11_COMPARISON_NEVER, D3D11_CULL_BACK, D3D11_CULL_MODE, D3D11_CULL_NONE,
+    D3D11_DEPTH_STENCIL_DESC, D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO,
+    D3D11_FILL_SOLID, D3D11_FILTER_ANISOTROPIC, D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX,
     D3D11_RASTERIZER_DESC, D3D11_RENDER_TARGET_BLEND_DESC, D3D11_SAMPLER_DESC,
     D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE_ADDRESS_WRAP, D3D11_VIEWPORT,
 };
+#[cfg(feature = "test-hooks")]
+use windows::Win32::Graphics::Direct3D11::{ID3D11Query, D3D11_QUERY_DESC, D3D11_QUERY_EVENT};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_R16_UINT};
 
 /// What an env cube was built from: the HDRI's `Arc` (a `Weak`, so its address is not reused while it is the key) or
@@ -663,7 +664,10 @@ pub struct Renderer {
     encode_srgb: bool,
     #[cfg(feature = "test-hooks")]
     timing: FrameTiming,
+    /// Scratch for the bounds of a bent pose.
+    bent: std::cell::RefCell<Vec<[f32; 3]>>,
     /// The GPU-idle event query, created once (03 §7).
+    #[cfg(feature = "test-hooks")]
     query: ID3D11Query,
     /// Scene and view of the last rendered frame: what changed decides which fields are written.
     last_frame: Option<(Scene, View)>,
@@ -881,15 +885,8 @@ impl Renderer {
         }
         let depth_states: [ID3D11DepthStencilState; 4] =
             depth_states.try_into().map_err(|_| "depth states")?;
-        let mut q: Option<ID3D11Query> = None;
-        let qd = D3D11_QUERY_DESC {
-            Query: D3D11_QUERY_EVENT,
-            MiscFlags: 0,
-        };
-        // SAFETY: descriptor and out-pointer are locals.
-        unsafe { gpu.device.CreateQuery(&qd, Some(&mut q)) }
-            .map_err(|e| format!("CreateQuery: {e}"))?;
-        let query = q.ok_or("no event query")?;
+        #[cfg(feature = "test-hooks")]
+        let query = event_query(&gpu)?;
         let decals = [
             decal_state(&gpu, D3D11_CULL_NONE)?,
             decal_state(&gpu, D3D11_CULL_BACK)?,
@@ -914,6 +911,8 @@ impl Renderer {
         .map_err(|e| format!("CreateSamplerState: {e}"))?;
         let detail_sampler = detail_sampler.ok_or("no sampler")?;
         Ok(Renderer {
+            bent: Default::default(),
+            #[cfg(feature = "test-hooks")]
             query,
             last_frame: None,
             #[cfg(feature = "test-hooks")]
@@ -3398,7 +3397,10 @@ impl Renderer {
                 };
                 effect::points(&s.mesh, world, bones)
             });
-        effect::around(points)
+        match !rest && self.shapes.values().any(|s| s.stand.bones.is_some()) {
+            true => effect::around_once(points, &mut self.bent.borrow_mut()),
+            false => effect::around(points),
+        }
     }
 
     /// The bounds of the shapes that draw, where they are now.
@@ -3418,11 +3420,13 @@ impl Renderer {
         }
         let layer = self.projected.is_some();
         let mut hidden = false;
+        let mut shapes_moved = was != self.moved;
         for (id, s) in &mut self.shapes {
             hidden |= s.stand.hidden;
             if !s.stand.take(by.get(id).copied()) {
                 continue;
             }
+            shapes_moved = true;
             hidden |= s.stand.hidden;
             if let Some(d) = s.draw.as_mut() {
                 let up = layer && projected_eligible(&d.built);
@@ -3459,10 +3463,12 @@ impl Renderer {
         if hidden {
             self.sort_draw_order();
         }
-        self.scene_bounds = match self.moved {
-            true => self.moved_bounds(),
-            false => self.rest_bounds,
-        };
+        if shapes_moved {
+            self.scene_bounds = match self.moved {
+                true => self.moved_bounds(),
+                false => self.rest_bounds,
+            };
+        }
     }
 
     /// Everything back to where it was loaded.
@@ -4261,6 +4267,8 @@ impl Renderer {
             t0.elapsed().as_secs_f64() * 1000.0,
             std::time::Instant::now(),
         );
+        // Only the timing needs the GPU idle first: the readback's `Map` waits for the same work.
+        #[cfg(feature = "test-hooks")]
         wait_idle(gpu, &self.query)?;
         #[cfg(feature = "test-hooks")]
         let (gpu_ms, t2) = (
@@ -4431,9 +4439,23 @@ unsafe fn bind_shape(
     }
 }
 
+#[cfg(feature = "test-hooks")]
+fn event_query(gpu: &Gpu) -> Result<ID3D11Query, String> {
+    let mut q: Option<ID3D11Query> = None;
+    let qd = D3D11_QUERY_DESC {
+        Query: D3D11_QUERY_EVENT,
+        MiscFlags: 0,
+    };
+    // SAFETY: descriptor and out-pointer are locals.
+    unsafe { gpu.device.CreateQuery(&qd, Some(&mut q)) }
+        .map_err(|e| format!("CreateQuery: {e}"))?;
+    q.ok_or_else(|| "no event query".into())
+}
+
 /// Flushes and spins on the renderer's event query until the GPU has finished every submitted command, so the
 /// readback that follows measures the copy alone. A failing query (removed device) is an error with the device
 /// prefix.
+#[cfg(feature = "test-hooks")]
 fn wait_idle(gpu: &Gpu, q: &ID3D11Query) -> Result<(), String> {
     // SAFETY: `done` is a live BOOL-sized local, the size passed matches it; the query belongs to `gpu.device`.
     unsafe {
