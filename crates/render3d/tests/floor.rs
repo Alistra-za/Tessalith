@@ -9,7 +9,7 @@ use nif::material::MaterialState;
 use render3d::background::GRADIENT_FLOOR_SRGB;
 use render3d::device::Gpu;
 use render3d::scene::{Background, Camera, DirLight, Scene, View};
-use render3d::{Builtin, ParsedShape, Renderer, ShapeId};
+use render3d::{Builtin, ParsedShape, Place, Renderer, ShapeId};
 
 const W: u32 = 256;
 const H: u32 = 256;
@@ -571,4 +571,40 @@ fn writes_look_check_frames() {
             println!("saved {}", png.display());
         }
     }
+}
+
+/// bug-258: the bounds are taken again when a pose changes and only then, and the sun's fit, which is their sphere
+/// under Solid, follows the pose. The bent points of an earlier pose are not among them.
+#[test]
+fn the_sun_fit_follows_every_change_of_a_pose() {
+    let mut r = bundled(shared_cache(), false, vec![ball(0, 1.0, 0.0)]);
+    let solid = Scene {
+        background: Background::Solid([0.0; 3]),
+        ..scene(0.5, true)
+    };
+    let mut fit = |places: &[Place]| {
+        r.set_places(places);
+        r.render(&solid, W, H).unwrap();
+        r.last_sun_fit().unwrap()
+    };
+    let up = |z: f32| {
+        let bone = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, z],
+        ];
+        [Place {
+            id: ShapeId(0),
+            world: bone,
+            hidden: false,
+            bones: Some(std::sync::Arc::new(vec![bone])),
+        }]
+    };
+    let rest = fit(&[]);
+    for (places, z) in [(up(50.0), 50.0), (up(50.0), 50.0), (up(-20.0), -20.0)] {
+        let (c, radius) = fit(&places);
+        assert!((c[2] - rest.0[2] - z).abs() < 0.01, "{z}: {c:?}");
+        assert!((radius - rest.1).abs() < 0.01, "{z}: {radius} {}", rest.1);
+    }
+    assert_eq!(fit(&[]), rest);
 }
