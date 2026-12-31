@@ -996,9 +996,21 @@ fn an_unreadable_plugins_txt_is_not_an_empty_list() {
         let src = Source::Mo2(inst.clone());
         run(&src, store, &AtomicBool::new(false), &|_| {}, &|| vec![])
     };
+    put(d.path(), "Game/Data/meshes/a.nif", b"any");
     scan(&mut store).unwrap();
-    let before = one_i64(&store, "SELECT count(*) FROM rec_winner", []);
-    assert!(before > 0);
+    // What is stored: mesh and texture winners, records and the load order's places.
+    let stored = |s: &Store| -> String {
+        let all = "SELECT ifnull((SELECT group_concat(path_id || ':' || copy_id) FROM nif_winner), '') || ';'
+            || ifnull((SELECT group_concat(path_id || ':' || origin_id) FROM tex_winner), '') || ';'
+            || ifnull((SELECT group_concat(formid || ':' || plugin_id) FROM rec_winner), '') || ';'
+            || ifnull((SELECT group_concat(name || ':' || ifnull(lo_index, '-')) FROM plugin), '')";
+        s.conn().query_row(all, [], |r| r.get(0)).unwrap()
+    };
+    let before = stored(&store);
+    assert!(
+        !before.starts_with(';') && !before.contains(";;;"),
+        "{before}"
+    );
     // A folder where the file belongs reads as "access denied", as a locked file does.
     let p = d.path().join("profiles/Default/plugins.txt");
     fs::remove_file(&p).unwrap();
@@ -1008,10 +1020,7 @@ fn an_unreadable_plugins_txt_is_not_an_empty_list() {
         panic!("{r:?}")
     };
     assert!(e.to_string().contains("plugins.txt"), "{e}");
-    assert_eq!(
-        one_i64(&store, "SELECT count(*) FROM rec_winner", []),
-        before
-    );
+    assert_eq!(stored(&store), before);
     assert!(!store.plugins_unread().unwrap());
     fs::remove_dir(&p).unwrap();
     assert_eq!(

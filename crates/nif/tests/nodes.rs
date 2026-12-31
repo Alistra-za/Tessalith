@@ -1307,14 +1307,16 @@ fn a_clip_of_a_sequence_and_a_visibility_controller_carry_too() {
 /// bug-254: a held value of 2 is none; without keys such a track plays nothing. One that can't be read counts.
 #[test]
 fn a_visibility_interpolator_without_a_value_or_keys_is_not_noted() {
-    let said = |value: u8, data: Option<(&str, Vec<u8>)>| {
+    let said_of = |interp: &str, value: u8, data: Option<(&str, Vec<u8>)>| {
         let mut n = family();
         let data = data.map_or(-1, |(kind, body)| n.block(kind, body));
-        let i = n.block("NiBoolInterpolator", W::default().u8(value).i32(data).0);
+        let i = n.block(interp, W::default().u8(value).i32(data).0);
         let vis = scenes::ctrl_body(-1, 0x68, 5, W::default().i32(i));
         n.block("NiVisController", vis);
         !carried(&n.bytes(), b"A", b"N").is_empty()
     };
+    assert!(!said_of("NiBoolTimelineInterpolator", 2, None));
+    let said = |value, data| said_of("NiBoolInterpolator", value, data);
     let keys = || ("NiBoolData", W::default().u32(1).u32(5).f(0.0).u8(0).0);
     let none = || ("NiBoolData", W::default().u32(0).0);
     assert!(!said(2, None));
@@ -1329,22 +1331,23 @@ fn a_visibility_interpolator_without_a_value_or_keys_is_not_noted() {
 /// Note QG: a place is a distance, so parents one unit apart differ however far from the origin they are.
 #[test]
 fn a_parent_one_unit_away_differs_far_from_the_origin() {
-    let note = |x: f32| {
+    let note = |from: f32, x: f32| {
         let mut n = Nif::new(100);
         let [root, was, a, is] = ["Root", "Was", "A", "Is"].map(|s| n.string(s));
         n.block("BSFadeNode", scenes::node(root, &[], &[1, 3]));
         let at = |name, x| list(av(name, [x, 0.0, 0.0], PLAIN, 1.0, -1), &[]);
         n.block(
             "NiNode",
-            list(av(was, [100000.0, 0.0, 0.0], PLAIN, 1.0, -1), &[2]),
+            list(av(was, [from, 0.0, 0.0], PLAIN, 1.0, -1), &[2]),
         );
         n.block("BSTriShape", shape(a, [1.0; 3], -1));
         n.block("NiNode", at(is, x));
         controller(&mut n, 2, AWAY);
         !carried(&n.bytes(), b"A", b"Is").is_empty()
     };
-    assert!(!note(100000.0));
-    assert!(note(100001.0));
+    assert!(!note(100000.0, 100000.0));
+    assert!(note(100000.0, 100001.0));
+    assert!(note(0.0, 0.001));
 }
 
 /// The block's own controller: what it sets reads the parent's place, turn or scale.
