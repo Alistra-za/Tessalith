@@ -242,6 +242,8 @@ struct File<'a> {
     m: &'a NifModel,
     /// Every node, shape and particle system by its name: the one a palette names, else the first of two.
     names: HashMap<Cow<'a, [u8]>, u32>,
+    /// With several managers, what each one's palette names, which goes before `names`.
+    own: HashMap<i32, HashMap<Vec<u8>, u32>>,
     read: Read,
     out: Motion,
     left: BTreeSet<String>,
@@ -252,16 +254,41 @@ fn at_i32(h: &Header, b: &[u8], block: usize, at: usize) -> Option<i32> {
     Some(i32::from_le_bytes(d.try_into().ok()?))
 }
 
+/// The nodes and shapes that the palette in block `i` names.
+fn palette_names<'h>(
+    h: &'h Header,
+    b: &[u8],
+    i: usize,
+) -> impl Iterator<Item = (Vec<u8>, u32)> + use<'h> {
+    let names = read_palette(h, b, i).map_or(vec![], |p| p.1);
+    names.into_iter().filter_map(|(name, to)| {
+        let to = usize::try_from(to).ok();
+        let to = to.filter(|t| *t < h.sizes.len() && is_a(h.kind(*t), "NiAVObject"))?;
+        Some((name, to as u32))
+    })
+}
+
 impl<'a> File<'a> {
     fn new(h: &'a Header, b: &'a [u8], m: &'a NifModel) -> Self {
         let mut names = HashMap::new();
         let palettes = (0..h.sizes.len()).filter(|i| h.kind(*i) == b"NiDefaultAVObjectPalette");
-        for (name, to) in palettes.flat_map(|i| read_palette(h, b, i).map_or(vec![], |p| p.1)) {
-            let to = usize::try_from(to).ok();
-            let to = to.filter(|t| *t < h.sizes.len() && is_a(h.kind(*t), "NiAVObject"));
-            if let Some(to) = to {
-                names.entry(name.into()).or_insert(to as u32);
+        for (name, to) in palettes.flat_map(|i| palette_names(h, b, i)) {
+            names.entry(name.into()).or_insert(to);
+        }
+        let managers = (0..h.sizes.len()).filter(|i| h.kind(*i) == b"NiControllerManager");
+        let managers: Vec<usize> = managers.collect();
+        let mut own = HashMap::new();
+        // One manager: as the file's names have it.
+        for &i in managers.iter().filter(|_| managers.len() > 1) {
+            let palette = read_manager(h, b, i).ok().map(|g| g.palette);
+            let Some(palette) = palette.and_then(|p| usize::try_from(p).ok()) else {
+                continue;
+            };
+            let mut named = HashMap::new();
+            for (name, to) in palette_names(h, b, palette) {
+                named.entry(name).or_insert(to);
             }
+            own.insert(i as i32, named);
         }
         for i in (0..h.sizes.len()).filter(|i| is_a(h.kind(*i), "NiAVObject")) {
             let name = at_i32(h, b, i, 0).and_then(|n| h.string(n));
@@ -274,10 +301,17 @@ impl<'a> File<'a> {
             b,
             m,
             names,
+            own,
             read: Read::default(),
             out: Motion::default(),
             left: BTreeSet::new(),
         }
+    }
+
+    /// The node that a track of `manager` means by `name`.
+    fn named(&self, manager: i32, name: &[u8]) -> Option<u32> {
+        let own = self.own.get(&manager).and_then(|p| p.get(name));
+        own.or_else(|| self.names.get(name)).copied()
     }
 
     fn kind(&self, block: i32) -> Option<&'a [u8]> {
@@ -381,30 +415,67 @@ impl<'a> File<'a> {
         });
     }
 
-    /// Whether interpolator `interp` gives a place; with `all`, a turn or a scale count too.
-    fn sets_place(&mut self, interp: i32, all: bool) -> bool {
+    /// Which of place, turn and scale interpolator `interp` gives. One that can't be read gives all.
+    fn sets(&mut self, interp: i32) -> [bool; 3] {
         match self.kind(interp) {
-            None => false,
+            None => [false; 3],
             // A manager fills it from the clips.
-            Some(b"NiBlendTransformInterpolator") => false,
+            Some(b"NiBlendTransformInterpolator") => [false; 3],
             Some(b"NiTransformInterpolator") => {
                 let Ok(own) = read_transform_interp(self.h, self.b, interp as usize) else {
-                    return true;
+                    return [true; 3];
                 };
-                let places = |(k, bad): Kept| {
-                    let turns = !matches!(k.rotation, Rotation::None) || !k.scale.keys.is_empty();
-                    !k.translation.keys.is_empty()
-                        || bad.contains(&"translation")
-                        || (all && (turns || !bad.is_empty()))
-                };
-                let keyed = own.data >= 0 && self.transform(own.data).is_none_or(places);
-                let turned = own.rotation.iter().all(|v| held(*v)) || held(own.scale);
-                keyed || own.translation.iter().all(|v| held(*v)) || (all && turned)
+                let held = [
+                    own.translation.iter().all(|v| held(*v)),
+                    own.rotation.iter().all(|v| held(*v)),
+                    held(own.scale),
+                ];
+                let keyed = self.keyed(interp);
+                [0, 1, 2].map(|i| held[i] || keyed[i])
             }
-            Some(_) => true,
+            Some(_) => [true; 3],
         }
     }
 
+    /// Which of the three have keys, or bad ones; all when they can't be read.
+    fn keyed(&mut self, interp: i32) -> [bool; 3] {
+        let data = read_transform_interp(self.h, self.b, interp as usize).map(|own| own.data);
+        let Ok(data) = data else {
+            return [true; 3];
+        };
+        if data < 0 {
+            return [false; 3];
+        }
+        let Some((k, bad)) = self.transform(data) else {
+            return [true; 3];
+        };
+        [
+            !k.translation.keys.is_empty() || bad.contains(&"translation"),
+            !matches!(k.rotation, Rotation::None) || bad.contains(&"rotation"),
+            !k.scale.keys.is_empty() || bad.contains(&"scale"),
+        ]
+    }
+
+    /// Whether interpolator `interp` can take `node` from where it is at rest: keys can, a held value that differs can.
+    fn takes_away(&mut self, interp: i32, node: u32) -> bool {
+        if self.sets(interp) == [false; 3] {
+            return false;
+        }
+        if self.kind(interp) != Some(b"NiTransformInterpolator") || self.keyed(interp) != [false; 3]
+        {
+            return true;
+        }
+        let own = read_transform_interp(self.h, self.b, interp as usize);
+        let (Ok(own), Some(rest)) = (own, self.head(node)) else {
+            return true;
+        };
+        let far = |a: f32, b: f32| held(a) && (a - b).abs() > 1e-4;
+        let at = (0..3).any(|i| far(own.translation[i], rest.transform[i][3]));
+        let q = own.rotation;
+        let turn = q.iter().all(|v| held(*v)).then(|| matrix(q)).flatten();
+        at || far(own.scale, rest.scale)
+            || turn.is_some_and(|r| (0..9).any(|i| (r[i] - rest.rotation[i]).abs() > 1e-4))
+    }
     /// Interpolator `interp` shows and hides `target`.
     fn shows(&mut self, interp: i32, target: u32, timing: Timing) {
         let of = [&b"NiBoolInterpolator"[..], b"NiBoolTimelineInterpolator"];
@@ -433,9 +504,9 @@ impl<'a> File<'a> {
     }
 
     /// One track of a clip. The materials' tracks are `anim`'s.
-    fn track(&mut self, cb: &CtrlBlock, timing: Timing) {
+    fn track(&mut self, cb: &CtrlBlock, manager: i32, timing: Timing) {
         let named = cb.node.as_deref();
-        let node = named.and_then(|n| self.names.get(n).copied());
+        let node = named.and_then(|n| self.named(manager, n));
         let kind = cb.ctrl_type.as_deref().unwrap_or_default();
         let name = String::from_utf8_lossy(named.unwrap_or_default());
         let name = crate::text::label(&name).into_owned();
@@ -475,7 +546,7 @@ impl<'a> File<'a> {
             stop: s.stop,
         };
         for cb in &s.blocks {
-            self.track(cb, timing);
+            self.track(cb, s.manager, timing);
         }
     }
 
@@ -525,43 +596,88 @@ pub fn clip(h: &Header, b: &[u8], m: &NifModel, sequence: u32) -> Motion {
     f.done()
 }
 
-/// The nodes and shapes whose place a clip or a controller sets, each with that block. One that can't be read counts.
-pub fn placed(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, u32> {
-    set_by(h, b, m, false)
-}
-
-/// [`placed`], and those that a clip or a controller only turns or scales.
-pub fn transformed(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, u32> {
-    set_by(h, b, m, true)
-}
-
-fn set_by(h: &Header, b: &[u8], m: &NifModel, all: bool) -> BTreeMap<u32, u32> {
-    let mut f = File::new(h, b, m);
-    let mut out = BTreeMap::new();
+/// Every track of a clip or a controller that moves, shows or hides: the node or shape, its interpolator, the block,
+/// and whether it is a visibility track.
+fn every_track(f: &mut File) -> Vec<(u32, i32, u32, bool)> {
+    let (h, b, m) = (f.h, f.b, f.m);
+    let mut out = vec![];
     // Tracks of one name share it, and it can be long: looked up once.
     let mut asked = HashMap::new();
     for s in &m.sequences {
         for cb in &s.blocks {
-            let moves = cb.ctrl_type.as_deref() == Some(b"NiTransformController");
+            let kind = cb.ctrl_type.as_deref();
+            let vis = kind == Some(b"NiVisController");
+            if !vis && kind != Some(b"NiTransformController") {
+                continue;
+            }
             let node = cb.node.as_deref().and_then(|n| {
-                let seen = asked.entry(n.as_ptr());
-                *seen.or_insert_with(|| f.names.get(n).copied())
+                let seen = asked.entry((s.manager, n.as_ptr()));
+                *seen.or_insert_with(|| f.named(s.manager, n))
             });
-            if let Some(node) = node.filter(|_| moves && f.sets_place(cb.interp, all)) {
-                out.insert(node, s.block);
+            let ctrl = usize::try_from(cb.controller).ok();
+            let ctrl = ctrl.filter(|_| vis && f.kind(cb.controller) == Some(b"NiVisController"));
+            let own = ctrl.and_then(|c| f.target(read_ctrl(h, b, c).ok()?.target));
+            if let Some(node) = own.or(node) {
+                out.push((node, cb.interp, s.block, vis));
             }
         }
     }
-    for i in (0..h.sizes.len()).filter(|i| h.kind(*i) == b"NiTransformController") {
-        let target = read_ctrl(h, b, i).ok().and_then(|c| f.target(c.target));
-        let interp = at_i32(h, b, i, BASE_LEN).unwrap_or(-1);
-        if let Some(node) = target.filter(|_| f.sets_place(interp, all)) {
-            out.insert(node, i as u32);
+    for i in 0..h.sizes.len() {
+        let vis = h.kind(i) == b"NiVisController";
+        if !vis && h.kind(i) != b"NiTransformController" {
+            continue;
+        }
+        if let Some(node) = read_ctrl(h, b, i).ok().and_then(|c| f.target(c.target)) {
+            out.push((node, at_i32(h, b, i, BASE_LEN).unwrap_or(-1), i as u32, vis));
         }
     }
     out
 }
 
+/// The nodes and shapes whose place a clip or a controller sets, each with that block. One that can't be read counts.
+pub fn placed(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, u32> {
+    let mut f = File::new(h, b, m);
+    let tracks = every_track(&mut f).into_iter();
+    let places = tracks.filter(|&(_, interp, _, vis)| !vis && f.sets(interp)[0]);
+    places.map(|(node, _, by, _)| (node, by)).collect()
+}
+
+/// What clips and controllers do to a node or shape.
+#[derive(Debug, Default)]
+pub struct Driven {
+    /// The last block that sets its place, and turn, and scale: each counts only where `sets` says so.
+    pub by: [u32; 3],
+    /// Which of the three are set.
+    pub sets: [bool; 3],
+    /// It can leave where it is at rest, and take what is below with it.
+    pub moves: bool,
+    /// It is shown and hidden.
+    pub shows: bool,
+}
+
+/// [`Driven`] of every node and shape that has something. One that can't be read counts.
+pub fn driven(h: &Header, b: &[u8], m: &NifModel) -> BTreeMap<u32, Driven> {
+    let mut f = File::new(h, b, m);
+    let mut out: BTreeMap<u32, Driven> = BTreeMap::new();
+    for (node, interp, by, vis) in every_track(&mut f) {
+        if vis {
+            // No interpolator plays nothing, and a blend is filled by a sequence, whose own track is read.
+            if f.kind(interp).is_some_and(|k| !k.starts_with(b"NiBlend")) {
+                out.entry(node).or_default().shows = true;
+            }
+            continue;
+        }
+        let sets = f.sets(interp);
+        if sets != [false; 3] {
+            let moves = f.takes_away(interp, node);
+            let d = out.entry(node).or_default();
+            d.by = [0, 1, 2].map(|i| if sets[i] { by } else { d.by[i] });
+            d.sets = [0, 1, 2].map(|i| d.sets[i] || sets[i]);
+            d.moves |= moves;
+        }
+    }
+    out
+}
 /// The nodes that move without a clip: the active controllers no manager has, and a clip named SpecialIdle, which the
 /// game starts by itself (as [`crate::anim::free_tracks_in`] for materials).
 pub fn free(h: &Header, b: &[u8], m: &NifModel) -> Motion {

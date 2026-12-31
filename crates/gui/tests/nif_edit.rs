@@ -18254,6 +18254,55 @@ fn a_kept_nif_removed_while_export_is_held_is_not_written() {
     );
 }
 
+/// Note QG2: a file replaced again under a row that is blocked already shows nothing new, so the press goes through.
+#[test]
+fn a_blocked_nif_whose_file_changes_under_the_press_needs_no_second_press() {
+    let (_t, _d, mut h) = review_app();
+    let (_, out_path, _) = nif_out(&h);
+    std::fs::create_dir_all(out_path.parent().unwrap()).unwrap();
+    std::fs::write(&out_path, b"theirs").unwrap();
+    h.state_mut().model.open_review();
+    h.run_steps(4);
+    h.get_by_label("Keep the edited file").click();
+    h.run_steps(4);
+    std::fs::write(&out_path, b"theirs, changed").unwrap();
+    h.run_steps(4);
+    let row = h.state().model.nif_review_rows()[0].clone();
+    assert!(
+        row.blocked.is_some(),
+        "guard: the answer is for other bytes"
+    );
+    let text = h.state().model.review_button_text();
+    let pos = h
+        .get_by_role_and_label(AkRole::Button, &text)
+        .rect()
+        .center();
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(2);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(button(true));
+    h.step();
+    std::fs::write(&out_path, b"theirs, changed once more").unwrap();
+    h.step();
+    let now = h.state().model.nif_review_rows()[0].clone();
+    assert_ne!(now.foreign, row.foreign, "guard: the row changed");
+    assert_eq!(now.blocked, row.blocked, "guard: it shows the same");
+    h.event(button(false));
+    h.run_steps(4);
+    finish_reviews_export(&mut h);
+    let summary = h.state().model.export.summary.as_ref();
+    assert!(
+        summary.is_some_and(|s| s.converted > 0),
+        "the textures are written"
+    );
+    assert!(holds(&out_path, b"theirs, changed once more"));
+}
+
 /// Note IV2: the NIF Review would repair was put back while the texture run went. The edit is open and unchanged, so
 /// nothing says it was closed or undone.
 #[test]
