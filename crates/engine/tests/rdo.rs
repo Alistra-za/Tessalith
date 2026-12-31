@@ -943,6 +943,57 @@ fn hidden_colour_survives_export_mips_and_resize_without_tinting_edges() {
     }
 }
 
+fn check_hidden_edge(image: RgbaImage, check: impl Fn(&[[u8; 4]], &str)) {
+    let fixture = Fixture::new(&image);
+    for (filter, width) in [("box", 3), ("tent", 3), ("kaiser", 3), ("kaiser", 6)] {
+        for (resize, mip) in [("none", 1), ("half", 0)] {
+            let name = format!("{filter}-{width}-{resize}");
+            let config = file_config(
+                "diffuse",
+                "rgba8",
+                "off",
+                &format!(
+                    "alpha.policy = 'blend'\nalpha.keep_hidden_color = true\n\
+                     mips.filter = '{filter}'\nmips.kaiser_width = {width}\n\
+                     resize = '{resize}'\nresize_floor = 1"
+                ),
+            );
+            let levels = decode(&fixture.export(fixture.plan(&name, &config, 1)));
+            assert_eq!(levels[mip].0, 64, "{name}");
+            check(&levels[mip].2, &name);
+        }
+    }
+}
+
+#[test]
+fn hidden_red_cannot_tint_a_ringing_grey_edge() {
+    let image = RgbaImage::from_fn(128, 64, |x, y| {
+        Rgba(match x {
+            0..=60 => [0, 0, 0, 255],
+            61 | 62 if y % 2 == 0 => [128, 128, 128, 255],
+            _ => [255, 0, 0, 0],
+        })
+    });
+    check_hidden_edge(image, |px, name| {
+        assert_eq!(&px[31][..3], &[128; 3], "{name}");
+    });
+}
+
+#[test]
+fn hidden_checks_beyond_tent_support_ignore_distant_red() {
+    let image = RgbaImage::from_fn(128, 64, |x, y| {
+        Rgba(if x < 64 {
+            [255, 0, 0, 255]
+        } else {
+            let g = if (x + y) % 2 == 0 { 0 } else { 255 };
+            [g, g, g, 0]
+        })
+    });
+    check_hidden_edge(image, |px, name| {
+        assert_eq!(&px[33..38], &[[188, 188, 188, 0]; 5], "{name}");
+    });
+}
+
 #[test]
 fn hidden_colour_is_scored_in_bc3_and_bc7_with_rdo() {
     install_table();

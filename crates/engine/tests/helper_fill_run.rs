@@ -1603,6 +1603,24 @@ fn a_user_presets_settings_do_not_block() {
     }
 }
 
+#[test]
+fn hidden_colour_default_is_not_dropped_when_a_normal_takes_flow() {
+    for keep in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        normal_png(d.path(), N);
+        flow_png(d.path(), N);
+        toml(
+            d.path(),
+            &format!("[defaults]\nalpha.keep_hidden_color = {keep}\n"),
+        );
+        let p = plan(d.path(), Target::Cs, &[HAIR_FLOW]);
+        let j = job(&p, "x_n.png");
+        assert_eq!(j.profile.subtype, Subtype::HairNormalFlow);
+        let notes = codes_of(j, engine::codes::Code::CfgInheritDropped);
+        assert_eq!(notes.len(), usize::from(keep), "{notes:?}");
+    }
+}
+
 /// RGBA8 has a legacy header, so both settings stay. A refused format over it leaves the layer below in force.
 #[test]
 fn a_recorded_rgba8_is_kept() {

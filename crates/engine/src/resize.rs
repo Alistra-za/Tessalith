@@ -299,11 +299,11 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         if filt != MipFilter::Box {
             // Note LX5: the edges of the grown image the filter reads, resolved once per resize.
             let edges = mips::resolve_edges(&work.img, p);
-            let direct =
-                mips::resample_direct(&work.img, to, filt, p.mips.kaiser_width, weighted, edges);
+            let direct = mips::resample_direct(&work.img, to, filt, p, weighted, edges);
             // Note LX4: bounds of the grown, pre-downsample image; the domain clamp below runs after this one.
             if mips::anti_ringing(filt) {
-                let (lo, hi) = mips::footprint_bounds(&work.img, to);
+                let (lo, hi) =
+                    mips::footprint_bounds(&work.img, to, weighted && p.alpha.keep_hidden_color);
                 for (i, (px, d)) in out.px.iter_mut().zip(&direct.px).enumerate() {
                     px[..3].copy_from_slice(&d[..3]);
                     mips::clamp_to_footprint(px, &lo.px[i], &hi.px[i]);

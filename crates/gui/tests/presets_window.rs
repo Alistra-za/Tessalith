@@ -132,6 +132,32 @@ fn the_one_bit_alpha_box_shows_for_a_bc1_row_only() {
     );
 }
 
+#[test]
+fn hidden_colour_preset_shows_the_bc1_reason_and_keeps_the_help() {
+    use eframe::egui::accesskit::Role;
+    use engine::config::Subtype;
+    use serde_json::json;
+    let mut m = AppModel::placeholder(GuiSettings::default());
+    m.open_presets();
+    let pm = m.presets_model();
+    pm.select("cs-quality");
+    pm.duplicate();
+    pm.set_field(Subtype::Diffuse, "format", json!(["bc1", "unorm"]));
+    pm.set_field(Subtype::Diffuse, "encoder.bc1_alpha", json!(true));
+    pm.set_field(Subtype::Diffuse, "alpha.policy", json!("cutout"));
+    let mut h = harness(m);
+    h.run();
+    collapse_pbr(&mut h);
+    h.get_by_label_contains("Diffuse — BC1").click();
+    h.run();
+    let visible = !support::shown_containing(&h, "cannot store colour").is_empty();
+    h.get_by_role_and_label(Role::CheckBox, "Keep hidden colour")
+        .hover();
+    h.run();
+    assert!(visible, "no BC1 hint in the row");
+    assert!(!support::shown_containing(&h, "another mesh").is_empty());
+}
+
 /// Final review (GUI M2): the preset editor has a Perceptual box in Compression for BC1, BC3 and BC7 (vanilla-quality
 /// sets it, FM42/FM43); ticking it sets `encoder.perceptual` and ↺ drops only that key.
 #[test]

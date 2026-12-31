@@ -855,6 +855,9 @@ pub fn field_hidden(p: &Profile, field: &str) -> bool {
 /// Why `field_hidden` leaves `field` out, per field (bulk reports it as the skip reason), or `None`.
 pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
     match field {
+        "alpha.keep_hidden_color" if p.subtype == Subtype::Cubemap => {
+            Some("cubemaps always fill transparent areas before filtering")
+        }
         "alpha.keep_hidden_color" if !p.alpha_weighted_mips() => {
             Some("used only by cutout, blend and cutout + blend")
         }
@@ -958,9 +961,7 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
 /// are never locked, so Copy settings still carries them (Note FM44).
 pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
     match field {
-        "alpha.keep_hidden_color" if p.bc1_one_bit_alpha() => {
-            Some("BC1 with 1-bit alpha cannot store colour in transparent texels")
-        }
+        "alpha.keep_hidden_color" if p.bc1_one_bit_alpha() => Some(BC1_HIDDEN_REASON),
         "encoder.rdo" => engine::rdo::no_level_reason(p),
         "resize" | "resize_relative_to" | "resize_floor" if p.subtype == Subtype::Cubemap => {
             Some("no effect on a cubemap: Face size sizes it")
@@ -1024,6 +1025,18 @@ pub fn bake_limit_idle(job: &ResolvedJob, field: &str, mips: Option<u32>) -> Opt
 pub const PARALLAX_HOVER: &str = "Off writes alpha 0: complex material on, parallax off";
 
 pub const KEEP_HIDDEN_HOVER: &str = "Keep the colour in fully transparent areas when another mesh or shape uses them without transparency. Pale or dark edges can show at a distance.";
+
+const BC1_HIDDEN_REASON: &str = "BC1 with 1-bit alpha cannot store colour in transparent texels";
+
+pub(crate) fn keep_hidden_hover(p: &Profile) -> &'static str {
+    static BC1: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| format!("{KEEP_HIDDEN_HOVER}\n{BC1_HIDDEN_REASON}."));
+    if p.bc1_one_bit_alpha() {
+        &BC1
+    } else {
+        KEEP_HIDDEN_HOVER
+    }
+}
 
 /// Hover text of the "1-bit alpha" check box (Note FM).
 pub const BC1_ALPHA_HOVER: &str =
