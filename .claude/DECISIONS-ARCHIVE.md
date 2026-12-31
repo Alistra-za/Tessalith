@@ -4429,6 +4429,11 @@ ARCHIVED (wording before the edit; superseded in part by backlog fix L44, 2026-1
 
 ## Note PV - Settings that can't be used are skipped and listed (owner and main team, 2026-12-22 to 2026-12-24)
 
+ARCHIVED (wording before the edit, superseded in part by Note XE, 2026-12-31)
+- **PV1 A setting Tessalith doesn't know or can't use is left out, and the rest of the file counts (owner: "just be a notice of what was reset").** This holds for `sdc.toml`, the user config and a preset. Each place left out is one `CFG-SKIPPED`. A setting that an older version had is an unknown one like any other: there is no table of removed names and no transition code (owner). `--set`, `--allow` and every other argument stay errors.
+- **PV5 The command line exits 2 before it writes anything,** with one line per choice that names the file and what to write. `--target` and `--preset` settle theirs; the project's own `target` or `preset` settles the user config's. The other skipped settings show on the next run. A preview (`plan_only`) goes on with what is used meanwhile and can never be run.
+- **PV6 In the GUI the file stays editable, can be saved, and is planned with what is used meanwhile.** Each open choice is a red row in Problems and Review, and holds every export, **Export this NIF** included. A pick settles it, and so does **Use the default**, which takes out that text alone, as one undo step.
+
 ARCHIVED (wording before the edit; superseded in part by Note RS1, 2026-12-26)
 - **PV12 A type change is refused as a whole when a recipe or a fill it would move, drop or write over can't be used.** The same goes for a shader pick, a bulk edit and Copy settings. A shader pick that writes or takes back the diffuse's type (PW1) is also refused when that type itself can't be used, in any of the diffuse's entries: the user picked a shader, not a type to put in its place. So is one that has to store the type from before where `auto_skin` or `auto_type` holds something else than a table; of the two, only the one that gets an entry matters (`SetsDoc::record_blocked`). A pick of the recipe itself replaces an unusable recipe, and is refused by an unusable fill. A channel source is refused when another helper's list can't be used.
 
@@ -4942,6 +4947,9 @@ ARCHIVED (wording before the edit; superseded in part by Note QD1, 2026-12-30)
 - **QC6 Not made:** skins, eye, landscape and second UV data.
 
 ## Note VZ - Export settings, selected files, independent images and project status (builder, 2026-12-30)
+
+ARCHIVED (wording before the edit, superseded in part by Note XE, 2026-12-31)
+- **VZ1 Same release.** The private command protocol and the executable resource move to 2 together (updates OA2). All these commands ship together. The additive export result stays at schema 1. Show settings only when given and keep their spelling, including repeated flags. Status has its own schema 1 result. No change to event schemas, profile hashes or encode version.
 
 ARCHIVED (wording before the edit, superseded in part by XA6, XA8 and XA10, 2026-12-31)
 - **VZ3 Named sources.** Keep the spelling discovery sees under the nearest project. Only resolve the parent to find a project hidden by a junction. Otherwise use the given parent for a loose file. Use one spelling per project, ordinary UNC paths and the same path form for the output folder. Every file must be listed by discovery. Select the source's whole set and its lenders, including a cube named by any face. A virtual pack cannot select a set or inherit its first source's file flags. Limit texture overrides to named sources. Keep scan evidence for alpha and mip edges. Spare named inputs from automatic edits, including every member of a set matched by a shader flag. Require a shader match in scope. When updating shared JSON, keep the window's follow-up decisions on other sets. A temporary target or preset skips those edits across the plan. Preserve CS borrow references. A selection under Also exports only the PBR folder. Leave shared JSON and its record alone for a temporary target or preset with named files. Saving those project choices restores normal JSON handling.

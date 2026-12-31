@@ -1103,7 +1103,7 @@ mod tests {
             Some(NeedsFull(NO_SKELETON))
         );
         let mut global = fx.req.clone();
-        global.target = Some(Target::Vanilla);
+        global.target = Some(Target::Vanilla.into());
         assert_eq!(
             Skeleton::patch_sig(Some(&s), global.sig_without_files(), &[]).err(),
             Some(NeedsFull(GLOBAL_CHANGE))

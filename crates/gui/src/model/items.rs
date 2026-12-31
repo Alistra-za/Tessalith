@@ -224,6 +224,7 @@ pub struct PlanView {
     pub producers: BTreeMap<String, Vec<Producer>>,
     pub input_count: usize,
     pub target: Target,
+    pub rules: Option<std::sync::Arc<engine::target_file::TargetRules>>,
     /// The preset the batch resolved from (the request, the configs, or the target's default).
     pub preset_id: String,
     /// `(id, file)` of every user preset the plan's registry loaded.
@@ -716,6 +717,7 @@ impl PlanView {
                 .collect::<std::collections::HashSet<_>>()
                 .len(),
             target: plan.target,
+            rules: plan.rules.clone(),
             preset_id: plan.preset_id.clone(),
             user_presets: plan
                 .registry

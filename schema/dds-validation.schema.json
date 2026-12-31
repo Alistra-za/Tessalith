@@ -192,9 +192,14 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "target": {
+          "$ref": "#/$defs/TargetId",
+          "description": "Target id. Use cs, vanilla or an installed target file name without .toml."
         }
       },
       "required": [
+        "target",
         "kind",
         "schema",
         "path",
@@ -251,6 +256,10 @@
         "summary": {
           "$ref": "#/$defs/ValidationSummary"
         },
+        "target": {
+          "$ref": "#/$defs/TargetId",
+          "description": "Target id. Use cs, vanilla or an installed target file name without .toml."
+        },
         "warnings": {
           "items": {
             "$ref": "#/$defs/Warning"
@@ -259,6 +268,7 @@
         }
       },
       "required": [
+        "target",
         "kind",
         "schema",
         "path",
@@ -319,6 +329,10 @@
         "gray",
         "hair_normal_flow"
       ],
+      "type": "string"
+    },
+    "TargetId": {
+      "description": "A built-in name or one file stem, without the .toml extension.",
       "type": "string"
     },
     "ValidationSummary": {

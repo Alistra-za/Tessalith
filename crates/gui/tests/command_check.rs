@@ -174,9 +174,9 @@ fn a_file_or_setting_that_cant_be_used_stops_it() {
         ("target = \n[", out, &["sdc.toml can't be used"][..]),
         ("", "[project\n", &["sdc-project.toml can't be used"]),
         (
-            "target = \"skyrim\"\n",
+            "targt = \"skyrim\"\n",
             out,
-            &["sdc.toml", "target", "write target = \"cs\""],
+            &["sdc.toml", "target", "Write target = \"cs\""],
         ),
         (
             "preset = \"nobody\"\n",
@@ -184,7 +184,7 @@ fn a_file_or_setting_that_cant_be_used_stops_it() {
             &["preset = nobody", "not installed", "write preset = "],
         ),
         (
-            "target = \"skyrim\"\npreset = \"nobody\"\n",
+            "targt = \"skyrim\"\npreset = \"nobody\"\n",
             out,
             &["target = \"cs\"", "preset = nobody"],
         ),

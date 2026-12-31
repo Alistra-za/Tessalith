@@ -712,7 +712,7 @@ fn status_vanilla_agrees_with_the_dry_run_jobs_and_blocks() {
         );
         let mut req = request(&root);
         req.dry_run = true;
-        req.settings.target = Some(engine::config::Target::Vanilla);
+        req.settings.target = Some(engine::config::Target::Vanilla.into());
         let mut m = model();
         let dry =
             sdc_gui::model::command::export(&mut m, &req, CancelToken::default(), &mut |_| {});
@@ -813,7 +813,7 @@ fn status_dds_named_and_mixed_match_inspect() {
         assert!(o.status.success(), "{o:?}");
         String::from_utf8(o.stdout).unwrap()
     };
-    let expected = inspect(true)
+    let mut expected = inspect(true)
         .lines()
         .map(|s| serde_json::from_str::<Value>(s).unwrap())
         .collect::<Vec<_>>();
@@ -822,7 +822,15 @@ fn status_dds_named_and_mixed_match_inspect() {
         expected[0]["mips"][0]["alpha"]["pixels"].is_number(),
         "{expected:?}"
     );
+    // Inspect has a run target. Status reads named DDS headers independently of its project.
+    for entry in &mut expected {
+        assert_eq!(
+            entry.as_object_mut().unwrap().remove("target"),
+            Some(json!("cs"))
+        );
+    }
     let r = looked(&at, &names, 0);
+    assert!(r["target"].is_null());
     assert_eq!(r["dds"], json!(expected));
     assert_eq!(r["sets"], json!([]));
     let expected_text = inspect(false);

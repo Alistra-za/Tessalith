@@ -29,7 +29,7 @@ use engine::reports::{
 };
 use engine::schemas::SchemaKind;
 use engine::suggest::{suggest, SuggestContext};
-use engine::target_file::{Chosen, TargetRules, Targets};
+use engine::target_file::{Chosen, TargetId, TargetRules};
 use engine::validate::alpha::alpha_stats;
 use engine::validate::{validate, ValidationReport, ValidationSummary};
 use serde_json::{json, Value};
@@ -460,6 +460,9 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
     });
     let engine = Engine::new()?;
     let checked = engine.preflight(&req)?;
+    if let Some(r) = checked.target.rules().filter(|_| !json) {
+        out!("Target {} ({})", r.name, r.id.as_str());
+    }
     // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
     let summary = (!b.verbose).then(|| Arc::new(Summary::new(&b.inputs, b.recursive)));
@@ -489,9 +492,14 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
             in_folders.add(|| s.file(path), issues);
             continue;
         }
-        let info = dds_info(path);
+        let mut info = dds_info(path);
         unreadable += u32::from(matches!(info, DdsInfo::Unreadable(_)));
         if json {
+            let field = match &mut info {
+                DdsInfo::Info(h) => &mut h.target,
+                DdsInfo::Unreadable(u) => &mut u.target,
+            };
+            *field = Some(checked.target.id());
             out!("{}", serde_json::to_value(&info).unwrap_or(Value::Null));
         } else if text.is_some() {
             reports.push(info);
@@ -814,23 +822,12 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
             p.display()
         )));
     }
-    let chosen = match a.target.as_ref().map(|id| (id, id.builtin())) {
-        None => Chosen::Builtin(Target::Cs),
-        Some((_, Some(t))) => Chosen::Builtin(t),
-        Some((id, None)) => {
-            let folder = std::env::current_exe()
-                .map_err(|e| EngineError::Config(format!("Cannot locate the targets folder: {e}")))?
-                .with_file_name("targets");
-            Targets::load(Some(&folder))
-                .choose(id)
-                .map_err(|e| EngineError::Config(e.to_string()))?
-        }
-    };
-    let (target, rules) = match &chosen {
-        Chosen::Builtin(t) => (*t, None),
-        Chosen::Custom(r) => (r.base, Some(r.as_ref())),
-    };
+    let chosen = standalone_target(a.target)?.unwrap_or(Chosen::Builtin(Target::Cs));
+    let (target, rules) = (chosen.base(), chosen.rules());
     let json = a.json;
+    if let Some(r) = rules {
+        say(json, format!("Target {} ({})", r.name, r.id.as_str()));
+    }
     // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
     let reg = Engine::new()?.registry().clone();
@@ -871,6 +868,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                 say(json, format!("FAIL  {path_s}: cannot be read: {e}"));
                 if json {
                     let rec = DdsValidation::Unreadable(DdsValidationUnreadable {
+                        target: chosen.id(),
                         kind: DdsValidationKind::DdsValidation,
                         schema: REPORT_SCHEMA,
                         path: path_s,
@@ -1002,6 +1000,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
         }
         if json {
             let rec = DdsValidation::Validated(DdsVerdict {
+                target: chosen.id(),
                 kind: DdsValidationKind::DdsValidation,
                 schema: REPORT_SCHEMA,
                 path: path_s,
@@ -1055,10 +1054,16 @@ fn shown_types(subtype: Option<&str>) -> Result<Vec<Subtype>, EngineError> {
     }
 }
 
-/// The target that `presets show` prints the last preset of `chain` for.
-fn shown_target(given: Option<TargetArg>, chain: &[&PresetFile]) -> Target {
-    let own = chain.last().and_then(|p| p.target);
-    given.map(Target::from).or(own).unwrap_or(Target::Cs)
+/// Commands without an input folder use the working directory as the project.
+fn standalone_target(id: Option<TargetId>) -> Result<Option<Chosen>, EngineError> {
+    let mut req = BatchRequest::with_target(vec![".".into()], PathBuf::new(), id);
+    req.user_config = engine::presets::user_config_path();
+    req.targets_dir = Some(crate::targets_dir().map_err(EngineError::Config)?);
+    req.named_target()
+}
+
+fn shown_target(given: Option<&Chosen>, chain: &[&PresetFile]) -> Target {
+    given.map_or_else(|| engine::presets::preset_target(chain).0, Chosen::base)
 }
 
 /// `sdc presets …`. Result verb: the report goes to stdout (DECISIONS Note J); skipped user presets go to stderr.
@@ -1071,17 +1076,19 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
         .add_user(dir.as_deref(), &args.preset_file)
         .map_err(config)?;
     let mut cleaned = Ok(false);
+    let mut chosen = None;
     if let PresetsCmd::Show {
         id,
         subtype,
         target,
     } = &args.cmd
     {
+        chosen = standalone_target(target.clone())?;
         if let Some(lost) = reg.missing_from(id) {
             warnings = reg.warnings_without(&reg.said_of(lost));
         } else if let (Ok(chain), Ok(types)) = (reg.chain(id), shown_types(subtype.as_deref())) {
             // A `--preset-file` with a fault that only its use finds, as `convert` reads it.
-            let target = shown_target(*target, &chain);
+            let target = shown_target(chosen.as_ref(), &chain);
             let ids = chain.iter().map(|p| p.id.clone()).collect();
             let passes = |chain: &[&PresetFile]| {
                 let mut types = types.iter();
@@ -1134,20 +1141,41 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
         PresetsCmd::Show {
             id,
             subtype,
-            target,
+            target: _,
         } => {
             let usage = |e: engine::presets::PresetError| EngineError::Usage(e.to_string());
             let chain = reg.chain(&id).map_err(|e| usage(reg.name_refused(e)))?;
             let preset = reg
                 .get(&id)
                 .ok_or_else(|| EngineError::Usage(format!("unknown preset '{id}'")))?;
-            let target = shown_target(target, &chain);
+            let target = shown_target(chosen.as_ref(), &chain);
+            let rules = chosen.as_ref().and_then(Chosen::rules);
+            let selected = chosen.as_ref().map_or_else(|| target.into(), Chosen::id);
+            if let Some(r) = rules {
+                r.check_preset(&id, &chain).map_err(EngineError::Config)?;
+            }
             let subtypes = shown_types(subtype.as_deref())?;
             if let Some(a) = alias_list(&preset.suffix_aliases) {
                 out!("suffix aliases: {a}");
             }
             for st in subtypes {
-                let profile = reg.profile(&id, target, st).map_err(usage)?;
+                let mut profile = reg.profile(&id, target, st).map_err(usage)?;
+                if let Some(r) = rules {
+                    if availability_with(target, st, rules) != Availability::Available {
+                        if subtype.is_none() {
+                            continue;
+                        }
+                        return Err(EngineError::Usage(format!(
+                            "{} is unavailable under {} (CFG-UNAVAILABLE)",
+                            st.id(),
+                            r.name
+                        )));
+                    }
+                    r.apply_preset(&mut profile);
+                    if !r.allow.contains(&profile.format) {
+                        return Err(EngineError::Config(format!("Choose a preset with a format that {} supports for {}. Allowed formats: {}",r.name,st.id(),r.formats_for(st))));
+                    }
+                }
                 let mut prov = BTreeMap::new();
                 for (source, patch) in reg.layers(&id, st).map_err(usage)? {
                     let mut paths = vec![];
@@ -1156,7 +1184,10 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
                         prov.insert(p, source.to_string());
                     }
                 }
-                let shown = json!({ "subtype": st, "profile": profile, "provenance": prov });
+                let mut shown = json!({ "target":selected,"subtype": st, "profile": profile, "provenance": prov });
+                if let Some(r) = rules {
+                    shown["target_name"] = json!(r.name);
+                }
                 out!(
                     "{}",
                     serde_json::to_string_pretty(&shown).unwrap_or_default()
@@ -1219,6 +1250,12 @@ fn alias_list(aliases: &BTreeMap<String, String>) -> Option<String> {
 /// `sdc cubemap-marker`: 0 written, 1 kept (a file Tessalith did not write), 2 usage, 3 write failed.
 pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
     use engine::cube::marker::{alpha_of, write_marker, MarkerOverwrite};
+    if let Some(Chosen::Custom(r)) = standalone_target(a.target)? {
+        if !r.allow.contains(&Format::Rgba8) {
+            return Err(EngineError::Config(format!("The cubemap marker needs rgba8. Choose a target that allows rgba8 or omit the marker for {}.",r.name)));
+        }
+        out!("Target {} ({})", r.name, r.id.as_str());
+    }
     let alpha = alpha_of(a.roughness).map_err(EngineError::Usage)?;
     let overwrite = if a.overwrite {
         MarkerOverwrite::Any

@@ -933,6 +933,7 @@ pub fn typed_config(
     origin: Origin,
     file: &str,
 ) -> Result<(ConfigFile, Vec<Skipped>), PresetError> {
+    crate::presets::check_target(&table).map_err(|e| PresetError::Parse(format!("{file}: {e}")))?;
     let skipped = clean(&mut table, origin, file);
     let mut c = ConfigFile::from_table(table, file)?;
     number_rules(&mut c.rules, &skipped);
@@ -1160,7 +1161,8 @@ impl Cleaner<'_> {
             };
             let fault = match (key.as_str(), self.origin) {
                 _ if self.is_identity(key) => None,
-                ("target", _) => wrong(takes::<Target>(value), self.listed("target")),
+                ("target", Origin::Preset) => wrong(takes::<Target>(value), self.listed("target")),
+                ("target", _) => None,
                 ("preset", Origin::Project | Origin::User) | ("base", Origin::Preset) => {
                     wrong(value.is_str(), self.listed(key))
                 }

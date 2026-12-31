@@ -36,6 +36,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+pub(crate) const CUSTOM_TARGET: &str =
+    "Also export cannot keep a custom target's format limits. Turn off Also export or choose cs.";
+
 /// One of the three runs of an Also export.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1596,7 +1599,7 @@ fn run_phases(
     mut list: Option<&mut Listing>,
 ) -> Result<AlsoSummary, Stopped> {
     if base.custom_target() {
-        return Err(EngineError::Config("Also export cannot keep a custom target's format limits. Turn off Also export or choose cs.".into()).into());
+        return Err(EngineError::Config(CUSTOM_TARGET.into()).into());
     }
     let cfg = &spec.cfg;
     let inputs = &base.request().inputs;
@@ -1619,7 +1622,7 @@ fn run_phases(
     let phase_req =
         |i: usize, mode: DeriveMode, sets: &[DeriveSet], drop: &[PathBuf], left_out: &LeftOut| {
             let mut r = pbr_req.clone();
-            r.target = Some(Target::Vanilla);
+            r.target = Some(Target::Vanilla.into());
             r.output_root.clone_from(&roots[i]);
             r.export_root = (roots[i] != folders[i]).then(|| folders[i].clone());
             if r.own_exports.is_empty() && r.export_root.is_some() {

@@ -29,12 +29,7 @@ impl ResolveCtx<'_> {
     pub(crate) fn placeholder(&self, st: Subtype) -> Profile {
         let mut p = self.registry.base_profile(self.target, st);
         if let Some(r) = self.rules {
-            let prov = BTreeMap::new();
-            let replacement = apply_rules(r, &mut p, &prov, PresetFields::default());
-            self.resolve_storage(&mut p);
-            if replacement.is_some() {
-                reset_unused_encoder_fields(&mut p, &prov, &[]);
-            }
+            r.apply_preset(&mut p);
         }
         p
     }
@@ -267,6 +262,39 @@ pub(super) fn judge(
 }
 
 impl TargetRules {
+    /// A preset alone has no settings supplied by hand.
+    pub fn apply_preset(&self, p: &mut Profile) {
+        let prov = BTreeMap::new();
+        let replacement = apply_rules(self, p, &prov, PresetFields::default());
+        if self.allow.contains(&p.format) && self.allow.contains(&Format::Bc1) {
+            resolve_bc3_storage(p);
+        }
+        if replacement.is_some() {
+            reset_unused_encoder_fields(p, &prov, &[]);
+        }
+    }
+
+    pub fn check_preset(
+        &self,
+        id: &str,
+        chain: &[&crate::presets::PresetFile],
+    ) -> Result<(), String> {
+        if chain
+            .iter()
+            .rev()
+            .find_map(|p| p.target)
+            .is_some_and(|t| t != self.base)
+        {
+            let base = crate::target_file::TargetId::from(self.base);
+            return Err(format!(
+                "Preset {id} does not match {}. Choose a preset for {}.",
+                self.name,
+                base.as_str()
+            ));
+        }
+        Ok(())
+    }
+
     /// Format names for an error on an available type.
     pub fn formats_for(&self, st: Subtype) -> String {
         let pairs = encoding_pairs(st, self.base);

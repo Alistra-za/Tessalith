@@ -61,7 +61,8 @@ fn events_serialise_as_flat_json_lines_with_seq() {
         None,
         None,
         EventKind::BatchStarted {
-            target: Target::Cs,
+            target: Target::Cs.into(),
+            target_name: None,
             preset: "cs-quality".into(),
             inputs: 2,
         },

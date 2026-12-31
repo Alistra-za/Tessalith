@@ -2,6 +2,7 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use engine::api::{BatchRequest, OnExisting, PropertyGroup};
 use engine::codes::Code;
+#[cfg(test)]
 use engine::config::Target;
 use engine::overrides::{is_selector, parse_set, Scope, SetOverride, SUBTYPE_FIELD};
 use engine::policy::AcceptSuggestions;
@@ -293,21 +294,6 @@ pub struct UvArgs {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
-pub enum TargetArg {
-    Cs,
-    Vanilla,
-}
-
-impl From<TargetArg> for Target {
-    fn from(t: TargetArg) -> Target {
-        match t {
-            TargetArg::Cs => Target::Cs,
-            TargetArg::Vanilla => Target::Vanilla,
-        }
-    }
-}
-
-#[derive(Clone, Copy, ValueEnum)]
 pub enum AcceptArg {
     None,
     High,
@@ -391,9 +377,9 @@ pub struct BatchArgs {
     /// Image files or folders.
     #[arg(required = true)]
     pub inputs: Vec<PathBuf>,
-    /// Target (default: from the configs or the selected preset, finally `cs`).
-    #[arg(long, value_enum)]
-    pub target: Option<TargetArg>,
+    /// Target id (cs, vanilla or the target file name without .toml). Defaults to the configs, then the preset, then cs.
+    #[arg(long)]
+    pub target: Option<engine::target_file::TargetId>,
     /// Preset id (built-in, or from %APPDATA%\sdc\presets\*.toml), or a path to a preset .toml file.
     #[arg(long)]
     pub preset: Option<String>,
@@ -479,9 +465,9 @@ fn checked_property(s: &str) -> Result<String, String> {
 
 #[derive(Args, Default)]
 pub struct ProjectArgs {
-    /// Target (default: from the configs or the selected preset, finally `cs`).
-    #[arg(long, value_enum)]
-    pub target: Option<TargetArg>,
+    /// Target id (cs, vanilla or the target file name without .toml). Defaults to the configs, then the preset, then cs.
+    #[arg(long)]
+    pub target: Option<engine::target_file::TargetId>,
     /// Preset id (built-in, or from %APPDATA%\sdc\presets\*.toml), or a path to a preset .toml file.
     #[arg(long)]
     pub preset: Option<String>,
@@ -635,7 +621,7 @@ pub struct InspectArgs {
 pub struct ValidateArgs {
     #[arg(required = true)]
     pub dds: Vec<PathBuf>,
-    /// Target whose rules apply (cs, vanilla or a target file name without .toml, default cs).
+    /// Target whose rules apply (cs, vanilla or a target file name without .toml, default from the configs or cs).
     #[arg(long)]
     pub target: Option<engine::target_file::TargetId>,
     /// Sub-type the files are meant to be (default: inferred from the file name).
@@ -705,8 +691,8 @@ pub enum PresetsCmd {
         id: String,
         #[arg(long)]
         subtype: Option<String>,
-        #[arg(long, value_enum)]
-        target: Option<TargetArg>,
+        #[arg(long)]
+        target: Option<engine::target_file::TargetId>,
     },
     /// Print a JSON Schema (profile, preset, config, project, event, manifest, dds-info, dds-validation) or write all to a folder.
     Schema {
@@ -794,9 +780,8 @@ pub fn check_selected_preset(
 
 /// Translate the shared batch flags into a `BatchRequest`. Errors are usage or configuration errors (exit 2).
 pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, String> {
-    // `BatchRequest::new` takes a target; `--target` is optional, so reset it to "not given".
-    let mut r = BatchRequest::new(b.inputs.clone(), output, Target::Cs);
-    r.target = b.target.map(Target::from);
+    let mut r = BatchRequest::with_target(b.inputs.clone(), output, b.target.clone());
+    r.targets_dir = Some(crate::targets_dir()?);
     match &b.preset {
         Some(p) if p.to_ascii_lowercase().ends_with(".toml") => {
             // `--preset <file.toml>` loads the file and selects the id it declares.
@@ -959,6 +944,9 @@ mod tests {
 
 #[derive(Args)]
 pub struct MarkerArgs {
+    /// Target that must accept the marker's legacy RGBA8 format.
+    #[arg(long)]
+    pub target: Option<engine::target_file::TargetId>,
     /// F0 colour as R,G,B code values 0..255, written as is. CS reads F0 as (code/255)^1.6 (GameGammaToLinear).
     #[arg(long, value_parser = parse_rgb, default_value = "0,0,0")]
     pub color: [u8; 3],

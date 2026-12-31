@@ -251,6 +251,8 @@ fn result(
 /// The result of an export that ended (exit 3) before it had anything to say.
 pub fn nothing_yet(req: &ExportRequest) -> ExportResult {
     ExportResult {
+        target: None,
+        target_name: None,
         schema: RESULT_SCHEMA,
         command: "export".into(),
         exit_code: 3,
@@ -354,14 +356,14 @@ impl Saved {
     ) -> Result<(), Stop> {
         let flags = &self.flags;
         let usage = |s| Stop::Refused(2, s);
-        if let Some(t) = flags.target {
+        if let Some(t) = &flags.target {
             if project.has_skipped(&["target"]) {
                 return Err(usage(
                     "Cannot replace an unusable target in sdc.toml".into(),
                 ));
             }
-            if project.target() != Some(t) {
-                project.set_target(t);
+            if project.target_text() != Some(t.as_str()) {
+                project.set_target_id(t);
             }
         }
         if let Some(id) = &flags.preset {
@@ -648,6 +650,7 @@ pub(super) fn open_for_status(
 fn take_flags(mode: &mut ExportMode) -> ExportSettings {
     let flags = std::mem::take(&mut mode.settings);
     mode.settings.saved = true;
+    mode.settings.targets_dir.clone_from(&flags.targets_dir);
     mode.settings.files.clone_from(&flags.files);
     mode.settings.shader_sets.clone_from(&flags.shader_sets);
     flags
@@ -804,6 +807,10 @@ impl Export<'_> {
         preview: Option<Documents>,
     ) -> Result<bool, Stop> {
         self.review(preview)?;
+        if !self.m.plan_failed {
+            r.target = Some(self.m.target_id());
+            r.target_name = self.m.target_rules.as_ref().map(|r| r.name.clone());
+        }
         let seen = inspect(self.m, self.cancel).map_err(|_| Stop::Cancelled)?;
         if let Some(mode) = self.m.export_mode.as_mut().filter(|mode| mode.foreign) {
             mode.approvals = approvals(&seen);

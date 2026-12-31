@@ -3,6 +3,9 @@
 /// The product name the user sees (window titles, dialogs). The package, CLI and on-disk names stay `sdc` (DECISIONS AG1).
 pub const PRODUCT_NAME: &str = "Tessalith";
 
+#[path = "../../cli/src/targets_dir.rs"]
+mod targets_dir;
+use targets_dir::targets_dir;
 pub mod app;
 pub mod crash_log;
 pub mod fonts;

@@ -943,7 +943,8 @@ mod tests {
 
     fn started() -> EngineEvent {
         let kind = EventKind::BatchStarted {
-            target: engine::config::Target::Cs,
+            target: engine::config::Target::Cs.into(),
+            target_name: None,
             preset: "cs-quality".into(),
             inputs: 9,
         };
@@ -1422,6 +1423,7 @@ mod tests {
         };
         let kind = EventKind::BatchStarted {
             target,
+            target_name: None,
             preset,
             inputs: 510,
         };

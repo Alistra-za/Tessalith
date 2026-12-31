@@ -203,10 +203,7 @@ impl Engine {
                 &req.output_root,
                 req.jobs,
                 &plan.preset_id,
-                match plan.target {
-                    Target::Cs => "cs",
-                    Target::Vanilla => "vanilla",
-                },
+                plan.target_id().as_str(),
             );
         }
         Ok((plan, p, pbr, f))
@@ -288,7 +285,10 @@ impl Engine {
             None,
             None,
             EventKind::BatchStarted {
-                target,
+                target: rules
+                    .as_ref()
+                    .map_or_else(|| target.into(), |r| r.id.clone()),
+                target_name: rules.as_ref().map(|r| r.name.clone()),
                 preset: preset_id.clone(),
                 inputs: files.len(),
             },

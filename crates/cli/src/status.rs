@@ -120,14 +120,17 @@ fn text(r: &StatusResult, verbose: bool, config: bool) -> String {
     if r.project.as_os_str().is_empty() {
         return t.t;
     }
+    let Some(id) = &r.target else {
+        return t.t;
+    };
     t.t.push_str(&crate::summary::dds_files_text(&r.dds_in_folders, t.max));
     t.line(&format!(
         "{} ({}, {})",
         r.project.display(),
-        match r.target {
-            engine::config::Target::Cs => "cs",
-            engine::config::Target::Vanilla => "vanilla",
-        },
+        r.target_name.as_deref().map_or_else(
+            || id.as_str().to_owned(),
+            |n| format!("{n} / {}", id.as_str())
+        ),
         r.preset
     ));
     let mut shaders = BTreeMap::new();

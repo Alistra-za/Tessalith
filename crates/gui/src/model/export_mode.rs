@@ -35,7 +35,8 @@ pub struct ExportSettings {
     pub(super) files: BTreeSet<String>,
     /// A shader flag chooses the type policy of every member, without extending file overrides.
     pub(super) shader_sets: BTreeSet<String>,
-    pub(super) target: Option<engine::config::Target>,
+    pub(super) target: Option<engine::target_file::TargetId>,
+    pub(super) targets_dir: Option<PathBuf>,
     pub(super) preset: Option<String>,
     pub(super) preset_file: Option<PathBuf>,
     pub(super) set: Vec<engine::overrides::SetOverride>,
@@ -55,7 +56,8 @@ impl TryFrom<&engine::command_wire::RunSettings> for ExportSettings {
             saved: false,
             files: BTreeSet::new(),
             shader_sets: BTreeSet::new(),
-            target: s.target,
+            target: s.target.clone(),
+            targets_dir: Some(crate::targets_dir()?),
             preset,
             preset_file,
             set: s

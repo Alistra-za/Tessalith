@@ -28,13 +28,13 @@ fn request(req: &ExportRequest, mode: Manual) -> Result<(BatchRequest, Option<Pa
     )?;
     let out = req.out.clone().ok_or("--manual needs -o")?;
     // No common input root. In particular, don't take the first folder's textures prefix.
-    let mut batch = BatchRequest::new(vec![], out, engine::config::Target::Cs);
+    let mut batch = BatchRequest::with_target(vec![], out, s.target);
     batch.inputs.clone_from(&req.files);
     batch.manual = Some(mode);
     batch.project_config_inline = Some(Default::default());
     batch.user_config = engine::presets::user_config_path();
     batch.user_presets = engine::presets::user_presets_dir();
-    batch.target = s.target;
+    batch.targets_dir = s.targets_dir;
     batch.preset = s.preset;
     batch.preset_files.extend(s.preset_file.iter().cloned());
     batch
@@ -77,6 +77,8 @@ pub fn manual(
         r.roots.push(batch.output_root.clone());
         if req.dry_run {
             let list = inventory(&engine, &AnalysisCache::default(), batch, None, cancel)?;
+            r.target = Some(list.target.id());
+            r.target_name = list.target.rules().map(|r| r.name.clone());
             check_inputs(
                 &req.flags,
                 preset.as_ref(),
@@ -119,6 +121,15 @@ pub fn manual(
                 Ok((engine.run_listed(plan, &rep, cancel)?, lines))
             });
             for event in rx {
+                if let EventKind::BatchStarted {
+                    target,
+                    target_name,
+                    ..
+                } = &event.kind
+                {
+                    r.target = Some(target.clone());
+                    r.target_name.clone_from(target_name);
+                }
                 if let Some(key) = &event.job {
                     let state = match &event.kind {
                         EventKind::FilePlanned { job } => {

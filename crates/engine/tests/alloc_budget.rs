@@ -202,6 +202,8 @@ fn a_result_is_written_without_a_copy_of_its_lists() {
         ..Default::default()
     };
     let result = ExportResult {
+        target: None,
+        target_name: None,
         schema: RESULT_SCHEMA,
         command: "export".into(),
         exit_code: 1,

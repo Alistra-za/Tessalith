@@ -131,6 +131,7 @@ fn collect(
     req.keep_lost = true;
     let manual = req.manual.is_some();
     let checked = engine.check(req)?;
+    let target = checked.target();
     let memory = cache.disk.is_some().then(|| cache.in_memory());
     let cache = memory.as_ref().unwrap_or(cache);
     let mut list = Listing {
@@ -173,6 +174,7 @@ fn collect(
         (key(a), &a.output, &a.source).cmp(&(key(b), &b.output, &b.source))
     });
     Ok(Inventory {
+        target,
         outputs: rows,
         unread,
         notices,
@@ -183,6 +185,8 @@ fn collect(
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Inventory {
+    /// Target the checked request selected, including a manual dry run.
+    pub target: crate::target_file::Chosen,
     /// A whole phase could not be compared. Its jobs carry the reason.
     pub unreadable: bool,
     pub outputs: Vec<PlannedOutput>,

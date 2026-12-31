@@ -49,6 +49,9 @@ pub enum DdsInfo {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DdsHeaderInfo {
+    /// Target id for inspect. Use cs, vanilla or an installed target file name without .toml.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<crate::target_file::TargetId>,
     pub kind: DdsInfoKind,
     pub schema: u32,
     /// '/'-separated, as given on the command line.
@@ -69,6 +72,9 @@ pub struct DdsHeaderInfo {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DdsUnreadable {
+    /// Target id for inspect. Use cs, vanilla or an installed target file name without .toml.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<crate::target_file::TargetId>,
     pub kind: DdsInfoKind,
     pub schema: u32,
     pub path: String,
@@ -85,6 +91,8 @@ pub enum DdsValidation {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DdsVerdict {
+    /// Target id. Use cs, vanilla or an installed target file name without .toml.
+    pub target: crate::target_file::TargetId,
     pub kind: DdsValidationKind,
     pub schema: u32,
     pub path: String,
@@ -103,6 +111,8 @@ pub struct DdsVerdict {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DdsValidationUnreadable {
+    /// Target id. Use cs, vanilla or an installed target file name without .toml.
+    pub target: crate::target_file::TargetId,
     pub kind: DdsValidationKind,
     pub schema: u32,
     pub path: String,

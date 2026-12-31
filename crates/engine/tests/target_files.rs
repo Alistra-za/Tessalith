@@ -22,6 +22,7 @@ fn id(name: &str) -> TargetId {
 
 #[test]
 fn lookup_folds_case_but_saves_the_installed_spelling() {
+    assert_eq!(id("éLITE-Sky"), id("Élite-sky"));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Élite-Sky.toml");
     fs::write(&path, CLASSIC).unwrap();
@@ -49,7 +50,7 @@ fn wrong_case_still_reports_the_broken_file_and_line() {
 }
 
 #[test]
-fn builtin_names_always_win_and_are_saved_in_lowercase() {
+fn builtin_names_always_win_and_resolve_to_lowercase() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("VANILLA.toml"), CLASSIC).unwrap();
     let t = Targets::load(Some(dir.path()));
@@ -59,9 +60,9 @@ fn builtin_names_always_win_and_are_saved_in_lowercase() {
     ] {
         let key = id(name);
         assert!(matches!(t.choose(&key), Ok(Chosen::Builtin(t)) if t == base));
-        assert_eq!(key.as_str(), canonical);
+        assert_eq!(t.choose(&key).unwrap().id().as_str(), canonical);
         let read: TargetId = serde_json::from_value(serde_json::json!(name)).unwrap();
-        assert_eq!(serde_json::to_value(read).unwrap(), canonical);
+        assert_eq!(serde_json::to_value(read).unwrap(), name);
     }
     fs::write(
         dir.path().join("other.toml"),

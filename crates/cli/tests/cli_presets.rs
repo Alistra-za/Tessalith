@@ -503,7 +503,7 @@ fn a_preset_file_and_the_project_ask_together() {
     let d = tempfile::tempdir().unwrap();
     let input = d.path().join("in");
     std::fs::create_dir(&input).unwrap();
-    std::fs::write(input.join("sdc.toml"), "target = \"skyrim\"\npreset = 3\n").unwrap();
+    std::fs::write(input.join("sdc.toml"), "targt = \"skyrim\"\npreset = 3\n").unwrap();
     let file = d.path().join("x.toml");
     std::fs::write(&file, format!("target = \"skyrim\"\n{MINE}")).unwrap();
     let args = [
@@ -514,9 +514,8 @@ fn a_preset_file_and_the_project_ask_together() {
     ];
     let (code, _, err) = sdc_in(d.path(), &args);
     assert_eq!(code, 2);
-    assert_eq!(
-        err.matches("skipped \"target = skyrim\"").count(),
-        2,
+    assert!(
+        err.contains("skipped \"targt\"") && err.contains("skipped \"target = skyrim\""),
         "{err}"
     );
     assert_eq!(err.lines().count(), 2, "{err}");

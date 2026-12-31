@@ -41,6 +41,159 @@ pub(crate) fn sdc(at: &Path, app: &Path, args: &[&str]) -> Command {
     command(&support::exes::stage_exes().join("sdc.exe"), at, app, args)
 }
 
+#[test]
+fn named_target_commands_use_the_installation_and_never_fall_back() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = crate::command_check::small(&at, "# mode\ntarget='Absent'\n", "");
+    let app = at.join("app");
+    let bin = at.join("bin");
+    std::fs::create_dir_all(bin.join("targets")).unwrap();
+    for exe in ["sdc.exe", "tessalith.exe"] {
+        std::fs::copy(support::exes::stage_exes().join(exe), bin.join(exe)).unwrap();
+    }
+    let path = bin.join("targets/Trial.toml");
+    let rules = r#"schema_version=1
+name='Old Game'
+based_on='vanilla'
+dx10_header=false
+[formats]
+allow=['bc1','bc3','r8']
+[formats.replace]
+bc7={opaque='bc1',alpha='bc3'}
+bc5='bc1'
+bc4='r8'
+"#;
+    std::fs::write(&path, rules).unwrap();
+    let run = |args: &[&str]| {
+        ended(
+            command(&bin.join("sdc.exe"), &root, &app, args)
+                .output()
+                .unwrap(),
+        )
+    };
+    for (id, why) in [("Absent", "Absent.toml"), ("Trial", "Trial.toml:2")] {
+        let text = format!("# mode\ntarget='{id}'\n");
+        std::fs::write(root.join("sdc.toml"), &text).unwrap();
+        if id == "Trial" {
+            std::fs::write(&path, rules.replace("name=", "typo=")).unwrap();
+        }
+        for cmd in ["status", "export"] {
+            let (code, out, err) = run(&[cmd, ".", "--json"]);
+            assert_eq!(code, 2, "{cmd} {out}{err}");
+            let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+            assert!(last["target"].is_null(), "{cmd} {last}");
+        }
+        for args in [
+            &["inspect", "."][..],
+            &["convert", ".", "-o", "out"],
+            &["status", "."],
+            &[
+                "export",
+                ".",
+                "-o",
+                "out",
+                "--save",
+                "--set",
+                "alpha.policy=remove",
+            ],
+            &["validate", "none.dds"],
+            &["presets", "show", "vanilla-quality"],
+            &["validate", "none.dds", "--target", id],
+            &["presets", "show", "vanilla-quality", "--target", id],
+        ] {
+            let (code, out, err) = run(args);
+            let msg = format!("{out}{err}");
+            assert_eq!(code, 2, "{args:?} {msg}");
+            assert!(msg.contains(why), "{args:?} {msg}");
+            if id == "Absent" {
+                for word in ["cs", "vanilla", "Trial"] {
+                    assert!(msg.contains(word), "{args:?} {msg}");
+                }
+            }
+            assert!(!root.join("out").exists());
+            assert_eq!(
+                std::fs::read_to_string(root.join("sdc.toml")).unwrap(),
+                text
+            );
+        }
+    }
+    std::fs::write(&path, rules).unwrap();
+    for cmd in ["inspect", "convert"] {
+        let mut args = vec![cmd, ".", "--recursive", "--json"];
+        if cmd == "convert" {
+            args.extend(["--dry-run", "--set", "subtype=normal"]);
+        }
+        let (code, out, err) = run(&args);
+        assert_eq!(code, 0, "{cmd} {out}{err}");
+        assert!(
+            out.lines()
+                .any(|s| serde_json::from_str::<Value>(s).unwrap()["target"] == "Trial"),
+            "{out}"
+        );
+    }
+    let (code, out, err) = run(&["validate", "none.dds", "--json"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["target"],
+        "Trial"
+    );
+    let (code, out, err) = run(&["cubemap-marker", "-o", "marker.dds"]);
+    assert_eq!(code, 2, "{out}{err}");
+    assert!(
+        err.to_lowercase().contains("rgba8") && !root.join("marker.dds").exists(),
+        "{err}"
+    );
+    let (code, out, err) = run(&["status", ".", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["target"], "Trial");
+    assert_eq!(v["preset"], "vanilla-quality");
+    let (_, out, err) = run(&["status", "."]);
+    assert!(
+        out.contains("Old Game") && out.contains("Trial"),
+        "{out}{err}"
+    );
+    let (code, out, err) = run(&[
+        "export", ".", "--target", "tRIAl", "--save", "-o", "out", "--json",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(std::fs::read_to_string(root.join("sdc.toml"))
+        .unwrap()
+        .contains("tRIAl"));
+    assert!(
+        out.lines()
+            .any(|l| serde_json::from_str::<Value>(l).unwrap()["target"] == "Trial"),
+        "{out}"
+    );
+    let (code, out, err) = run(&[
+        "presets",
+        "show",
+        "vanilla-quality",
+        "--subtype",
+        "diffuse",
+        "--target",
+        "trial",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["profile"]["format"], "bc1");
+    assert_eq!(v["target"], "Trial");
+}
+
+#[test]
+fn named_target_window_refuses_to_plan_a_custom_mode() {
+    let d = tempfile::tempdir().unwrap();
+    let m = crate::skipped_settings::project(
+        d.path(),
+        &format!("target='Trial'\n\n{}", crate::skipped_settings::TYPED),
+    );
+    assert_eq!(m.plan_exit_code, Some(2), "{}", m.status_line);
+    assert!(m.status_line.contains("Trial"), "{}", m.status_line);
+    assert!(m.review_gate().unwrap_err().contains("Trial"));
+    assert!(m.export_hold().unwrap().contains("Trial"));
+}
+
 /// Its exit code, stdout and stderr.
 fn ended(o: std::process::Output) -> (i32, String, String) {
     let text = |b| String::from_utf8(b).unwrap();

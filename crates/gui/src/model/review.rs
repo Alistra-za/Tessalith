@@ -1707,6 +1707,10 @@ impl AppModel {
         if let Some(why) = self.toml_read_only_reason() {
             return Err(why);
         }
+        // A refused configuration must not leave the previous plan available to export.
+        if let Some(reason) = self.refused_plan() {
+            return Err(reason.into());
+        }
         // Note RJ7: an edit that only waits for an export folder gets that reason below; one that can't be read (Note
         // KG) would leave the export with nothing to write.
         let nif = &self.nif_due;

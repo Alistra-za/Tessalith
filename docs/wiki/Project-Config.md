@@ -63,7 +63,7 @@ as = "textures/armor/iron/iron_n.png"
 |---|---|---|---|
 | `schema_version` | integer, 1 or more | 1 | Format version of this file. A newer version than the build supports is an error. |
 | `preset` | string | the target's default | The preset, by id: built-in or a user preset ([Presets and targets](Presets-and-Targets.md)). |
-| `target` | `"cs"`, `"vanilla"` | from the preset, else `"cs"` | The target. The GUI's **Mode** row ([Settings tab](GUI-Main-Window.md#settings-tab)) writes it. |
+| `target` | string | from the preset, else `"cs"` | Use `"cs"`, `"vanilla"` or a file name without `.toml` from `targets` beside `sdc.exe`. Names ignore case. A missing or broken target stops planning. Use [sdc](CLI-Reference.md#target-and-preset-from-the-command-line) for custom targets for now. <!-- D:XE14 --> |
 | `[defaults]` | partial profile | none | Field values for every texture. |
 | `[subtypes.<id>]` | partial profile | none | Field values for one type. |
 | `[[rules]]` | array of tables | none | Conditional settings. |

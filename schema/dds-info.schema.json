@@ -93,6 +93,17 @@
             "null"
           ]
         },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TargetId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Target id for inspect. Use cs, vanilla or an installed target file name without .toml."
+        },
         "width": {
           "format": "uint32",
           "minimum": 0,
@@ -173,6 +184,17 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "target": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TargetId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Target id for inspect. Use cs, vanilla or an installed target file name without .toml."
         }
       },
       "required": [
@@ -188,6 +210,10 @@
         "Legacy",
         "Dx10"
       ],
+      "type": "string"
+    },
+    "TargetId": {
+      "description": "A built-in name or one file stem, without the .toml extension.",
       "type": "string"
     }
   },

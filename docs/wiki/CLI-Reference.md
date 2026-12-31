@@ -208,7 +208,7 @@ Exit code 0 means nothing failed and no question is open. Run PGPatcher as usual
 |---|---|---|
 | `<inputs>...` | required | Image files or folders. Several are allowed. |
 | `--recursive` | off | Walk folders recursively; otherwise only the files directly inside each folder are read. Files you name are always included. |
-| `--target cs\|vanilla` | see [Target and preset](#target-and-preset-from-the-command-line) | The target game setup. |
+| `--target <id>` | see [Target and preset](#target-and-preset-from-the-command-line) | The target game setup. |
 | `--preset <id or file.toml>` | see [Target and preset](#target-and-preset-from-the-command-line) | Select a preset by id, or load a preset file and select the id it declares. |
 | `--preset-file <file>` | none | Load a preset file without selecting it, for example one that declares suffix aliases. Repeatable. Loading an id that is already loaded is an error. |
 | `--config <file>` | `sdc.toml` in the first input folder | The project config file. |
@@ -289,9 +289,9 @@ A blocking code stops its file until you acknowledge it ([which codes](Diagnosti
 
 Each flag is the first thing checked; `sdc.toml`, the user config and the defaults follow ([the chain](Presets-and-Targets.md#which-target)).
 
-- `--target cs|vanilla` beats `target` in `sdc.toml`, the user config and the preset's own target.
+- `--target <id>` takes priority over `sdc.toml`, then the user config, then the preset. Use `cs`, `vanilla` or the file name without `.toml` from `targets` beside `sdc.exe`. Case doesn't matter. A missing or broken target stops the command with exit 2 before it writes anything. <!-- D:XE14 -->
 - `--preset <id>` beats `preset` in `sdc.toml`, the user config and the target's default.
-- `--target cpm` and `--preset cpm-quality` are errors ([why](Presets-and-Targets.md#which-target)).
+- `cpm` and `cpm-quality` are no longer built in ([why](Presets-and-Targets.md#which-target)).
 - Install the preset named by `sdc.toml` before exporting. If Tessalith can't load it, the preset blocks the export.
 - Load a preset file for one run with `--preset-file <file>` (load only) or `--preset <file.toml>` (load and select); copy it into `%APPDATA%\sdc\presets\` to keep it ([how to write one](Presets-and-Targets.md#writing-a-preset-by-hand)). A file given with `--preset-file` that fails to load is an error.
 - `sdc presets list` shows each preset's suffix aliases, and keeps presets marked `hidden = true` out.
@@ -545,7 +545,7 @@ Keep `tessalith.exe` from the same release beside `sdc.exe`: `sdc` runs it witho
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--target` | project setting | Pick `cs` or `vanilla` for this run. |
+| `--target` | project setting | Pick a [target](#target-and-preset-from-the-command-line) for this run. |
 | `--preset` | project setting | Pick a preset by name, or give the path to its TOML file. |
 | `--preset-file <file>` | none | As in [`convert`](#flags-shared-by-convert-and-inspect). Repeat for more files. <!-- D:XA5 --> |
 | `--config <file>` | project `sdc.toml` | Use [another config](#try-another-config) for this run. |
@@ -826,7 +826,7 @@ Runs the post-encode checks that need no source on DDS files that already exist,
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--target cs\|vanilla` | `cs` | Whose rules apply. |
+| `--target <id>` | config, then `cs` | Whose rules apply. Like `presets show` and `cubemap-marker`, `validate` reads `sdc.toml` in the current folder and the user config. |
 | `--subtype <id>` | inferred from the file's suffix, its game path and, for formats with alpha, its mip-0 alpha | What the files are meant to be. A type the target doesn't have is an error. |
 | `--alpha-policy remove\|cutout\|blend\|cutout_blend\|data` | inferred | The alpha meaning to check against. Inferred as `remove` when every mip-0 alpha value is at least 254. Otherwise the type's default, except that a type whose default is `remove` is inferred as `data`. |
 | `--exact-opaque` | off | Hold BC7 files under `remove` to Tessalith's own guarantee with channel guard A on: opaque alpha decodes as exactly 255. Off by default because other encoders don't promise it. |
@@ -1480,8 +1480,10 @@ Cube sources, layouts and `cubemap.*` keys are on [Cubemaps](Cubemaps.md). On th
 
 ### sdc cubemap-marker
 
+The marker needs `rgba8`. Choose a target that allows it. <!-- D:XE8 -->
+
 ```text
-sdc cubemap-marker [--color <R,G,B>] [--roughness <0..1>] -o <file.dds>
+sdc cubemap-marker [--target <id>] [--color <R,G,B>] [--roughness <0..1>] -o <file.dds>
 ```
 
 Writes the 152-byte 1×1 dynamic-cubemap marker that Community Shaders and ENB read as "reflect the live scene" ([what it is](Cubemaps.md#dynamic-marker)). The bytes equal what the GUI's **Make marker cube…** writes.

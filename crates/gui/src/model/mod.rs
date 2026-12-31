@@ -1660,6 +1660,7 @@ pub struct AppModel {
     pub sets_doc: Option<crate::sets_doc::SetsDoc>,
     pub history: history::History,
     pub target: Target,
+    pub(crate) target_rules: Option<std::sync::Arc<engine::target_file::TargetRules>>,
     pub items: Vec<TextureItem>,
     /// How many of items are flagged changed_on_disk: set by the source check and by every landing that replaces items,
     /// so the Textures column reads it without a pass over the items.
@@ -2317,6 +2318,7 @@ impl AppModel {
             sets_doc: None,
             history: history::History::default(),
             target: Target::Cs,
+            target_rules: None,
             items: vec![],
             changed_count: 0,
             input_count: 0,
@@ -2724,8 +2726,8 @@ impl AppModel {
             )
         });
         if let Some(mode) = &self.export_mode {
-            if let Some(target) = mode.settings.target {
-                project.set_target(target);
+            if let Some(target) = &mode.settings.target {
+                project.set_target_id(target);
             }
             if let Some(id) = &mode.settings.preset {
                 project.set_preset(Some(id));
@@ -2979,10 +2981,11 @@ impl AppModel {
         let root = self.root.clone()?;
         let project = self.project.as_ref()?;
         // The inputs come after `new`, so the output root is worked out once.
-        let mut req = BatchRequest::new(vec![], PathBuf::new(), Target::Cs);
+        let mut req = BatchRequest::with_target(vec![], PathBuf::new(), None);
         req.inputs = vec![root];
         req.own_exports = self.own_exports();
         if let Some(mode) = &self.export_mode {
+            req.targets_dir.clone_from(&mode.settings.targets_dir);
             req.jobs = mode.flags.jobs;
             req.allow.clone_from(&mode.flags.allow);
             req.project_config.clone_from(&mode.flags.config);
@@ -3005,7 +3008,6 @@ impl AppModel {
         if self.also_root().is_some() {
             req.skip_root = Some(self.also_location());
         }
-        req.target = None;
         req.recursive = true;
         req.accept = self.accept;
         req.project_config_inline = Some(project.config().ok()?);
@@ -3451,7 +3453,17 @@ impl AppModel {
         if self.opening.take().is_some() {
             // The last folder's mode; a plan would have set this one's.
             let own = self.project.as_ref().and_then(ProjectDoc::target);
-            self.target = own.unwrap_or(Target::Cs);
+            self.target_rules = None;
+            if let Some(t) = own {
+                self.target = t;
+            } else if self
+                .project
+                .as_ref()
+                .and_then(ProjectDoc::target_text)
+                .is_none()
+            {
+                self.target = Target::Cs;
+            }
         }
         // A partial in flight is one of an older text.
         self.edit_seq += 1;
@@ -4057,7 +4069,7 @@ impl AppModel {
         }
     }
 
-    /// A plan failed: a dialog. It is never about `sdc.toml`, which is checked before a plan starts.
+    /// Planning can fail after parsing, for example when the selected target is missing.
     fn plan_failed(&mut self, f: PlanFailure) {
         self.name_sets_as_documents();
         self.no_plan_lands();
@@ -6640,6 +6652,7 @@ impl AppModel {
         let paths_changed = self.slot_paths != self.pending_slot_paths;
         self.slot_paths = std::mem::take(&mut self.pending_slot_paths);
         self.target = view.target;
+        self.target_rules = view.rules;
         if self.settings_tab_open {
             self.inherited_rdo = self.read_inherited_rdo();
         }
@@ -9257,11 +9270,20 @@ impl AppModel {
             .any(|s| s.is_open() && s.choice == Some(id))
     }
 
+    // In the window a failed target lookup holds the whole export, even with a previous plan.
+    fn refused_plan(&self) -> Option<&str> {
+        (self.plan_failed && self.plan_exit_code == Some(2) && self.export_mode.is_none())
+            .then_some(self.status_line.as_str())
+    }
+
     /// Note PV: why no route may write an output now: the first setting that needs a choice, then a folder name of
     /// `[export.names]` that can't be used, which a scoped export and a NIF edit write under too. `None` with no
     /// project. Read every frame, built once per project revision, plan and mode.
     pub fn export_hold(&self) -> Option<String> {
         self.root.as_ref()?;
+        if let Some(reason) = self.refused_plan() {
+            return Some(reason.into());
+        }
         let skipped = self.skipped_settings();
         let key = HoldKey {
             skipped: skipped.clone(),
@@ -9377,20 +9399,31 @@ impl AppModel {
         self.edit("Mode", move |p| p.set_target(t));
     }
 
+    /// Id of a successful plan, including a command's custom target.
+    pub(crate) fn target_id(&self) -> engine::target_file::TargetId {
+        self.target_rules
+            .as_ref()
+            .map_or_else(|| self.target.into(), |r| r.id.clone())
+    }
+
     /// The Mode the documents give now (`engine::api::resolve_batch`): `target` is the landed plan's. Behind a plan that is
     /// out it reads the user config and the presets, so ask on a click. `None`: they can't be read just now.
     pub(crate) fn mode_now(&self) -> Option<Target> {
-        let named = self.project.as_ref().and_then(ProjectDoc::target);
+        if let Some(doc) = self.project.as_ref().filter(|p| p.target_text().is_some()) {
+            return doc.target();
+        }
         let landed = !self.full_plan_pending() && !self.plan_failed;
-        if let Some(t) = named.or(landed.then_some(self.target)) {
-            return Some(t);
+        if landed {
+            return Some(self.target);
         }
         let (registry, project, user) = (self.project.as_ref()).and_then(|p| self.rdo_layers(p))?;
         let preset = engine::api::usable_preset(&registry, None, Some(&project), user.as_ref());
         let chain = preset.and_then(|id| registry.chain(&id).ok());
         let of_preset = || chain?.iter().rev().find_map(|p| p.target);
-        let named = (user.and_then(|u| u.target)).or_else(of_preset);
-        Some(named.unwrap_or(Target::Cs))
+        if let Some(id) = user.and_then(|u| u.target) {
+            return id.builtin();
+        }
+        Some(of_preset().unwrap_or(Target::Cs))
     }
 
     /// Pick the project's Archive size in one undo step.

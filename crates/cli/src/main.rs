@@ -35,6 +35,8 @@ macro_rules! out_raw {
 }
 
 mod args;
+mod targets_dir;
+use targets_dir::targets_dir;
 mod bsa;
 mod cancel;
 mod dilate;
@@ -235,6 +237,9 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             let e = format!("SDC_PROFILE must name a folder: {}", dir.display());
             return Err(EngineError::Usage(e));
         }
+    }
+    if let Some(r) = checked.target().rules().filter(|_| !a.batch.json) {
+        err!("Target {} ({})", r.name, r.id.as_str());
     }
     let req = checked.request();
     let cfg = checked.export();

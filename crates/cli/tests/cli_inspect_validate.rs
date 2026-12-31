@@ -797,7 +797,7 @@ fn validate_falls_back_when_the_inferred_subtype_is_unavailable_but_not_an_expli
 fn validate_target_help_states_the_default() {
     let o = sdc().args(["validate", "--help"]).output().unwrap();
     assert!(
-        text(&o.stdout).contains("default cs"),
+        text(&o.stdout).contains("default from the configs or cs"),
         "{}",
         text(&o.stdout)
     );

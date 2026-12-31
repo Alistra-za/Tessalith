@@ -12,7 +12,7 @@ use crate::config_clean::{
 use crate::overrides::{to_patch, Scope, SetOverride};
 use crate::policy::*;
 use crate::presets::*;
-use crate::target_file::{Chosen, TargetRules, Targets};
+use crate::target_file::{Chosen, TargetId, TargetRules};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -53,34 +53,57 @@ pub fn usable_preset(
     chosen_preset(req_preset, project, user).filter(|id| registry.missing_from(id).is_none())
 }
 
-/// The batch target and where it came from: `--target`, the project config, the user config, the selected
-/// preset's chain (nearest preset first), else the built-in `cs`.
-fn resolve_target(
+/// The first explicit name wins, even if loading it fails.
+fn named_id<'a>(
+    req: &'a BatchRequest,
+    project: Option<&'a ConfigFile>,
+    user: Option<&'a ConfigFile>,
+) -> Option<(&'a TargetId, Provenance)> {
+    if let Some(id) = &req.target {
+        return Some((id, Provenance::User));
+    }
+    if let Some(id) = project.and_then(|c| c.target.as_ref()) {
+        return Some((id, Provenance::ProjectConfig));
+    }
+    user?.target.as_ref().map(|id| (id, Provenance::UserConfig))
+}
+
+fn named_target(
     req: &BatchRequest,
-    project: Option<&ConfigFile>,
-    user: Option<&ConfigFile>,
-    preset_chain: &[&PresetFile],
-) -> (Target, Provenance) {
-    if let Some(t) = req.target {
-        return (t, Provenance::User);
-    }
-    if let Some(t) = project.and_then(|c| c.target) {
-        return (t, Provenance::ProjectConfig);
-    }
-    if let Some(t) = user.and_then(|c| c.target) {
-        return (t, Provenance::UserConfig);
-    }
-    for p in preset_chain.iter().rev() {
-        if let Some(t) = p.target {
-            let src = if p.id == BASE_ID {
-                Provenance::Builtin
-            } else {
-                Provenance::Preset(p.id.clone())
+    sources: &[Option<ConfigSource>; 2],
+) -> Result<Option<(Chosen, Provenance)>, EngineError> {
+    let [user, project] = sources.each_ref().map(|s| s.as_ref().map(|s| &s.config));
+    let Some((id, from)) = named_id(req, project, user) else {
+        return Ok(None);
+    };
+    let chosen = match id.resolve(req.targets_dir.as_deref()) {
+        Ok(target) => target,
+        Err(problem) => {
+            let context = match from {
+                Provenance::UserConfig => sources[0].as_ref(),
+                Provenance::ProjectConfig => sources[1].as_ref(),
+                _ => None,
             };
-            return (t, src);
+            let mut message = if req.targets_dir.is_none() {
+                format!("Custom target '{}' cannot be loaded here. Use sdc export with the target file in targets beside sdc.exe, or choose cs or vanilla.",id.as_str())
+            } else {
+                problem.to_string()
+            };
+            if let Some(source) = context {
+                let at = source.target_location(req);
+                message = format!("{at}: target = \"{}\". {message}", id.as_str());
+            }
+            return Err(EngineError::Config(message));
         }
+    };
+    Ok(Some((chosen, from)))
+}
+
+impl BatchRequest {
+    /// Standalone commands need only the named target, without building preset chains.
+    pub fn named_target(&self) -> Result<Option<Chosen>, EngineError> {
+        Ok(named_target(self, &config_sources(self)?)?.map(|(target, _)| target))
     }
-    (Target::Cs, Provenance::Builtin)
 }
 
 pub struct Engine {
@@ -125,6 +148,37 @@ struct ConfigSource {
 }
 
 impl ConfigSource {
+    /// Inline configs and configs that needed cleaning have no original text here.
+    /// Read it only when reporting a bad target.
+    fn target_location(&self, req: &BatchRequest) -> String {
+        let path = self
+            .path
+            .clone()
+            .or_else(|| req.project_config.clone())
+            .or_else(|| req.inputs.first().map(|root| root.join("sdc.toml")))
+            .unwrap_or_else(|| "sdc.toml".into());
+        let original;
+        let text = match &self.text {
+            Some(text) => text,
+            None => {
+                original = config_text(&path).unwrap_or_default();
+                &original
+            }
+        };
+        // A command can supply an in-memory edit. Do not point at a different name on disk.
+        if self.path.is_none() {
+            let disk = config_table(text, "sdc.toml").ok();
+            let value = disk
+                .as_ref()
+                .and_then(|t| t.get("target"))
+                .and_then(toml::Value::as_str);
+            if value != self.config.target.as_ref().map(TargetId::as_str) {
+                return "Run settings".into();
+            }
+        }
+        target_location(text, &path.display().to_string())
+    }
+
     fn load(path: &Path, origin: Origin) -> Result<Self, PresetError> {
         let text = crate::presets::config_text(path)?;
         let strict = ConfigFile::parse(&text, &path.display().to_string())
@@ -197,11 +251,7 @@ fn config_sources(req: &BatchRequest) -> Result<[Option<ConfigSource>; 2], Engin
 /// `preset` that `choice` is.
 fn settles(req: &BatchRequest, above: Option<&ConfigFile>, choice: Option<ChoiceId>) -> bool {
     match choice {
-        Some(ChoiceId::Target) => {
-            req.target_id.is_some()
-                || req.target.is_some()
-                || above.is_some_and(|c| c.target.is_some())
-        }
+        Some(ChoiceId::Target) => req.target.is_some() || above.is_some_and(|c| c.target.is_some()),
         Some(ChoiceId::Preset) => req.preset.is_some() || above.is_some_and(|c| c.preset.is_some()),
         _ => false,
     }
@@ -373,7 +423,7 @@ fn missing_preset(
 /// without its base.
 fn clean_presets(
     req: &BatchRequest,
-    selected: Option<Target>,
+    selected: Option<&(Chosen, Provenance)>,
     registry: &mut PresetRegistry,
     sources: &[Option<ConfigSource>; 2],
 ) -> Result<bool, PresetError> {
@@ -403,20 +453,22 @@ fn clean_presets(
 /// caller says so, once it knows what else is wrong.
 fn resolve_batch(
     req: &BatchRequest,
-    selected: Option<Target>,
+    selected: Option<&(Chosen, Provenance)>,
     registry: &PresetRegistry,
     sources: &[Option<ConfigSource>; 2],
 ) -> Result<(Target, Provenance, String), EngineError> {
     let [user, project] = sources.each_ref().map(|s| s.as_ref().map(|s| &s.config));
     let chosen = usable_preset(registry, req.preset.as_deref(), project, user);
-    let chosen_chain = match &chosen {
-        Some(id) => registry.chain(id).map_err(preset_err)?,
-        None => vec![],
+    let (target, target_src) = match selected {
+        Some((target, from)) => (target.base(), from.clone()),
+        None => {
+            let chain = match &chosen {
+                Some(id) => registry.chain(id).map_err(preset_err)?,
+                None => vec![],
+            };
+            preset_target(&chain)
+        }
     };
-    let (target, target_src) = selected.map_or_else(
-        || resolve_target(req, project, user, &chosen_chain),
-        |base| (base, Provenance::User),
-    );
     let preset_id = chosen.unwrap_or_else(|| default_preset_for(target).to_string());
     Ok((target, target_src, preset_id))
 }
@@ -442,7 +494,7 @@ pub fn up_front_checks() -> usize {
 /// [`resolve_batch`], once [`check_up_front`] accepts it with the configs in `sources`.
 fn check_sources(
     req: &BatchRequest,
-    selected: Option<Target>,
+    selected: Option<&(Chosen, Provenance)>,
     registry: &PresetRegistry,
     sources: &[Option<ConfigSource>; 2],
 ) -> Result<(Target, Provenance, String), EngineError> {
@@ -451,7 +503,14 @@ fn check_sources(
     let (target, target_src, preset_id) = resolve_batch(req, selected, registry, sources)?;
     let chain = registry.chain(&preset_id).map_err(preset_err)?;
     let configs: Vec<_> = sources.iter().flatten().map(|s| &s.config).collect();
-    check_up_front(req, registry, target, &chain, &configs)?;
+    check_up_front(
+        req,
+        registry,
+        target,
+        &chain,
+        &configs,
+        matches!(selected, Some((Chosen::Custom(_), _))),
+    )?;
     Ok((target, target_src, preset_id))
 }
 
@@ -466,6 +525,7 @@ fn check_up_front(
     target: Target,
     chain: &[&PresetFile],
     configs: &[&ConfigFile],
+    custom: bool,
 ) -> Result<(), EngineError> {
     let usage = EngineError::Usage;
     for o in req.overrides.iter().filter(|o| o.field == "subtype") {
@@ -521,9 +581,7 @@ fn check_up_front(
     for o in req.overrides.iter().filter(|o| o.scope == Scope::All) {
         let bad = match o.field.as_str() {
             "format" => {
-                req.target_id
-                    .as_ref()
-                    .is_none_or(|id| id.builtin().is_some())
+                !custom
                     && target != Target::Cs
                     && serde_json::from_value::<Format>(o.value.clone()).is_ok_and(Format::is_hdr)
             }
@@ -570,6 +628,7 @@ impl Engine {
     /// can't be used is skipped and listed; a choice the user still has to make is an error (Note PV).
     pub fn preflight(&self, req: &BatchRequest) -> Result<Preflight, EngineError> {
         self.setup(req).map(|s| Preflight {
+            target: s.rules.map_or(Chosen::Builtin(s.target), Chosen::Custom),
             warnings: s.warnings,
             file_entries: s.project_config.is_some_and(|c| !c.files.is_empty()),
         })
@@ -586,21 +645,8 @@ impl Engine {
             Err(e) => return Err(config_err(e)),
         }
         let mut sources = config_sources(req)?;
-        let (selected, rules) = if let Some(id) = &req.target_id {
-            let folder = req
-                .targets_dir
-                .as_deref()
-                .filter(|_| id.builtin().is_none());
-            match Targets::load(folder)
-                .choose(id)
-                .map_err(|e| EngineError::Config(e.to_string()))?
-            {
-                Chosen::Builtin(t) => (Some(t), None),
-                Chosen::Custom(r) => (Some(r.base), Some(r)),
-            }
-        } else {
-            (None, None)
-        };
+        let named = named_target(req, &sources)?;
+        let selected = named.as_ref();
         let mut checked = check_sources(req, selected, &registry, &sources);
         if matches!(checked, Err(EngineError::Config(_))) {
             // A file that can't be used even so keeps the error it has.
@@ -660,23 +706,14 @@ impl Engine {
             return Err(preset_err(registry.name_refused(unknown)));
         }
         let (target, target_src, preset_id) = checked?;
+        let rules = match named {
+            Some((Chosen::Custom(r), _)) => Some(r),
+            _ => None,
+        };
         if let Some(r) = &rules {
             let chain = registry.chain(&preset_id).map_err(preset_err)?;
-            if chain
-                .iter()
-                .rev()
-                .find_map(|p| p.target)
-                .is_some_and(|t| t != target)
-            {
-                return Err(EngineError::Config(format!(
-                    "Preset {preset_id} does not match {}. Choose a preset for {}.",
-                    r.name,
-                    match target {
-                        Target::Cs => "cs",
-                        Target::Vanilla => "vanilla",
-                    }
-                )));
-            }
+            r.check_preset(&preset_id, &chain)
+                .map_err(EngineError::Config)?;
         }
         let said = lost.and_then(|id| registry.refused_as(id));
         let mut warnings = registry.warnings_without(said.as_slice());
@@ -690,6 +727,14 @@ impl Engine {
         );
         warnings.extend(missing.map(|entry| entry.warning()));
         let [user_config, project_config] = sources.map(|s| s.map(|s| s.config));
+        if rules.is_some()
+            && project_config
+                .as_ref()
+                .and_then(|c| c.export.as_ref())
+                .is_some_and(|e| !e.also.is_empty())
+        {
+            return Err(EngineError::Config(crate::also::CUSTOM_TARGET.into()));
+        }
         Ok(Setup {
             registry,
             user_config,
@@ -712,34 +757,31 @@ mod tests {
         let reg = PresetRegistry::builtin().unwrap();
         let chain = reg.chain("vanilla-quality").unwrap();
         let mut req = BatchRequest::new(vec![], "out".into(), Target::Cs);
-        let cfg = |t| ConfigFile {
-            target: Some(t),
+        let cfg = |t: Target| ConfigFile {
+            target: Some(t.into()),
             ..Default::default()
         };
         let (proj, user) = (cfg(Target::Vanilla), cfg(Target::Cs));
         assert_eq!(
-            resolve_target(&req, Some(&proj), Some(&user), &chain),
-            (Target::Cs, Provenance::User)
+            named_id(&req, Some(&proj), Some(&user)),
+            Some((&Target::Cs.into(), Provenance::User))
         );
         req.target = None;
         assert_eq!(
-            resolve_target(&req, Some(&proj), Some(&user), &chain),
-            (Target::Vanilla, Provenance::ProjectConfig)
+            named_id(&req, Some(&proj), Some(&user)),
+            Some((&Target::Vanilla.into(), Provenance::ProjectConfig))
         );
         assert_eq!(
-            resolve_target(&req, None, Some(&user), &chain),
-            (Target::Cs, Provenance::UserConfig)
+            named_id(&req, None, Some(&user)),
+            Some((&Target::Cs.into(), Provenance::UserConfig))
         );
         assert_eq!(
-            resolve_target(&req, None, None, &chain),
+            preset_target(&chain),
             (
                 Target::Vanilla,
                 Provenance::Preset("vanilla-quality".into())
             )
         );
-        assert_eq!(
-            resolve_target(&req, None, None, &[]),
-            (Target::Cs, Provenance::Builtin)
-        );
+        assert_eq!(preset_target(&[]), (Target::Cs, Provenance::Builtin));
     }
 }

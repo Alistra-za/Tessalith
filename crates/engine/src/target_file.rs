@@ -12,9 +12,33 @@ use std::{fs, io, str::FromStr};
 use toml::Spanned;
 
 /// A built-in name or one file stem, without the .toml extension.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(transparent)]
+#[schemars(transparent)]
 pub struct TargetId(#[serde(deserialize_with = "read_id")] String);
+
+// Preserve the text that will be saved, including the case of built-in names.
+impl PartialEq for TargetId {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for TargetId {}
+impl PartialOrd for TargetId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for TargetId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+impl std::hash::Hash for TargetId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
 
 fn fold(name: &str) -> String {
     name.to_lowercase()
@@ -42,18 +66,33 @@ impl FromStr for TargetId {
         if !presets::plain_name(id) || presets::device_name(id) {
             return Err("Use a plain Windows file name without a path, trailing dot or space.");
         }
-        let key = fold(id);
-        Ok(Self(if builtin(&key).is_some() {
-            key
-        } else {
-            id.into()
-        }))
+        Ok(Self(id.into()))
+    }
+}
+
+impl From<Target> for TargetId {
+    fn from(base: Target) -> Self {
+        Self(
+            match base {
+                Target::Cs => "cs",
+                Target::Vanilla => "vanilla",
+            }
+            .into(),
+        )
     }
 }
 
 impl TargetId {
+    /// Built-in names never need a directory listing.
+    pub fn resolve(&self, folder: Option<&Path>) -> Result<Chosen, TargetProblem> {
+        if let Some(base) = self.builtin() {
+            return Ok(Chosen::Builtin(base));
+        }
+        Targets::load(folder).choose(self)
+    }
+
     pub fn builtin(&self) -> Option<Target> {
-        builtin(self.as_str())
+        builtin(&self.key())
     }
 
     pub(crate) fn key(&self) -> String {
@@ -98,10 +137,31 @@ pub struct Targets {
     pub folder: Option<PathBuf>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Chosen {
     Builtin(Target),
     Custom(Arc<TargetRules>),
+}
+
+impl Chosen {
+    pub fn base(&self) -> Target {
+        match self {
+            Self::Builtin(t) => *t,
+            Self::Custom(r) => r.base,
+        }
+    }
+    pub fn id(&self) -> TargetId {
+        match self {
+            Self::Builtin(t) => (*t).into(),
+            Self::Custom(r) => r.id.clone(),
+        }
+    }
+    pub fn rules(&self) -> Option<&TargetRules> {
+        match self {
+            Self::Builtin(_) => None,
+            Self::Custom(r) => Some(r),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -198,10 +258,10 @@ impl Targets {
         if let Some(t) = id.builtin() {
             return Ok(Chosen::Builtin(t));
         }
-        let key = id.key();
-        if let Some(rules) = self.rules.values().find(|r| r.id.key() == key) {
+        if let Some(rules) = self.rules.get(id) {
             return Ok(Chosen::Custom(Arc::clone(rules)));
         }
+        let key = id.key();
         if let Some(e) = self
             .broken
             .iter()
@@ -209,6 +269,11 @@ impl Targets {
         {
             return Err(TargetProblem::Broken(e.clone()));
         }
+        let names = ["cs", "vanilla"]
+            .into_iter()
+            .chain(self.rules.keys().map(TargetId::as_str))
+            .collect::<Vec<_>>()
+            .join(", ");
         let name = format!("{}.toml", id.as_str());
         Err(TargetProblem::Missing(BrokenTarget {
             file: self
@@ -218,7 +283,9 @@ impl Targets {
                 .join(&name),
             id: id.0.clone(),
             line: None,
-            reason: format!("Install {name} in the targets folder or choose another target."),
+            reason: format!(
+                "Install {name} in the targets folder or choose one of these targets: {names}."
+            ),
         }))
     }
 }

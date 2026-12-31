@@ -258,8 +258,9 @@ pub struct ConfigFile {
     pub schema_version: Option<u32>,
     #[serde(default)]
     pub preset: Option<String>,
+    /// Target id. Use cs, vanilla or an installed target file name without .toml.
     #[serde(default)]
-    pub target: Option<Target>,
+    pub target: Option<crate::target_file::TargetId>,
     #[schemars(schema_with = "crate::schemas::defaults_schema")]
     #[serde(default)]
     pub defaults: Value,
@@ -392,6 +393,51 @@ pub struct ReadAs {
 /// What `ConfigFile::file_entries` returns: the `[files]` overrides and the per-file `allow` codes by key.
 pub type FileEntries = (Vec<SetOverride>, BTreeMap<String, BTreeSet<Code>>);
 
+pub(crate) fn check_target(table: &toml::Table) -> Result<(), String> {
+    if let Some(value) = table.get("target") {
+        let id = value
+            .as_str()
+            .ok_or("Set target to a quoted name such as \"cs\" or \"vanilla\".")?;
+        id.parse::<crate::target_file::TargetId>()
+            .map_err(|why| format!("Invalid target. {why}"))?;
+    }
+    Ok(())
+}
+
+/// Locate the target only on an error. TOML spans count bytes after the optional BOM.
+pub(crate) fn target_location(text: &str, file: &str) -> String {
+    #[derive(Deserialize)]
+    struct At {
+        target: toml::Spanned<toml::Value>,
+    }
+    let text = without_bom(text);
+    match toml::from_str::<At>(text) {
+        Ok(at) => format!(
+            "{file}:{}",
+            1 + text[..at.target.span().start]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count()
+        ),
+        Err(_) => file.into(),
+    }
+}
+
+/// With no named target the nearest preset wins, then the built-in cs default.
+pub fn preset_target(chain: &[&PresetFile]) -> (Target, Provenance) {
+    for p in chain.iter().rev() {
+        if let Some(target) = p.target {
+            let from = if p.id == BASE_ID {
+                Provenance::Builtin
+            } else {
+                Provenance::Preset(p.id.clone())
+            };
+            return (target, from);
+        }
+    }
+    (Target::Cs, Provenance::Builtin)
+}
+
 impl ConfigFile {
     /// The strict reading: one setting that can't be used refuses the file.
     pub fn load(path: &Path) -> Result<ConfigFile, PresetError> {
@@ -400,7 +446,14 @@ impl ConfigFile {
 
     /// A config file's text (`origin` names it in errors), BOM stripped. Strict, as [`Self::load`] is.
     pub fn parse(text: &str, origin: &str) -> Result<ConfigFile, PresetError> {
-        Self::from_table(config_table(text, origin)?, origin)
+        let table = config_table(text, origin)?;
+        if let Err(reason) = check_target(&table) {
+            return Err(PresetError::Parse(format!(
+                "{}: {reason}",
+                target_location(text, origin)
+            )));
+        }
+        Self::from_table(table, origin)
     }
 
     /// The text of the config file `file` as [`Self::parse`] and `config_clean::judge` take it. A file they refuse is read

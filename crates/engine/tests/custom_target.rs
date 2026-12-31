@@ -29,7 +29,7 @@ fn request(d: &Path, rules: &str, sets: &[&str]) -> BatchRequest {
     fs::create_dir_all(d.join("targets")).unwrap();
     fs::write(d.join("targets/test.toml"), rules).unwrap();
     let mut r = BatchRequest::new(vec![d.join("in")], d.join("out"), Target::Vanilla);
-    r.target_id = Some("test".parse().unwrap());
+    r.target = Some("test".parse().unwrap());
     r.targets_dir = Some(d.join("targets"));
     r.accept = AcceptSuggestions::High;
     r.recursive = true;
@@ -53,19 +53,90 @@ fn checked_and_planned_requests_keep_the_file_name_across_case_changes() {
     let d = dir.path();
     png(d, "stone.png");
     let mut req = request(d, LIMIT, &["subtype=diffuse"]);
-    req.target_id = Some("TeST".parse().unwrap());
+    req.target = Some("TeST".parse().unwrap());
     let session = Session::new().unwrap();
     let checked = session.engine().check(req.clone()).unwrap();
-    let installed = |r: &BatchRequest| assert_eq!(r.target_id.as_ref().unwrap().as_str(), "test");
+    let installed = |r: &BatchRequest| assert_eq!(r.target.as_ref().unwrap().as_str(), "test");
     installed(checked.request());
     let rep = Reporter::new(std::sync::Arc::new(NullSink), "test");
     let cancel = CancelToken::default();
     let plan = session.plan_and_keep(req.clone(), &rep, &cancel).unwrap();
     installed(&plan.request);
     assert_eq!(plan.request.sig_without_files(), req.sig_without_files());
-    req.target_id = Some("TEST".parse().unwrap());
+    req.target = Some("TEST".parse().unwrap());
     let partial = session.replan_sets(&req, &[], &rep, &cancel).unwrap();
     installed(&partial.plan.request);
+}
+
+#[test]
+fn named_target_config_precedence_and_no_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "stone.png");
+    let mut r = request(d, LIMIT, &["subtype=diffuse"]);
+    r.target = None;
+    let project = d.join("in/sdc.toml");
+    let user = d.join("user.toml");
+    r.user_config = Some(user.clone());
+    fs::write(&user, "target='TeSt'\n").unwrap();
+    let (p, events) = plan(r.clone());
+    assert_eq!(p.target, Target::Vanilla);
+    assert_eq!(p.preset_id, "vanilla-quality");
+    assert!(events.iter().any(|e| matches!(&e.kind,EventKind::BatchStarted{target,..} if serde_json::to_value(target).unwrap()=="test")));
+    assert_eq!(
+        serde_json::to_value(engine::presets::ConfigFile::load(&user).unwrap()).unwrap()["target"],
+        "TeSt"
+    );
+    fs::write(&project, "target='CS'").unwrap();
+    assert_eq!(plan(r.clone()).0.target, Target::Cs);
+    assert_eq!(
+        serde_json::to_value(engine::presets::ConfigFile::load(&project).unwrap()).unwrap()
+            ["target"],
+        "CS"
+    );
+    fs::remove_file(&project).unwrap();
+    fs::write(&user, "# user\ntarget='Oops'\n").unwrap();
+    let err = Engine::new()
+        .unwrap()
+        .preflight(&r)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.contains("user.toml:2") && err.contains("Oops.toml"),
+        "{err}"
+    );
+    fs::write(&user, "target='test'").unwrap();
+    for bad in ["'typo'", "42", "'../oops'"] {
+        fs::write(&project, format!("# first\n\ntarget={bad}\n")).unwrap();
+        r.plan_only = true;
+        let err = Engine::new()
+            .unwrap()
+            .preflight(&r)
+            .err()
+            .expect("must refuse a bad target")
+            .to_string();
+        assert!(
+            err.contains("sdc.toml:3") && err.contains("target"),
+            "{err}"
+        );
+    }
+    fs::write(&project, "target='TEST'").unwrap();
+    fs::write(
+        d.join("targets/test.toml"),
+        LIMIT.replace("name =", "title ="),
+    )
+    .unwrap();
+    let err = Engine::new()
+        .unwrap()
+        .preflight(&r)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.contains("test.toml:2") && err.contains("title"),
+        "{err}"
+    );
 }
 
 fn job<'a>(p: &'a Plan, name: &str) -> &'a ResolvedJob {
@@ -363,7 +434,7 @@ fn preview_and_incremental_export_follow_the_resolved_settings() {
     let j = job(&p, "one.dds");
     assert_eq!(s.preview(j, 64, &cancel).unwrap().format, Format::Bc1);
     let mut vanilla = r.clone();
-    vanilla.target_id = None;
+    vanilla.target = Some(Target::Vanilla.into());
     vanilla.overrides.push(parse_set("format=bc1").unwrap());
     let (base, _) = plan(vanilla);
     assert_eq!(
@@ -376,7 +447,7 @@ fn preview_and_incremental_export_follow_the_resolved_settings() {
     let blocked = s.plan(refused, &rep, &cancel).unwrap();
     assert!(s.preview(job(&blocked, "one.dds"), 64, &cancel).is_err());
     fs::rename(d.join("targets/test.toml"), d.join("targets/other.toml")).unwrap();
-    r.target_id = Some("other".parse().unwrap());
+    r.target = Some("other".parse().unwrap());
     assert_eq!(run(r.clone()), (0, 2));
     fs::write(
         d.join("targets/other.toml"),
@@ -399,6 +470,24 @@ fn fallback_is_resolved_under_the_file_too() {
 }
 
 mod also_support;
+
+#[test]
+fn named_target_rejects_also_before_planning_or_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "stone.png");
+    let mut req = request(d, CS, &[]);
+    req.target = None;
+    req.plan_only = true;
+    fs::write(
+        d.join("in/sdc.toml"),
+        "target='test'\n[export]\nalso=['vanilla']",
+    )
+    .unwrap();
+    let err = Engine::new().unwrap().preflight(&req).err().unwrap();
+    assert_eq!(err.exit_code(), 2);
+    assert!(err.to_string().contains("Also export"));
+}
 
 #[test]
 fn also_cannot_copy_around_the_target() {

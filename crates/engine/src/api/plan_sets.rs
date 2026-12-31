@@ -435,6 +435,7 @@ impl Engine {
                 target,
                 pass1_jobs,
             );
+            plan.rules.clone_from(&p.rules);
             plan.skipped = skipped;
             plan.kept_dds = kept_paths;
             plan.failed = failed;
@@ -2042,6 +2043,7 @@ impl Engine {
             registry: PresetRegistry::clone(registry),
             preset_id: preset_id.clone(),
             target,
+            rules: p.rules.clone(),
             jobs,
             skipped,
             no_set_inputs,

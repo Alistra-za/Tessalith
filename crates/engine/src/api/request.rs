@@ -102,9 +102,7 @@ pub struct BatchRequest {
     pub output_root: PathBuf,
     /// `--target`. `None` lets the project config, then the user config, then the selected preset decide, and
     /// finally `cs`; the origin is recorded as `provenance["target"]` of every job.
-    pub target: Option<Target>,
-    /// Explicit target by name. Takes precedence over the base supplied to the constructor.
-    pub target_id: Option<crate::target_file::TargetId>,
+    pub target: Option<crate::target_file::TargetId>,
     /// Folder containing target files. Its presence alone selects nothing.
     pub targets_dir: Option<PathBuf>,
     /// Preset id; `None` takes the configs' `preset`, then `default_preset_for(target)`.
@@ -290,19 +288,27 @@ pub struct PlanProgress {
 impl BatchRequest {
     /// Keep the installed spelling for display and saving, even when the request used another case.
     pub(super) fn use_installed_id(&mut self, rules: Option<&crate::target_file::TargetRules>) {
-        if let Some(rules) = rules {
-            self.target_id = Some(rules.id.clone());
+        if let Some(rules) = rules.filter(|_| self.target.is_some()) {
+            self.target = Some(rules.id.clone());
         }
     }
 
     /// `export` is the export folder; the request plans under `set_export`'s output root inside it (Note HQ1).
     pub fn new(inputs: Vec<PathBuf>, export: PathBuf, target: Target) -> Self {
+        Self::with_target(inputs, export, Some(target.into()))
+    }
+
+    /// With no explicit id the configs and preset select the target.
+    pub fn with_target(
+        inputs: Vec<PathBuf>,
+        export: PathBuf,
+        target: Option<crate::target_file::TargetId>,
+    ) -> Self {
         let mut r = BatchRequest {
             manual: None,
             inputs,
             output_root: PathBuf::new(),
-            target: Some(target),
-            target_id: None,
+            target,
             targets_dir: None,
             preset: None,
             preset_files: vec![],
@@ -458,7 +464,6 @@ impl BatchRequest {
             inputs,
             output_root,
             target,
-            target_id,
             targets_dir,
             preset,
             preset_files,
@@ -518,11 +523,10 @@ impl BatchRequest {
         if let Some(mode) = manual {
             let _ = write!(h, "{mode:?};");
         }
-        let target_key = target_id.as_ref().map(crate::target_file::TargetId::key);
-        let fields: [&dyn std::fmt::Debug; 45] = [
+        let target_key = target.as_ref().map(crate::target_file::TargetId::key);
+        let fields: [&dyn std::fmt::Debug; 44] = [
             inputs,
             output_root,
-            target,
             &target_key,
             targets_dir,
             preset,
@@ -587,7 +591,7 @@ impl BatchRequest {
                 let inline: [&dyn std::fmt::Debug; 8] = [
                     schema_version,
                     preset,
-                    target,
+                    &target.as_ref().map(crate::target_file::TargetId::key),
                     defaults,
                     subtypes,
                     rules,

@@ -2132,6 +2132,10 @@
       ],
       "type": "string"
     },
+    "TargetId": {
+      "description": "A built-in name or one file stem, without the .toml extension.",
+      "type": "string"
+    },
     "ValidationMips": {
       "enum": [
         "all",
@@ -2321,13 +2325,14 @@
     "target": {
       "anyOf": [
         {
-          "$ref": "#/$defs/Target"
+          "$ref": "#/$defs/TargetId"
         },
         {
           "type": "null"
         }
       ],
-      "default": null
+      "default": null,
+      "description": "Target id. Use cs, vanilla or an installed target file name without .toml."
     }
   },
   "title": "ConfigFile",
