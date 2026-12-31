@@ -93,7 +93,7 @@ jobs:
           save-if: ${{ !startsWith(github.ref, 'refs/heads/test/') }}
       - run: cargo clippy -p smp-sim -p sdc-gui --all-targets --features sdc-gui/physics -- -D warnings
       - run: cargo test -p smp-sim --features native
-      - run: cargo test -p sdc-gui --features physics --test it physics::
+      - run: 'cargo test -p sdc-gui --features physics --test it physics::'
 
   # Two halves of `cargo test --workspace`: the second leaves out what the first names, so a new crate is always tested.
   # Both resolve the features the whole workspace gives their crates (the window and the CLI together, Note HT2; the
