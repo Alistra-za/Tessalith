@@ -275,10 +275,15 @@ pub fn around(points: impl Iterator<Item = [f32; 3]> + Clone) -> Option<(([f32; 
     any.then(|| ((c, points.map(far).fold(0.0, f32::max)), lo[2]))
 }
 
-/// [`around`], asking for each point once: a skinned vertex costs its bones each time.
-pub fn around_once(points: impl Iterator<Item = [f32; 3]>) -> Option<(([f32; 3], f32), f32)> {
-    let points: Vec<_> = points.collect();
-    around(points.iter().copied())
+/// [`around`] for bent points, asking for each once: a skinned vertex costs its bones each time. `buf` is scratch, kept
+/// by the caller so that no pose allocates.
+pub fn around_once(
+    points: impl Iterator<Item = [f32; 3]>,
+    buf: &mut Vec<[f32; 3]>,
+) -> Option<(([f32; 3], f32), f32)> {
+    buf.clear();
+    buf.extend(points);
+    around(buf.iter().copied())
 }
 
 /// The bounding sphere of a shape; `None` when it has no vertex, or its place is no finite number.
@@ -359,7 +364,9 @@ mod tests {
             let ((c, r), low) = b.unwrap();
             [c[0], c[1], c[2], r, low].map(f32::to_bits)
         };
-        let once = around_once(all().inspect(|_| asked.set(asked.get() + 1)));
+        // What an earlier pose left there is no point of this one.
+        let mut buf = vec![[1e6; 3]];
+        let once = around_once(all().inspect(|_| asked.set(asked.get() + 1)), &mut buf);
         assert_eq!(bits(once), bits(around(all())));
         assert_eq!(asked.get(), 101);
     }
@@ -373,12 +380,13 @@ mod tests {
             let all = || points(&mesh, &world, Some(std::hint::black_box(&bones[..])));
             let mut twice = vec![];
             let mut once = vec![];
+            let mut buf = vec![];
             for _ in 0..201 {
                 let t = std::time::Instant::now();
                 std::hint::black_box(around(all()));
                 twice.push(t.elapsed().as_secs_f64() * 1000.0);
                 let t = std::time::Instant::now();
-                std::hint::black_box(around_once(all()));
+                std::hint::black_box(around_once(all(), &mut buf));
                 once.push(t.elapsed().as_secs_f64() * 1000.0);
             }
             twice.sort_by(f64::total_cmp);

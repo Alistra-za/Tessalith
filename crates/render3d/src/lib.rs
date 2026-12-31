@@ -664,6 +664,8 @@ pub struct Renderer {
     encode_srgb: bool,
     #[cfg(feature = "test-hooks")]
     timing: FrameTiming,
+    /// Scratch for the bounds of a bent pose.
+    bent: std::cell::RefCell<Vec<[f32; 3]>>,
     /// The GPU-idle event query, created once (03 §7).
     #[cfg(feature = "test-hooks")]
     query: ID3D11Query,
@@ -909,6 +911,7 @@ impl Renderer {
         .map_err(|e| format!("CreateSamplerState: {e}"))?;
         let detail_sampler = detail_sampler.ok_or("no sampler")?;
         Ok(Renderer {
+            bent: Default::default(),
             #[cfg(feature = "test-hooks")]
             query,
             last_frame: None,
@@ -3394,7 +3397,10 @@ impl Renderer {
                 };
                 effect::points(&s.mesh, world, bones)
             });
-        effect::around_once(points)
+        match !rest && self.shapes.values().any(|s| s.stand.bones.is_some()) {
+            true => effect::around_once(points, &mut self.bent.borrow_mut()),
+            false => effect::around(points),
+        }
     }
 
     /// The bounds of the shapes that draw, where they are now.
