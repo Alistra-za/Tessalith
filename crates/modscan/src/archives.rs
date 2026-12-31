@@ -189,11 +189,12 @@ fn documents_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Documents"))
 }
 
-/// Active BSAs with the INI folder of [`ini_dir`]. Returns the archives and informational notes.
-pub fn active_bsas(
-    inst: &Instance,
-    loose: &[LooseOrigin],
-) -> std::io::Result<(Vec<ActiveBsa>, Vec<String>)> {
+/// The active archives, informational notes, and the load order they were ranked by, for a caller that needs it too:
+/// plugins.txt is read once.
+pub type Active = (Vec<ActiveBsa>, Vec<String>, Vec<ActivePlugin>);
+
+/// [`Active`] with the INI folder of [`ini_dir`].
+pub fn active_bsas(inst: &Instance, loose: &[LooseOrigin]) -> std::io::Result<Active> {
     active_bsas_with(inst, loose, ini_dir(inst).as_deref())
 }
 
@@ -204,7 +205,7 @@ pub fn active_bsas_with(
     inst: &Instance,
     loose: &[LooseOrigin],
     ini_dir: Option<&Path>,
-) -> std::io::Result<(Vec<ActiveBsa>, Vec<String>)> {
+) -> std::io::Result<Active> {
     // `.bsa` files in the game Data origin, lowercase.
     let mut data = vec![];
     let idx = top_level_files(loose, &[".bsa"], |o, low| {
@@ -263,10 +264,8 @@ pub fn active_bsas_with(
     // 3. Plugin-attached archives: base masters, Skyrim.ccc entries absent from plugins.txt, plugins.txt.
     // Only a plugin that is on disk is loaded, and attaches its archives.
     let plugins = crate::plugins::plugin_files(loose);
-    for p in active_plugins(inst)?
-        .into_iter()
-        .filter(|p| plugins.contains_key(&p.name))
-    {
+    let active = active_plugins(inst)?;
+    for p in active.iter().filter(|p| plugins.contains_key(&p.name)) {
         let stem = p
             .name
             .rsplit_once('.')
@@ -275,7 +274,7 @@ pub fn active_bsas_with(
         push(&format!("{stem}.bsa"), &mut out);
         push(&format!("{stem} - textures.bsa"), &mut out);
     }
-    Ok((out, notes))
+    Ok((out, notes, active))
 }
 
 #[cfg(test)]

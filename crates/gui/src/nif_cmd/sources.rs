@@ -75,7 +75,7 @@ impl Sources {
         };
         let inst = Instance::load(mo2, profile).map_err(bad)?;
         let (loose, _) = loose_origins(&inst).map_err(bad)?;
-        let (mut bsas, _) = active_bsas(&inst, &loose).map_err(|e| bad(e.into()))?;
+        let (mut bsas, ..) = active_bsas(&inst, &loose).map_err(|e| bad(e.into()))?;
         // Both come with the one that wins last.
         t.roots.extend(loose.into_iter().rev().map(|o| o.root));
         bsas.sort_by_key(|b| std::cmp::Reverse(b.rank));

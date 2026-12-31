@@ -5366,4 +5366,4 @@ The rules are agent rulings within the owner's approved plan. The numbers are th
 
 ## Note QH — A load order that can't be read (builder, 2026-12-31)
 
-- **QH1** A `plugins.txt` that is not there lists no plugin. Any other failure to read it is an error that names the file, never an empty list: without the plugins their archives drop out and a losing file is taken. `sdc nif` stops with it; a scan stops before it touches the store (Note CW2), and one that fails only in the plugin pass leaves the plugins unread.
+- **QH1** A `plugins.txt` that is not there lists no plugin. Any other failure to read it is an error that names the file, never an empty list: without the plugins their archives drop out and a losing file is taken. `sdc nif` stops with it; a scan stops before it replaces the stored results (Note CW2). A scan reads the load order once, for the archives and for the records.

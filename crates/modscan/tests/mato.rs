@@ -78,6 +78,7 @@ fn winning_matos_carry_the_winners_data_flags() {
 #[test]
 #[ignore = "needs SDC_ACHERUS (the owner's MO2 instance)"]
 fn owner_matos_and_single_pass_flags() {
+    use modscan::archives::active_plugins;
     use modscan::mo2::loose_origins;
     use modscan::plugins::scan_plugins;
     let root = std::path::PathBuf::from(
@@ -87,7 +88,14 @@ fn owner_matos_and_single_pass_flags() {
     let inst = Instance::load(&root, None).unwrap();
     let (loose, _) = loose_origins(&inst).unwrap();
     let mut store = Store::open(&db.path().join("scan.db")).unwrap();
-    scan_plugins(&inst, &loose, &mut store, &AtomicBool::new(false), &|_| {}).unwrap();
+    scan_plugins(
+        &active_plugins(&inst).unwrap(),
+        &loose,
+        &mut store,
+        &AtomicBool::new(false),
+        &|_| {},
+    )
+    .unwrap();
     let m = store.winning_records("MATO").unwrap();
     let single = m
         .iter()

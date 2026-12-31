@@ -1,6 +1,6 @@
 //! The plugin pass (esp scanner spec §2.2): active plugins found through the MO2 origins, load-order FormIDs.
-use crate::archives::{active_plugins, top_level_files};
-use crate::mo2::{Instance, LooseOrigin};
+use crate::archives::{top_level_files, ActivePlugin};
+use crate::mo2::LooseOrigin;
 use crate::plugin_store::{PluginFile, PluginRow};
 use crate::scan::{md_mtime, Progress};
 use crate::store::Store;
@@ -119,7 +119,7 @@ fn read_plugin(a: &Found, cancel: &AtomicBool) -> Result<PluginFacts, String> {
 /// The plugin pass (spec §2.2): find the active plugins through the MO2 origins, parse the changed ones in parallel
 /// (one plugin per rayon task), drop the ones that left, then resolve load-order FormIDs and winners (ruling R1).
 pub fn scan_plugins(
-    inst: &Instance,
+    order: &[ActivePlugin],
     loose: &[LooseOrigin],
     store: &mut Store,
     cancel: &AtomicBool,
@@ -132,7 +132,7 @@ pub fn scan_plugins(
     let mut st = PluginStats::default();
     let files = plugin_files(loose);
     let mut active: Vec<Found> = vec![];
-    for p in active_plugins(inst)? {
+    for p in order {
         let Some((path, name)) = files.get(&p.name) else {
             if !p.optional {
                 st.problems.push((
