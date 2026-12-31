@@ -4567,6 +4567,47 @@ fn review12_invalid_alias_names_no_default_config() {
 }
 
 #[test]
+fn replacing_a_broken_coat_normal_keeps_the_entry_in_the_plan() {
+    use crate::slot_links::{cape_project, B, E};
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let normal = r"textures\pbr\b\cape_n.dds";
+    let slot = format!("slot7 = '{normal}'");
+    let mut m = cape_project(
+        &at.join("Mod"),
+        &[(B, &["", "_n"], ""), (E, &["", "_n"], &slot)],
+    );
+    m.set_json_name("coat");
+    saved(m);
+    for (out, flags) in [
+        ("overwrite", &["--on-existing", "overwrite"][..]),
+        ("foreign", &["--overwrite-foreign"][..]),
+    ] {
+        let path = at.join(out).join(normal);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"broken").unwrap();
+        let dry = selected_run(&at, &["Mod"], out, &[flags, &["--dry-run"]].concat());
+        assert_eq!(std::fs::read(&path).unwrap(), b"broken");
+        let run = selected_run(&at, &["Mod"], out, flags);
+        assert_eq!(run.exit_code, 0, "{run:?}");
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(
+            engine::dds::read_dds(&bytes).unwrap().format,
+            engine::dds::DdsPixelFormat::Bc7 { srgb: false }
+        );
+        let json = std::fs::read_to_string(at.join(out).join("PBRNIFPatcher/coat.json")).unwrap();
+        assert!(json.contains("slot7"), "{json}");
+        assert_eq!(dry.exit_code, run.exit_code, "{dry:?}");
+        assert!(
+            dry.entries
+                .iter()
+                .any(|e| e.set == E && e.entry.as_ref().is_some_and(|v| v["slot7"] == normal)),
+            "{dry:?}"
+        );
+    }
+}
+
+#[test]
 fn review12_skipped_coat_normal_needs_blue() {
     use crate::slot_links::{cape_project, B, E};
     use sdc_gui::model::sets::SlotCommand;
