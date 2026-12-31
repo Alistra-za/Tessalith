@@ -45,6 +45,17 @@ pub fn export(
     cancel: CancelToken,
     send: &mut dyn FnMut(FromProgram),
 ) -> ExportResult {
+    // The private request shares convert's engine enum. Reject its blanket overwrite before either writer (XA2).
+    if req.flags.on_existing == engine::api::OnExisting::Overwrite {
+        return ExportResult {
+            exit_code: 2,
+            message: Some(
+                "Use --on-existing reencode and add --overwrite-foreign to replace other files"
+                    .into(),
+            ),
+            ..nothing_yet(req)
+        };
+    }
     if req.flags.config.is_some() && (req.save || req.manual.is_some()) {
         let flag = if req.manual.is_some() {
             "--manual"
@@ -107,8 +118,7 @@ fn configure(
         out: req.out.clone(),
         cancel: cancel.clone(),
         events,
-        foreign: req.overwrite_foreign
-            || req.flags.on_existing == engine::api::OnExisting::Overwrite,
+        foreign: req.overwrite_foreign,
         ev,
         settings,
         flags: req.flags.clone(),

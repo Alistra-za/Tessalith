@@ -1619,7 +1619,12 @@ fn selected_run(at: &Path, inputs: &[&str], to: &str, flags: &[&str]) -> ExportR
     )
 }
 
-const MODES: [&str; 3] = ["if-changed", "skip", "overwrite"];
+const MODES: [(&str, bool); 4] = [
+    ("if-changed", false),
+    ("skip", false),
+    ("reencode", false),
+    ("reencode", true),
+];
 
 fn locked(path: &Path) -> std::fs::File {
     use std::os::windows::fs::OpenOptionsExt;
@@ -1634,10 +1639,14 @@ fn locked(path: &Path) -> std::fs::File {
 fn gaps_json_and_borrowed_copy_ownership() {
     for c in CASES {
         let p = Pair::new(case(c.kind));
-        for mode in MODES {
-            let dir = p.at.join("h").join(mode);
+        for (mode, replace) in MODES {
+            let to = if replace { "replace" } else { mode };
+            let dir = p.at.join("h").join(to);
             let run = |dry| {
-                let mut flags = vec!["-o", mode, "--accept-questions", "--on-existing", mode];
+                let mut flags = vec!["-o", to, "--accept-questions", "--on-existing", mode];
+                if replace {
+                    flags.push("--overwrite-foreign");
+                }
                 if dry {
                     flags.push("--dry-run");
                 }
@@ -1696,7 +1705,6 @@ fn gaps_json_and_borrowed_copy_ownership() {
                         std::fs::write(path, br#"{"mine":true}"#).unwrap();
                     }
                 }
-                let replace = mode == "overwrite";
                 let dry = run(true);
                 for path in &paths {
                     let row = dry
@@ -1705,7 +1713,7 @@ fn gaps_json_and_borrowed_copy_ownership() {
                         .find(|f| f.output == *path)
                         .unwrap_or_else(|| panic!("{mode} {path:?}: {dry:?}"));
                     // Only a copy or a JSON made from bytes about to change needs the run.
-                    let deferred = replace
+                    let deferred = mode == "reencode"
                         && matches!(c.kind, FileKind::Copy | FileKind::CsSkin | FileKind::Hair);
                     let correct = if deferred {
                         matches!(row.state, OutputState::DecidedByRun(_))
@@ -1717,8 +1725,12 @@ fn gaps_json_and_borrowed_copy_ownership() {
                     assert!(correct, "{mode} {row:?}");
                 }
                 assert!(read() == edited);
+                let real = run(false);
+                if !replace {
+                    assert_eq!(real.exit_code, 1, "{real:?}");
+                }
                 check(
-                    &run(false),
+                    &real,
                     if replace {
                         FileState::Replaced
                     } else {
@@ -1753,9 +1765,13 @@ fn gaps_dds_and_also_copy_ownership() {
         if also {
             std::fs::write(at.join("Mod/sdc.toml"), "[export]\nalso=['vanilla']\n").unwrap();
         }
-        for mode in MODES {
+        for (mode, replace) in MODES {
+            let dest = if replace { "replace" } else { mode };
             let export = |to, dry| {
                 let mut args = [flags, &["--on-existing", mode]].concat();
+                if replace {
+                    args.push("--overwrite-foreign");
+                }
                 if dry {
                     args.push("--dry-run");
                 }
@@ -1776,7 +1792,10 @@ fn gaps_dds_and_also_copy_ownership() {
                     .find(|f| f.output == path(to))
                     .unwrap_or_else(|| panic!("{dry:?}"));
                 // A new PBR source leaves the Vanilla copy to the run (PX17).
-                let deferred = also && mode == "if-changed" && to != mode;
+                let deferred = also
+                    && path(to).exists()
+                    && mode != "skip"
+                    && (to != dest || mode == "reencode");
                 if deferred {
                     assert!(matches!(row.state, OutputState::DecidedByRun(_)), "{row:?}");
                 }
@@ -1800,12 +1819,23 @@ fn gaps_dds_and_also_copy_ownership() {
                 assert_eq!(f.state == FileState::Kept, kept, "{f:?}");
             };
             support::colour(&src, 73);
-            test(mode, false, 0);
-            let file = path(mode);
+            test(dest, false, 0);
+            let file = path(dest);
             let old = std::fs::read(&file).unwrap();
+            if mode == "reencode" && !also && !replace {
+                let again = export(dest, false);
+                assert!(
+                    again
+                        .files
+                        .iter()
+                        .any(|f| f.path == file && f.state == FileState::Written),
+                    "{again:?}"
+                );
+                assert_eq!(std::fs::read(&file).unwrap(), old);
+            }
             if also {
                 assert!(
-                    records(&at.join(mode))
+                    records(&at.join(dest))
                         .iter()
                         .any(|(_, v, p)| *p == file && !v["copied_from"].is_null()),
                     "{mode} {file:?}"
@@ -1814,9 +1844,9 @@ fn gaps_dds_and_also_copy_ownership() {
             } else {
                 support::colour(&src, 186);
             }
-            test(mode, mode == "skip", 0);
+            test(dest, mode == "skip", 0);
             assert_eq!(std::fs::read(&file).unwrap() == old, mode == "skip");
-            for to in [mode, &format!("{mode}-foreign")] {
+            for to in [dest, &format!("{dest}-foreign")] {
                 let file = path(to);
                 std::fs::create_dir_all(file.parent().unwrap()).unwrap();
                 std::fs::write(&file, b"foreign").unwrap();
@@ -1849,11 +1879,8 @@ fn gaps_dds_and_also_copy_ownership() {
                 }
                 drop(lock);
                 assert_eq!(std::fs::read(&file).unwrap(), b"foreign");
-                test(to, mode != "overwrite", i32::from(mode == "if-changed"));
-                assert_eq!(
-                    std::fs::read(&file).unwrap() == b"foreign",
-                    mode != "overwrite"
-                );
+                test(to, !replace, i32::from(!replace && mode != "skip"));
+                assert_eq!(std::fs::read(&file).unwrap() == b"foreign", !replace);
             }
         }
     }
@@ -1977,8 +2004,7 @@ fn gaps_facegen_composer_jobs_and_bytes() {
                 at.join("out").to_str().unwrap(),
                 "--target",
                 "cs",
-                "--on-existing",
-                "overwrite",
+                "--overwrite-foreign",
                 "--json",
                 "--set",
                 "file:head.png.subtype=diffuse",
@@ -2075,7 +2101,13 @@ fn gaps_config_is_an_input_even_with_overwrite() {
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
     std::fs::write(&config, "# config").unwrap();
     for dry in [true, false] {
-        let mut flags = vec!["--config", path, "--on-existing", "overwrite"];
+        let mut flags = vec![
+            "--config",
+            path,
+            "--on-existing",
+            "reencode",
+            "--overwrite-foreign",
+        ];
         if dry {
             flags.push("--dry-run");
         }
@@ -2348,7 +2380,8 @@ fn the_other_sets_entries_stay() {
     for flags in [
         &[][..],
         &["--set", "format=bc7"],
-        &["--on-existing", "overwrite"],
+        &["--on-existing", "reencode"],
+        &["--on-existing", "reencode", "--overwrite-foreign"],
         &["--on-existing", "skip"],
         &["--config", "Mod/one.toml"],
         &["--preset", "cs-compact"],
@@ -3970,8 +4003,13 @@ fn manual_spares_an_input_even_with_overwrite_foreign() {
         for flags in [
             &["--overwrite-foreign", "--dry-run"][..],
             &["--overwrite-foreign"],
-            &["--on-existing", "overwrite", "--dry-run"],
-            &["--on-existing", "overwrite"],
+            &[
+                "--on-existing",
+                "reencode",
+                "--overwrite-foreign",
+                "--dry-run",
+            ],
+            &["--on-existing", "reencode", "--overwrite-foreign"],
         ] {
             let r = manual(&at, &["dir1/a.png", "dir2/a.dds"], out, flags);
             assert!(
@@ -4465,7 +4503,13 @@ fn review12_overlap(flag: &str, manual: bool, json: bool) {
         output
     };
     let results = [true, false].map(|dry| {
-        let mut flags = vec![flag, name, "--on-existing", "overwrite"];
+        let mut flags = vec![
+            flag,
+            name,
+            "--on-existing",
+            "reencode",
+            "--overwrite-foreign",
+        ];
         if manual {
             flags.push("--manual");
         }
@@ -4580,7 +4624,10 @@ fn replacing_a_broken_coat_normal_keeps_the_entry_in_the_plan() {
     m.set_json_name("coat");
     saved(m);
     for (out, flags) in [
-        ("overwrite", &["--on-existing", "overwrite"][..]),
+        (
+            "reencode",
+            &["--on-existing", "reencode", "--overwrite-foreign"][..],
+        ),
         ("foreign", &["--overwrite-foreign"][..]),
     ] {
         let path = at.join(out).join(normal);
@@ -4761,7 +4808,7 @@ fn review12_skip_survives_save() {
 }
 
 #[test]
-fn review12_overwrite_reencodes_current() {
+fn reencode_rewrites_current_dds() {
     let d = tempfile::tempdir().unwrap();
     let at = long(d.path());
     metal(&at);
@@ -4776,8 +4823,8 @@ fn review12_overwrite_reencodes_current() {
             .any(|f| f.output == path && f.state == OutputState::Current),
         "{current:?}"
     );
-    let dry = run(&["--on-existing", "overwrite", "--dry-run"]);
-    let real = run(&["--on-existing", "overwrite"]);
+    let dry = run(&["--on-existing", "reencode", "--dry-run"]);
+    let real = run(&["--on-existing", "reencode"]);
     let replacing = dry
         .planned
         .iter()

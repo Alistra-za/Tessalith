@@ -156,7 +156,7 @@ fn toolbar(ui: &mut egui::Ui, model: &mut AppModel) {
         copy = ui
             .button("Copy CLI command")
             .on_hover_text(
-                "The command that reproduces this export from the saved sdc.toml. Set edits in sdc-project.toml and mesh evidence are not carried",
+                "Export the saved project with sdc export, including set edits and the last mesh scan",
             )
             .clicked();
         let r = super::header::open_folder_button(ui, state.folder.is_ok(), state.label)
