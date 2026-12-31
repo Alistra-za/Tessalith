@@ -39,7 +39,7 @@ pub struct Files {
     #[arg(long)]
     recursive: bool,
     /// Keep folders below the folder you name. For a glob, start before the first wildcard.
-    /// Skip this output tree if it lies below the input folder.
+    /// Skip this output tree when searching from outside it, even through folder links.
     /// Refuse .. after a wildcard and links in the folders below --out.
     /// By default write beside each input in resized (resize) or mips (add and replace).
     #[arg(long, value_name = "dir")]
@@ -208,7 +208,13 @@ fn edit(
             require_opaque(&dds, &bytes, old - 1)?;
         }
     }
-    let name = format!("{}.dds", stem_of(src)?);
+    let name = match stem_of(src) {
+        Ok(stem) => format!("{stem}.dds"),
+        Err(e) => {
+            batch.error(1, e);
+            return Ok(());
+        }
+    };
     let dest = image_dest(src, root, files.out.as_deref(), folder, &name)?;
     batch.one(src, &dest, || {
         let line = format!("{}: {sizes} -> {}", src.display(), dest.display());
@@ -225,4 +231,57 @@ fn edit(
         Ok(Edit::Write(output, line))
     });
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn file_link_resolved_inside_out_stays_protected() {
+    use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
+    use std::fs;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let out = root.join("out");
+    fs::create_dir(&out).unwrap();
+    let make = |v| {
+        dds_bytes(
+            &DdsDesc {
+                width: 8,
+                height: 8,
+                format: Format::Rgba8,
+                srgb: false,
+                header: ResolvedHeader::Dx10,
+            },
+            &[vec![v; 256], vec![v; 64]],
+        )
+        .unwrap()
+    };
+    let target = out.join("rock.dds");
+    let alias = root.join("alias.dds");
+    let original = make(42);
+    fs::write(&target, &original).unwrap();
+    fs::write(root.join("rock.dds"), make(210)).unwrap();
+    if let Err(e) = std::os::windows::fs::symlink_file(&target, &alias) {
+        assert_eq!(e.raw_os_error(), Some(1314), "{e}");
+        // Without the symlink privilege, share the bytes with a hard link and
+        // supply the path that canonicalize would return for a symlink.
+        fs::hard_link(&target, &alias).unwrap();
+        crate::files::hook::FILE_LINK.set(Some((alias, target.clone())));
+    }
+    let code = run(Mip::Resize {
+        max: 4,
+        files: Files {
+            patterns: vec![root.to_string_lossy().into_owned()],
+            recursive: false,
+            out: Some(out.clone()),
+            overwrite: true,
+            dry_run: false,
+        },
+    })
+    .unwrap();
+    assert_eq!(fs::read(&target).unwrap(), original);
+    assert_eq!(code, 1);
+    assert_eq!(
+        fs::read(out.join("alias.dds")).unwrap(),
+        mip_edit::resize(&original, 4).unwrap()
+    );
 }

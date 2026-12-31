@@ -962,7 +962,7 @@ The first command writes `textures\armor\iron.dds` to `smaller\armor\iron.dds` i
 | `--overwrite` | Replace existing outputs. No output can replace an input or another output of this run. |
 | `--dry-run` | Print the same sizes and mip counts without writing. |
 
-If `--out` lies below the pattern root, searches skip that output tree so you can run the command again. To keep copies inside `--out`, Tessalith refuses `..` after a wildcard and links in the folders it mirrors below `--out`. <!-- D:XC4 -->
+Searches starting outside `--out` skip that tree, even through folder links. A file link found outside `--out` still protects its target from `--overwrite`. To keep copies inside `--out`, Tessalith refuses `..` after a wildcard and links in the folders it mirrors below `--out`. <!-- D:XC4 -->
 
 Exit 0 includes a DDS that already fits or needs no more levels. It gets a line and no copy. Exit 1 means a file was refused or kept, a folder couldn't be read or some patterns missed. Exit 2 means bad arguments or no DDS matches at all. A write failure gives exit 3. <!-- D:XC3 -->
 

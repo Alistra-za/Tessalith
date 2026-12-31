@@ -187,17 +187,14 @@ pub struct Matches {
     root: PathBuf,
     pub files: BTreeSet<PathBuf>,
     pub unread: Unread,
-    skip_out: Option<PathBuf>,
 }
 
-/// A junction may put the output below the pattern by name or by target.
-/// If the pattern names the output itself, keep the usual input protection.
+/// A junction anywhere in the walk can lead into --out. Only a pattern
+/// rooted there or below it explicitly asks to read that tree.
 fn nested_output(root: &Path, out: &Path) -> Option<PathBuf> {
     let target = std::fs::canonicalize(out).ok()?;
     let base = std::fs::canonicalize(root).ok()?;
-    let nested =
-        target.starts_with(&base) || absolute_or_same(out).starts_with(absolute_or_same(root));
-    (nested && !base.starts_with(&target)).then_some(target)
+    (!base.starts_with(&target)).then_some(target)
 }
 
 pub fn expand(
@@ -242,14 +239,15 @@ pub fn expand(
         root: walk.root,
         files: walk.found,
         unread: walk.unread,
-        skip_out,
     }
 }
 
 /// `p` as the file it is, whatever its spelling: how an output is told to be an input.
 pub fn resolve(p: &Path) -> std::io::Result<PathBuf> {
     #[cfg(test)]
-    hook::resolving(p)?;
+    if let Some(target) = hook::resolving(p)? {
+        return std::fs::canonicalize(target);
+    }
     std::fs::canonicalize(p)
 }
 
@@ -318,7 +316,12 @@ pub fn dds_inputs(
             code = 1;
             unread.get_or_insert(dir);
         }
-        let mut matched = false;
+        if matches.files.is_empty() {
+            err!("{p}: no DDS file matches");
+            code = 1;
+        }
+        // Skip output directories during the walk. A file link found outside
+        // them still protects its target from --overwrite.
         for f in matches.files {
             let real = resolve(&f).unwrap_or_else(|e| {
                 err!("{}: {e}", f.display());
@@ -326,22 +329,9 @@ pub fn dds_inputs(
                 unread.get_or_insert(f.clone());
                 f.clone()
             });
-            // A file link or a literal path after a wildcard can bypass the directory walk.
-            if matches
-                .skip_out
-                .as_ref()
-                .is_some_and(|out| real.starts_with(out))
-            {
-                continue;
-            }
-            matched = true;
             if inputs.insert(real) {
                 found.insert(f, matches.root.clone());
             }
-        }
-        if !matched {
-            err!("{p}: no DDS file matches");
-            code = 1;
         }
     }
     if found.is_empty() && !refused {
@@ -412,6 +402,7 @@ pub mod hook {
     use std::path::{Path, PathBuf};
 
     thread_local! {
+        pub static FILE_LINK: RefCell<Option<(PathBuf, PathBuf)>> = const { RefCell::new(None) };
         pub static LISTED: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
         pub static CUT: RefCell<Option<(PathBuf, usize)>> = const { RefCell::new(None) };
         pub static RESOLVING: RefCell<Option<Box<Resolving>>> = const { RefCell::new(None) };
@@ -419,8 +410,13 @@ pub mod hook {
 
     type Resolving = dyn FnMut(&Path) -> std::io::Result<()>;
 
-    pub fn resolving(p: &Path) -> std::io::Result<()> {
-        RESOLVING.with_borrow_mut(|r| r.as_mut().map_or(Ok(()), |f| f(p)))
+    pub fn resolving(p: &Path) -> std::io::Result<Option<PathBuf>> {
+        RESOLVING.with_borrow_mut(|r| r.as_mut().map_or(Ok(()), |f| f(p)))?;
+        Ok(FILE_LINK.with_borrow(|link| {
+            link.as_ref()
+                .filter(|(alias, _)| alias == p)
+                .map(|(_, target)| target.clone())
+        }))
     }
 
     /// `path` can't be resolved the first `times`: a share that is gone for a while.

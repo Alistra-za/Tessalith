@@ -301,6 +301,58 @@ fn a_second_recursive_run_skips_the_nested_output_tree() {
     assert!(!root.join("outside/result").exists());
 }
 
+fn rerun_with_output_junction(out: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir_all(root.join("Tex/sub")).unwrap();
+    fs::write(root.join("Tex/sub/x.dds"), texture(255)).unwrap();
+    fs::create_dir(root.join("outside")).unwrap();
+    junction(&root.join("Tex").join("result"), &root.join("outside"));
+    let args = [
+        "replace",
+        "tex",
+        "--recursive",
+        "--kind",
+        "data",
+        "--out",
+        out,
+        "--overwrite",
+    ];
+    let first = run(root, &args, 0);
+    assert_eq!(first.0.lines().count(), 1);
+    assert!(root.join("outside/sub/x.dds").exists());
+    assert_eq!(run(root, &args, 0), first);
+    assert!(!root.join("outside/result").exists());
+}
+
+#[test]
+fn output_junction_is_skipped_despite_different_case() {
+    rerun_with_output_junction("Tex/result");
+}
+
+#[test]
+fn a_junction_to_an_external_output_is_skipped() {
+    rerun_with_output_junction("outside");
+}
+
+#[test]
+fn an_invalid_unicode_name_is_reported_once() {
+    use std::os::windows::ffi::OsStringExt;
+    let d = tempfile::tempdir().unwrap();
+    let mut name: Vec<u16> = "rock".encode_utf16().collect();
+    name.push(0xd800);
+    name.extend(".dds".encode_utf16());
+    fs::write(
+        d.path().join(std::ffi::OsString::from_wide(&name)),
+        texture(255),
+    )
+    .unwrap();
+    let (_, err) = run(d.path(), &["resize", ".", "--max", "32"], 1);
+    assert!(err.contains("not valid Unicode"), "{err}");
+    assert_eq!(err.matches("rock\u{fffd}.dds").count(), 1, "{err}");
+    assert!(!d.path().join("resized").exists());
+}
+
 #[test]
 fn mip_refuses_parent_steps_after_wildcards() {
     let d = tempfile::tempdir().unwrap();
