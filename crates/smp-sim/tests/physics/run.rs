@@ -72,6 +72,68 @@ fn a_node_that_stands_still_keeps_its_stretch() {
     assert_eq!(at[tip], plain[tip]);
 }
 
+/// Seen from a stretched node, the others are where they are without the stretch.
+#[test]
+fn a_stretched_anchor_leaves_the_rest_in_place() {
+    let (mut tree, system) = strand("").unwrap();
+    let head = tree.known(HEAD).unwrap();
+    let shots = drive(
+        &tree,
+        &system,
+        1.0,
+        &Solver::default(),
+        Motion::Turn,
+        1.5,
+        60.0,
+    )
+    .unwrap();
+    let shot = shots.last().unwrap();
+    let plain = seen(&tree, &system, 1.0, shot, head);
+    tree.nodes[head].local.turn = [[1.2, 0.0, 0.0], [0.0, 1.2, 0.0], [0.0, 0.0, 1.2]];
+    let at = seen(&tree, &system, 1.0, shot, head);
+    assert_eq!(
+        [0, 1, 2].map(|i| (at[head][i][i] * 10.0).round()),
+        [12.0; 3]
+    );
+    for (a, b) in at.iter().zip(&plain).skip(head + 1) {
+        let off = (0..3)
+            .map(|i| (a[i][3] - b[i][3]).abs())
+            .fold(0.0, f32::max);
+        assert!(off < 1e-3, "{a:?} {b:?}");
+    }
+}
+
+/// A mesh with a skin in partitions, as the game wants it, through to the world: its shape is there to touch.
+#[test]
+fn a_skinned_shape_becomes_a_surface() {
+    let nif = include_bytes!("../../../nif/tests/fixtures/TestNifFile_Skinned_SE.nif");
+    let mut tree = Tree::read(&nodes(&[("NPC", [0.0; 3])]), None).unwrap();
+    let part = tree.merge(nif).unwrap();
+    let xml = "<system><bone name='BoneA'/><bone name='BoneB'><mass>1</mass><inertia x='1' y='1' z='1'/></bone>
+        <per-triangle-shape name='cylinder_1'/><per-vertex-shape name='cylinder_2'/></system>";
+    let system = build(&tree, &part, xml.as_bytes(), 1.0).unwrap();
+    let names: Vec<_> = system.meshes.iter().map(|m| &m.name[..]).collect();
+    assert_eq!(names, ["cylinder_1", "cylinder_2"], "{:?}", system.notes);
+    for m in &system.meshes {
+        assert!(!m.points.is_empty() && m.bones.len() == 2, "{}", m.name);
+    }
+    assert!(system.meshes[0]
+        .triangles
+        .as_ref()
+        .is_some_and(|t| !t.is_empty()));
+    let shots = drive(
+        &tree,
+        &system,
+        1.0,
+        &Solver::default(),
+        Motion::Run,
+        1.0,
+        60.0,
+    )
+    .unwrap();
+    assert_eq!(shots.len(), 61);
+}
+
 /// The strand's bones hang below each other, 6 units long each. `more`: what else the physics file says.
 fn strand(more: &str) -> Result<(Tree, System), String> {
     let mut tree = Tree::read(

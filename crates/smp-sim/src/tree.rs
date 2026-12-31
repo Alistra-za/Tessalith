@@ -307,6 +307,25 @@ impl<'a> File<'a> {
         })
     }
 
+    /// The physics file that the mesh's root names, as `DefaultBBP::scanBBP` looks for it: what another node has isn't seen.
+    fn physics(&self) -> Option<String> {
+        let root = *self.below(None).first()?;
+        let net = read_net(&self.header, self.bytes, root as usize).ok()?;
+        net.extra.iter().find_map(|e| {
+            let e = usize::try_from(*e).ok()?;
+            let e = nif::extra::read_extra(&self.header, self.bytes, e).ok()?;
+            let named = e
+                .name?
+                .eq_ignore_ascii_case(b"HDT Skinned Mesh Physics Object");
+            match e.value? {
+                ExtraValue::Str(s) if named && &*e.kind == "NiStringExtraData" => {
+                    Some(s.to_string())
+                }
+                _ => None,
+            }
+        })
+    }
+
     fn below(&self, block: Option<u32>) -> &[u32] {
         self.children.get(&block).map_or(&[], |c| c)
     }
@@ -415,14 +434,8 @@ impl Tree {
                     .entry(key(&f.name(block as u32)))
                     .or_insert(shape);
             }
-            if f.header.kind(block) == b"NiStringExtraData" && part.physics.is_none() {
-                let e = nif::extra::read_extra(&f.header, nif, block).ok();
-                let e = e.filter(|e| e.name.as_deref() == Some(b"HDT Skinned Mesh Physics Object"));
-                if let Some(ExtraValue::Str(s)) = e.and_then(|e| e.value) {
-                    part.physics = Some(s.to_string());
-                }
-            }
         }
+        part.physics = f.physics();
         Ok(part)
     }
 

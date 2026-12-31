@@ -190,3 +190,17 @@ fn a_bounce_and_a_rolling_friction_count() {
     assert!(plain.0.abs() < 1.0 && bounce.0 > 8.0);
     assert!(plain.1 > 4.9 && rolling.1 < 4.5);
 }
+
+/// What one world leaves behind doesn't reach another, beside it or after it.
+#[test]
+fn a_second_world_gives_the_same_numbers() {
+    let first = falls(|_, _| {}).to_bits();
+    let beside: Vec<_> = (0..4)
+        .map(|_| std::thread::spawn(|| falls(|_, _| {}).to_bits()))
+        .collect();
+    let beside: Vec<u32> = beside.into_iter().map(|t| t.join().unwrap()).collect();
+    assert_eq!(
+        (beside, falls(|_, _| {}).to_bits()),
+        (vec![first; 4], first)
+    );
+}

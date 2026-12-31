@@ -178,6 +178,6 @@ fn lines(ui: &mut egui::Ui, m: &mut MeshesModel) {
     }
     crate::ui::viewport3d::more(ui, p.notes.len(), "more note", "more notes");
     if let Some(role) = pick {
-        p.pick(ui.ctx(), role);
+        p.pick(ui.ctx(), role, m.physics_setup.male);
     }
 }

@@ -33,8 +33,12 @@ const UP: f32 = 7.0;
 const EAR: &str = "Ear";
 
 fn placed(name: i32, at: [f32; 3], children: &[i32]) -> Vec<u8> {
+    in_size(1.0, name, at, children)
+}
+
+fn in_size(size: f32, name: i32, at: [f32; 3], children: &[i32]) -> Vec<u8> {
     let turn = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
-    let w = net(name).u32(14).fs(&at).fs(&turn).f(1.0).i32(-1);
+    let w = net(name).u32(14).fs(&at).fs(&turn).f(size).i32(-1);
     let w = children
         .iter()
         .fold(w.u32(children.len() as u32), |w, c| w.i32(*c));
@@ -62,8 +66,17 @@ fn rest_pose() -> Vec<u8> {
     p.bytes()
 }
 
+/// The ear, with an extra data block.
+fn carrying(name: i32, extra: i32) -> Vec<u8> {
+    let turn = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let w = W::default().i32(name).u32(1).i32(extra).i32(-1);
+    let w = w.u32(14).fs(&[0.0, 0.0, 3.0]).fs(&turn).f(1.0).i32(-1);
+    w.u32(0).u32(0).0
+}
+
 /// Head (1) at 120, One (2) to Three (4) and the ear (10) below it, and a triangle (5) with a corner on each of the three.
-/// Its last one hangs on another node named "three" (11), and a skin takes the first of a name.
+/// Its last one hangs on another node named "three" (11), and a skin takes the first of a name. The head has another size
+/// here than in the skeleton, whose head it becomes. The ear has a physics file too, which the game doesn't look at.
 fn hair(names_physics: bool, head: &str) -> Vec<u8> {
     let mut n = Nif::new(100);
     let [root, head, one, two, three, shape] =
@@ -71,10 +84,14 @@ fn hair(names_physics: bool, head: &str) -> Vec<u8> {
     let [ear, twin] = [EAR, "three"].map(|s| n.string(s));
     let named = n.string("HDT Skinned Mesh Physics Object");
     let xml = n.string(&XML.replace('/', "\\"));
+    let other = n.string("SKSE\\Plugins\\other.xml");
     let below = [0.0, 0.0, -6.0];
-    let extra: &[i32] = if names_physics { &[12] } else { &[] };
+    let extra: &[i32] = if names_physics { &[13] } else { &[] };
     n.block("NiNode", scenes::node(root, extra, &[1, 5]));
-    n.block("NiNode", placed(head, [0.0, 0.0, 120.0], &[2, 10, 11]));
+    n.block(
+        "NiNode",
+        in_size(1.5, head, [0.0, 0.0, 120.0], &[2, 10, 11]),
+    );
     n.block("NiNode", placed(one, [0.0, -5.0, -6.0], &[3]));
     n.block("NiNode", placed(two, below, &[4]));
     n.block("NiNode", placed(three, below, &[]));
@@ -102,8 +119,9 @@ fn hair(names_physics: bool, head: &str) -> Vec<u8> {
     n.block("NiSkinData", w.0);
     n.block("BSLightingShaderProperty", lsp(0, 9));
     n.block("BSShaderTextureSet", texset(&["textures\\red.dds"]));
-    n.block("NiNode", placed(ear, [0.0, 0.0, 3.0], &[]));
+    n.block("NiNode", carrying(ear, 12));
     n.block("NiNode", placed(twin, [0.0, 40.0, 0.0], &[]));
+    n.block("NiStringExtraData", W::default().i32(named).i32(other).0);
     if names_physics {
         n.block("NiStringExtraData", W::default().i32(named).i32(xml).0);
     }
@@ -138,6 +156,9 @@ struct Stand {
     cmds: Receiver<V3Cmd>,
     /// The height that the ear was sent to last.
     ear: f32,
+    /// Loads get no answer yet; the last one.
+    slow: bool,
+    loading: Option<u64>,
 }
 
 impl Stand {
@@ -190,6 +211,8 @@ impl Stand {
             m,
             cmds,
             ear: 0.0,
+            slow: false,
+            loading: None,
         }
     }
 
@@ -205,15 +228,16 @@ impl Stand {
                     tip = Some(std::array::from_fn(|k| bones[2][k][3]));
                     self.ear = bones[3][2][3];
                 }
-                V3Cmd::Load { id, .. } | V3Cmd::LoadParsed { id, .. } => {
-                    self.m.v3.handle(V3Reply::Loaded {
-                        id,
-                        report: Default::default(),
-                        bounds: Some(([0.0; 3], 1.0)),
-                    });
-                }
+                V3Cmd::Load { id, .. } | V3Cmd::LoadParsed { id, .. } => self.loading = Some(id),
                 _ => {}
             }
+        }
+        if let Some(id) = self.loading.take_if(|_| !self.slow) {
+            self.m.v3.handle(V3Reply::Loaded {
+                id,
+                report: Default::default(),
+                bounds: Some(([0.0; 3], 1.0)),
+            });
         }
         tip
     }
@@ -326,15 +350,54 @@ fn play_moves_the_bones_and_restart_begins_again() {
     assert!(s.played(60) > 0.1);
 }
 
+/// The turn isn't over before anyone has seen it.
+#[test]
+fn time_stands_still_until_the_view_has_loaded() {
+    let mut s = Stand::new(|_| {});
+    s.frame(0.0);
+    s.slow = true;
+    s.m.open_physics();
+    let t = Instant::now();
+    while !s.m.physics.as_ref().unwrap().ready() {
+        assert!(t.elapsed() < Duration::from_secs(60) && s.error().is_empty());
+        s.frame(0.0);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(s.played(120), 0.0);
+    s.slow = false;
+    s.frame(0.0);
+    assert!(s.played(120) > 2.0);
+}
+
+/// Another profile is chosen and not scanned yet: the mesh on screen is still one of the old.
+#[test]
+fn the_files_come_from_the_load_order_of_the_scan() {
+    let mut s = Stand::new(|put| {
+        put("..", "profiles/Other/modlist.txt", Some(b"+A\n"));
+    });
+    s.frame(0.0);
+    s.m.use_instance(s.d.path().to_path_buf(), "Other".into());
+    s.m.open_physics();
+    s.settle();
+    assert_eq!(s.error(), "");
+    let p = s.m.physics.as_ref().unwrap();
+    let found = p.files[Role::Skeleton as usize].as_deref().unwrap();
+    assert!(
+        same(found, &s.own("B", &format!("{FEMALE}.nif"))),
+        "{found:?}"
+    );
+}
+
 #[test]
 fn wind_blows_the_strand() {
     let (mut s, _) = Stand::open(|_| {});
     let calm = s.played(50);
+    // Not the other way round: a restart takes the wind along by itself.
+    s.restart();
+    s.settle();
     s.m.physics_setup.wind = 1.0;
     let setup = s.m.physics_setup.clone();
     s.m.physics.as_mut().unwrap().set_wind(&setup);
-    s.restart();
-    s.settle();
     let windy = s.played(50);
     assert!((calm - windy).abs() > 0.5, "{calm} {windy}");
 }
@@ -364,7 +427,13 @@ fn closing_or_another_content_ends_it() {
 fn a_mesh_without_the_bone_it_hangs_on_moves_too() {
     let (mut s, tips) = Stand::open(|put| put("A", "meshes/hair.nif", Some(&hair(true, "Wig"))));
     assert_eq!(s.error(), "");
-    assert!(tips.len() == 1 && off(tips[0]) < 0.01, "{tips:?}");
+    // The wig is a node of its own, so its size counts here: one and a half times as far from the head.
+    let from = |t: &[f32; 3]| {
+        (0..3)
+            .map(|k| (t[k] - [0.0, -7.5, 93.0][k]).abs())
+            .sum::<f32>()
+    };
+    assert!(tips.len() == 1 && from(&tips[0]) < 0.01, "{tips:?}");
     assert!(s.played(120) > 2.0);
 }
 
@@ -483,10 +552,10 @@ fn a_missing_file_can_be_chosen() {
     std::fs::create_dir_all(&mine).unwrap();
     std::fs::write(mine.join("rest.hkx"), rest_pose()).unwrap();
     std::fs::write(mine.join("strand.xml"), physics()).unwrap();
-    let mut choose = |role: Role, file: &str| {
+    let choose = |s: &mut Stand, role: Role, file: &str| {
         let p = s.m.physics.as_ref().unwrap();
         p.picker.set_backend(Arc::new(Answer(mine.join(file))));
-        p.pick(&egui::Context::default(), role);
+        p.pick(&egui::Context::default(), role, false);
         let t = Instant::now();
         while s.m.physics.as_ref().unwrap().picker.busy() {
             assert!(t.elapsed() < Duration::from_secs(60), "no answer");
@@ -496,10 +565,13 @@ fn a_missing_file_can_be_chosen() {
         (tips.len(), s.error().to_string())
     };
     assert_eq!(
-        choose(Role::Pose, "rest.hkx"),
+        choose(&mut s, Role::Pose, "rest.hkx"),
         (0, "This mesh names no physics file. Choose one.".into())
     );
-    assert_eq!(choose(Role::Physics, "strand.xml"), (1, String::new()));
+    assert_eq!(
+        choose(&mut s, Role::Physics, "strand.xml"),
+        (1, String::new())
+    );
     // The male skeleton has places of its own; the physics file stays chosen.
     s.m.set_physics_actor(true);
     s.settle();
@@ -509,9 +581,26 @@ fn a_missing_file_can_be_chosen() {
         "{}",
         s.error()
     );
+    // An answer for the actor who was there before the switch.
+    let p = s.m.physics.as_ref().unwrap();
+    p.picker
+        .set_backend(Arc::new(Answer(mine.join("rest.hkx"))));
+    p.pick(&egui::Context::default(), Role::Pose, true);
     s.m.set_physics_actor(false);
+    let t = Instant::now();
+    while s.m.physics.as_ref().unwrap().picker.busy() {
+        assert!(t.elapsed() < Duration::from_secs(60), "no answer");
+        std::thread::sleep(Duration::from_millis(1));
+    }
     s.settle();
-    assert!(s.error().contains(&hkx.replace('/', "\\")), "{}", s.error());
+    let gone = hkx.replace('/', "\\");
+    assert!(s.error().contains(&gone), "{}", s.error());
+    // What was chosen counts until the physics is closed.
+    assert_eq!(choose(&mut s, Role::Pose, "rest.hkx"), (1, String::new()));
+    s.m.close_physics();
+    s.m.open_physics();
+    s.settle();
+    assert!(s.error().contains(&gone), "{}", s.error());
 }
 
 fn window(m: MeshesModel, w: f32) -> Harness<'static, MeshesModel> {
@@ -565,7 +654,7 @@ fn the_controls_fit_the_centre_column() {
 
 /// Pictures of a real mesh in motion, to look at. `SDC_SMP_DATA`: a folder laid out like Data with a skeleton in it,
 /// `SDC_SMP_MESH`: the end of the mesh's path, `SDC_SMP_XML`: its physics file if it names none that is there,
-/// `SDC_SMP_OUT`: where the pictures go.
+/// `SDC_SMP_OUT`: where the pictures go. `SDC_SMP_MALE`, set to anything: on the male skeleton.
 #[test]
 #[ignore = "needs the owner's mod files and a D3D11 device"]
 fn real_meshes_are_drawn_in_motion() {
@@ -623,11 +712,15 @@ fn real_meshes_are_drawn_in_motion() {
     };
     wait(&mut h, 2.0);
     h.state_mut().open_physics();
+    if var("SDC_SMP_MALE").is_some() {
+        h.state_mut().set_physics_actor(true);
+    }
     wait(&mut h, 2.0);
     if let Some(xml) = var("SDC_SMP_XML") {
         let p = h.state().physics.as_ref().unwrap();
         p.picker.set_backend(Arc::new(Answer(xml)));
-        p.pick(&h.ctx, Role::Physics);
+        let male = h.state().physics_setup.male;
+        p.pick(&h.ctx, Role::Physics, male);
         wait(&mut h, 2.0);
     }
     let p = h.state().physics.as_ref().unwrap();

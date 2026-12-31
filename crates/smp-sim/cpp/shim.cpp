@@ -2,6 +2,7 @@
 // commit 30e86530e, src/hdtSkinnedMesh/hdtSkinnedMeshWorld.cpp, without threads. Collision is the plugin's own code,
 // in vendor/fsmp.
 #include "hdtDispatcher.h"
+#include "LinearMath/btCpuFeatureUtility.h"
 #include "hdtSkinnedMeshAlgorithm.h"
 #include "hdtSkinnedMeshShape.h"
 #include "hdtStiffSpringConstraint.h"
@@ -280,6 +281,8 @@ SmWorld* sm_new() {
 	[[maybe_unused]] static const bool once = [] {
 		gDisableDeactivation = true;
 		btSetTaskScheduler(btGetSequentialTaskScheduler());
+		// It keeps its answer without a lock, and picks the solver by it.
+		btCpuFeatureUtility::getCpuFeatures();
 		return true;
 	}();
 	return new SmWorld;

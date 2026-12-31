@@ -564,6 +564,11 @@ pub struct MeshesModel {
     pub picker: super::picker::Picker,
     pub store_path: Option<PathBuf>,
     pub target: Option<ScanTarget>,
+    /// What the running scan reads, and what the list on screen was scanned from. After a start the settings say it.
+    #[cfg(feature = "physics")]
+    reading: Option<ScanTarget>,
+    #[cfg(feature = "physics")]
+    scanned: Option<ScanTarget>,
     pub mods: Vec<ModRow>,
     /// What the list names as its scan; filled by `reload`, `None` while `mods` is empty.
     scan_source: Option<(ScanSource, String)>,
@@ -805,6 +810,10 @@ impl MeshesModel {
             target: None,
             mods: vec![],
             scan_source: None,
+            #[cfg(feature = "physics")]
+            reading: None,
+            #[cfg(feature = "physics")]
+            scanned: None,
             selected_mod: None,
             nifs: Arc::default(),
             filter: NifFilter::All,
@@ -946,6 +955,10 @@ impl MeshesModel {
             (_, _, Some(f)) => Some(ScanTarget::Folder(f.clone())),
             _ => None,
         };
+        #[cfg(feature = "physics")]
+        {
+            self.scanned = self.target.clone();
+        }
         if let Some((root, profile)) = detected {
             if s.instance.as_ref() != Some(&root) && s.folder.is_none() {
                 self.dialog = Some(MeshesDialog::Mo2 { root, profile });
@@ -1179,6 +1192,10 @@ impl MeshesModel {
         if self.banner == Some(Banner::PgpRunning) {
             self.banner = None;
         }
+        #[cfg(feature = "physics")]
+        {
+            self.reading = self.target.clone();
+        }
         let cancel = Arc::new(AtomicBool::new(false));
         self.cancel = Some(cancel.clone());
         (self.unsettled_before, self.store_unsettled) = (self.store_unsettled, true);
@@ -1281,6 +1298,10 @@ impl MeshesModel {
         self.store_untouched = false;
         match r {
             Ok(report) => {
+                #[cfg(feature = "physics")]
+                {
+                    self.scanned = self.reading.take();
+                }
                 self.scan_rev += 1;
                 self.status = report_summary(&report);
                 let incomplete = report

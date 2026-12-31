@@ -474,7 +474,12 @@ pub fn places(
 /// keeps a stretched turn, as the game keeps it; what the plugin writes has none.
 pub fn seen(tree: &Tree, system: &System, scale: f32, shot: &Shot, anchor: usize) -> Vec<Mat3x4> {
     let at = places(tree, system, scale, shot, true);
-    let from = at[anchor].inverse();
+    // Without a stretch: `inverse` takes only turns that are 1 long.
+    let from = Place {
+        at: at[anchor].rigid(),
+        scale: at[anchor].scale,
+    }
+    .inverse();
     let sized = |n: &Place| {
         let p = from.then(n);
         let mut m = matrix(&p.rigid());
@@ -487,7 +492,7 @@ pub fn seen(tree: &Tree, system: &System, scale: f32, shot: &Shot, anchor: usize
     let moved: HashSet<usize> = moved.map(|b| b.node).collect();
     let tree = posed(tree, shot);
     let of = |n: usize| {
-        if n == anchor || moved.contains(&n) {
+        if moved.contains(&n) {
             return sized(&at[n]);
         }
         let s = tree.spot(n, scale);

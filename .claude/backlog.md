@@ -5,12 +5,14 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-251
+- Next number: bug-254
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-253 | 2026-12-31 | nif/physics deep review | M7, M9, M12 | smp-sim with odd files: an unnamed node below a swinging bone is drawn with it; the centre and radius of a skin's sphere aren't checked for numbers; a number like `+010` is read as octal, the plugin takes it as decimal. In the standalone smp-sim first (Note QF2). | Minor, edge case | smp-sim/src/tree.rs, smp-sim/src/markup.rs | open |
+| bug-252 | 2026-12-31 | nif/physics deep review | M8 | The clock of the wind's gusts also runs while there is no wind and never starts over; the plugin's stands still then and starts over at 4096 s. Only the phase of the gusts differs. In the standalone smp-sim first, against the recordings (Note QF2). | Minor, normal use | smp-sim/src/drive.rs `Sim::frame` | open |
 | bug-250 | 2026-12-30 | nif/physics review 2 | 5 | Edit on a losing SE copy whose editable source is an LE copy keeps the SE copy in the 3D frame, beside "LE mesh: no 3D preview". Smallest fix: `open_edit_in` clears the view when the session has no content. | Minor, edge case | gui/src/model/meshes/nif_edit.rs `open_edit_in` | open |
 | bug-249 | 2026-12-30 | nif/physics review 1 | 7 | A loose file whose folder can't be looked at (access denied) counts as not there, so `sdc nif` and the Meshes physics take the next mod's copy without a word. Smallest fix: `Sources::find` and `near` ask for the metadata and pass on every error but "not found". | Important, edge case | gui/src/nif_cmd/sources.rs `find`, `near` | open |
 | bug-248 | 2026-12-30 | NB-22 review 2 | N4 | `nif render --pose` counts vertices without weight (at 0, 0, 0) into the frame, so the mesh is drawn a little smaller; 134 of the game's shapes have such vertices. | Minor, edge case | nif/src/geom/bstrishape.rs | open |

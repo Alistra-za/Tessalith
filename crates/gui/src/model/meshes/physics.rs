@@ -8,7 +8,7 @@ use crate::model::viewport3d::{read_file, Content, FileSource, MeshSpec, V3State
 use crate::nif_cmd::worn::Worn;
 use crate::nif_cmd::Lookup;
 use eframe::egui;
-use nif::graph::{mul, world};
+use nif::graph::{mul, world, Mat3x4};
 use nif::header::Header;
 use nif::motion::Pose;
 use nif::net::read_net;
@@ -71,14 +71,14 @@ impl Role {
     }
 }
 
-/// What stays when another mesh is picked.
+/// What stays when another mesh is picked, but for the files.
 #[derive(Debug, Clone)]
 pub struct Setup {
     pub male: bool,
     pub motion: Motion,
     /// As a weather has it, 0 to 1. It blows from ahead of the actor who starts.
     pub wind: f32,
-    /// By `Role`: chosen by hand, in place of what the game loads. The physics file belongs to one mesh and isn't kept.
+    /// By `Role`: chosen by hand, in place of what the game loads. Closing the physics gives them up.
     picks: [Option<PathBuf>; 3],
 }
 
@@ -162,7 +162,8 @@ impl Physics {
         let _ = self.asks.send(Ask::Wind(setup.wind));
     }
 
-    pub fn pick(&self, ctx: &egui::Context, role: Role) {
+    /// `male`: whose skeleton is worn now.
+    pub fn pick(&self, ctx: &egui::Context, role: Role, male: bool) {
         let start = self.files[role as usize].as_deref();
         let start = start.and_then(|p| Some(p.parent()?.to_path_buf()));
         let spec = PickerSpec {
@@ -175,13 +176,14 @@ impl Physics {
             start_candidates: start.into_iter().collect(),
         };
         self.picker
-            .request(ctx, PickerPurpose::Physics(role), None, spec);
+            .request(ctx, PickerPurpose::Physics(role, male), None, spec);
     }
 }
 
 impl MeshesModel {
     /// Reads what the shown mesh needs and holds it still at the start of its motion.
     pub fn open_physics(&mut self) {
+        self.physics_setup.picks = [None, None, None];
         self.run_physics(None);
     }
 
@@ -208,7 +210,8 @@ impl MeshesModel {
         };
         let job = Job {
             mesh: mesh.clone(),
-            lookup: match &self.target {
+            // Not `target`: that may be chosen since, and the mesh is of the scan.
+            lookup: match &self.scanned {
                 Some(ScanTarget::Mo2 { root, profile }) => Lookup {
                     mo2: Some(root.clone()),
                     profile: Some(profile.clone()),
@@ -289,9 +292,14 @@ impl MeshesModel {
             return;
         };
         for picked in p.picker.take() {
-            let (PickerPurpose::Physics(role), Some(path)) = (picked.purpose, picked.path) else {
+            let (PickerPurpose::Physics(role, male), Some(path)) = (picked.purpose, picked.path)
+            else {
                 continue;
             };
+            // The other actor's bones, asked for before the switch.
+            if role != Role::Physics && male != self.physics_setup.male {
+                continue;
+            }
             self.physics = Some(p);
             self.physics_setup.picks[role as usize] = Some(path);
             return self.run_physics(self.physics_file());
@@ -325,7 +333,8 @@ impl MeshesModel {
             p.playing = false;
             p.places = None;
         }
-        if p.playing {
+        // Nobody sees what passes before the view has loaded.
+        if p.playing && self.v3.has_loaded() {
             p.due += dt;
             let steps = ((p.due * FPS) as u32).min(MOST_STEPS);
             // One request at a time: a slow simulation runs slowly and nothing piles up.
@@ -352,6 +361,13 @@ struct Job {
 
 /// Nobody listens any more.
 struct Gone;
+
+/// With sides of this length.
+fn sized(m: &Mat3x4, size: f32) -> Mat3x4 {
+    let long = |k: usize| m.iter().map(|row| row[k] * row[k]).sum::<f32>().sqrt();
+    let by: [f32; 3] = std::array::from_fn(|k| size / long(k).max(f32::MIN_POSITIVE));
+    m.map(|[x, y, z, at]| [x * by[0], y * by[1], z * by[2], at])
+}
 
 fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), String> {
     if !smp_sim::runs_here() {
@@ -380,8 +396,7 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
                 (hit.path, hit.bytes)
             }
         };
-        // The next `say` ends the thread when nobody listens.
-        let _ = say(Told::File(role, path.clone()));
+        say(Told::File(role, path.clone())).map_err(|_| "nobody listens")?;
         Ok((path, bytes))
     };
     let actor = |role: Role| {
@@ -397,12 +412,21 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
         return Err("This mesh names no physics file. Choose one.".into());
     }
     let (path, xml) = read(Role::Physics, named.unwrap_or_default())?;
-    let patterns = shared(&worn.folders(PATTERNS))?;
+    // A folder that can't be read matters only to a file that uses it.
+    let patterns = match xml.windows(8).any(|w| w == b"<pattern") {
+        true => shared(&worn.folders(PATTERNS))?,
+        false => vec![],
+    };
+    // It may hold the lists of many archives.
+    drop(worn);
     let system = build_with(&tree, &part, &xml, &patterns, 1.0)
         .map_err(|e| format!("{}: {e}", path.display()))?;
 
     let header = Header::parse(&bytes).map_err(|e| e.to_string())?;
     let parsed = job.mesh.parse(&bytes);
+    if parsed.le_mesh {
+        return Err("This is an LE mesh now, which the 3D view doesn't show.".into());
+    }
     let rig = Rig::new(&header, &bytes, &parsed);
     // The mesh's nodes that the actor has, each with its place in the tree. By name what a skin hangs on, as physics
     // finds it, and what the merge passes over.
@@ -435,7 +459,9 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
         .local
         .get(&block)
         .ok_or("a node without a place")?;
-    let rest = world(&rig.graph, block, rest);
+    // As the actor has it: the mesh may have it in another size, and `seen` leaves a stretch out.
+    let size = |node: usize| tree.place(node, 1.0).scale;
+    let rest = sized(&world(&rig.graph, block, rest), size(near));
 
     let notes = system.notes.iter().chain(&rig.notes).cloned().collect();
     let nif = Arc::new(parsed);
@@ -464,7 +490,10 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
             // From the first one, before anything has moved.
             let rest = *base.get_or_insert_with(|| match near == anchor {
                 true => rest,
-                false => mul(&rest, &seen(&tree, &system, 1.0, &shot, near)[anchor]),
+                false => {
+                    let at = seen(&tree, &system, 1.0, &shot, near)[anchor];
+                    sized(&mul(&rest, &at), size(anchor))
+                }
             });
             let at = seen(&tree, &system, 1.0, &shot, anchor);
             let mut graph = rig.graph.clone();

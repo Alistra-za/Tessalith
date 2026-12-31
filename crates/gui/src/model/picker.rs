@@ -45,7 +45,7 @@ pub enum PickerPurpose {
     ArchiveCreateExclude(u64),
     /// The Meshes view's physics: one of the files it needs.
     #[cfg(feature = "physics")]
-    Physics(super::meshes::physics::Role),
+    Physics(super::meshes::physics::Role, bool),
 }
 
 /// The file picker of the HDRI background: the title and the filter it opens with.
@@ -551,7 +551,7 @@ impl AppModel {
             | PickerPurpose::ArchiveCreateDest(_)
             | PickerPurpose::ArchiveCreateExclude(_) => {}
             #[cfg(feature = "physics")]
-            PickerPurpose::Physics(_) => {}
+            PickerPurpose::Physics(..) => {}
         }
     }
 }
