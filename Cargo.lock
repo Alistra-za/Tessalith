@@ -3254,6 +3254,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "skrifa",
+ "smp-sim",
  "tempfile",
  "toml",
  "toml_edit",

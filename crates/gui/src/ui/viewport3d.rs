@@ -478,7 +478,7 @@ pub fn image(ui: &mut egui::Ui, v: &mut Viewport3d) -> egui::Response {
 }
 
 /// Says how many lines of a list that stops at [`MAX_LISTED`] are not shown.
-fn more(ui: &mut egui::Ui, n: usize, one: &str, many: &str) {
+pub(super) fn more(ui: &mut egui::Ui, n: usize, one: &str, many: &str) {
     if n > MAX_LISTED {
         ui.weak(format!("and {}", counted(n - MAX_LISTED, one, many)));
     }

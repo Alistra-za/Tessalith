@@ -118,11 +118,9 @@ impl Sources {
             return Ok(Some(hit));
         }
         let rel = PathBuf::from(game);
-        let folder = match &mesh.packed {
-            None => data_folder(&mesh.path),
-            Some((a, _)) => a.path().parent().map(Path::to_path_buf),
-        };
-        let loose = folder.map(|f| f.join(&rel)).filter(|p| p.is_file());
+        let loose = own_folder(mesh)
+            .map(|f| f.join(&rel))
+            .filter(|p| p.is_file());
         if let Some(path) = loose {
             return Ok(Some(Input::found(path, rel)));
         }
@@ -135,6 +133,14 @@ impl Sources {
             Some(&i) => Input::packed(archive, i).map(Some).map_err(|e| e.1),
             None => Ok(None),
         }
+    }
+
+    /// The folders `game` of the load order and of the mesh's own mod, the one that wins last.
+    #[cfg(feature = "physics")]
+    pub fn folders(&self, mesh: &Input, game: &str) -> Vec<PathBuf> {
+        let own = own_folder(mesh).filter(|o| !self.roots.contains(o));
+        let all = own.iter().chain(self.roots.iter().rev());
+        all.map(|r| r.join(game)).filter(|f| f.is_dir()).collect()
     }
 
     /// The archive at `path`, opened once for the run.
@@ -281,6 +287,14 @@ impl Sources {
             }
             None
         }
+    }
+}
+
+/// The Data folder of the mod that `mesh` is in.
+fn own_folder(mesh: &Input) -> Option<PathBuf> {
+    match &mesh.packed {
+        None => data_folder(&mesh.path),
+        Some((a, _)) => a.path().parent().map(Path::to_path_buf),
     }
 }
 

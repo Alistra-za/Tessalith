@@ -53,6 +53,8 @@ target\x86_64-pc-windows-msvc\release\tessalith.exe
 
 To build only one of them, use `cargo build --release -p sdc` or `cargo build --release -p sdc-gui`. `sdc --version` lists the encoder libraries that were linked in.
 
+`cargo build --release -p sdc-gui --features physics` builds a `tessalith.exe` that also shows SMP hair and cloth in motion in the Meshes view (**Physics** under the 3D frame). It compiles about 80 more C++ files, needs a processor with AVX2 and FMA to run the physics, and is not in the released program.
+
 ### Workspace layout
 
 | Crate | Role |
@@ -65,6 +67,7 @@ To build only one of them, use `cargo build --release -p sdc` or `cargo build --
 | `crates/gui` | The GUI, `tessalith.exe` (Cargo package `sdc-gui`). |
 | `crates/render3d` | Direct3D 11 renderer for the GUI's 3D set preview and mesh view. |
 | `crates/modscan`, `crates/nif`, `crates/esp`, `crates/vfs`, `crates/pgpsim` | Mod scanning: MO2 resolution, BSA archives, NIF meshes, ESP plugins, PGPatcher simulation. |
+| `crates/smp-sim` | SMP hair and cloth physics (Bullet and Faster HDT-SMP), for the feature `physics` of `sdc-gui`. Empty without it. |
 
 ### Encoder pins
 

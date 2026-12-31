@@ -61,6 +61,8 @@ impl MeshesModel {
     /// Previews TXST `formid` on shape `block` (None: the NIF's own textures again). Err, with nothing changed,
     /// in Edit (the 3D view shows the edit session) or when the TXST is not in the latest scan.
     pub fn set_txst(&mut self, block: u32, formid: Option<u32>) -> Result<(), String> {
+        #[cfg(feature = "physics")]
+        self.close_physics();
         let Some(Content::Mesh(spec)) = self.v3.content() else {
             return Err("Close Edit to preview texture sets".into());
         };

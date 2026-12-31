@@ -25,7 +25,7 @@ if ($freeGb -lt 20) { "Stopped: $freeGb GB free on the build drive (CLAUDE.md, D
 if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = 4 }
 
 New-Item -ItemType Directory -Force $Out | Out-Null
-$logs = 'progress', 'fmt', 'clippy-all', 'clippy', 'render3d-alone', 'test', 'avx512', 'render', 'doc-dupes', 'doc-lint', 'index-lint', 'decisions-archive', 'doc-markers'
+$logs = 'progress', 'fmt', 'clippy-all', 'clippy', 'render3d-alone', 'physics-clippy', 'test', 'physics', 'physics-window', 'avx512', 'render', 'doc-dupes', 'doc-lint', 'index-lint', 'decisions-archive', 'doc-markers'
 foreach ($name in $logs + @(Get-ChildItem -LiteralPath "$top/tools" -Filter '*.tests.ps1' -File | ForEach-Object { "selftest-$($_.BaseName)" })) {
     $path = Join-Path $Out "$name.txt"
     if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path }
@@ -50,11 +50,14 @@ Step fmt { cargo fmt --all --check }
 Step clippy-all { cargo clippy --offline --workspace --all-targets -- -D warnings }
 Step clippy { cargo clippy --offline --workspace -- -D warnings }
 Step render3d-alone { cargo check --offline -p render3d }
+Step physics-clippy { cargo clippy --offline -p smp-sim -p sdc-gui --all-targets --features sdc-gui/physics -- -D warnings }
 if ($failed) {
     'Tests skipped: fix fmt, clippy and the render3d check first.'
-    foreach ($s in 'test', 'avx512', 'render') { Note "$s skipped (an earlier step failed)" }
+    foreach ($s in 'test', 'physics', 'physics-window', 'avx512', 'render') { Note "$s skipped (an earlier step failed)" }
 } else {
     Step test { cargo test --offline --workspace --no-fail-fast -- --skip render_ --skip render:: --test-threads=4 }
+    Step physics { cargo test --offline -p smp-sim --features native }
+    Step physics-window { cargo test --offline -p sdc-gui --features physics --test it physics:: }
     Step avx512 {
         $env:SDC_TEST_AVX512 = '1'
         try { cargo test --offline -p encoders-sys -p sdc --test level_identity --test bc6h --test target --test bc6h_refine }

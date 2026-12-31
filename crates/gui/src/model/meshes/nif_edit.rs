@@ -3700,7 +3700,7 @@ fn block_count(b: &[u8]) -> u32 {
 }
 
 /// A new `Content::Parsed` key: every load of edited bytes is a new load (R10).
-fn next_key() -> u64 {
+pub(super) fn next_key() -> u64 {
     static KEY: AtomicU64 = AtomicU64::new(1);
     KEY.fetch_add(1, Ordering::Relaxed)
 }
