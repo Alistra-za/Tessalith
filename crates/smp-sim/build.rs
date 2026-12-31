@@ -1,5 +1,6 @@
-//! Bullet, the plugin's files and the shim, with the compiler settings of the plugin's release (read from its .pdb): Bullet's
-//! files /fp:fast, the others /fp:precise, all AVX2 and /O2 in every profile. Other settings change the numbers.
+//! Bullet, the plugin's files and the shim, with the compiler settings of the plugin's release (read from its .pdb): AVX2 and
+//! /O2 in every profile, or the numbers change. One differs: the release has Bullet's files with /fp:fast, but built so by
+//! MSVC 14.52 points fall through plates (Note QF2).
 //!
 //! Nothing at all without the feature `native`.
 #[cfg(feature = "native")]
@@ -51,7 +52,10 @@ mod native {
         for d in ["LinearMath", "BulletCollision", "BulletDynamics"] {
             sources(&Path::new("vendor/bullet3/src").join(d), &mut files);
         }
-        compiler().flag("/fp:fast").files(files).compile("smbullet");
+        compiler()
+            .flag("/fp:precise")
+            .files(files)
+            .compile("smbullet");
     }
 }
 
