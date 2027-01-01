@@ -73,6 +73,7 @@ fn scan_of(shapes: Vec<ShapeRow>) -> NifScan {
         shapes,
         problems: vec![],
         index3d: Default::default(),
+        textures: vec![],
     }
 }
 
@@ -298,7 +299,7 @@ fn schema_v3_rebuilds_old_databases_and_sets_pragmas() {
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
     assert_eq!(v, modscan::store::SCHEMA_VERSION);
-    assert_eq!(v, 10);
+    assert_eq!(v, 11);
     let n: i64 = c
         .query_row("SELECT count(*) FROM shape", [], |r| r.get(0))
         .unwrap();
@@ -1486,4 +1487,40 @@ fn texture_paths_lists_winners_by_substring_sorted_and_limited() {
     assert_eq!(s.texture_paths("rock", 1).unwrap(), ["textures/a/rock.dds"]);
     assert_eq!(s.texture_paths("%", 10).unwrap(), ["textures/d/r%ck.dds"]);
     assert_eq!(s.texture_paths("", 10).unwrap().len(), 4);
+}
+
+/// A filled database of the released version 10 is dropped and built again, and says no scan has run.
+#[test]
+fn a_filled_version_10_database_is_rebuilt() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("v10.db");
+    {
+        let c = rusqlite::Connection::open(&p).unwrap();
+        c.execute_batch(include_str!("fixtures/schema_v10.sql"))
+            .unwrap();
+        c.execute_batch(
+            "INSERT INTO path VALUES (1, 'meshes/a.nif');
+             INSERT INTO origin VALUES (1, 0, 'Data', 'x', NULL, 0, 1, NULL, NULL);
+             INSERT INTO model_ref VALUES (1, 1, 1, 0, 1);
+             INSERT INTO alt_tex VALUES (1, 1, 1, 0, 'S', 2, 2, -1);
+             PRAGMA user_version = 10;",
+        )
+        .unwrap();
+    }
+    let s = Store::open(&p).unwrap();
+    assert_eq!(
+        s.scan_outcome().unwrap(),
+        modscan::facts::ScanOutcome::Never
+    );
+    let n: i64 = s
+        .conn()
+        .query_row(
+            "SELECT (SELECT count(*) FROM path) + (SELECT count(*) FROM origin)
+                  + (SELECT count(*) FROM model_ref) + (SELECT count(*) FROM alt_tex)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(s.mesh_records().unwrap(), []);
 }

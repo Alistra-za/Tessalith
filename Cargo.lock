@@ -2011,6 +2011,7 @@ dependencies = [
  "esp",
  "modscan",
  "nif",
+ "pgpsim",
  "rayon",
  "rusqlite",
  "serde_json",

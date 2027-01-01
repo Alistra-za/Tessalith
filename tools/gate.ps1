@@ -50,7 +50,7 @@ Step fmt { cargo fmt --all --check }
 Step clippy-all { cargo clippy --offline --workspace --all-targets -- -D warnings }
 Step clippy { cargo clippy --offline --workspace -- -D warnings }
 Step render3d-alone { cargo check --offline -p render3d }
-Step physics-clippy { cargo clippy --offline -p smp-sim -p sdc-gui --all-targets --features sdc-gui/physics -- -D warnings }
+Step physics-clippy { cargo clippy --offline -p smp-sim -p sdc-gui --all-targets --features physics -- -D warnings }
 if ($failed) {
     'Tests skipped: fix fmt, clippy and the render3d check first.'
     foreach ($s in 'test', 'physics', 'physics-window', 'avx512', 'render') { Note "$s skipped (an earlier step failed)" }

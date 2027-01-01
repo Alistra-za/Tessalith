@@ -2,6 +2,7 @@
 //! traversal in `read.rs`; xEdit `wbMATO`: DATA is 11 f32 (falloff scale/bias, noise UV scale, material UV scale,
 //! projection xyz, normal dampener, single-pass colour rgb) then a u32 flags field.
 use crate::read::{each_sub, group_records, record_data, sig_at, top_groups, u32_at, HEADER};
+use crate::FLAG_DELETED;
 
 /// The DATA bytes a usable MATO needs (11 f32 and the flags word), and where the flags word starts.
 pub(crate) const DATA_LEN: usize = 48;
@@ -19,7 +20,7 @@ pub struct MatoData {
     pub flags: u32,
 }
 
-/// The DATA of the MATO record whose EDID equals `edid` (ASCII case-insensitive); the first one with at least 48
+/// The DATA of the MATO record, deleted ones passed over, whose EDID equals `edid` (ASCII case-insensitive); the first one with at least 48
 /// bytes of DATA wins. `None` when there is no such record or the plugin is malformed anywhere the walk goes: a bad
 /// group or record size, a bad compressed record, or a subrecord that runs past its record (even after EDID and DATA).
 pub fn mato_data(plugin: &[u8], edid: &str) -> Option<MatoData> {
@@ -34,9 +35,12 @@ pub fn mato_data(plugin: &[u8], edid: &str) -> Option<MatoData> {
     top_groups(plugin, from, |g| match g {
         Err(_) => bad = true,
         Ok(g) if g.top && &g.label == b"MATO" => {
-            group_records(plugin, g.start, g.end, 0, true, &mut |r| match r {
+            group_records(plugin, g.start, g.end, 0, |_| true, &mut |r| match r {
                 Err(_) => bad = true,
-                Ok((p, rend)) if &sig_at(plugin, p) == b"MATO" => {
+                Ok((p, rend))
+                    if &sig_at(plugin, p) == b"MATO"
+                        && u32_at(plugin, p + 8) & FLAG_DELETED == 0 =>
+                {
                     match record_data(plugin, p, rend) {
                         Ok(data) => match record(&data, edid) {
                             Some(d) => found = found.or(d),

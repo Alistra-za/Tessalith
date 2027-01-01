@@ -1,6 +1,6 @@
 //! The walk (spec §2.1): TES4, then top-level groups; a group whose label is not a wanted type is skipped by its
-//! size, and so is every nested group inside a wanted one.
-use crate::{records, PluginFacts, Rec, FLAG_COMPRESSED};
+//! size, and so is every nested group inside a wanted one, except a CELL group's block and sub-block groups.
+use crate::{records, PluginFacts, Rec, FLAG_COMPRESSED, FLAG_DELETED};
 use std::borrow::Cow;
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::io::Read;
@@ -131,14 +131,14 @@ pub(crate) fn top_groups(b: &[u8], from: usize, mut f: impl FnMut(Result<TopGrou
 }
 
 /// The records of one group body, `start..end`, as `Ok((record start, record end))` (header included). A nested group is
-/// skipped by its size, or entered (up to `MAX_DEPTH` levels) when `enter_nested`. A fault is delivered as
+/// skipped by its size, or entered (up to `MAX_DEPTH` levels) when `enter` takes its group type. A fault is delivered as
 /// `Err("offset 0x…: message")` and ends the group being walked (not its parent). Never panics.
 pub(crate) fn group_records(
     b: &[u8],
     start: usize,
     end: usize,
     depth: usize,
-    enter_nested: bool,
+    enter: fn(u32) -> bool,
     f: &mut impl FnMut(Result<(usize, usize), String>),
 ) {
     let mut p = start;
@@ -158,14 +158,14 @@ pub(crate) fn group_records(
                 )));
                 return;
             }
-            if enter_nested {
+            if enter(u32_at(b, p + 12)) {
                 if depth >= MAX_DEPTH {
                     f(Err(format!(
                         "offset {p:#x}: groups nested deeper than {MAX_DEPTH}"
                     )));
                     return;
                 }
-                group_records(b, p + HEADER, p + size, depth + 1, true, f);
+                group_records(b, p + HEADER, p + size, depth + 1, enter, f);
             }
             p += size;
             continue;
@@ -224,6 +224,8 @@ pub(crate) struct Room {
     refused: bool,
     bytes: usize,
     bytes_refused: bool,
+    /// Fixed-width fields of the record being read that had another width: (subrecord, its width).
+    pub(crate) widths: Vec<([u8; 4], usize)>,
 }
 
 impl Room {
@@ -313,6 +315,7 @@ fn parse_capped(name: &str, b: &[u8], caps: Caps) -> PluginFacts {
             refused: false,
             bytes: caps.bytes,
             bytes_refused: false,
+            widths: vec![],
         },
         records_full: false,
     };
@@ -320,7 +323,7 @@ fn parse_capped(name: &str, b: &[u8], caps: Caps) -> PluginFacts {
         Err(e) => out.fault(e),
         Ok(g) => {
             if g.top && records::wanted(&g.label) {
-                walk_group(b, g.start, g.end, &mut out);
+                walk_group(b, g.start, g.end, &g.label, &mut out);
             }
         }
     });
@@ -328,10 +331,18 @@ fn parse_capped(name: &str, b: &[u8], caps: Caps) -> PluginFacts {
 }
 
 /// The records of one wanted top-level group, `start..end`. A fault ends this group, never the plugin.
-fn walk_group(b: &[u8], start: usize, end: usize, f: &mut Out) {
-    // WRLD children and any other nested group are not wanted (spec §2.1): skipped by size.
-    group_records(b, start, end, 0, false, &mut |r| match r {
-        Ok((p, rend)) => read_record(b, p, rend, f),
+fn walk_group(b: &[u8], start: usize, end: usize, label: &[u8; 4], f: &mut Out) {
+    // Interior cells lie in block (2) and sub-block (3) groups; their reference groups, WRLD children and any other
+    // nested group are not wanted (spec §2.1): skipped by size.
+    // shortcut: exterior cells' XWEM is not read (the NB-28 count found none); enter WRLD children if a list has some.
+    let cells = label == b"CELL";
+    let enter: fn(u32) -> bool = match cells {
+        true => |ty| matches!(ty, 2 | 3),
+        false => |_| false,
+    };
+    group_records(b, start, end, 0, enter, &mut |r| match r {
+        Ok((p, rend)) if !cells || sig_at(b, p) == *b"CELL" => read_record(b, p, rend, f),
+        Ok(_) => {}
         Err(e) => f.fault(e),
     });
 }
@@ -349,6 +360,19 @@ fn read_record(b: &[u8], p: usize, rend: usize, f: &mut Out) {
     }
     let sig = sig_at(b, p);
     let formid = u32_at(b, p + 12);
+    let mut rec = Rec {
+        local_formid: formid,
+        sig,
+        edid: None,
+        payload: Default::default(),
+    };
+    // The header alone says so: a deleted record keeps its place, so that the copy before it does not come back, even
+    // when its body cannot be read.
+    if u32_at(b, p + 8) & FLAG_DELETED != 0 {
+        rec.payload.deleted = true;
+        f.facts.records.push(rec);
+        return;
+    }
     let data = match record_data(b, p, rend) {
         Ok(d) => d,
         Err(e) => {
@@ -356,14 +380,16 @@ fn read_record(b: &[u8], p: usize, rend: usize, f: &mut Out) {
             return;
         }
     };
-    let mut rec = Rec {
-        local_formid: formid,
-        sig,
-        edid: None,
-        payload: Default::default(),
-    };
     let (was_cut, bytes_were_cut) = (f.room.refused, f.room.bytes_refused);
-    if let Err(at) = records::read(&mut rec, &data, &mut f.room) {
+    let read = records::read(&mut rec, &data, &mut f.room);
+    for (sub, n) in std::mem::take(&mut f.room.widths) {
+        f.fault(format!(
+            "offset {p:#x}: {} {formid:08X}: {} is {n} bytes, not 4",
+            sig_str(&sig),
+            sig_str(&sub)
+        ));
+    }
+    if let Err(at) = read {
         f.fault(format!(
             "offset {p:#x}: {} {formid:08X}: subrecord at +{at:#x} runs past the record",
             sig_str(&sig)
@@ -372,7 +398,7 @@ fn read_record(b: &[u8], p: usize, rend: usize, f: &mut Out) {
     if f.room.refused && !was_cut {
         let max = f.caps.entries;
         f.fault(format!(
-            "offset {p:#x}: more than {max} model paths and alternate textures; the rest are left out"
+            "offset {p:#x}: more than {max} model paths, texture paths, links and alternate textures; the rest are left out"
         ));
     }
     if f.room.bytes_refused && !bytes_were_cut {

@@ -59,12 +59,12 @@ fn shape(block: u32, name: &str, index3d: u32) -> ShapeView {
     }
 }
 
-fn swap(name: &str, txst: u32, edid: &str, index: i32) -> ShapeSwap {
+fn swap(name: &str, txst: u32, edid: &str, index: impl Into<Option<i32>>) -> ShapeSwap {
     ShapeSwap {
         shape_name: name.into(),
         txst_formid: txst,
         txst_edid: (txst != 0).then(|| edid.into()),
-        index,
+        index: index.into(),
     }
 }
 
@@ -165,7 +165,6 @@ fn each_card_has_its_dropdown_and_plugin_overrides_flag_a_missing_index() {
 /// shape whatever its index, on no other shape, and Plugin overrides names the field.
 #[test]
 fn arma_skin_textures_go_to_the_skin_tint_shapes() {
-    use modscan::plugin_store::SKIN_TEXTURE;
     let mut m = model();
     let mut body = shape(3, "BaseShape", 0);
     body.shader_type = Some(5);
@@ -175,7 +174,7 @@ fn arma_skin_textures_go_to_the_skin_tint_shapes() {
     let mut skin = arma(
         0x200,
         "00UBE_NakedTorso",
-        vec![swap("", DIRT, "SkinBodyFemale", SKIN_TEXTURE)],
+        vec![swap("", DIRT, "SkinBodyFemale", None)],
     );
     skin.model_slot = 3;
     m.plugin_uses = vec![skin];
@@ -203,12 +202,11 @@ fn arma_skin_textures_go_to_the_skin_tint_shapes() {
 
 #[test]
 fn a_skin_texture_on_a_mesh_without_skin_shapes_is_flagged() {
-    use modscan::plugin_store::SKIN_TEXTURE;
     let mut m = model();
     m.plugin_uses = vec![arma(
         0x200,
         "Torso",
-        vec![swap("", DIRT, "SkinBodyMale", SKIN_TEXTURE)],
+        vec![swap("", DIRT, "SkinBodyMale", None)],
     )];
     let mut h = harness(m);
     h.run();

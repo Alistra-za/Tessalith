@@ -20,6 +20,17 @@ pub(crate) const MATCH_KEYS: [&str; 8] = [
     "match1", "match2", "match3", "match4", "match5", "match6", "match7", "match8",
 ];
 
+/// A `matchN` value as the slot string is compared with it: `textures\` prepended unless it starts with exactly that
+/// (case-sensitive), then lower-cased [TP:204-217, 499-532]. Empty stays empty.
+pub(crate) fn match_path(v: &str) -> String {
+    let want = if v.is_empty() || v.starts_with("textures\\") {
+        v.to_string()
+    } else {
+        format!("textures\\{v}")
+    };
+    want.to_ascii_lowercase()
+}
+
 /// A string-valued key; any other JSON type counts as absent here (`simulate` reports wrong types).
 pub(crate) fn str_of<'a>(e: &'a Map<String, Value>, k: &str) -> Option<&'a str> {
     e.get(k).and_then(Value::as_str)
@@ -42,18 +53,12 @@ pub(crate) fn tex_name(e: &Map<String, Value>, slots: &[String; 9]) -> Option<St
     if str_of(e, "path_contains").is_some_and(|v| icontains(&pre0, v)) {
         return Some(pre0);
     }
-    // matchN: the full slot path, "textures\" prepended to the value unless it starts with exactly
-    // "textures\" (case-sensitive check), then lower-cased; N = 1..8 (the code loops i < 8) [TP:204-217, 499-532].
+    // matchN: the full slot path ([`match_path`]); N = 1..8 (the code loops i < 8).
     for ((i, slot), key) in slots.iter().enumerate().zip(MATCH_KEYS) {
         let Some(v) = str_of(e, key) else {
             continue;
         };
-        let want = if v.is_empty() || v.starts_with("textures\\") {
-            v.to_string()
-        } else {
-            format!("textures\\{v}")
-        };
-        if !slot.is_empty() && want.to_ascii_lowercase() == *slot {
+        if !slot.is_empty() && match_path(v) == *slot {
             return Some(tex_base_slot(slot, i));
         }
     }
