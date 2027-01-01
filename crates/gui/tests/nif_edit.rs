@@ -1883,6 +1883,8 @@ fn in_game_and_back_keeps_the_session_and_shows_every_edit() {
 )]
 #[path = "../../nif/tests/builder/mod.rs"]
 mod builder;
+#[path = "../../esp/tests/common/mod.rs"]
+mod esps;
 use builder::scenes;
 use eframe::egui;
 use egui::accesskit::Role as AkRole;
@@ -25438,4 +25440,47 @@ fn dragging_a_tangent_handle_up_stores_its_slope() {
             assert!((v - want).abs() < 0.01, "{handle}: {i} {v} != {want}");
         }
     }
+}
+
+/// bug-261: an edit that can't close keeps its mesh over a reload, whose records are the new scan's, even after a
+/// scan that did not list the mesh.
+#[test]
+fn a_rescan_reads_the_new_records_of_an_edit_it_keeps() {
+    let d = instance("+A\n");
+    put(d.path(), "mods/A/meshes/x.nif", Some(&lit_shapes(1)));
+    let esm = |edid: &str| {
+        let model = esps::sub(b"MODL", &esps::zstr("x.nif"));
+        let stat = esps::rec(b"STAT", 0xDEF, &[esps::edid(edid), model]);
+        esps::plugin(esp::FLAG_ESM, &[], &[esps::top(b"STAT", &[stat])])
+    };
+    put(d.path(), "Game/Data/Skyrim.esm", Some(&esm("Old")));
+    let mut m = MeshesModel::new(Some(d.path().join("scan.db")), MeshesSettings::default());
+    m.procs = sdc_gui::model::meshes::no_procs;
+    scan_and_select(&mut m, d.path());
+    let named = |m: &MeshesModel| -> Vec<Option<String>> {
+        m.plugin_uses.iter().map(|u| u.edid.clone()).collect()
+    };
+    assert_eq!(named(&m), [Some("Old".to_string())], "premise");
+    m.open_edit();
+    std::fs::write(d.path().join("nif-edits"), b"block autosave").unwrap();
+    gloss(&mut m, 12.5);
+    let rescan = |m: &mut MeshesModel, modlist: &str| {
+        put(
+            d.path(),
+            "profiles/Default/modlist.txt",
+            Some(modlist.as_bytes()),
+        );
+        run_scan_with(m, sdc_gui::model::meshes::no_procs, false);
+        let t = Instant::now();
+        while m.rows_loading() {
+            assert!(t.elapsed() < Duration::from_secs(60), "rows did not land");
+            std::thread::sleep(Duration::from_millis(5));
+            m.poll();
+        }
+        assert!(m.scan_completed && m.edit.is_some(), "{:?}", m.error);
+    };
+    rescan(&mut m, "-A\n");
+    put(d.path(), "Game/Data/Skyrim.esm", Some(&esm("Newer")));
+    rescan(&mut m, "+A\n");
+    assert_eq!(named(&m), [Some("Newer".to_string())]);
 }

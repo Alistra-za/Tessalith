@@ -8,6 +8,9 @@ use modscan::store::ShapeView;
 use render3d::ShapeId;
 use std::sync::Arc;
 
+/// Why a new set can't be picked while the store is unsettled: its records may be another scan's.
+pub(crate) const PICK_UNSETTLED: &str = "Texture sets can be picked after a completed scan";
+
 /// One TXST plugin records assign to a shape.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TxstChoice {
@@ -63,8 +66,12 @@ impl MeshesModel {
     }
 
     /// Previews TXST `formid` on shape `block` (None: the NIF's own textures again). Err, with nothing changed,
-    /// in Edit (the 3D view shows the edit session) or when the TXST is not in the latest scan.
+    /// in Edit (the 3D view shows the edit session), when the TXST is not in the latest scan, or for a new pick while
+    /// the store is unsettled.
     pub fn set_txst(&mut self, block: u32, formid: Option<u32>) -> Result<(), String> {
+        if formid.is_some() && !self.store_settled() {
+            return Err(PICK_UNSETTLED.into());
+        }
         #[cfg(feature = "physics")]
         self.close_physics();
         let Some(Content::Mesh(spec)) = self.v3.content() else {

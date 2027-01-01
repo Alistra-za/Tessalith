@@ -44,6 +44,17 @@ pub enum ScanError {
     Interrupted(Vec<std::path::PathBuf>),
 }
 
+impl ScanError {
+    /// `self` from before the store was touched: [`ScanError::NotStarted`], but `Busy` stays, since the scan that
+    /// holds the lock is changing the store.
+    fn untouched(self) -> ScanError {
+        match self {
+            ScanError::Busy => self,
+            e => ScanError::NotStarted(Box::new(e)),
+        }
+    }
+}
+
 fn join_paths(p: &[std::path::PathBuf]) -> String {
     p.iter()
         .map(|p| p.display().to_string())

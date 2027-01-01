@@ -446,6 +446,8 @@ pub struct Store {
     /// The running scan's interning map (ruling R6). Ids stay valid only because every write failure ends the scan;
     /// a caller that retries a failed chunk must clear the map.
     pub(crate) intern: Option<Interner>,
+    /// See [`Store::replaced`].
+    replaced: bool,
 }
 
 pub(crate) fn path_id(c: &Connection, p: &str) -> rusqlite::Result<i64> {
@@ -1190,6 +1192,21 @@ fn clamp_of(modes: &[i64]) -> Option<ClampEvidence> {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Store, ScanError> {
+        Self::open_or_rebuild(path, &mut false)
+    }
+
+    /// [`Store::open`] for a scan: an error that left the stored scan results as they were is
+    /// [`ScanError::NotStarted`] (`Busy` stays). That says nothing of every file on disk, such as a leftover `-wal`.
+    /// One after an unreadable store began to be moved aside is bare.
+    pub fn open_to_scan(path: &Path) -> Result<Store, ScanError> {
+        let mut moved = false;
+        Self::open_or_rebuild(path, &mut moved).map_err(|e| match moved {
+            true => e,
+            false => e.untouched(),
+        })
+    }
+
+    fn open_or_rebuild(path: &Path, moved: &mut bool) -> Result<Store, ScanError> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
@@ -1210,12 +1227,23 @@ impl Store {
         let _lock = ScanLock::take(path.to_str(), OPEN_LOCK_WAIT)?;
         // Decided again under the lock, as create and rebuild are (FS-C124): another open may have moved the file
         // aside and built a store meanwhile, and that store is opened, not moved.
+        let replaced = |mut s: Store| {
+            s.replaced = true;
+            s
+        };
         let r = Self::open_store(path, true);
         if !unreadable(&r) {
-            return r;
+            return r.map(replaced);
         }
+        // Set before the move, which can fail with part of the set already gone.
+        *moved = true;
         move_set_aside(path).map_err(|e| cannot_rebuild(&e))?;
-        Self::open_store(path, true)
+        Self::open_store(path, true).map(replaced)
+    }
+
+    /// This open replaced a store that was there: another schema version was rebuilt, or an unreadable file moved aside.
+    pub fn replaced(&self) -> bool {
+        self.replaced
     }
 
     /// `open` without the unreadable-file recovery. An absent database is created and built under the scan lock.
@@ -1267,6 +1295,7 @@ impl Store {
         conn.execute_batch(
             "PRAGMA temp_store = MEMORY; PRAGMA cache_size = -65536; PRAGMA mmap_size = 268435456;",
         )?;
+        let mut replaced = false;
         if v != SCHEMA_VERSION {
             let tx = conn.unchecked_transaction()?;
             let tables: Vec<String> = {
@@ -1276,6 +1305,8 @@ impl Store {
                 let v = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
                 v
             };
+            // A new file has none.
+            replaced = !tables.is_empty();
             for t in tables {
                 tx.execute_batch(&format!("DROP TABLE IF EXISTS \"{t}\""))?;
             }
@@ -1287,6 +1318,7 @@ impl Store {
             conn,
             cold: false,
             intern: None,
+            replaced,
         })
     }
 
@@ -1312,6 +1344,7 @@ impl Store {
             conn,
             cold: false,
             intern: None,
+            replaced: false,
         })
     }
 

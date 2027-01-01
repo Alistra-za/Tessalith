@@ -132,20 +132,29 @@ fn read_text(p: &Path) -> std::io::Result<Option<String>> {
     }
 }
 
+const ARCHIVE_KEYS: [&str; 2] = ["sResourceArchiveList", "sResourceArchiveList2"];
+
 /// Archive-list entries of `Skyrim.ini` + `SkyrimCustom.ini` in `dir` (later file wins per key); `None` when no
 /// file there defines either key.
 fn ini_lists_in(dir: &Path) -> std::io::Result<Option<Vec<String>>> {
-    let mut inis = vec![];
-    for f in ["skyrim.ini", "skyrimcustom.ini"] {
-        inis.extend(read_ini(&dir.join(f))?);
-    }
-    Ok(lists_of(&inis))
+    let custom = read_ini(&dir.join("skyrimcustom.ini"))?;
+    // A custom file that sets both keys leaves the other nothing to say, readable or not.
+    let both = custom
+        .as_ref()
+        .is_some_and(|i| ARCHIVE_KEYS.iter().all(|k| i.get("Archive", k).is_some()));
+    let base = match both {
+        true => None,
+        false => read_ini(&dir.join("skyrim.ini"))?,
+    };
+    Ok(lists_of(
+        &base.into_iter().chain(custom).collect::<Vec<_>>(),
+    ))
 }
 
 fn lists_of(inis: &[Ini]) -> Option<Vec<String>> {
     let mut any = false;
     let mut out = vec![];
-    for key in ["sResourceArchiveList", "sResourceArchiveList2"] {
+    for key in ARCHIVE_KEYS {
         let mut val = None;
         for ini in inis {
             if let Some(v) = ini.get("Archive", key) {
@@ -290,7 +299,7 @@ mod tests {
     fn ini_lists_read_past_a_bom_and_an_ansi_byte() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(
-            d.path().join("Skyrim.ini"),
+            d.path().join("skyrim.ini"),
             b"\xEF\xBB\xBF[Archive]\nsResourceArchiveList=A.bsa, B.bsa\n[Other]\nsName=Caf\xE9\n",
         )
         .unwrap();
