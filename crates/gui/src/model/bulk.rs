@@ -1693,7 +1693,13 @@ fn members_in(
             continue;
         };
         for k in &v.members {
-            let fits = kind.is_none() || m.item(k).and_then(super::sets::slot_of) == kind;
+            let fits = match kind {
+                None => true,
+                Some(slot) if v.is_group() => {
+                    v.slots.get(&slot).and_then(|f| f.item()) == Some(k.as_str())
+                }
+                Some(_) => m.item(k).and_then(super::sets::slot_of) == kind,
+            };
             if fits && seen.insert(k.as_str()) {
                 out.push(k.clone());
             }
@@ -2536,12 +2542,32 @@ pub fn kind_chips(m: &AppModel, set_keys: &[String]) -> Vec<KindChip> {
 fn chips_in(m: &AppModel, by_key: &ByKey<'_>, set_keys: &[String]) -> Vec<KindChip> {
     let mut seen = std::collections::HashSet::new();
     let mut all: Vec<String> = vec![];
+    let mut groups = std::collections::BTreeMap::new();
     let mut by_kind: Vec<(SlotKind, Vec<String>, usize)> =
         SlotKind::ALL.into_iter().map(|k| (k, vec![], 0)).collect();
     for s in set_keys {
         let Some(v) = by_key.get(s.as_str()) else {
             continue;
         };
+        if v.is_group() {
+            for key in &v.members {
+                if seen.insert(key.as_str()) {
+                    all.push(key.clone());
+                }
+            }
+            for (&kind, fill) in &v.slots {
+                let Some(key) = fill.item() else { continue };
+                let c = groups.entry(kind).or_insert_with(|| KindChip {
+                    kind: Some(kind),
+                    label: v.slot_label(kind).into(),
+                    members: vec![],
+                    sets_with: 0,
+                });
+                c.members.push(key.into());
+                c.sets_with += 1;
+            }
+            continue;
+        }
         let mut hit = vec![false; by_kind.len()];
         for k in &v.members {
             if !seen.insert(k.as_str()) {
@@ -2573,6 +2599,7 @@ fn chips_in(m: &AppModel, by_key: &ByKey<'_>, set_keys: &[String]) -> Vec<KindCh
             sets_with,
         },
     ));
+    chips.extend(groups.into_values());
     chips
 }
 
@@ -3191,6 +3218,30 @@ impl AppModel {
         kind: SlotKind,
     ) -> (Vec<MenuEntry>, std::sync::Arc<LinkRows>) {
         let mut links = std::sync::Arc::default();
+        if let SlotKind::Group(..) = kind {
+            let mut menu = vec![];
+            if let Some(key) = v.slots.get(&kind).and_then(|f| f.item()) {
+                menu.push(self.show_entry(key));
+            } else {
+                links = self.slot_link_rows(v, kind);
+                menu.push(MenuEntry {
+                    action: MenuAction::FromOwnFiles,
+                    label: "Move a matching file here".into(),
+                    disabled: self.sets_read_only_reason().or_else(|| {
+                        links
+                            .1
+                            .is_empty()
+                            .then(|| "No other file has this ending.".into())
+                    }),
+                });
+            }
+            menu.push(MenuEntry {
+                action: MenuAction::FromAnotherSet,
+                label: "Borrow from another set".into(),
+                disabled: Some(super::sets::GROUP_SLOTS.into()),
+            });
+            return (menu, links);
+        }
         // The XPMF maps have no PGPatcher slot, so no slot command, borrow or lock.
         let Some(n) = kind.slot_number() else {
             return (vec![], links);
@@ -3209,7 +3260,7 @@ impl AppModel {
             .get(&kind)
             .is_some_and(super::sets::SlotFill::is_filled);
         let mut menu = if game {
-            links = self.slot_link_rows(v, &views, n);
+            links = self.slot_link_rows(v, kind);
             self.slot_command_entries(v, &links, kind, n, &off)
         } else if empty && (v.skin || v.shared) {
             self.skin_slot_entries(v, &views, kind, &off)
@@ -3348,6 +3399,7 @@ impl AppModel {
         }
         let links: Vec<MenuEntry> = views
             .iter()
+            .filter(|o| !o.is_group())
             .flat_map(|o| o.members.iter().map(move |k| (o, k)))
             .filter_map(|(o, k)| {
                 let it = self.item(k).filter(|i| slot_of(i) == Some(kind))?;
@@ -3384,12 +3436,7 @@ impl AppModel {
     /// The rows of the menu's two link lists, which link game slot `n` of `v` to a file: other sets', then this set's own.
     /// Kept until something they read changes: an open menu asks each frame, and the rows take a walk over every set's
     /// members and a path for each one listed. The click checks again (`set_slot_command`).
-    fn slot_link_rows(
-        &self,
-        v: &super::sets::SetView,
-        views: &[super::sets::SetView],
-        n: u8,
-    ) -> std::sync::Arc<LinkRows> {
+    fn slot_link_rows(&self, v: &super::sets::SetView, kind: SlotKind) -> std::sync::Arc<LinkRows> {
         let key = (
             self.full_plan_pending(),
             self.generation,
@@ -3402,10 +3449,38 @@ impl AppModel {
             self,
             |c| {
                 let (id, at, k, rows) = c.slot_link_rows.as_ref()?;
-                (*id == v.id && *at == n && *k == key).then(|| rows.clone())
+                (*id == v.id && *at == kind && *k == key).then(|| rows.clone())
             },
-            |c, rows| c.slot_link_rows = Some((v.id.clone(), n, key, rows)),
-            || std::sync::Arc::new(self.build_slot_link_rows(v, views, n)),
+            |c, rows| c.slot_link_rows = Some((v.id.clone(), kind, key, rows)),
+            || {
+                if let Some(n) = kind.game_slot() {
+                    return std::sync::Arc::new(self.build_slot_link_rows(
+                        v,
+                        &super::sets::views(self),
+                        n,
+                    ));
+                }
+                let mut moves = vec![];
+                for i in &self.items {
+                    if !matches!(
+                        i.kind,
+                        super::items::ItemKind::Packed | super::items::ItemKind::Helper
+                    ) && v.incoming(self, i) == Some(kind)
+                        && !v.members.contains(&i.key)
+                    {
+                        moves.push(MenuEntry {
+                            label: i.key.clone(),
+                            disabled: None,
+                            action: MenuAction::SlotMove {
+                                set: v.id.clone(),
+                                kind,
+                                item: i.key.clone(),
+                            },
+                        });
+                    }
+                }
+                std::sync::Arc::new((vec![], moves))
+            },
         )
     }
 
@@ -3419,6 +3494,7 @@ impl AppModel {
         let members: Vec<(&super::sets::SetView, &String, &TextureItem)> = views
             .iter()
             .filter(|o| !same_id(&o.id, id))
+            .filter(|o| !o.is_group())
             .flat_map(|o| o.members.iter().map(move |k| (o, k)))
             .filter_map(|(o, k)| {
                 let it = self

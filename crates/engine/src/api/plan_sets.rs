@@ -2041,6 +2041,7 @@ impl Engine {
                     bake: baking.contains(&set.key),
                     recipes: packed.reports.remove(&set.key).unwrap_or_default(),
                     shader: pick,
+                    shader_name: group.map(|g| g.group.name.clone()),
                     warnings,
                 },
             );

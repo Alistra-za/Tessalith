@@ -97,12 +97,16 @@ pub fn slot_type_label(kind: SlotKind, pbr: bool, skin: bool, rfaos: bool) -> &'
         SlotKind::DetailNormal => "Detail normal",
         SlotKind::SkinWet => "Skin wet",
         SlotKind::SkinDetail => "Skin detail",
+        SlotKind::Group(..) => "Group map",
     }
 }
 
 /// `slot_type_label` for `kind` on set `v`. The resolved shader decides (an Advanced skin set takes its own column);
 /// a card with no files yet reads its saved shader; only a view with neither falls back to the member flags.
-pub fn set_slot_label(v: &SetView, kind: SlotKind) -> &'static str {
+pub fn set_slot_label(v: &SetView, kind: SlotKind) -> &str {
+    if let Some(title) = v.group_title(kind) {
+        return title;
+    }
     let document_only = v.shader.is_none() && v.key.is_empty();
     let pbr = if v.shader.is_some() {
         also::is_pbr_set(v)

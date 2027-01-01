@@ -603,11 +603,11 @@ fn check_set_shaders(
         let mode = rules.map_or_else(|| TargetId::from(target), |r| r.id.clone());
         let choices = Shader::ALL
             .iter()
-            .map(|s| s.id())
+            .map(|s| s.id().to_owned())
             .chain(
                 rules
                     .into_iter()
-                    .flat_map(|r| r.groups.iter().map(|g| g.id.as_ref())),
+                    .flat_map(|r| r.groups.iter().map(|g| format!("{} ({})", g.name, g.id))),
             )
             .collect::<Vec<_>>()
             .join(", ");

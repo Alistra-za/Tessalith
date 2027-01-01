@@ -23,7 +23,7 @@ pub(crate) struct Groups {
 pub(crate) struct Selection {
     pub(crate) pick: ShaderPick,
     pub(crate) warnings: Vec<Warning>,
-    group: Arc<Group>,
+    pub(crate) group: Arc<Group>,
     slots: HashMap<PathBuf, usize>,
 }
 
@@ -47,29 +47,71 @@ struct Reading {
     ignore: bool,
 }
 
-struct Index<'a> {
-    rules: &'a TargetRules,
-    // One entry per declared slot. Only groups sharing a new ending can be candidates.
-    endings: HashMap<String, BTreeMap<usize, usize>>,
-}
-
-impl<'a> Index<'a> {
-    fn new(rules: &'a TargetRules) -> Self {
+impl TargetRules {
+    // Keep the same reading of endings for planning, standalone validation and the window.
+    pub(crate) fn index_groups(&mut self) {
+        if self.groups.is_empty() {
+            return;
+        }
         visit!(GroupIndexes, 1);
-        let mut index = Self {
-            rules,
-            endings: HashMap::new(),
-        };
-        for (g, group) in rules.groups.iter().enumerate() {
+        for (g, group) in self.groups.iter().enumerate() {
             for (slot, s) in group.slots.iter().enumerate() {
-                index
-                    .endings
+                self.endings
                     .entry(s.suffix.to_ascii_lowercase())
                     .or_default()
                     .insert(g, slot);
             }
         }
-        index
+    }
+
+    pub fn group(&self, id: &str) -> Option<&Arc<Group>> {
+        self.groups.get(*self.group_ids.get(id)?)
+    }
+    fn cut(&self, lower: &str) -> Option<usize> {
+        lower
+            .match_indices('_')
+            .map(|(i, _)| i)
+            .find(|&i| i > 0 && self.endings.contains_key(&lower[i..]))
+    }
+    fn slots_for(
+        &self,
+        stem: &str,
+        aliases: &BTreeMap<String, String>,
+    ) -> Option<&BTreeMap<usize, usize>> {
+        if self.groups.is_empty() {
+            return None;
+        }
+        let lower = stem.to_ascii_lowercase();
+        if let Some(at) = self.cut(&lower) {
+            return self.endings.get(&lower[at..]);
+        }
+        // A built-in ending which no group mentions is not a bare file.
+        if group::split_suffix_with(stem, aliases).base.len() != stem.len()
+            || group::split_detail(stem).is_some()
+            || lower.ends_with("_wet")
+        {
+            return None;
+        }
+        self.endings.get("")
+    }
+
+    pub fn group_slot(
+        &self,
+        id: &str,
+        stem: &str,
+        aliases: &BTreeMap<String, String>,
+    ) -> Option<usize> {
+        self.slots_for(stem, aliases)?
+            .get(self.group_ids.get(id)?)
+            .copied()
+    }
+
+    /// All readings of the longest matching slot, in file order.
+    pub fn group_types(&self, stem: &str) -> impl Iterator<Item = crate::config::Subtype> + '_ {
+        self.slots_for(stem, &BTreeMap::new())
+            .into_iter()
+            .flatten()
+            .map(|(&g, &i)| self.groups[g].slots[i].st)
     }
 
     fn read(&self, f: &InputFile, ordinary: &str, aliases: &BTreeMap<String, String>) -> Reading {
@@ -80,10 +122,7 @@ impl<'a> Index<'a> {
         let detail = group::split_detail(&stem);
         let known = split.base.len() != stem.len() || detail.is_some() || lower.ends_with("_wet");
         // The first matching underscore leaves the longest ending. A slot cannot consume the whole stem.
-        let cut = lower
-            .match_indices('_')
-            .map(|(i, _)| i)
-            .find(|&i| i > 0 && self.endings.contains_key(&lower[i..]));
+        let cut = self.cut(&lower);
         let (key, end) = if let Some(at) = cut {
             let dir = f.output.parent().map(group::fold).unwrap_or_default();
             (
@@ -123,7 +162,7 @@ impl<'a> Index<'a> {
                 return false;
             }
         }
-        self.rules.groups[g]
+        self.groups[g]
             .slots
             .iter()
             .enumerate()
@@ -139,7 +178,7 @@ impl<'a> Index<'a> {
         match explicit {
             Some(SetShader::Builtin(_)) => None,
             Some(SetShader::Group(id)) => {
-                Some((*self.rules.group_ids.get(id.as_ref())?, ShaderOrigin::Set))
+                Some((*self.group_ids.get(id.as_ref())?, ShaderOrigin::Set))
             }
             None => {
                 let seed = set
@@ -188,7 +227,7 @@ impl Groups {
         let rules = inputs.rules.filter(|r| !r.groups.is_empty())?;
         let req = inputs.req;
         let aliases = inputs.registry.alias_table();
-        let index = Index::new(rules);
+        let index = rules;
         let mut original = vec![""; files.len()];
         for s in sets.iter() {
             for &i in &s.members {
@@ -288,14 +327,18 @@ impl Groups {
                         slot.suffix
                     ));
                 } else if !r.ignore && !r.ingredient {
-                    choice.warnings.push(Warning::new(
-                        Code::ShaderExtraMap,
-                        format!(
-                            "{} does not use {}. The file is still converted.",
-                            group.name,
-                            f.rel.display()
-                        ),
-                    ));
+                    let member = f.rel.file_name().unwrap_or_default().to_string_lossy();
+                    choice.warnings.push(
+                        Warning::new(
+                            Code::ShaderExtraMap,
+                            format!(
+                                "{} does not use {}. The file is still converted.",
+                                group.name,
+                                f.rel.display()
+                            ),
+                        )
+                        .with_data(serde_json::json!({"member":member,"shader":group.id.as_ref()})),
+                    );
                 }
             }
             for (i, slot) in group.slots.iter().enumerate() {
@@ -305,13 +348,16 @@ impl Groups {
                     &slot.suffix
                 };
                 match filled.get(&i) {
-                    None if slot.required => choice.warnings.push(Warning::new(
-                        Code::ShaderMissingMap,
-                        format!(
-                            "{} needs {label}. Add the map or choose another shader.",
-                            group.name
-                        ),
-                    )),
+                    None if slot.required => choice.warnings.push(
+                        Warning::new(
+                            Code::ShaderMissingMap,
+                            format!(
+                                "{} needs {label}. Add the map or choose another shader.",
+                                group.name
+                            ),
+                        )
+                        .with_data(serde_json::json!({"group_slot":i,"shader":group.id.as_ref()})),
+                    ),
                     Some(ids) if ids.len() > 1 => {
                         let paths = ids
                             .iter()

@@ -47,6 +47,10 @@ pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
     let all = views(model);
     let view = all.iter().find(|v| same_id(&v.id, &set));
     // Note RG1: a slot that follows a texture has its path in the view.
+    if view.is_some_and(|v| v.is_group()) {
+        *st = SlotCmdState::default();
+        return;
+    }
     let settings = view.map_or(&entry.settings, |v| &v.settings);
     let name = |n| view.map_or_else(|| slot_name(None, n), |v| v.slot_name(n));
     let off = model.sets_read_only_reason();

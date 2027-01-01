@@ -112,6 +112,7 @@ pub enum NewestFormat {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Group {
+    pub order: usize,
     pub id: Arc<str>,
     pub name: String,
     pub slots: Vec<Slot>,
@@ -132,6 +133,7 @@ pub struct TargetRules {
     pub base: Target,
     pub newest_format: NewestFormat,
     pub groups: Vec<Arc<Group>>,
+    pub(crate) endings: std::collections::HashMap<String, BTreeMap<usize, usize>>,
     pub(crate) group_ids: BTreeMap<Arc<str>, usize>,
     // Window write guard. Even a comment-only edit belongs to a new review.
     source_hash: [u8; 32],
@@ -525,6 +527,7 @@ fn read_groups(
             ));
         }
         result.push(Arc::new(Group {
+            order: result.len(),
             id,
             name: group.name.into_inner(),
             slots,
@@ -586,9 +589,11 @@ fn parse(id: TargetId, source: &str) -> Result<TargetRules, Problem> {
         newest_format,
         groups: Vec::new(),
         group_ids: BTreeMap::new(),
+        endings: Default::default(),
         source_hash: Sha256::digest(source).into(),
     };
     rules.groups = read_groups(text, raw.group, &mut rules)?;
+    rules.index_groups();
     Ok(rules)
 }
 

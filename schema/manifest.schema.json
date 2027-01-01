@@ -1104,7 +1104,7 @@
       "type": "string"
     },
     "ShaderOrigin": {
-      "description": "Why a set has its shader (spec §4.4). Serialises as a string: `set`, `auto:<rule id>`, `fallback`.",
+      "description": "Why a set has its shader (spec §4.4). Serialises as `set`, `auto:<rule id>` (including `auto:group`), `derived` or `fallback`.",
       "type": "string"
     },
     "ShaderPick": {

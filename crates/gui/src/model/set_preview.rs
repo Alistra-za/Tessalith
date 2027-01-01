@@ -1148,7 +1148,7 @@ pub struct SetFingerprint {
 pub fn fingerprint(m: &AppModel, target: impl Into<SetTarget>) -> Option<SetFingerprint> {
     let target = target.into();
     let all = views(m);
-    let v = all.iter().find(|v| target.matches(v))?;
+    let v = all.iter().find(|v| target.matches(v) && !v.is_group())?;
     Some(fingerprint_of(m, &target, &all, v))
 }
 
@@ -2091,6 +2091,12 @@ impl SetPreview {
         let shown = std::mem::take(&mut self.shown);
         let input = std::mem::take(&mut self.input);
         self.visible = shown;
+        if m.group_selected() {
+            self.drop_set();
+            self.visible = false;
+            self.v3.poll();
+            return;
+        }
         if !shown || !self.enabled {
             self.v3.poll();
             return;

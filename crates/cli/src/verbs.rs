@@ -193,12 +193,16 @@ fn print_event(ev: &EngineEvent) {
         EventKind::SetResolved {
             recipes,
             shader,
+            shader_name,
             warnings,
             ..
         } => {
             let shown = shader
                 .as_ref()
-                .map(|p| format!("  shader {} ({})", p.shader.id(), p.provenance))
+                .map(|p| match shader_name {
+                    Some(name) => format!("  shader {name} ({}) ({})", p.shader.id(), p.provenance),
+                    None => format!("  shader {} ({})", p.shader.id(), p.provenance),
+                })
                 .unwrap_or_default();
             out!("set {}{shown}", ev.set.as_deref().unwrap_or(""));
             for w in warnings {
@@ -888,9 +892,23 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                 continue;
             }
         };
-        let alpha = inferred_alpha(&file, explicit, explicit_policy);
+        let declared = if let (None, Some(r)) = (explicit, chosen.rules()) {
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            let mut types = r.group_types(&stem);
+            let first = types.next();
+            if types.any(|st| Some(st) != first) {
+                return Err(EngineError::Usage(format!(
+                    "{path_s}: {} uses this ending for several types. Give --subtype <type>.",
+                    r.name
+                )));
+            }
+            first
+        } else {
+            explicit
+        };
+        let alpha = inferred_alpha(&file, declared, explicit_policy);
         let alpha_min = alpha.map(|a| a.min);
-        let (st, mut note) = match explicit {
+        let (st, mut note) = match declared {
             Some(st) => (st, None),
             None => available_or_fallback(infer_subtype(path, &file, target, alpha), target, rules),
         };

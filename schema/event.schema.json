@@ -2077,7 +2077,7 @@
       "type": "string"
     },
     "ShaderOrigin": {
-      "description": "Why a set has its shader (spec §4.4). Serialises as a string: `set`, `auto:<rule id>`, `fallback`.",
+      "description": "Why a set has its shader (spec §4.4). Serialises as `set`, `auto:<rule id>` (including `auto:group`), `derived` or `fallback`.",
       "type": "string"
     },
     "ShaderPick": {
@@ -2454,6 +2454,13 @@
             }
           ],
           "description": "M6 (DECISIONS Note S): the set's shader and why it was chosen."
+        },
+        "shader_name": {
+          "description": "Display name of a shader group. The shader id stays in the pick.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "warnings": {
           "description": "SHADER-AUTO / SHADER-UNAVAILABLE, then SHADER-EXTRA-MAP / SHADER-MISSING-MAP for the set.",

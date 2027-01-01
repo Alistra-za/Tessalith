@@ -130,6 +130,7 @@ fn paths_use_forward_slashes_and_every_kind_round_trips() {
             pbr: true,
             bake: false,
             shader: None,
+            shader_name: None,
             warnings: vec![],
             recipes: vec![],
         },

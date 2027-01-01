@@ -79,7 +79,7 @@ struct Problem {
 struct Counts {
     /// The first batch and its files. An Also export's later folders are batches of their own, over the same sets.
     batch: Option<(String, usize)>,
-    shaders: BTreeMap<Option<engine::shader::SetShader>, usize>,
+    shaders: BTreeMap<Option<engine::shader::SetShader>, (usize, Option<String>)>,
     problems: BTreeMap<(Severity, Code), Problem>,
     /// A planned job (`EngineEvent::job`) and the path its `key_stem` gives: the warnings that follow name only its input.
     planned: Option<(String, PathBuf)>,
@@ -213,13 +213,18 @@ impl EventSink for Summary {
             EventKind::Warning(w) if w.code == Code::CfgFileUnmatched => {}
             EventKind::Warning(w) if shown(w) => self.counts().problem(ev, w),
             EventKind::SetResolved {
-                shader, warnings, ..
+                shader,
+                shader_name,
+                warnings,
+                ..
             } => {
                 let mut c = self.counts();
                 if c.batch.as_ref().is_some_and(|(id, _)| *id == ev.batch) {
-                    *c.shaders
+                    let count = c
+                        .shaders
                         .entry(shader.as_ref().map(|p| p.shader.clone()))
-                        .or_default() += 1;
+                        .or_insert_with(|| (0, shader_name.clone()));
+                    count.0 += 1;
                 }
                 for w in warnings.iter().filter(|w| w.severity >= Severity::Warning) {
                     c.problem(ev, w);
@@ -416,11 +421,23 @@ impl Summary {
         let mut shaders: Vec<_> = c
             .shaders
             .iter()
-            .map(|(s, n)| (s.as_ref().map_or("no shader", |s| s.id()), *n))
+            .map(|(s, (n, name))| {
+                (
+                    s.as_ref().map_or("no shader", |s| s.id()),
+                    *n,
+                    name.as_deref(),
+                )
+            })
             .collect();
-        shaders.sort_unstable_by_key(|&(id, n)| (std::cmp::Reverse(n), id));
-        let sets = shaders.iter().map(|(_, n)| n).sum();
-        let each: Vec<String> = shaders.iter().map(|(s, n)| format!("{n} {s}")).collect();
+        shaders.sort_unstable_by_key(|&(id, n, _)| (std::cmp::Reverse(n), id));
+        let sets = shaders.iter().map(|(_, n, _)| n).sum();
+        let each: Vec<String> = shaders
+            .iter()
+            .map(|(s, n, name)| match name {
+                Some(name) => format!("{n} {name} ({s})"),
+                None => format!("{n} {s}"),
+            })
+            .collect();
         let each = if each.is_empty() {
             String::new()
         } else {
@@ -1373,6 +1390,7 @@ mod tests {
             bake: false,
             recipes: vec![],
             shader: None,
+            shader_name: None,
             warnings: vec![lacks("no normal"), lacks("no diffuse")],
         };
         s.emit(&event(None, Some("out/a/iron"), kind.clone()));

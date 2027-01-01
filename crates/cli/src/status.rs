@@ -135,11 +135,16 @@ fn text(r: &StatusResult, verbose: bool, config: bool) -> String {
     ));
     let mut shaders = BTreeMap::new();
     for set in &r.sets {
-        *shaders.entry(&set.shader).or_insert(0usize) += 1;
+        *shaders
+            .entry((&set.shader, &set.shader_name))
+            .or_insert(0usize) += 1;
     }
     let groups = shaders
         .iter()
-        .map(|(s, n)| format!("{n} {s}"))
+        .map(|((s, name), n)| match name {
+            Some(name) => format!("{n} {name} ({s})"),
+            None => format!("{n} {s}"),
+        })
         .collect::<Vec<_>>()
         .join(", ");
     let excluded = r.sets.iter().filter(|s| s.excluded).count();

@@ -5188,3 +5188,332 @@ fn reencode_rewrites_current_dds() {
         "{real:?}"
     );
 }
+
+const GROUP_GAME: &str = r#"schema_version=1
+name="Moon"
+based_on="cs"
+newest_format="bc6h"
+[[group]]
+id="stone"
+name="Carved stone"
+slots=[{suffix="",type="diffuse"},{suffix="_n",type="gray",required=true},{suffix="_DetailP",type="gray",required=true}]
+[[group]]
+id="wood"
+name="Painted wood"
+slots=[{suffix="_n",type="normal",required=true},{suffix="_grain",type="gray",required=true}]
+"#;
+
+#[test]
+fn group_game_commands_name_the_group_and_export_the_window_bytes() {
+    let pair = Pair::new(|dir| {
+        let root = crate::command_check::small(dir, "target='Trial'\n", "");
+        support::flat(&root.join("textures/a/wall_detailp.png"));
+        support::flat(&root.join("textures/a/wall.png"));
+        window(&root)
+    });
+    let bin = pair.at.join("bin");
+    std::fs::create_dir_all(bin.join("targets")).unwrap();
+    for exe in ["sdc.exe", "tessalith.exe"] {
+        std::fs::copy(support::exes::stage_exes().join(exe), bin.join(exe)).unwrap();
+    }
+    std::fs::write(bin.join("targets/Trial.toml"), GROUP_GAME).unwrap();
+    let run = |args: &[&str]| {
+        ended(
+            command(
+                &bin.join("sdc.exe"),
+                &pair.root("h"),
+                &pair.at.join("app"),
+                args,
+            )
+            .output()
+            .unwrap(),
+        )
+    };
+    for args in [
+        &["inspect", ".", "--recursive"][..],
+        &["convert", ".", "--recursive", "--dry-run", "-o", "out"],
+        &["status", "."],
+        &[
+            "inspect",
+            ".",
+            "--recursive",
+            "--set",
+            "set:wall.shader=stone",
+            "--verbose",
+        ],
+    ] {
+        let (code, out, err) = run(args);
+        let msg = format!("{out}{err}");
+        assert_eq!(code, 0, "{args:?} {msg}");
+        assert!(
+            msg.contains("Carved stone") && msg.contains("(stone)"),
+            "{args:?} {msg}"
+        );
+    }
+    let (_, out, err) = run(&["inspect", ".", "--recursive", "--json"]);
+    assert!(
+        out.contains("auto:group") && out.contains("Carved stone"),
+        "{out}{err}"
+    );
+    let (_, out, err) = run(&["status", ".", "--json"]);
+    let status: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    assert_eq!(status["sets"][0]["shader"], "stone", "{out}{err}");
+    let mut m = crate::settings_tab::target_window(&pair.root("w"), &bin.join("targets"));
+    assert_eq!(press(&mut m), 0);
+    let (code, out, err) = ended(
+        command(
+            &bin.join("sdc.exe"),
+            &pair.at.join("h"),
+            &pair.at.join("app"),
+            &["export", &format!("Mod/{}", pair.name), "-o", "out"],
+        )
+        .output()
+        .unwrap(),
+    );
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains("Carved stone (stone)"),
+        "{out}{err}"
+    );
+    for file in ["wall.dds", "wall_n.dds", "wall_DetailP.dds"] {
+        let bytes = |side| std::fs::read(pair.out(side).join("textures/a").join(file)).unwrap();
+        assert!(bytes("w") == bytes("h"), "{file}");
+    }
+}
+
+fn group_window(d: &Path, saved: &str) -> AppModel {
+    let root = crate::command_check::small(d, "target='Trial'\n", saved);
+    for file in [
+        "wall.png",
+        "wall_detailp.png",
+        "wood_grain.png",
+        "other_n.png",
+    ] {
+        support::flat(&root.join("textures/a").join(file));
+    }
+    std::fs::write(d.join("Trial.toml"), GROUP_GAME).unwrap();
+    crate::settings_tab::target_window(&root, d)
+}
+
+const WALL: &str = "textures/a/wall";
+fn wall(m: &AppModel) -> sdc_gui::model::sets::SetView {
+    sdc_gui::model::sets::set_views(m)
+        .into_iter()
+        .find(|v| v.id == WALL)
+        .unwrap()
+}
+#[test]
+fn group_game_slots_keep_order_and_are_refreshed() {
+    use sdc_gui::model::sets::editor_cells;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), "");
+    let labels = |m: &AppModel| {
+        let v = wall(m);
+        editor_cells(&v)
+            .iter()
+            .map(|c| {
+                (
+                    v.slot_label(c.kind).to_string(),
+                    c.fill.item().map(str::to_owned),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let a = labels(&m);
+    assert_eq!(a.len(), 3, "{a:?}");
+    for ((title, item), end) in a.iter().zip(["the bare file", "_n", "_DetailP"]) {
+        assert!(title.contains(end) && item.is_some(), "{a:?}");
+    }
+    let text = GROUP_GAME.replace("_DetailP", "_DETAILP");
+    std::fs::write(d.path().join("Trial.toml"), text).unwrap();
+    m.replan();
+    idle_long(&mut m);
+    assert!(labels(&m)[2].0.contains("_DETAILP"));
+    m.set_shader(WALL, Some("wood".parse().unwrap()));
+    idle_long(&mut m);
+    assert!(labels(&m)[1].0.contains("_grain"));
+    m.undo();
+    idle_long(&mut m);
+    assert!(labels(&m)[2].0.contains("_DETAILP"));
+    m.set_target(engine::config::Target::Cs);
+    idle_long(&mut m);
+    assert_ne!(labels(&m), a);
+    m.set_target_id("Trial".parse().unwrap());
+    idle_long(&mut m);
+    assert!(labels(&m)[2].0.contains("_DETAILP"));
+}
+#[test]
+fn group_game_preview_and_game_slot_commands_stay_off() {
+    use sdc_gui::model::{set_preview::fingerprint, sets::SlotCommand};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), "");
+    let key = wall(&m).key;
+    m.settings.set_view_3d = true;
+    m.select_set(&key);
+    assert!(m.set_slot_command(WALL, 1, SlotCommand::Clear).is_err());
+    assert!(fingerprint(&m, key.as_str()).is_none());
+}
+#[test]
+fn group_game_repair_a_saved_choice_and_undo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(
+        d.path(),
+        "[[sets]]\nid='textures/a/wall'\nshader='absent' # keep\n",
+    );
+    assert!(m.export_hold().unwrap().contains("absent"));
+    let v = wall(&m);
+    assert_eq!(v.shader_choice.unwrap().id(), "absent");
+    m.set_shader(WALL, Some("stone".parse().unwrap()));
+    idle_long(&mut m);
+    assert_eq!(m.plan_exit_code, None, "{}", m.status_line);
+    assert_eq!(wall(&m).shader.unwrap().shader.id(), "stone");
+    m.undo();
+    idle_long(&mut m);
+    assert!(m.export_hold().unwrap().contains("absent"));
+    assert!(m.sets_doc.as_ref().unwrap().text().contains("# keep"));
+}
+#[test]
+fn group_game_drop_uses_the_ending_and_rename_keeps_it() {
+    use sdc_gui::model::sets::{editor_cells, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), "[[sets]]\nid='textures/a/wall'\nshader='wood'\n");
+    let cells = editor_cells(&wall(&m));
+    let file = m.root.as_ref().unwrap().join("textures/a/wood_grain.png");
+    assert!(m
+        .slot_menu(WALL, cells[1].kind)
+        .iter()
+        .any(|i| i.label.contains("wood_grain") && i.disabled.is_none()));
+    let drop = m.drop_file_on_slot(WALL, cells[1].kind, &[file]);
+    assert!(
+        matches!(drop.outcome, DropOutcome::Joined),
+        "{:?}",
+        drop.outcome
+    );
+    idle_long(&mut m);
+    assert!(editor_cells(&wall(&m))[1]
+        .fill
+        .item()
+        .unwrap()
+        .ends_with("wood_grain.png"));
+    m.rename_set(WALL, "textures/a/cliff").unwrap();
+    idle_long(&mut m);
+    let v = sdc_gui::model::sets::set_views(&m)
+        .into_iter()
+        .find(|v| v.id.ends_with("cliff"))
+        .unwrap();
+    assert_eq!(v.shader.unwrap().shader.id(), "wood");
+}
+
+#[test]
+fn group_game_a_diffuse_does_not_ask_for_mesh_evidence() {
+    let d = tempfile::tempdir().unwrap();
+    let m = group_window(d.path(), "");
+    let keys = m.mesh_vote_keys();
+    assert!(keys.iter().all(|k| !k.ends_with("/wall")), "{keys:?}");
+}
+#[test]
+fn group_game_an_edit_never_follows_the_pbr_shader() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), "[[sets]]\nid='textures/a/wall'\nshader='stone'\n");
+    let normal = "textures/a/wall_n.png";
+    let before = m.project.as_ref().unwrap().file_value(normal, "subtype");
+    m.set_field("textures/a/wall.png", "subtype", json!("pbr_albedo"));
+    idle_long(&mut m);
+    assert_eq!(
+        m.project.as_ref().unwrap().file_value(normal, "subtype"),
+        before
+    );
+    assert_eq!(
+        m.item(normal)
+            .unwrap()
+            .job
+            .as_ref()
+            .unwrap()
+            .profile
+            .subtype,
+        engine::config::Subtype::Gray
+    );
+    assert_eq!(wall(&m).shader.unwrap().shader.id(), "stone");
+}
+
+#[test]
+fn group_game_rename_input_preserves_the_slot() {
+    use sdc_gui::model::{bulk::MenuAction, rename::plan_rename, Dialog};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), "");
+    m.click_item("textures/a/wall_detailp.png", false, false);
+    m.run_menu(MenuAction::RenameInputs);
+    let Some(Dialog::Rename(r)) = &mut m.dialog else {
+        panic!("no dialog")
+    };
+    r.recipe.suffix = "_big".into();
+    let Some(Dialog::Rename(r)) = &m.dialog else {
+        unreachable!()
+    };
+    let plan = plan_rename(&m, r);
+    assert_eq!(plan.rows[0].new, "textures/a/wall_big_detailp.png");
+    assert_eq!(plan.rows[0].output, "textures/a/wall_big_DetailP.dds");
+}
+
+#[test]
+fn group_game_missing_map_points_to_the_right_slot() {
+    use sdc_gui::model::{bottom::problems, nav::SlotTarget, sets::editor_cells};
+    let d = tempfile::tempdir().unwrap();
+    let m = group_window(d.path(), "[[sets]]\nid='textures/a/wall'\nshader='wood'\n");
+    let v = wall(&m);
+    let slot = editor_cells(&v)[1].kind;
+    let rows = problems(&m);
+    let p = rows
+        .iter()
+        .find(|p| {
+            p.code == Some(engine::codes::Code::ShaderMissingMap) && p.text.contains("_grain")
+        })
+        .unwrap();
+    assert_eq!(p.target, Some(SlotTarget::Slot(slot)));
+    assert!(v.slot_label(slot).contains("required"));
+}
+
+#[test]
+fn group_game_a_hand_pick_is_shown_alongside_the_slot_type() {
+    use engine::config::Subtype;
+    use sdc_gui::model::{labels::type_info, sets::editor_cells};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), "");
+    m.set_field("textures/a/wall_n.png", "subtype", json!("diffuse"));
+    idle_long(&mut m);
+    let v = wall(&m);
+    let title = v.slot_label(editor_cells(&v)[1].kind);
+    for st in [Subtype::Gray, Subtype::Diffuse] {
+        assert!(title.contains(type_info(st).label), "{title}");
+    }
+}
+
+#[test]
+fn group_game_duplicate_uses_the_destination_ending() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), "[[sets]]\nid='textures/a/wall'\nshader='wood'\n");
+    let outcome = m.drop_choice("textures/a/wood_grain.png", WALL, DropChoice::Duplicate);
+    assert!(matches!(outcome, DropOutcome::Joined), "{outcome:?}");
+    idle_long(&mut m);
+    assert!(m.item("textures/a/wall_grain.png").is_some());
+}
+
+#[test]
+fn group_game_bulk_menu_keeps_two_slots_of_one_type_apart() {
+    use sdc_gui::model::bulk::{kind_chips, members_of};
+    let d = tempfile::tempdir().unwrap();
+    let m = group_window(d.path(), "");
+    let keys = [wall(&m).key];
+    let chips = kind_chips(&m, &keys);
+    assert_eq!(chips.len(), 4, "{chips:?}");
+    for (chip, end) in chips
+        .iter()
+        .skip(1)
+        .zip(["the bare file", "_n", "_DetailP"])
+    {
+        assert!(chip.label.contains(end), "{chip:?}");
+        assert_eq!(chip.members.len(), 1);
+        assert_eq!(members_of(&m, &keys, chip.kind), chip.members);
+    }
+}

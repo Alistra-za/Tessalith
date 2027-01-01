@@ -385,7 +385,14 @@ impl AppModel {
                     && !matches!(i.status, ItemStatus::PackedInto(_) | ItemStatus::Skipped(_))
             })
             .filter_map(|i| Some((i, i.job.as_ref()?)))
-            .filter(|(_, j)| j.pack.is_none() && engine::edge_evidence::qualifies(j))
+            .filter(|(_, j)| {
+                j.pack.is_none()
+                    && !j
+                        .shader
+                        .as_ref()
+                        .is_some_and(|p| p.shader.builtin().is_none())
+                    && engine::edge_evidence::qualifies(j)
+            })
             .filter(|(i, _)| {
                 let held = tables
                     .file_key(&i.key)

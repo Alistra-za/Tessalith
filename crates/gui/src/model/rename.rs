@@ -350,6 +350,7 @@ fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameR
     let views = views(m);
     let locked = locked_slots(&views);
     // The members of skin and landscape sets: their `_wet` and `_detail_n` are tails (`member_tail`).
+    let groups = m.has_shader_groups().then(|| m.view_index());
     let tails_of: HashMap<&str, Tails> = views
         .iter()
         .filter(|v| v.tails() != Tails::Plain)
@@ -374,7 +375,23 @@ fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameR
         let real_ext = split_ext(split_path(key).1).1.to_string();
         let (dir, name) = split_path(&current);
         let stem = split_ext(name).0;
-        let tail = member_tail(stem, tails, &m.suffix_aliases);
+        let group = groups
+            .as_ref()
+            .and_then(|idx| idx.of_member(key))
+            .filter(|v| v.is_group());
+        let suffix = |s: &str| {
+            let v = group?;
+            let id = v.shader.as_ref()?.shader.id();
+            v.group_suffix(v.group_kind(m.target_rules.as_ref()?.group_slot(
+                id,
+                s,
+                &m.suffix_aliases,
+            )?)?)
+        };
+        let tail = suffix(stem).map_or_else(
+            || member_tail(stem, tails, &m.suffix_aliases),
+            |end| &stem[stem.len() - end.len()..],
+        );
         let base = &stem[..stem.len() - tail.len()];
         let new = match d.typed.get(key) {
             Some(t) => {
@@ -403,11 +420,26 @@ fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameR
         }
         let new_stem = split_ext(split_path(&new).1).0.to_string();
         let aliases = &m.suffix_aliases;
-        r.kind = Some((
-            role_of(stem, tails, aliases),
-            role_of(&new_stem, tails, aliases),
-        ));
-        r.output = input_output(&new, aliases);
+        if group.is_some() {
+            let role = |s| match suffix(s) {
+                Some("") => "the bare file".to_owned(),
+                Some(end) => end.to_owned(),
+                None => "extra map".to_owned(),
+            };
+            r.kind = Some((role(stem), role(&new_stem)));
+            let end = suffix(&new_stem).unwrap_or_default();
+            r.output = format!(
+                "{}{}{end}.dds",
+                split_path(&new).0,
+                &new_stem[..new_stem.len() - end.len()]
+            );
+        } else {
+            r.kind = Some((
+                role_of(stem, tails, aliases),
+                role_of(&new_stem, tails, aliases),
+            ));
+            r.output = input_output(&new, aliases);
+        }
         r.problem = input_problem(&new, &real_ext);
         if r.problem.is_none() && r.kind.as_ref().is_some_and(|(a, b)| a != b) {
             let (a, b) = r.kind.clone().unwrap_or_default();

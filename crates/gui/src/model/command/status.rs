@@ -243,6 +243,11 @@ fn project_status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -
         sets.push(SetStatus {
             id: v.id.clone(),
             shader: shader.into(),
+            shader_name: m
+                .target_rules
+                .as_ref()
+                .and_then(|r| r.group(shader))
+                .map(|g| g.name.clone()),
             excluded: !m.view_in_run(v),
             textures,
         });

@@ -127,6 +127,9 @@ pub enum EventKind {
         /// M6 (DECISIONS Note S): the set's shader and why it was chosen.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shader: Option<crate::shader::ShaderPick>,
+        /// Display name of a shader group. The shader id stays in the pick.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shader_name: Option<String>,
         /// SHADER-AUTO / SHADER-UNAVAILABLE, then SHADER-EXTRA-MAP / SHADER-MISSING-MAP for the set.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         warnings: Vec<crate::codes::Warning>,

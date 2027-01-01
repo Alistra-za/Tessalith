@@ -396,6 +396,38 @@ pub const SCREENS: &[Screen] = &[
         dialog: true,
     },
     Screen {
+        name: "shader group card",
+        fixture: "demo",
+        open: |h| {
+            let dir = model(h)
+                .root
+                .clone()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .join("group-targets");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("moon.toml"), "schema_version=1\nname='Moon'\nbased_on='cs'\nnewest_format='bc6h'\n[[group]]\nid='stone'\nname='Carved stone'\nslots=[{suffix='',type='diffuse',required=true},{suffix='_n',type='gray'},{suffix='_DetailP',type='gray',required=true}]\n").unwrap();
+            model(h).targets_dir = Some(dir);
+            model(h).set_target_id("moon".parse().unwrap());
+            idle(h);
+            model(h).set_shader(
+                "architecture/stone/stonewall",
+                Some("stone".parse().unwrap()),
+            );
+            idle(h);
+            select_set(h, "architecture/stone/stonewall");
+        },
+        steps: &[],
+        act: None,
+        marker: &[
+            has("Carved stone"),
+            has_right_of_sets("This shader group has no 3D preview, JSON files or mesh lookup."),
+        ],
+        transient: false,
+        dialog: false,
+    },
+    Screen {
         name: "set editor",
         fixture: "demo",
         open: |h| select_set(h, "architecture/stone/stonewall"),
@@ -1208,4 +1240,37 @@ fn a_pin_command_inside_the_sets_columns_edge_is_not_the_editors() {
             "a pin command 0.5 pt inside the Sets column is the editor's (as node: {as_node})"
         );
     }
+}
+
+#[test]
+fn group_game_picker_and_filter_show_the_target_and_its_group() {
+    use egui_kittest::kittest::Queryable as _;
+    crate::app_data();
+    let d = tempfile::tempdir().unwrap();
+    let (mut h, _run) = fixtures::start("demo", d.path(), false).unwrap();
+    let screen = SCREENS
+        .iter()
+        .find(|s| s.name == "shader group card")
+        .unwrap();
+    (screen.open)(&mut h);
+    model(&mut h).sets_filter.search = "stonewall".into();
+    settle(&mut h, 5);
+    h.get_by_label("Shader for architecture/stone/stonewall")
+        .click();
+    settle(&mut h, 4);
+    // The built-ins fill the popup's first page.
+    h.get_by_label("Carved stone").scroll_to_me();
+    settle(&mut h, 10);
+    assert!(holds(&snapshot(&h), &[has("Moon"), has("Carved stone")]));
+    h.get_by_label("Auto").scroll_to_me();
+    settle(&mut h, 10);
+    h.get_by_label("Auto").click();
+    settle(&mut h, 4);
+    idle(&mut h);
+    settle(&mut h, 4);
+    h.get_by_label("Filter, Sets shader filter").click();
+    settle(&mut h, 4);
+    h.get_by_label("Carved stone 0").scroll_to_me();
+    settle(&mut h, 10);
+    assert!(holds(&snapshot(&h), &[has("Moon"), has("Carved stone 0")]));
 }

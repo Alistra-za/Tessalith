@@ -29,6 +29,8 @@ pub use super::borrowed_unused::{borrowed_unused, WarningsBySet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum SlotKind {
+    // Group and slot in file order. The numbers name a slot across a selection of sets.
+    Group(usize, usize),
     Diffuse,
     Normal,
     Emissive,
@@ -84,7 +86,7 @@ impl SlotKind {
             SlotKind::Subsurface => 8,
             SlotKind::SkinWet => 9,
             SlotKind::SkinDetail => 10,
-            SlotKind::ProjectedNoise | SlotKind::DetailNormal => return None,
+            SlotKind::ProjectedNoise | SlotKind::DetailNormal | SlotKind::Group(..) => return None,
         })
     }
     /// The slot the game has: `slot_number` up to [`LAST_GAME_SLOT`]; `None` for the XPMF maps and the skin members.
@@ -120,6 +122,7 @@ impl SlotKind {
             SlotKind::DetailNormal => "detail",
             SlotKind::SkinWet => "wet",
             SlotKind::SkinDetail => "detail_n",
+            SlotKind::Group(..) => "",
         }
     }
     /// The kind's name, with no file ending and no slot number (`numbered` adds it).
@@ -138,6 +141,7 @@ impl SlotKind {
             SlotKind::DetailNormal => "Detail normal",
             SlotKind::SkinWet => "Skin wet",
             SlotKind::SkinDetail => "Skin detail",
+            SlotKind::Group(..) => "Group map",
         }
     }
 }
@@ -460,7 +464,14 @@ pub enum MatchFrom {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GroupCard {
+    group: Arc<engine::target_file::Group>,
+    titles: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SetView {
+    pub(crate) group: Option<Arc<GroupCard>>,
     /// Note JW1: empty cells of the final linked row, in display order.
     pub empty: Vec<SlotKind>,
     /// Note JW1: the card description and last hover line, or an empty string for a full card.
@@ -839,10 +850,51 @@ pub enum Tails {
 }
 
 impl SetView {
-    pub(super) fn is_group(&self) -> bool {
+    pub fn is_group(&self) -> bool {
         self.shader
             .as_ref()
-            .is_some_and(|p| p.shader.builtin().is_none())
+            .map(|p| &p.shader)
+            .or(self.shader_choice.as_ref())
+            .is_some_and(|s| s.builtin().is_none())
+    }
+
+    pub(crate) fn group_title(&self, kind: SlotKind) -> Option<&str> {
+        let SlotKind::Group(_, i) = kind else {
+            return None;
+        };
+        self.group.as_ref()?.titles.get(i).map(String::as_str)
+    }
+
+    pub(crate) fn group_kind(&self, i: usize) -> Option<SlotKind> {
+        let g = &self.group.as_ref()?.group;
+        g.slots.get(i)?;
+        Some(SlotKind::Group(g.order, i))
+    }
+    pub(crate) fn group_suffix(&self, slot: SlotKind) -> Option<&str> {
+        let SlotKind::Group(_, i) = slot else {
+            return None;
+        };
+        Some(&self.group.as_ref()?.group.slots.get(i)?.suffix)
+    }
+    fn group_item(
+        m: &AppModel,
+        group: &engine::target_file::Group,
+        item: &TextureItem,
+    ) -> Option<SlotKind> {
+        let name = read_name(m, item);
+        let stem = Path::new(&name).file_stem()?.to_str()?;
+        let i = m
+            .target_rules
+            .as_ref()?
+            .group_slot(&group.id, stem, &m.suffix_aliases)?;
+        Some(SlotKind::Group(group.order, i))
+    }
+
+    pub(crate) fn incoming(&self, m: &AppModel, item: &TextureItem) -> Option<SlotKind> {
+        if !self.is_group() {
+            return slot_of(item);
+        }
+        Self::group_item(m, &self.group.as_ref()?.group, item)
     }
 
     pub(crate) fn cs_block(&self, kind: super::cs_pbr::Kind) -> Option<&super::cs_pbr::CsBlock> {
@@ -922,6 +974,7 @@ impl SetView {
             key,
             id,
             members,
+            group: None,
             slots: BTreeMap::new(),
             displaced: vec![],
             pbr: false,
@@ -996,7 +1049,10 @@ impl SetView {
     }
 
     /// [`slot_label`] for this set: the Rmaos slot reads `slot_text`.
-    pub fn slot_label(&self, slot: SlotKind) -> &'static str {
+    pub fn slot_label(&self, slot: SlotKind) -> &str {
+        if let Some(label) = self.group_title(slot) {
+            return label;
+        }
         if slot == SlotKind::Rmaos {
             self.slot_text(slot)
         } else {
@@ -1007,7 +1063,10 @@ impl SetView {
     /// The title of the editor's row for `slot`, which shows `shown` (Note PA7): the name of its texture alone, and for
     /// an empty row the slot's name with the game's slot number. The Output files lines use it too, so a file has one
     /// name in both places (final wave Group 2).
-    pub fn row_title(&self, slot: SlotKind, shown: &SlotShown<'_>) -> &'static str {
+    pub fn row_title(&self, slot: SlotKind, shown: &SlotShown<'_>) -> &str {
+        if let Some(label) = self.group_title(slot) {
+            return label;
+        }
         match shown {
             SlotShown::Linked(l) => l.title,
             SlotShown::Replaced { item, .. }
@@ -1332,6 +1391,14 @@ pub fn shared_cells(v: &SetView, cells: Vec<SlotCell>) -> Vec<SlotCell> {
 
 /// A chip's letter (A3): the slot's suffix in capitals, "D" for the diffuse.
 pub fn chip_letter(v: &SetView, k: SlotKind) -> String {
+    if let (SlotKind::Group(_, i), Some(card)) = (k, &v.group) {
+        let s = &card.group.slots[i].suffix;
+        return if s.is_empty() {
+            "Bare".into()
+        } else {
+            s.clone()
+        };
+    }
     match k.suffix() {
         "" => "D".to_string(),
         _ if k == SlotKind::Rmaos => v.slot_text(k).to_string(),
@@ -1357,6 +1424,19 @@ fn finish_empty(views: &mut [SetView]) {
 /// a link takes the link's kind. `slot_row` keeps the first kind of a shared card when neither is filled, so a link
 /// to the other kind (a `_f` on slot 7) would read empty.
 pub fn view_row(v: &SetView) -> Vec<SlotCell> {
+    if let Some(card) = &v.group {
+        return (0..card.group.slots.len())
+            .map(|i| {
+                let kind = SlotKind::Group(card.group.order, i);
+                SlotCell {
+                    kind,
+                    fill: v.slots.get(&kind).cloned().unwrap_or(SlotFill::Empty),
+                    usable: true,
+                    clash: None,
+                }
+            })
+            .collect();
+    }
     let mut cells = shared_cells(v, slot_row(v.shader.as_ref(), &v.slots));
     // Ruling 3b-F8: a conflict is what Export's clash reads, both fills kept by the JSON (a clear or a link leaves one
     // path on the slot, so none). Ruling 3b-F14: the read allocates nothing (`json_files` is an iterator over the view)
@@ -2006,6 +2086,56 @@ fn base_view(m: &AppModel, root: &Path, s: &SetItem) -> SetView {
     v.set_warnings.clone_from(&s.warnings);
     v.recipes.clone_from(&s.recipes);
     v.rfaos_inherited = s.rfaos_inherited;
+    if let Some(group) = v
+        .shader
+        .as_ref()
+        .filter(|_| v.is_group())
+        .and_then(|p| m.target_rules.as_ref()?.group(p.shader.id()))
+    {
+        for key in &v.members {
+            let Some(item) = m.item(key) else { continue };
+            if matches!(item.kind, ItemKind::Helper | ItemKind::Packed) {
+                continue;
+            }
+            if let Some(kind) = SetView::group_item(m, group, item) {
+                v.slots
+                    .entry(kind)
+                    .or_insert_with(|| SlotFill::Own { item: key.clone() });
+            }
+        }
+        let mut titles = Vec::with_capacity(group.slots.len());
+        for (i, slot) in group.slots.iter().enumerate() {
+            let tail = if slot.suffix.is_empty() {
+                "the bare file"
+            } else {
+                &slot.suffix
+            };
+            let mut title = format!("{} ({tail})", super::labels::type_info(slot.st).label);
+            if let Some(key) = v
+                .slots
+                .get(&SlotKind::Group(group.order, i))
+                .and_then(SlotFill::item)
+            {
+                if let Some(st) = m
+                    .item(key)
+                    .and_then(|item| item.job.as_ref())
+                    .map(|j| j.profile.subtype)
+                    .filter(|&st| st != slot.st)
+                {
+                    title.push_str(" as ");
+                    title.push_str(super::labels::type_info(st).label);
+                }
+            } else if slot.required {
+                title.push_str(" required");
+            }
+            titles.push(title);
+        }
+        v.group = Some(Arc::new(GroupCard {
+            group: group.clone(),
+            titles,
+        }));
+        return v;
+    }
     v.slots = own_fills(m, &s.members);
     drop_supplied_missing_maps(m, &mut v);
     drop_unreadable_maps(m, &mut v);
@@ -2296,12 +2426,16 @@ fn entry_view(
     lent: &mut Lent,
 ) {
     v.created = e.created;
+    v.shader_choice.clone_from(&e.shader);
+    // Saved Skyrim settings stay in the document for a later switch back.
+    if v.is_group() {
+        return;
+    }
     v.settings = e.settings.clone();
     v.slot_refs = (e.slot_links.iter())
         .filter(|(n, r)| slot_string(&v.settings, **n) == Some(&r.path))
         .map(|(n, r)| (*n, r.clone()))
         .collect();
-    v.shader_choice.clone_from(&e.shader);
     v.locks.clone_from(&e.lock);
     v.txst.clone_from(&e.txst);
     v.output_name.clone_from(&e.output_name);
@@ -3044,7 +3178,14 @@ pub(super) fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<StoredName> {
             let Some(from) = defaults.as_ref().and_then(|d| d.key(item, &v.members)) else {
                 continue;
             };
-            let Some(rel) = renamed_output(&from, name, v.tails()) else {
+            let Some(rel) = v
+                .group
+                .as_ref()
+                .and_then(|_| v.incoming(m, item))
+                .and_then(|kind| v.group_suffix(kind))
+                .map(|end| Path::new(&from).with_file_name(format!("{name}{end}.dds")))
+                .or_else(|| renamed_output(&from, name, v.tails()))
+            else {
                 continue;
             };
             let Some(k) = member_output_key(v, item) else {
@@ -3378,6 +3519,21 @@ pub fn cs_txst_sets(m: &AppModel) -> BTreeSet<String> {
 }
 
 /// The Shader dropdown's choices for `target` (after "Auto").
+pub const GROUP_SLOTS: &str = "This group uses file endings instead of numbered game slots.";
+impl AppModel {
+    pub(crate) fn group_selected(&self) -> bool {
+        self.has_shader_groups()
+            && self
+                .resolved_selection()
+                .view()
+                .is_some_and(|v| v.is_group())
+    }
+    pub(crate) fn has_shader_groups(&self) -> bool {
+        self.target_rules
+            .as_ref()
+            .is_some_and(|r| !r.groups.is_empty())
+    }
+}
 pub fn shader_options(target: Target) -> Vec<SetShader> {
     Shader::available(target)
         .iter()
@@ -3585,6 +3741,7 @@ impl DropChoice {
             Self::Share if slot.is_none() =>
                 Some("only a finished texture can be shared; duplicate the source to use it in two sets"),
             // A borrow is a PGPatcher slot (`borrow.slotN`): the XPMF maps have none.
+            Self::Share if matches!(slot, Some(SlotKind::Group(..))) => Some(GROUP_SLOTS),
             Self::Share if slot.is_some_and(|s| s.slot_number().is_none()) =>
                 Some("Projected noise and Detail normal can't be shared between sets; duplicate the texture instead"),
             _ => None,
@@ -4335,6 +4492,9 @@ impl AppModel {
         self.landed_wait().ok()?;
         let index = self.view_index();
         let lv = index.of_member(item)?;
+        if lv.is_group() {
+            return None;
+        }
         let own = own_fills(self, &lv.members);
         let from = own
             .iter()
@@ -4917,7 +5077,7 @@ impl AppModel {
         if from.as_ref().is_some_and(|f| f.id == target.id) {
             return DropOutcome::Joined;
         }
-        let incoming = self.item(item).and_then(slot_of);
+        let incoming = self.item(item).and_then(|i| target.incoming(self, i));
         let existing: Vec<SlotKind> = target.slots.keys().copied().collect();
         if let Some(why) = incoming.and_then(|s| slot_conflict(&existing, s)) {
             return DropOutcome::Refused(why);
@@ -4960,6 +5120,20 @@ impl AppModel {
     pub fn move_into_slot(&mut self, item: &str, set: &str, kind: SlotKind) -> Result<(), String> {
         if !self.sets_editable() {
             return Err(self.sets_refusal());
+        }
+        if matches!(kind, SlotKind::Group(..)) {
+            let v = self.drop_target(set)?;
+            if self.item(item).and_then(|i| v.incoming(self, i)) != Some(kind) {
+                return Err("The slot changed. Choose a matching file again.".into());
+            }
+            if self.occupant(&v, Some(kind), None)?.is_some() {
+                return Err("This slot is filled. Move its file first.".into());
+            }
+            return match self.drop_choice(item, set, DropChoice::Move) {
+                DropOutcome::Joined => Ok(()),
+                DropOutcome::Refused(why) => Err(why),
+                _ => Err("Check the set and move the file again.".into()),
+            };
         }
         let sub = match kind {
             SlotKind::SkinWet => Subtype::SkinWet,
@@ -5112,6 +5286,9 @@ impl AppModel {
         from: &str,
         pick: Option<Subtype>,
     ) -> Result<SlotShown<'a>, String> {
+        if target.is_group() {
+            return Err(GROUP_SLOTS.into());
+        }
         let shown = slot_shown(target, kind);
         let Some(n) = kind.game_slot() else {
             return Ok(shown);
@@ -5214,7 +5391,7 @@ impl AppModel {
                 why
             }
         })?;
-        let slot = self.item(item).and_then(slot_of);
+        let slot = self.item(item).and_then(|i| target.incoming(self, i));
         if approved
             .is_some_and(|(kind, old)| slot != Some(kind) || target.slots.get(&kind) != Some(old))
         {
@@ -5436,7 +5613,7 @@ impl AppModel {
                 Ok(())
             }
             DropChoice::Duplicate => {
-                let copy = self.duplicate_into(item, &id, slot, existing.clone())?;
+                let copy = self.duplicate_into(item, target, slot, existing.clone())?;
                 self.note_kept(self.keeps_slot(target, slot, existing.as_ref(), &copy));
                 Ok(())
             }
@@ -5642,10 +5819,11 @@ impl AppModel {
     fn duplicate_into(
         &mut self,
         item: &str,
-        set: &str,
+        target: &SetView,
         slot: Option<SlotKind>,
         existing: Option<SlotFill>,
     ) -> Result<String, String> {
+        let set = target.id.as_str();
         if !self.sets_editable() {
             return Err(self.sets_refusal());
         }
@@ -5679,10 +5857,13 @@ impl AppModel {
             .map(|e| e.to_string_lossy().into_owned())
             .unwrap_or_default();
         let tails = if joined { Tails::Skin } else { Tails::Plain };
-        let tail = member_tail(&stem, tails, &self.suffix_aliases).to_string(); // e.g. "_roughness"
+        let tail = slot
+            .and_then(|k| target.group_suffix(k))
+            .unwrap_or_else(|| member_tail(&stem, tails, &self.suffix_aliases));
         let mut set_base = set.rsplit('/').next().unwrap_or(set).to_string();
         // `steel_b.png` reads as the backlight map of `steel`: a diffuse then keeps its own name (RU1).
-        if tail.is_empty()
+        if !target.is_group()
+            && tail.is_empty()
             && !member_tail(&set_base, Tails::Skin, &self.suffix_aliases).is_empty()
             && !split_vocab(&set_base).is_some_and(|(_, v)| v.role == VocabRole::Colour)
         {
@@ -6196,17 +6377,24 @@ impl AppModel {
             return;
         }
         // Note NW9: the same pick is no edit, so the sub-type follow-up below must not run either.
-        if self.sets_doc.as_ref().and_then(|d| {
+        let current = self.sets_doc.as_ref().and_then(|d| {
             d.entries()
                 .iter()
                 .find(|e| same_id(&e.id, set))
                 .and_then(|e| e.shader.clone())
-        }) == choice
+        });
+        if current == choice {
+            return;
+        }
+        let id = set.to_string();
+        if choice.as_ref().is_some_and(|s| s.builtin().is_none())
+            || current.is_some_and(|s| s.builtin().is_none())
+            || (self.has_shader_groups() && self.view_of(set).is_some_and(|v| v.is_group()))
         {
+            self.edit_docs("Shader", None, true, move |_, d| d.set_shader(&id, choice));
             return;
         }
         let shader = choice.as_ref().and_then(SetShader::builtin);
-        let id = set.to_string();
         // Before anything is planned: a claim on a type the user changed since must clear nothing.
         let stale = self.stale_claims(set);
         // Note JS6: the pick's writes for the set's tangent-space normals are resolved once (`normal_plan`), so each key
@@ -6928,6 +7116,9 @@ impl AppModel {
         if !self.sets_editable() {
             return Err(self.sets_refusal());
         }
+        if self.has_shader_groups() && self.view_of(set).is_some_and(|v| v.is_group()) {
+            return Err(GROUP_SLOTS.into());
+        }
         if !(1..=8).contains(&slot) {
             return Err(format!("slot{slot}: there are slots 1 to 8"));
         }
@@ -7016,7 +7207,15 @@ impl AppModel {
             return refused(format!("{name} is not a texture of the open folder"));
         };
         let key = it.key.clone();
-        match slot_of(it) {
+        let target = self.view_of(set);
+        let incoming = target.as_ref().and_then(|v| v.incoming(self, it));
+        if let Some(group) = target
+            .as_ref()
+            .filter(|v| v.is_group() && incoming != Some(slot))
+        {
+            return refused(format!("Choose a file for {}.", group.slot_label(slot)));
+        }
+        match incoming {
             // Note AO: a card is a PGPatcher slot; slot 7's takes `_cnr` or `_f`.
             Some(k) if k.shares_card(slot) => {}
             Some(k) => {
@@ -7034,9 +7233,9 @@ impl AppModel {
         }
         let outcome = if self.set_of_item(&key).is_some_and(|f| same_id(&f.id, set)) {
             DropOutcome::Joined
-        } else if let Some(why) = self.view_of(set).and_then(|t| {
+        } else if let Some(why) = target.and_then(|t| {
             // The slot 3/7 clash guard `drop_on_set` applies (AG99).
-            slot_conflict(&t.slots.keys().copied().collect::<Vec<_>>(), slot_of(it)?)
+            slot_conflict(&t.slots.keys().copied().collect::<Vec<_>>(), incoming?)
         }) {
             DropOutcome::Refused(why)
         } else {
@@ -7123,6 +7322,9 @@ pub fn fill_proposals(m: &AppModel, set: &str) -> Vec<FillProposal> {
         return vec![];
     };
     // The base name of the diffuse's file (a renamed set keeps its files' names), else of the set's id.
+    if v.is_group() {
+        return vec![];
+    }
     let src = match v.slots.get(&SlotKind::Diffuse) {
         Some(SlotFill::Own { item }) => {
             let stem = Path::new(item)
@@ -7139,6 +7341,12 @@ pub fn fill_proposals(m: &AppModel, set: &str) -> Vec<FillProposal> {
         .iter()
         .filter(|i| i.kind != ItemKind::Packed && !v.members.contains(&i.key))
         .filter(|i| dir_of(&i.key).eq_ignore_ascii_case(dir))
+        .filter(|i| {
+            !i.job
+                .as_ref()
+                .and_then(|j| j.shader.as_ref())
+                .is_some_and(|p| p.shader.builtin().is_none())
+        })
         .filter(|i| {
             let stem = Path::new(&i.key)
                 .file_stem()

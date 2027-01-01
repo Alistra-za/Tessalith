@@ -106,7 +106,7 @@ fn slot_names_follow_the_set_editors_cards() {
                 SlotKind::SkinWet => ["Skin wet"; 2],
                 SlotKind::SkinDetail => ["Skin detail"; 2],
                 // The XPMF maps have no PGPatcher slot, so no Match/Slot name (Note GI).
-                SlotKind::ProjectedNoise | SlotKind::DetailNormal => continue,
+                SlotKind::ProjectedNoise | SlotKind::DetailNormal | SlotKind::Group(..) => continue,
             };
             let n = k.slot_number().unwrap();
             assert_eq!(slot_name(Some(names), n), name, "{k:?}, {names:?}");

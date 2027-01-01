@@ -42,24 +42,30 @@ pub fn mesh_shown(m: &AppModel, s: &SetPreview, sel: &Selection) -> bool {
         && if *sel == m.selection {
             m.resolved_selection().index.is_some()
         } else {
-            sel.set_index(&crate::model::sets::views(m)).is_some()
+            let views = crate::model::sets::views(m);
+            sel.set_index(&views).is_some_and(|i| !views[i].is_group())
         }
 }
 
 /// [`mesh_shown`] for the set of any card, the same for every one: a card's set is in the plan.
 pub(super) fn cards_on_mesh(m: &AppModel, s: &SetPreview) -> bool {
-    s.can_draw(m) && m.settings.set_view_3d
+    s.can_draw(m) && m.settings.set_view_3d && !m.group_selected()
 }
 
 /// The Preview button (Note RA12): a set on its mesh or its slot rows, a texture's picture or its settings alone. It is
 /// on over any picture: one opened over several selected textures leaves the saved state off.
 pub(super) fn preview_button(ui: &mut egui::Ui, m: &mut AppModel) {
-    let on = m.settings.set_view_3d || m.expanded.is_some();
+    let group = m.group_selected();
+    let on = !group && (m.settings.set_view_3d || m.expanded.is_some());
     // One id wherever it stands, so it keeps the keyboard focus through its own click.
     let one_id = egui::UiBuilder::new().scope_id(egui::Id::unique("preview-button"));
     let r = ui
         .scope_builder(one_id, |ui| {
-            ui.add(egui::Button::selectable(on, "Preview").frame_when_inactive(true))
+            ui.add_enabled(
+                !group,
+                egui::Button::selectable(on, "Preview").frame_when_inactive(true),
+            )
+            .on_disabled_hover_text("This shader group has no 3D preview.")
         })
         .inner
         .on_hover_text(if on {

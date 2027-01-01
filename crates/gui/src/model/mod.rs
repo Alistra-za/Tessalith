@@ -1148,7 +1148,12 @@ pub(crate) struct ViewCache {
     /// Only the grass hint needs the pending flag. File counts still use `ProblemsKey` alone.
     pub problems: Option<(ProblemsKey, bool, Arc<Vec<bottom::Problem>>)>,
     /// Note RG7: `AppModel::slot_link_rows` of one set (by id) and game slot, and what else than the view key they read.
-    slot_link_rows: Option<(String, u8, bulk::LinkRowsKey, Arc<bulk::LinkRows>)>,
+    slot_link_rows: Option<(
+        String,
+        sets::SlotKind,
+        bulk::LinkRowsKey,
+        Arc<bulk::LinkRows>,
+    )>,
     /// Note RG6: `slot_paths::path_hints` and what they look for, under the same key.
     path_hints: Option<(ProblemsKey, slot_paths::Built)>,
     /// `txst_map::record_fill_blocked` of one set (by id): the slots.
@@ -3182,7 +3187,13 @@ impl AppModel {
         self.items
             .iter()
             .filter_map(|i| i.job.as_ref())
-            .filter(|j| j.pack.is_none())
+            .filter(|j| {
+                j.pack.is_none()
+                    && !j
+                        .shader
+                        .as_ref()
+                        .is_some_and(|p| p.shader.builtin().is_none())
+            })
             .flat_map(|j| {
                 let key = |g: &str, file: &Path| {
                     engine::shader::colour_mesh_key(g, file, Some(j.profile.subtype))

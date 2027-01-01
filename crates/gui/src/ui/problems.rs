@@ -13,7 +13,7 @@ use crate::model::code_text;
 use crate::model::items::{alpha_asked, Decision};
 use crate::model::meshes::NifTab;
 use crate::model::nav::SlotTarget;
-use crate::model::sets::{shader_options, Missing, SlotCommand, SLOT_LOCKED};
+use crate::model::sets::{Missing, SlotCommand, SLOT_LOCKED};
 use crate::model::shell::ShellRequest;
 use crate::model::{Answer, AppModel, SetTarget};
 use crate::pgp::settings::feature_key;
@@ -530,9 +530,9 @@ fn shader_menu(
                     .find(|v| v.id == id)
                     .and_then(|v| v.shader_choice.as_ref());
                 let mut pick = None;
-                for s in shader_options(m.target) {
+                for s in super::sets_column::shader_choices(m) {
                     let on = current == Some(&s);
-                    if ui.selectable_label(on, s.label()).clicked() {
+                    if super::sets_column::shader_row(ui, m, &s, on, None) {
                         ui.close();
                         pick = (!on).then_some(s);
                     }

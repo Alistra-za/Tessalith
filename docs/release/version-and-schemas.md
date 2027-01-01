@@ -13,6 +13,8 @@ For whoever changes what Tessalith writes, adds a field, or makes a release comm
 
 A target id in a config or a batch event is a string. The built-ins are `cs` and `vanilla`. Opening that set of names and adding report fields keeps event schema 2 and result schema 1. The private command protocol and the executable resource move together to 3 (Note XE15). The base in `Profile` and the encode versions stay unchanged.
 
+A shader id in a project, event or manifest is a string. A group uses the same field and automatic picks use the existing provenance string with the value `auto:group`. The optional `shader_name` in set events and status is for display. Keep event schema 2 and result schema 1. Move the private command protocol and the executable resource to 4 together because the older reader rejects the new provenance. Neither the profile nor any existing type's encoding or validation changes.
+
 ## The release commit
 1. Pick the version by semantic versioning (Note DM8): MAJOR breaks existing use, MINOR adds a backward-compatible feature, PATCH fixes a bug.
 2. Set `RELEASED_ENGINE_VERSION` to the released version.

@@ -1708,3 +1708,43 @@ fn a_custom_target_accepts_legacy_rgba_in_red_first_order() {
         .unwrap();
     assert_eq!(code(&o), 0, "{}", text(&o.stdout));
 }
+
+#[test]
+fn group_endings_in_validate_have_one_meaning_or_need_a_type() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = custom_validator(d.path());
+    std::fs::write(d.path().join("targets/test.toml"),r#"schema_version=1
+name="Moon"
+based_on="cs"
+newest_format="bc6h"
+[[group]]
+id="stone"
+name="Carved stone"
+slots=[{suffix="",type="gray"},{suffix="_n",type="gray",required=true},{suffix="_detail_n",type="diffuse"}]
+[[group]]
+id="wood"
+name="Painted wood"
+slots=[{suffix="",type="gray"},{suffix="_n",type="normal",required=true}]
+"#).unwrap();
+    let run = |file: &str, args: &[&str]| {
+        std::process::Command::new(&exe)
+            .args(["validate", "--target", "test", "--json"])
+            .args(args)
+            .arg(rgba8_file(d.path(), file, 16))
+            .output()
+            .unwrap()
+    };
+    let o = run("wall_N.dds", &[]);
+    assert_eq!(code(&o), 2, "{}", text(&o.stdout));
+    assert!(text(&o.stderr).contains("--subtype"), "{}", text(&o.stderr));
+    for (name, args, st) in [
+        ("wall_n.dds", &["--subtype", "gray"][..], "gray"),
+        ("wall.dds", &[][..], "gray"),
+        ("wall_DETAIL_n.dds", &[][..], "diffuse"),
+        ("wall_g.dds", &[][..], "glow"),
+    ] {
+        let o = run(name, args);
+        let row: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(row["subtype"], st, "{name}: {row}");
+    }
+}

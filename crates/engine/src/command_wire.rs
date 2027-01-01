@@ -16,7 +16,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 /// Moves with any change that `sdc` or the program can't read from the other.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 /// The result schema for export and status.
 pub const RESULT_SCHEMA: u32 = 1;
 /// The longest line the program reads, in bytes with its newline.
@@ -87,6 +87,8 @@ pub struct StatusResult {
 pub struct SetStatus {
     pub id: String,
     pub shader: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shader_name: Option<String>,
     pub excluded: bool,
     pub textures: Vec<TextureStatus>,
 }

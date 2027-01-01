@@ -249,6 +249,13 @@ impl AppModel {
         let q = engine::sets::fold_id(f.search.trim());
         let exporting = f.no_json.then(|| self.cm_exporting());
         let mut counts = vec![0; shaders.len()];
+        let positions = self.has_shader_groups().then(|| {
+            shaders
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s, i))
+                .collect::<std::collections::HashMap<_, _>>()
+        });
         for v in base
             .views
             .iter()
@@ -257,6 +264,12 @@ impl AppModel {
             let Some(own) = v.shader.as_ref().map(|p| &p.shader) else {
                 continue;
             };
+            if let Some(positions) = &positions {
+                if let Some(&i) = positions.get(own) {
+                    counts[i] += 1;
+                }
+                continue;
+            }
             for (n, s) in shaders.iter().enumerate() {
                 counts[n] += usize::from(s == own);
             }

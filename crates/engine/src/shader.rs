@@ -678,7 +678,7 @@ impl AutoRule {
     }
 }
 
-/// Why a set has its shader (spec §4.4). Serialises as a string: `set`, `auto:<rule id>`, `fallback`.
+/// Why a set has its shader (spec §4.4). Serialises as `set`, `auto:<rule id>` (including `auto:group`), `derived` or `fallback`.
 #[derive(Debug, Clone, PartialEq, Eq, JsonSchema)]
 #[schemars(with = "String")]
 pub enum ShaderOrigin {
