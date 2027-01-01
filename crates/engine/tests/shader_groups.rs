@@ -1095,3 +1095,456 @@ fn review_losing_a_required_map_returns_a_built_in_member_to_its_own_set() {
         Subtype::Normal
     );
 }
+
+const XY: &str = r#"
+[[group]]
+id="stone"
+name="Stone"
+slots=[{suffix="",type="gray",required=true},{suffix="_x",type="gray",required=true}]
+"#;
+const LAND: &str = r#"
+[[group]]
+id="stone"
+name="Stone"
+slots=[{suffix="",type="diffuse",required=true},{suffix="_n",type="normal",required=true},{suffix="_x",type="gray",required=true}]
+"#;
+
+fn ordinary_plan(stems: &[&str], groups: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let r = req(d.path(), stems);
+    target(d.path(), "");
+    let (base, base_events) = plan(r.clone());
+    target(d.path(), groups);
+    let (got, events) = plan(r);
+    let sets = |events: &[EngineEvent]| {
+        events
+            .iter()
+            .filter_map(|e| {
+                let EventKind::SetResolved {
+                    members,
+                    shader,
+                    warnings,
+                    ..
+                } = &e.kind
+                else {
+                    return None;
+                };
+                Some((
+                    e.set.clone(),
+                    members.clone(),
+                    shader.clone(),
+                    warnings.clone(),
+                ))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(sets(&events), sets(&base_events), "{stems:?}");
+    assert_eq!(got.jobs.len(), base.jobs.len());
+    for (j, b) in got.jobs.iter().zip(&base.jobs) {
+        assert_eq!(
+            serde_json::to_value(j).unwrap(),
+            serde_json::to_value(b).unwrap()
+        );
+    }
+}
+
+#[test]
+fn round2_no_partial_takeover_of_an_ordinary_set() {
+    let stone = XY
+        .replace(
+            "type=\"gray\",required=true},{suffix=\"_x\"",
+            "type=\"diffuse\",required=true},{suffix=\"_x\"",
+        )
+        .replace("}]", "},{suffix='_detail_p',type='gray'}]");
+    ordinary_plan(
+        &[
+            "rock",
+            "rock_x",
+            "rock_detail",
+            "rock_detail_n",
+            "rock_detail_p",
+        ],
+        &stone,
+    );
+    // Without a bare detail, the detail normal and height still belong together.
+    ordinary_plan(
+        &["rock", "rock_x", "rock_detail_n", "rock_detail_p"],
+        &stone,
+    );
+}
+
+const OVERLAP: &str = r#"
+[[group]]
+id="g1"
+name="Short"
+slots=[{suffix="",type="diffuse",required=true},{suffix="_z",type="gray",required=true},{suffix="_detail_p",type="gray",required=true}]
+[[group]]
+id="g2"
+name="Long"
+slots=[{suffix="",type="diffuse",required=true},{suffix="_p",type="gray",required=true},{suffix="_x",type="gray",required=true}]
+"#;
+const COLOR: &str = r#"
+[[group]]
+id="g3"
+name="Colour"
+slots=[{suffix="_base_color",type="diffuse",required=true},{suffix="_x",type="gray",required=true}]
+[[group]]
+id="g4"
+name="Other"
+slots=[{suffix="",type="diffuse",required=true},{suffix="_color",type="gray",required=true},{suffix="_y",type="gray",required=true}]
+"#;
+#[test]
+fn round2_overlapping_candidates_leave_the_maps_ordinary() {
+    ordinary_plan(
+        &[
+            "rock",
+            "rock_z",
+            "rock_detail",
+            "rock_detail_p",
+            "rock_detail_x",
+        ],
+        OVERLAP,
+    );
+    ordinary_plan(
+        &["rock", "rock_z", "rock_deep_p", "rock_deep_x"],
+        &OVERLAP.replace("_detail_p", "_deep_p").replace(
+            "suffix=\"\",type=\"diffuse\",required=true",
+            "suffix=\"\",type=\"diffuse\"",
+        ),
+    );
+}
+
+#[test]
+fn round2_own_and_incoming_count_equally() {
+    ordinary_plan(
+        &["rock_base_color", "rock_x", "rock_base", "rock_base_y"],
+        COLOR,
+    );
+}
+
+#[test]
+fn round2_bare_names_agree_in_a_plan_and_without_a_plan() {
+    for suffix in ["wet", "detail", "detailnorm"] {
+        let d = tempfile::tempdir().unwrap();
+        let stem = format!("stone_{suffix}");
+        let mut r = req(d.path(), &[&stem, &format!("{stem}_x")]);
+        target(d.path(), XY);
+        for hand in [false, true] {
+            if hand {
+                r.overrides
+                    .push(parse_set(&format!("set:{stem}.shader=stone")).unwrap());
+            }
+            let p = plan(r.clone()).0;
+            let j = job(&p, &format!("{stem}.png"));
+            assert_eq!(j.profile.subtype, Subtype::Gray, "{stem}");
+            assert_eq!(j.shader.as_ref().unwrap().shader.id(), "stone");
+            let rules = p.rules.as_ref().unwrap();
+            assert_eq!(
+                rules.group_slot("stone", &stem, &Default::default()),
+                Some(0)
+            );
+            assert_eq!(
+                rules.group_types(&stem).collect::<Vec<_>>(),
+                [Subtype::Gray]
+            );
+        }
+    }
+}
+
+fn remove_map(stem: &str) -> SetEdit {
+    SetEdit::Remove {
+        file: format!("textures/{stem}.png"),
+    }
+}
+
+#[test]
+fn round2_released_members_get_their_own_pick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(d.path(), &["rock", "rock_x", "rock_y"]);
+    target(
+        d.path(),
+        r#"
+[[group]]
+id="stone"
+name="Stone"
+slots=[{suffix="",type="diffuse",required=true},{suffix="_x",type="gray",required=true},{suffix="_y",type="gray",required=true}]
+[[group]]
+id="solo_y"
+name="Solo"
+slots=[{suffix="_y",type="normal",required=true}]
+"#,
+    );
+    assert_eq!(picked(&plan(r.clone()).0, "rock.png"), "stone");
+    r.set_edits.push(remove_map("rock_x"));
+    for hand in [false, true] {
+        if hand {
+            r.set_shaders
+                .insert("textures/rock_y".into(), "solo_y".parse().unwrap());
+        }
+        let p = plan(r.clone()).0;
+        let j = job(&p, "rock_y.png");
+        assert_eq!(picked(&p, "rock_y.png"), "solo_y");
+        assert_eq!(j.profile.subtype, Subtype::Normal);
+        assert_eq!(
+            j.shader.as_ref().unwrap().provenance == ShaderOrigin::Set,
+            hand
+        );
+    }
+}
+
+#[test]
+fn round2_an_edit_that_makes_a_group_returns_the_companion() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(
+        d.path(),
+        &[
+            "landscape/a",
+            "landscape/a_n",
+            "landscape/a_detail_n",
+            "landscape/other_x",
+        ],
+    );
+    target(d.path(), LAND);
+    r.set_edits
+        .push(move_to("landscape/other_x", "landscape/a"));
+    let (p, events) = plan(r);
+    assert_eq!(picked(&p, "a.png"), "stone");
+    assert!(job(&p, "a_detail_n.png").set_key.ends_with("/a_detail"));
+    assert!(events.iter().all(|e|!matches!(&e.kind,EventKind::SetResolved{warnings,..} if warnings.iter().any(|w|w.code==Code::InDuplicate))));
+    assert_eq!(run(p).0, 4);
+}
+
+#[test]
+fn round2_partial_reuses_the_pre_edit_companion_decision() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(
+        d.path(),
+        &[
+            "landscape/a",
+            "landscape/a_n",
+            "landscape/a_detail_n",
+            "landscape/a_x",
+            "landscape/c",
+        ],
+    );
+    target(d.path(), LAND);
+    r.set_edits.push(remove_map("landscape/a_x"));
+    r.project_config_inline = Some(ConfigFile::parse("", "test").unwrap());
+    let s = Session::new().unwrap();
+    let c = CancelToken::default();
+    let p = s.plan_and_keep(r.clone(), &reporter(), &c).unwrap();
+    assert_eq!(
+        job(&p, "a_detail_n.png").profile.subtype,
+        Subtype::DetailNormal
+    );
+    let file = "textures/landscape/c.png";
+    let edit: toml::Table = toml::from_str("format='rgba8'").unwrap();
+    r.project_config_inline
+        .as_mut()
+        .unwrap()
+        .files
+        .insert(file.into(), serde_json::to_value(&edit).unwrap());
+    let fast = s
+        .replan_sets(&r, &[(file.into(), Some(edit))], &reporter(), &c)
+        .unwrap();
+    let full = plan(r).0;
+    assert_eq!(
+        serde_json::to_value(job(&fast.plan, "c.png")).unwrap(),
+        serde_json::to_value(job(&full, "c.png")).unwrap()
+    );
+}
+
+#[test]
+fn round2_word_final_sigma_uses_the_set_key_fold() {
+    let d = tempfile::tempdir().unwrap();
+    let r = req(d.path(), &["\u{3b1}\u{3a3}", "\u{3b1}\u{3a3}_x"]);
+    target(d.path(), &XY.replacen("gray", "diffuse", 1));
+    assert_eq!(picked(&plan(r).0, "\u{3b1}\u{3a3}.png"), "stone");
+}
+
+#[test]
+fn round2_generated_plans_do_not_depend_on_spelling_order() {
+    use std::collections::BTreeMap;
+    let mut seed = 91_u32;
+    let tails = [
+        "",
+        "_x",
+        "_y",
+        "_z",
+        "_detail",
+        "_detail_n",
+        "_detail_p",
+        "_detail_x",
+        "_base",
+        "_base_color",
+        "_base_y",
+        "_base_n",
+        "_coat",
+        "_coat_p",
+        "_coat_x",
+    ];
+    let cases: Vec<_> = (0..48)
+        .map(|i| {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let bits = if i == 0 { 0x702 } else { seed >> 9 };
+            tails
+                .iter()
+                .enumerate()
+                .filter(|(n, _)| bits & (1 << n) != 0)
+                .map(|(_, s)| *s)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let groups = format!(
+        "{}{}{}",
+        COLOR,
+        OVERLAP,
+        OVERLAP
+            .replace("g1", "g5")
+            .replace("g2", "g6")
+            .replace("_detail_p", "_coat_p")
+            .replace("_z", "_y")
+            .replace("_x", "_coat_x")
+    );
+    let mut blocks = groups.split("[[group]]").skip(1).collect::<Vec<_>>();
+    blocks.reverse();
+    let reversed = blocks
+        .into_iter()
+        .map(|body| {
+            let id = body.split("id=\"g").nth(1).unwrap().as_bytes()[0] - b'0';
+            format!(
+                "[[group]]{}",
+                body.replace(&format!("id=\"g{id}\""), &format!("id=\"g{}\"", 7 - id))
+            )
+        })
+        .collect::<String>();
+    let compare = |reverse: bool| {
+        let d = tempfile::tempdir().unwrap();
+        let r = req(d.path(), &[]);
+        let mut ids = BTreeMap::new();
+        for (i, t) in cases.iter().enumerate() {
+            let n = if reverse { cases.len() - 1 - i } else { i };
+            let id = format!("s{n:02}");
+            ids.insert(id.clone(), i);
+            for tail in t {
+                put(d.path(), &format!("{id}/rock{tail}"));
+            }
+        }
+        target(d.path(), "");
+        let base = plan(r.clone()).0;
+        target(d.path(), if reverse { &reversed } else { &groups });
+        let (p, ev) = plan(r);
+        let mut snapshots = BTreeMap::<usize, Vec<_>>::new();
+        let mut ordinary = Vec::new();
+        for j in &p.jobs {
+            let pick = j.shader.as_ref().unwrap();
+            if pick.shader.builtin().is_some() {
+                ordinary.push(j.input.as_path());
+            }
+            let name = j.input.file_name().unwrap();
+            let dir = j
+                .input
+                .parent()
+                .unwrap()
+                .file_name()
+                .unwrap()
+                .to_str()
+                .unwrap();
+            let mut shader = pick.shader.id().to_owned();
+            if reverse && pick.shader.builtin().is_none() {
+                shader = format!("g{}", 7 - (shader.as_bytes()[1] - b'0'));
+            }
+            snapshots
+                .entry(ids[dir])
+                .or_default()
+                .push(serde_json::json!([
+                    name,
+                    j.set_key.rsplit('/').next(),
+                    j.output.file_name(),
+                    j.profile,
+                    shader,
+                    j.warnings.iter().map(|w| w.code).collect::<Vec<_>>()
+                ]));
+        }
+        // Any ordinary set left after automatic joins must be intact, in discovery order.
+        let untouched = |key: &str| {
+            p.shaders
+                .get(key)
+                .is_some_and(|pick| pick.shader.builtin().is_some())
+        };
+        let expected = base
+            .jobs
+            .iter()
+            .filter(|j| untouched(&j.set_key))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            ordinary,
+            expected
+                .iter()
+                .map(|j| j.input.as_path())
+                .collect::<Vec<_>>()
+        );
+        for (a, b) in p
+            .jobs
+            .iter()
+            .filter(|j| untouched(&j.set_key))
+            .zip(expected)
+        {
+            assert_eq!(
+                serde_json::to_value(a).unwrap(),
+                serde_json::to_value(b).unwrap()
+            );
+        }
+        for e in ev {
+            if let EventKind::SetResolved {
+                warnings,
+                shader: Some(pick),
+                ..
+            } = e.kind
+            {
+                if pick.shader.builtin().is_none() {
+                    assert!(
+                        warnings.iter().all(|w| w.code != Code::ShaderMissingMap),
+                        "{warnings:?}"
+                    );
+                }
+            }
+        }
+        snapshots
+    };
+    assert_eq!(compare(false), compare(true));
+}
+
+#[test]
+fn round2_a_no_set_sibling_does_not_prevent_taking_the_whole_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(
+        d.path(),
+        &["rock", "rock_x", "rock_detail_n", "rock_detail_p"],
+    );
+    target(
+        d.path(),
+        &XY.replace("}]", "},{suffix='_detail_p',type='gray'}]"),
+    );
+    r.set_edits.push(SetEdit::NoSet {
+        file: "textures/rock_detail_n.png".into(),
+    });
+    let p = plan(r).0;
+    assert_eq!(picked(&p, "rock.png"), "stone");
+    assert_eq!(job(&p, "rock_detail_p.png").profile.subtype, Subtype::Gray);
+}
+
+#[test]
+fn round2_an_edited_group_also_returns_a_skin_wet_companion() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(d.path(), &["a", "a_n", "a_rfaos", "a_wet", "other_x"]);
+    target(
+        d.path(),
+        &LAND.replace("}]", "},{suffix='_rfaos',type='gray'}]"),
+    );
+    assert!(job(&plan(r.clone()).0, "a_wet.png").set_key.ends_with("/a"));
+    r.set_edits.push(move_to("other_x", "a"));
+    let p = plan(r).0;
+    assert_eq!(picked(&p, "a.png"), "stone");
+    assert!(job(&p, "a_wet.png").set_key.ends_with("/a_wet"));
+}

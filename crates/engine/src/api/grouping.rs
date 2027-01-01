@@ -33,6 +33,7 @@ pub(crate) struct GroupInputs<'a> {
 /// The sets of a plan's files, and what making them worked out.
 #[derive(Default)]
 pub(crate) struct Grouping {
+    pub(crate) pre_groups: Option<crate::shader_groups::Picks>,
     pub(crate) file_scopes: FileScopes,
     pub(crate) hand: Vec<Option<crate::helper::HelperRole>>,
     pub(crate) typed: BTreeSet<usize>,
@@ -172,6 +173,7 @@ pub(crate) fn group_files(
             .as_ref()
             .map(|m| move |key: &str| m.contains(key)),
     );
+    let pre_groups = membership.as_ref().map(|m| m.chosen.clone());
     let joined = sets.clone();
     let mut changes = crate::sets::Changes::default();
     let stale = crate::sets::edit_members(
@@ -184,7 +186,7 @@ pub(crate) fn group_files(
         membership.as_ref().map(|_| &mut changes),
     );
     if let Some(m) = membership.as_mut().filter(|_| !changes.touched.is_empty()) {
-        let released = m.edited(&mut sets, files, inputs, &changes);
+        let released = m.edited(&mut sets, files, inputs, changes, &grouped, &joined);
         if !released.is_empty() {
             let (picks, _) = explicit_shaders(req, &sets);
             join_companions(
@@ -221,6 +223,7 @@ pub(crate) fn group_files(
             });
     }
     Ok(Grouping {
+        pre_groups,
         hand,
         typed,
         grouped,

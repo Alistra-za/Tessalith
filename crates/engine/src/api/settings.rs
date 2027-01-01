@@ -601,7 +601,7 @@ fn check_set_shaders(
     use crate::shader::{SetShader, Shader};
     let refused = |set: &str, id: &str, source: &str| {
         let mode = rules.map_or_else(|| TargetId::from(target), |r| r.id.clone());
-        let choices = Shader::ALL
+        let choices = Shader::available(target)
             .iter()
             .map(|s| s.id().to_owned())
             .chain(
@@ -619,7 +619,17 @@ fn check_set_shaders(
             if known(id) {
                 continue;
             }
-            return Err(refused(set, id, "sdc-project.toml"));
+            // Use the planner's exact and short-id matching for command-line repairs.
+            let key = crate::sets::set_key(&req.output_root, set);
+            let (replacement, _) = super::match_shaders(
+                &req.output_root,
+                std::iter::once(&key),
+                &Default::default(),
+                &req.overrides,
+            );
+            if replacement.is_empty() {
+                return Err(refused(set, id, "sdc-project.toml"));
+            }
         }
     }
     for o in &req.overrides {

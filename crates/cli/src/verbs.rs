@@ -806,8 +806,8 @@ fn json_line(v: &DdsValidation) -> String {
 }
 
 /// Result-verb output: stdout, or stderr when stdout is reserved for JSON.
-fn say(json: bool, line: String) {
-    if json {
+fn say(stderr: bool, line: String) {
+    if stderr {
         err!("{line}");
     } else {
         out!("{line}");
@@ -829,9 +829,6 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
     let chosen = standalone_target(a.target.as_ref())?.unwrap_or(Chosen::Builtin(Target::Cs));
     let (target, rules) = (chosen.base(), chosen.rules());
     let json = a.json;
-    if let Some(r) = rules {
-        say(json, format!("Target {} ({})", r.name, r.id.as_str()));
-    }
     // When the limit adds no restriction, the base decides which third-party files it can judge.
     let rules = rules.filter(|r| match r.newest_format {
         NewestFormat::Bc6h => false,
@@ -868,6 +865,22 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                 .map_err(|_| EngineError::Usage(format!("--alpha-policy {id}: unknown policy")))
         })
         .transpose()?;
+    // A late ambiguity is a usage error. Hold just the report lines so each
+    // DDS is read once and can be dropped before opening the next one.
+    let groups = chosen
+        .rules()
+        .filter(|r| explicit.is_none() && !r.groups.is_empty());
+    let mut pending = groups.map(|_| Vec::new());
+    let mut emit = |stderr: bool, line: String| {
+        if let Some(lines) = &mut pending {
+            lines.push((stderr, line));
+        } else {
+            say(stderr, line);
+        }
+    };
+    if let Some(r) = chosen.rules() {
+        emit(json, format!("Target {} ({})", r.name, r.id.as_str()));
+    }
     let (mut unreadable, mut failed, mut not_judged) = (0u32, 0u32, 0u32);
     let total = a.dds.len();
     for path in &a.dds {
@@ -875,7 +888,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
         let (bytes, file) = match read_file(path) {
             Ok(r) => r,
             Err(e) => {
-                say(json, format!("FAIL  {path_s}: cannot be read: {e}"));
+                emit(json, format!("FAIL  {path_s}: cannot be read: {e}"));
                 if json {
                     let rec = DdsValidation::Unreadable(DdsValidationUnreadable {
                         target: chosen.id(),
@@ -886,31 +899,28 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                         passed: false,
                         error: e,
                     });
-                    out!("{}", json_line(&rec));
+                    emit(false, json_line(&rec));
                 }
                 unreadable += 1;
                 continue;
             }
         };
-        let declared = if let (None, Some(r)) = (explicit, chosen.rules()) {
-            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-            let mut types = r.group_types(&stem);
-            let first = types.next();
-            if types.any(|st| Some(st) != first) {
-                return Err(EngineError::Usage(format!(
-                    "{path_s}: {} uses this ending for several types. Give --subtype <type>.",
-                    r.name
-                )));
-            }
-            first
-        } else {
-            explicit
-        };
-        let alpha = inferred_alpha(&file, declared, explicit_policy);
+        let alpha = inferred_alpha(&file, explicit, explicit_policy);
         let alpha_min = alpha.map(|a| a.min);
-        let (st, mut note) = match declared {
+        let (st, mut note) = match explicit {
             Some(st) => (st, None),
             None => available_or_fallback(infer_subtype(path, &file, target, alpha), target, rules),
+        };
+        let st = if let Some(r) = groups.filter(|_| !file.is_cubemap) {
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            r.validation_type(&stem, st).ok_or_else(|| {
+                EngineError::Usage(format!(
+                    "{path_s}: {} uses this ending for several types. Give --subtype <type>.",
+                    r.name
+                ))
+            })?
+        } else {
+            st
         };
         let mut policy = None;
         let mut judged = true;
@@ -1007,12 +1017,12 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
             (true, true) => "ok   ",
             (true, false) => "skip ",
         };
-        say(json, format!("{word} {path_s} ({}{alpha_part})", st.id()));
+        emit(json, format!("{word} {path_s} ({}{alpha_part})", st.id()));
         if let Some(n) = &note {
-            say(json, format!("  note: {n}"));
+            emit(json, format!("  note: {n}"));
         }
         for w in &report.warnings {
-            say(
+            emit(
                 json,
                 format!(
                     "  {} {} {}",
@@ -1037,10 +1047,15 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                 summary: report.summary,
                 warnings: report.warnings,
             });
-            out!("{}", json_line(&rec));
+            emit(false, json_line(&rec));
         }
         failed += u32::from(!passed);
         not_judged += u32::from(passed && !judged);
+    }
+    if let Some(lines) = pending {
+        for (stderr, line) in lines {
+            say(stderr, line);
+        }
     }
     let ok = total as u32 - failed - unreadable - not_judged;
     let skipped = if not_judged > 0 {

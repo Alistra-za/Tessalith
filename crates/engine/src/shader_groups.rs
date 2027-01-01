@@ -38,10 +38,14 @@ impl FileScopes {
     }
 }
 
+type Offers = BTreeMap<String, BTreeMap<usize, Vec<usize>>>;
+pub(crate) type Picks = Arc<BTreeMap<String, usize>>;
 type Matches = BTreeMap<usize, usize>;
 
 #[derive(Default)]
 struct Reading {
+    // Index into the ordinary sets for takeover checks, then into `grouped` for companion releases.
+    owner: usize,
     // One longest match per group. A bare slot never proposes a join.
     slots: Matches,
     bare: bool,
@@ -125,17 +129,50 @@ impl TargetRules {
 
     /// With no set to disambiguate it, ask each group for its own reading.
     pub fn group_types(&self, stem: &str) -> impl Iterator<Item = crate::config::Subtype> + '_ {
+        self.standalone_types(stem, None)
+    }
+
+    /// An unfamiliar ending has no built-in meaning of its own. A known ending
+    /// or a bare file must agree with the type inferred from the DDS and path.
+    pub fn validation_type(
+        &self,
+        stem: &str,
+        builtin: crate::config::Subtype,
+    ) -> Option<crate::config::Subtype> {
+        let mut types = self.standalone_types(stem, Some(builtin));
+        let first = types.next()?;
+        types.all(|st| st == first).then_some(first)
+    }
+
+    fn standalone_types(
+        &self,
+        stem: &str,
+        builtin: Option<crate::config::Subtype>,
+    ) -> impl Iterator<Item = crate::config::Subtype> + '_ {
         let slots = self.longest(stem);
         let bare = bare_name(stem, &BTreeMap::new());
-        self.groups
-            .iter()
-            .enumerate()
-            .filter_map(move |(g, group)| Some(group.slots[self.slot_index(g, &slots, bare)?].st))
+        let new = new_ending(stem, bare, &slots);
+        builtin.filter(|_| !new).into_iter().chain(
+            self.groups
+                .iter()
+                .enumerate()
+                .filter_map(move |(g, group)| {
+                    Some(group.slots[self.slot_index(g, &slots, bare)?].st)
+                }),
+        )
     }
 }
 
 fn bare_name(stem: &str, aliases: &BTreeMap<String, String>) -> bool {
-    group::split_suffix_with(stem, aliases).base.len() == stem.len() && !special(stem.as_bytes())
+    ordinary_base(
+        &group::split_suffix_with(stem, aliases).base,
+        stem.as_bytes(),
+    )
+}
+
+// Conditional companions can be bare without supplying the unknown ending G1 needs.
+fn new_ending(stem: &str, bare: bool, slots: &Matches) -> bool {
+    bare && !slots.is_empty() && !special(stem.as_bytes())
 }
 
 fn special(stem: &[u8]) -> bool {
@@ -154,8 +191,7 @@ fn ordinary_base(key: &str, stem: &[u8]) -> bool {
     let base = key.rsplit('/').next().unwrap_or_default();
     base.as_bytes().eq_ignore_ascii_case(stem)
         || (!stem.is_ascii()
-            && std::str::from_utf8(stem)
-                .is_ok_and(|name| name.chars().flat_map(char::to_lowercase).eq(base.chars())))
+            && std::str::from_utf8(stem).is_ok_and(|name| name.to_lowercase() == base))
 }
 
 fn empty(key: &str) -> TextureSet {
@@ -173,7 +209,7 @@ fn empty(key: &str) -> TextureSet {
 pub(crate) struct Membership<'a> {
     rules: &'a TargetRules,
     reads: Vec<Reading>,
-    chosen: BTreeMap<String, usize>,
+    pub(crate) chosen: Picks,
     // Natural joins can come undone if a required member moves away.
     origins: BTreeMap<usize, String>,
 }
@@ -203,9 +239,9 @@ impl<'a> Membership<'a> {
                         .file_stem()
                         .unwrap_or_default()
                         .as_encoded_bytes();
-                    ordinary_base(&s.key, stem)
-                        && !special(stem)
+                    !special(stem)
                         && rules.endings_for(stem).next().is_some()
+                        && ordinary_base(&s.key, stem)
                 })
             })
         {
@@ -213,9 +249,8 @@ impl<'a> Membership<'a> {
             return None;
         }
         let mut reads: Vec<Reading> = (0..files.len()).map(|_| Reading::default()).collect();
-        let mut offers = BTreeMap::<String, BTreeMap<usize, Vec<usize>>>::new();
+        let mut offers = Offers::new();
         let mut fixed = pre_edit_shaders(req, sets);
-        let mut origins = BTreeMap::new();
         for set in sets.iter() {
             for &i in &set.members {
                 let f = &files[i];
@@ -229,9 +264,8 @@ impl<'a> Membership<'a> {
                 r.ingredient = !typed.contains(&i) && crate::pack::plan::raw_role(f).is_some();
                 let stem = f.rel.file_stem().unwrap_or_default().to_string_lossy();
                 r.slots = rules.longest(&stem);
-                r.bare = ordinary_base(&set.key, stem.as_bytes())
-                    && group::cut_tail(&stem, "wet").is_none();
-                r.new = r.bare && !special(stem.as_bytes()) && !r.slots.is_empty();
+                r.bare = ordinary_base(&set.key, stem.as_bytes());
+                r.new = new_ending(&stem, r.bare, &r.slots);
                 if fixed.contains_key(&set.key) {
                     continue;
                 }
@@ -244,9 +278,6 @@ impl<'a> Membership<'a> {
                     let key = group::join_key(dir, &stem[..stem.len() - n].to_lowercase());
                     if key != set.key {
                         offers.entry(key).or_default().entry(g).or_default().push(i);
-                        if !req.set_edits.is_empty() {
-                            origins.entry(i).or_insert_with(|| set.key.clone());
-                        }
                     }
                 }
             }
@@ -279,12 +310,11 @@ impl<'a> Membership<'a> {
         let mut this = Self {
             rules,
             reads,
-            chosen: BTreeMap::new(),
-            origins,
+            chosen: Arc::default(),
+            origins: BTreeMap::new(),
         };
         let mut moves = BTreeMap::new();
-        // A hand pick gets first choice of its own endings. Two different
-        // stems can otherwise offer the same file (rock_detail_p).
+        let mut chosen = BTreeMap::new();
         for (key, shader) in &fixed {
             let SetShader::Group(id) = shader else {
                 continue;
@@ -292,43 +322,110 @@ impl<'a> Membership<'a> {
             let Some(&g) = rules.group_ids.get(id.as_ref()) else {
                 continue;
             };
-            this.chosen.insert(key.clone(), g);
+            chosen.insert(key.clone(), g);
             if let Some(extra) = offers.get(key).and_then(|by_group| by_group.get(&g)) {
                 for &i in extra {
                     moves.entry(i).or_insert_with(|| key.clone());
                 }
             }
         }
+        // Hand picks are settled first. Only remaining maps can take part in
+        // an automatic proposal, including as members of their original set.
+        if !moves.is_empty() {
+            for by_group in offers.values_mut() {
+                for extra in by_group.values_mut() {
+                    extra.retain(|i| !moves.contains_key(i));
+                }
+            }
+            relocate(
+                sets,
+                files,
+                inputs.registry.alias_table(),
+                std::mem::take(&mut moves),
+                (!req.set_edits.is_empty()).then_some(&mut this.origins),
+            );
+        }
+        this.automatic(sets, &fixed, &offers, &mut moves, &mut chosen);
+        this.chosen = Arc::new(chosen);
+        relocate(
+            sets,
+            files,
+            inputs.registry.alias_table(),
+            moves,
+            (!req.set_edits.is_empty()).then_some(&mut this.origins),
+        );
+        Some(this)
+    }
+
+    fn automatic(
+        &mut self,
+        sets: &[TextureSet],
+        fixed: &BTreeMap<String, SetShader>,
+        offers: &Offers,
+        moves: &mut BTreeMap<usize, String>,
+        chosen: &mut BTreeMap<String, usize>,
+    ) {
+        for (owner, set) in sets.iter().enumerate() {
+            for &i in &set.members {
+                self.reads[i].owner = owner;
+            }
+        }
+        // Count all claims before moving anything. Even a candidate which
+        // conflicts with a third set cannot break a tie between the first two.
+        let mut claims = vec![0u8; self.reads.len()];
+        let mut unique = Vec::new();
         for (key, by_group) in offers {
-            if fixed.contains_key(&key) {
+            if fixed.contains_key(key) {
                 continue;
             }
             let own = sets
-                .binary_search_by(|s| s.key.cmp(&key))
+                .binary_search_by(|s| s.key.cmp(key))
                 .ok()
                 .map_or(&[][..], |p| sets[p].members.as_slice());
-            if own.iter().any(|i| moves.contains_key(i)) {
-                continue;
+            let mut count = 0;
+            let mut winner = None;
+            for (&g, extra) in by_group {
+                if extra.is_empty()
+                    || !self.fits(g, own, extra)
+                    || !self.takes_whole_sets(sets, extra)
+                {
+                    continue;
+                }
+                for &i in own.iter().chain(extra) {
+                    claims[i] = claims[i].saturating_add(1);
+                }
+                count += 1;
+                winner = Some((key, g, own, extra));
             }
-            let mut fits = by_group.iter().filter(|(g, extra)| {
-                extra.iter().all(|i| !moves.contains_key(i)) && this.fits(**g, own, extra)
-            });
-            let Some((&g, extra)) = fits.next() else {
-                continue;
-            };
-            if fits.next().is_some() {
+            if let (1, Some(candidate)) = (count, winner) {
+                unique.push(candidate);
+            }
+        }
+        for (key, g, own, extra) in unique {
+            if own.iter().chain(extra).any(|&i| claims[i] > 1) {
                 continue;
             }
             for &i in extra {
                 moves.insert(i, key.clone());
             }
-            this.chosen.insert(key, g);
+            chosen.insert(key.clone(), g);
         }
-        this.origins.retain(|i, _| moves.contains_key(i));
-        relocate(sets, files, inputs.registry.alias_table(), moves);
-        Some(this)
     }
 
+    fn takes_whole_sets(&self, sets: &[TextureSet], extra: &[usize]) -> bool {
+        // Offers retain the original set and member order, even when a hand
+        // pick has taken some files first. No project-wide search per offer.
+        extra
+            .chunk_by(|&a, &b| self.reads[a].owner == self.reads[b].owner)
+            .all(|taken| {
+                let donor = &sets[self.reads[taken[0]].owner];
+                taken.len() == donor.members.len()
+                    || donor.members.iter().all(|&i| {
+                        let r = &self.reads[i];
+                        r.ignore || r.ingredient || taken.binary_search(&i).is_ok()
+                    })
+            })
+    }
     pub(crate) fn contains(&self, key: &str) -> bool {
         self.chosen.contains_key(key)
     }
@@ -371,20 +468,17 @@ impl<'a> Membership<'a> {
 
     // After an edit, the members the user put together can have unrelated stems.
     // Match those members directly, including sets that only existed after a rename.
-    fn edited_choice(&self, set: &TextureSet, explicit: Option<&SetShader>) -> Option<usize> {
+    fn edited_choice(&self, members: &[usize], explicit: Option<&SetShader>) -> Option<usize> {
         match explicit {
             Some(SetShader::Builtin(_)) => None,
             Some(SetShader::Group(id)) => self.rules.group_ids.get(id.as_ref()).copied(),
             None => {
-                let possible = set
-                    .members
+                let possible = members
                     .iter()
                     .filter_map(|&i| self.reads[i].new.then_some(&self.reads[i].slots))
                     .flat_map(|slots| slots.keys().copied())
                     .collect::<BTreeSet<_>>();
-                let mut fits = possible
-                    .into_iter()
-                    .filter(|&g| self.fits(g, &set.members, &[]));
+                let mut fits = possible.into_iter().filter(|&g| self.fits(g, members, &[]));
                 let g = fits.next()?;
                 fits.next().is_none().then_some(g)
             }
@@ -396,33 +490,77 @@ impl<'a> Membership<'a> {
         sets: &mut Vec<TextureSet>,
         files: &[InputFile],
         inputs: &GroupInputs,
-        edits: &crate::sets::Changes,
+        edits: crate::sets::Changes,
+        grouped: &[TextureSet],
+        joined: &[TextureSet],
     ) -> BTreeSet<String> {
-        let (choices, _) = explicit_shaders(inputs.req, sets);
-        let mut moves = BTreeMap::new();
-        let mut released = BTreeSet::new();
-        for (from, to) in &edits.renames {
-            if let Some(g) = self.chosen.remove(from) {
-                self.chosen.insert(to.clone(), g);
+        // Only the conditional companion joins are provisional. Explicit moves
+        // and helpers still belong to the set the user chose.
+        for (owner, s) in grouped.iter().enumerate() {
+            for &i in &s.members {
+                self.reads[i].owner = owner;
             }
         }
-        for set in sets.iter() {
-            if !edits.touched.contains(&set.key) {
-                continue;
-            }
-            if let Some(g) = self.edited_choice(set, choices.get(&set.key)) {
-                self.chosen.insert(set.key.clone(), g);
-            } else if self.chosen.remove(&set.key).is_some() {
-                released.insert(set.key.clone());
-                for i in &set.members {
-                    if let Some(key) = self.origins.get(i).filter(|_| !edits.moved.contains(i)) {
-                        moves.insert(*i, key.clone());
-                        released.insert(key.clone());
-                    }
+        let mut companions = BTreeMap::new();
+        for set in joined {
+            for &i in &set.members {
+                let r = &self.reads[i];
+                let owner = &grouped[r.owner].key;
+                if *owner != set.key && !r.ignore && !edits.moved.contains(&i) {
+                    companions.insert(i, owner);
                 }
             }
         }
-        relocate(sets, files, inputs.registry.alias_table(), moves);
+        let mut after = std::mem::take(&mut self.chosen);
+        let picks = Arc::make_mut(&mut after);
+        for (from, to) in edits.renames {
+            if let Some(g) = picks.remove(&from) {
+                picks.insert(to, g);
+            }
+        }
+        let mut released = BTreeSet::new();
+        let mut changed = edits.touched;
+        // A release can reinstate a whole set or change an existing one.
+        // Each automatic join can be undone at most once.
+        while !changed.is_empty() {
+            let (choices, _) = explicit_shaders(inputs.req, sets);
+            let mut moves = BTreeMap::new();
+            for s in sets.iter().filter(|s| changed.contains(&s.key)) {
+                let choice = choices.get(&s.key);
+                let members = if s.members.iter().any(|i| companions.contains_key(i)) {
+                    std::borrow::Cow::Owned(
+                        s.members
+                            .iter()
+                            .copied()
+                            .filter(|i| !companions.contains_key(i))
+                            .collect::<Vec<_>>(),
+                    )
+                } else {
+                    std::borrow::Cow::Borrowed(s.members.as_slice())
+                };
+                if let Some(g) = self.edited_choice(&members, choice) {
+                    picks.insert(s.key.clone(), g);
+                    for &i in &s.members {
+                        if let Some(home) = companions.remove(&i) {
+                            moves.insert(i, home.clone());
+                        }
+                    }
+                } else if picks.remove(&s.key).is_some() {
+                    released.insert(s.key.clone());
+                    for &i in &s.members {
+                        if !edits.moved.contains(&i) {
+                            if let Some(home) = self.origins.remove(&i) {
+                                released.insert(home.clone());
+                                moves.insert(i, home);
+                            }
+                        }
+                    }
+                }
+            }
+            changed = moves.values().cloned().collect();
+            relocate(sets, files, inputs.registry.alias_table(), moves, None);
+        }
+        self.chosen = after;
         released
     }
 
@@ -542,6 +680,7 @@ fn relocate(
     files: &[InputFile],
     aliases: &BTreeMap<String, String>,
     moves: BTreeMap<usize, String>,
+    mut origins: Option<&mut BTreeMap<usize, String>>,
 ) {
     if moves.is_empty() {
         return;
@@ -552,7 +691,15 @@ fn relocate(
     }
     for s in sets.iter_mut() {
         let old = s.members.len();
-        s.members.retain(|i| !moves.contains_key(i));
+        s.members.retain(|i| {
+            if !moves.contains_key(i) {
+                return true;
+            }
+            if let Some(origins) = origins.as_deref_mut() {
+                origins.insert(*i, s.key.clone());
+            }
+            false
+        });
         if let Some(extra) = incoming.remove(&s.key) {
             s.members.extend(extra);
         } else if old == s.members.len() {

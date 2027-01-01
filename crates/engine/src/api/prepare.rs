@@ -44,6 +44,7 @@ pub(crate) struct Prepared {
     pub(crate) files: Arc<Vec<InputFile>>,
     /// `group_sets_with`'s sets, before `drop_typed_roles` and the joins.
     pub(crate) grouped: Arc<Vec<TextureSet>>,
+    pub(crate) pre_groups: Option<crate::shader_groups::Picks>,
     /// The sets after [`join_members`], before set edits.
     pub(crate) joined: Arc<Vec<TextureSet>>,
     /// The sets of [`group_files`], before a generated map that loses to a real one leaves its set.
@@ -326,6 +327,7 @@ impl Engine {
             project_root(req).or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned());
         let no_set = crate::sets::no_set_paths(&files, scope_root.as_deref(), &req.set_edits);
         let Grouping {
+            pre_groups,
             file_scopes,
             hand,
             typed,
@@ -535,6 +537,7 @@ impl Engine {
             target_src,
             preset_id,
             files: Arc::new(files),
+            pre_groups,
             grouped: Arc::new(grouped),
             joined: Arc::new(joined),
             made: Arc::new(made),

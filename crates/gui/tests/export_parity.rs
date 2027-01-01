@@ -5604,3 +5604,37 @@ slots=[{suffix="",type="diffuse",required=true},{suffix="_p",type="gray",require
     assert_eq!(cells[1].fill.item(), Some("textures/a/rock_detail_p.png"));
     assert_eq!(cells[0].fill.item(), Some("textures/a/rock_detail.png"));
 }
+
+#[test]
+fn round2_set_shader_repairs_the_saved_pick_for_this_export() {
+    let text = "[[sets]]\nid='textures/a/wall'\nshader=\"stone\" # keep\n";
+    for save in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let at = long(d.path());
+        let root = crate::command_check::small(&at, "", text);
+        let file = root.join("sdc-project.toml");
+        let out = "out";
+        let mut args = vec![
+            "export",
+            ".",
+            "-o",
+            out,
+            "--target",
+            "cs",
+            "--set",
+            "set:wall.shader=default",
+        ];
+        if save {
+            args.push("--save");
+        }
+        let (code, stdout, err) = ended(sdc(&root, &at.join("app"), &args).output().unwrap());
+        assert_eq!(code, 0, "{stdout}{err}");
+        assert!(root.join(out).join("textures/a/wall_n.dds").exists());
+        let expected = if save {
+            text.replace("stone", "default")
+        } else {
+            text.into()
+        };
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
+    }
+}

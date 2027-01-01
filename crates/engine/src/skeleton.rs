@@ -463,18 +463,20 @@ impl Skeleton {
             let mut joined = p.grouped.to_vec();
             drop_typed_roles(&mut joined, &p.files, &typed);
             let explicit = pre_edit_shaders(&next.prepared.req, &joined);
+            // This is the pre-edit join. Skin and detail checks must not see the final picks either.
+            let final_groups = next.prepared.file_scopes.groups.take();
             join_members(
                 &mut joined,
                 &p.files,
                 p.registry.alias_table(),
-                &new_ctx,
+                &next.prepared.ctx(),
                 &p.hand,
                 &explicit,
-                p.file_scopes
-                    .groups
+                p.pre_groups
                     .as_ref()
-                    .map(|_| |key: &str| p.file_scopes.group(key).is_some()),
+                    .map(|held| move |key: &str| held.contains_key(key)),
             );
+            next.prepared.file_scopes.groups = final_groups;
             let same = |a: &TextureSet, b: &TextureSet| {
                 a.key == b.key && a.members == b.members && a.shared_skin == b.shared_skin
             };
