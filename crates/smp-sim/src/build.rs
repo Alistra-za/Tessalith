@@ -1156,11 +1156,11 @@ fn sound(tree: &Tree, s: &System, scale: f32) -> Res<()> {
             && m.bones.iter().all(|b| {
                 // The mesh's margin by the bone's, and the ball by the node's size.
                 let t = &s.bones[b.body as usize].touch;
-                let margin = t.scale * t.margin * m.margin;
+                let by = t.scale * t.margin;
                 frame(&b.to_bone)
                     && finite(&b.centre)
                     && finite(&[b.scale, b.radius, b.threshold])
-                    && finite(&[margin, margin * m.penetration, t.scale * b.radius])
+                    && finite(&[by * m.margin, by * m.penetration, t.scale * b.radius])
             });
         if !good {
             return Err(format!("the collision shape {} {NO_NUMBER}", m.name));

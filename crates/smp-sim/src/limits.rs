@@ -98,6 +98,9 @@ pub fn xml(text: &str, most_bytes: usize) -> Result<(), String> {
                         attributes += usize::from(name != LINE);
                         // The reader compares each namespace with those above it.
                         namespaces += usize::from(name == "xmlns" || name.starts_with("xmlns:"));
+                        if attributes > ATTRIBUTES {
+                            break;
+                        }
                     }
                     (None, b'>') => {
                         end = Some(i);

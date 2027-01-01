@@ -132,7 +132,7 @@ fn the_deepest_that_is_taken_fits_the_stack() {
                     7 => "<a/>".into(),
                     _ => format!("<pattern name='p{}'/>", i + 1),
                 };
-                let body = "<a>".repeat(60) + &next + &"</a>".repeat(60);
+                let body = "<a>".repeat(61) + &next + &"</a>".repeat(61);
                 write!(
                     defs,
                     "<pattern-default name='p{i}'><body>{body}</body></pattern-default>"
@@ -141,7 +141,14 @@ fn the_deepest_that_is_taken_fits_the_stack() {
             }
             let caller = "<a>".repeat(62) + "<pattern name='p0'/>" + &"</a>".repeat(62);
             // Written out it is far deeper than one file may be.
-            refused(made(&format!("<system>{defs}{caller}</system>")), "deep");
+            let (tree, part) = worn(SKINNED);
+            let shared = [Shared {
+                name: "p.xml".into(),
+                text: defs,
+            }];
+            let xml = format!("<system>{caller}</system>");
+            let end = build_with(&tree, &part, xml.as_bytes(), &shared, 1.0);
+            refused(end, "with its patterns written out: its XML is nested");
         };
         worker.spawn(run).unwrap().join().unwrap();
     });

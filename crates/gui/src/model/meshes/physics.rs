@@ -20,7 +20,7 @@ use smp_sim::pattern::shared;
 use smp_sim::system::Solver;
 use smp_sim::tree::Tree;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
@@ -464,9 +464,21 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
         .get(&block)
         .ok_or("a node without a place")?;
     // As the actor has it: the mesh may have it in another size, and `seen` leaves a stretch out.
-    let rest = sized(&world(&rig.graph, block, rest), tree.place(near, 1.0).scale);
+    let own = world(&rig.graph, block, rest);
+    let rest = sized(&own, tree.place(near, 1.0).scale);
 
     // The view is seen from these two: a size of nothing would leave no picture.
+    let unseen = |file: &Path, node: usize| {
+        format!(
+            "{}: the node {} has no size or no place, so the mesh can't be shown from it",
+            file.display(),
+            tree.nodes[node].name
+        )
+    };
+    let has_size = |k: usize| own.iter().map(|row| row[k] * row[k]).sum::<f32>() > 1e-12;
+    if !(own.iter().flatten().all(|v| v.is_finite()) && (0..3).all(has_size)) {
+        return Err(unseen(&on_disk, near));
+    }
     for node in [anchor, near] {
         let at = tree.place(node, 1.0);
         let numbers = at
@@ -476,11 +488,9 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
             .chain(&at.rigid().rot)
             .all(|v| v.is_finite());
         if !(numbers && at.scale > 1e-6 && at.scale.is_finite()) {
-            return Err(format!(
-                "{}: the node {} has no size or no place, so the mesh can't be shown from it",
-                skeleton.0.display(),
-                tree.nodes[node].name
-            ));
+            // What the mesh brings along isn't in the skeleton.
+            let from_mesh = tree.nodes[node].added;
+            return Err(unseen(if from_mesh { &on_disk } else { &skeleton.0 }, node));
         }
     }
 

@@ -971,6 +971,26 @@ fn a_node_without_a_size_to_see_from_is_told_and_the_mesh_stays() {
     assert!(matches!(s.m.v3.content(), Some(Content::Mesh(_))));
 }
 
+/// The same when it is the mesh that has the bone without a size.
+#[test]
+fn a_bone_of_the_mesh_without_a_size_is_told_and_the_mesh_stays() {
+    let mut flat = hair(true, HEAD);
+    let size = 1.5_f32.to_le_bytes();
+    let at: Vec<usize> = (0..flat.len() - 3)
+        .filter(|i| flat[*i..i + 4] == size)
+        .collect();
+    assert_eq!(at.len(), 1, "the head's size");
+    flat[at[0]..at[0] + 4].fill(0);
+    let (s, tips) = Stand::open(|put| put("A", "meshes/hair.nif", Some(&flat)));
+    let why = s.error();
+    assert!(
+        why.contains("hair.nif: the node") && why.contains("has no size"),
+        "{why}"
+    );
+    assert!(tips.is_empty());
+    assert!(matches!(s.m.v3.content(), Some(Content::Mesh(_))));
+}
+
 /// A name from the file can hold a line's end.
 #[test]
 fn an_error_stays_on_one_line() {

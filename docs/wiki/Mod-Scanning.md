@@ -100,12 +100,12 @@ When it can't go on, the panel says why in one line.
 | Message | What to do |
 |---|---|
 | This mesh names no physics file. Choose one. | Press **Change…** beside **Physics file**. |
-| … isn't found. Choose the file. | Neither your load order nor the mesh's own mod or archive has it. Press **Change…**. |
+| … isn't found. Choose the file. | The preview couldn't find or open it in your load order, nor in the mesh's own mod or archive. Press **Change…**. |
 | This physics hangs on no bone of the actor. / This mesh has none of the actor's bones. | Check the **Actor**, the skeleton and the physics file. |
 | … is nowhere after N s: the physics blew up | The simulation gave a bone no valid position or rotation. Try the mesh's physics values in game before you trust them. |
 | …: it is larger than…, nested more than…, makes more than… | The file or mesh is over a limit of the preview. <!-- D:QJ1 --> |
 | … gets a value that is no number or too large | Fix that bone, joint or shape in the physics file. <!-- D:QJ2 --> |
-| …: the node … has no size or no place | Fix that node in the skeleton, or pick another skeleton. |
+| …: the node … has no size or no place | Fix that node, or one above it, in the file that the message names. For a skeleton you can also pick another one. |
 | …: its nodes form a ring | The skeleton is broken: a node is its own ancestor. |
 | …: the physics stopped: … | Open **Physics** again. If it comes back, report it with the whole line. |
 
