@@ -187,7 +187,7 @@ fn place(
                 ("sdc.toml", ctx.project_config)
             };
             if config
-                .and_then(|c| c.subtypes.get(&st))
+                .and_then(|c| c.subtypes.get(&st.text_key()))
                 .is_some_and(|v| has_field(v, field))
             {
                 format!("{name} [subtypes.{}]", st.id())

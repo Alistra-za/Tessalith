@@ -197,6 +197,32 @@ fn installed_maps_export_the_same_chain_and_validate_by_lane() {
     std::fs::create_dir(bin.join("targets")).unwrap();
     std::fs::write(bin.join("targets/game.toml"),
         "schema_version=1\nname='Game'\nbased_on='cs'\nnewest_format='bc7'\n[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='_detailp',type='trial',required=true}]").unwrap();
+    // A DX10 R8G8B8A8_UNORM header on the same chain as the legacy output.
+    let mut rgba = std::fs::read(at.join("window/textures/a/wall_n.dds")).unwrap();
+    assert!(engine::dds::read_dds(&rgba).unwrap().dx10.is_none());
+    for px in rgba[128..].as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    rgba[80..108].fill(0);
+    rgba[80] = 4;
+    rgba[84..88].copy_from_slice(b"DX10");
+    rgba.splice(
+        128..128,
+        [28u32, 3, 0, 1, 0].into_iter().flat_map(u32::to_le_bytes),
+    );
+    std::fs::write(root.join("direct.dds"), rgba).unwrap();
+    run(&["validate", "direct.dds", "--subtype", "trial"], 0);
+    run(
+        &[
+            "validate",
+            "direct.dds",
+            "--subtype",
+            "trial",
+            "--target",
+            "game",
+        ],
+        0,
+    );
     for (file, code) in [("window", 0), ("two", 4)] {
         std::fs::copy(
             at.join(file).join("textures/a/wall_n.dds"),

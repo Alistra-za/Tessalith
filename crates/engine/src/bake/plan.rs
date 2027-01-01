@@ -459,14 +459,12 @@ fn group(jobs: &[ResolvedJob], idx: &[usize]) -> bool {
         .is_some_and(|p| p.shader.builtin().is_none())
 }
 
-fn file_bakes(jobs: &mut [ResolvedJob], idx: &[usize]) -> bool {
+fn file_bakes(jobs: &mut [ResolvedJob], idx: &[usize], lent: &mut BTreeSet<usize>) -> bool {
     let mut source = None;
     let mut any = false;
     for &m in idx {
         let p = &jobs[m].profile;
-        if !p.subtype.is_custom()
-            || !p.bakes_variance()
-            || !matches!(jobs[m].status, JobStatus::Ready)
+        if !p.subtype.is_custom() || !p.bakes_variance() || !writable(&jobs[m]) || is_dds(&jobs[m])
         {
             continue;
         }
@@ -478,7 +476,7 @@ fn file_bakes(jobs: &mut [ResolvedJob], idx: &[usize]) -> bool {
             let mut normals = idx
                 .iter()
                 .copied()
-                .filter(|&i| matches!(jobs[i].status, JobStatus::Ready))
+                .filter(|&i| decided(&jobs[i]) && !is_dds(&jobs[i]))
                 .flat_map(|i| {
                     std::iter::repeat_n(i, jobs[i].profile.subtype.info().normal_count())
                 });
@@ -490,7 +488,10 @@ fn file_bakes(jobs: &mut [ResolvedJob], idx: &[usize]) -> bool {
         });
         let why = match source {
             Ok(n) => {
-                any |= bake_set(jobs, n, &[m]);
+                if bake_set(jobs, n, &[m]) {
+                    lent.insert(n);
+                    any = true;
+                }
                 continue;
             }
             Err(why) => why,
@@ -572,7 +573,7 @@ pub(crate) fn plan_bakes(
     }
     for set in cx.sets {
         let idx = of(&set.key);
-        if file_bakes(jobs, idx) {
+        if file_bakes(jobs, idx, &mut lent) {
             baking.insert(set.key.clone());
         }
         if group(jobs, idx) {

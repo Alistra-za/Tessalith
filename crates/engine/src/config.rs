@@ -1302,7 +1302,9 @@ impl TypeInfo {
 
     pub(crate) fn checked_height(self) -> Option<usize> {
         // Both _m types share the analysis hint even though envmask declares no height (PR4).
-        if self.subtype.is_envmask() {
+        if self.subtype.is_custom() {
+            None
+        } else if self.subtype.is_envmask() {
             Subtype::ComplexMaterial
                 .info()
                 .channel_of(ChannelKind::Height)

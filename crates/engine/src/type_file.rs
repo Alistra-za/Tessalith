@@ -20,7 +20,7 @@ pub enum Layout {
 }
 
 impl Layout {
-    const SUPPORTED: [Self; 4] = [
+    const ALL: [Self; 4] = [
         Self::Values,
         Self::NormalRgb,
         Self::NormalAg,
@@ -135,7 +135,7 @@ pub struct Types {
 
 impl Types {
     /// A name from a project or a preset is independent of the installed revision.
-    pub(crate) fn bind(&self, st: Subtype) -> Option<Subtype> {
+    pub fn bind(&self, st: Subtype) -> Option<Subtype> {
         if st.is_custom() {
             self.installed.get(st.id()).copied()
         } else {
@@ -292,31 +292,14 @@ pub fn check_references<E>(
     Ok(())
 }
 
-/// Single gate for layouts whose pixel path is ready.
+/// An unresolved id can survive recovery but cannot reach the pixel pipeline.
 pub fn export_error(st: Subtype) -> Option<String> {
-    if !st.is_custom() {
-        return None;
-    }
-    let Some(d) = st.definition() else {
-        return Some(format!(
+    (st.is_custom() && st.definition().is_none()).then(|| {
+        format!(
             "Install {}.toml in the types folder before exporting.",
             st.id()
-        ));
-    };
-    if Layout::SUPPORTED.contains(&d.layout) {
-        return None;
-    }
-    let names = Layout::SUPPORTED
-        .iter()
-        .map(|l| l.id())
-        .collect::<Vec<_>>()
-        .join(", ");
-    Some(format!(
-        "Type '{}' uses layout '{}', which can't be exported yet. Supported custom layouts: {}.",
-        d.id,
-        d.layout.id(),
-        names
-    ))
+        )
+    })
 }
 
 type Value = Spanned<toml::Value>;
@@ -381,7 +364,7 @@ fn parse(id: &str, source: &str) -> Result<TypeDef, Problem> {
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| bad(doc.name.span(), "Give name some quoted text."))?;
-    let layout = Layout::SUPPORTED
+    let layout = Layout::ALL
         .into_iter()
         .find(|layout| Some(layout.id()) == doc.layout.get_ref().as_str())
         .ok_or_else(|| {

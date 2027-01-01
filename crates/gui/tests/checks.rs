@@ -1366,3 +1366,81 @@ fn an_also_check_counts_its_own_file_without_admitting_a_primary_set() {
     m.invalidate_views();
     assert_eq!(checks_summary(&m), Some(summary_text(4, 2, 1)));
 }
+
+fn custom_job(layout: &str, lanes: &str) -> (ResolvedJob, Analysis) {
+    let d = tempfile::tempdir().unwrap();
+    let (mut job, a) = planned(
+        d.path(),
+        "wall.png",
+        rgba(16, 16, |x, y| [x as u8, 147, 250, y as u8]),
+    );
+    let root = d.path();
+    std::fs::create_dir(root.join("types")).unwrap();
+    std::fs::write(root.join("types/trial.toml"),format!("schema_version=1\nname='Trial'\nlayout='{layout}'\nformat='bc7'\nweights=[3,4,1,6]\n{lanes}")).unwrap();
+    let st = engine::target_file::Targets::load(Some(&root.join("targets")))
+        .types
+        .resolve("trial")
+        .unwrap();
+    job.profile = engine::presets::PresetRegistry::builtin()
+        .unwrap()
+        .profile("cs-quality", Target::Cs, st)
+        .unwrap();
+    (job, a)
+}
+
+#[test]
+fn custom_height_is_not_skyrim_parallax() {
+    let (j, a) = custom_job("values", "[b]\nkind='height'");
+    let ws = texture_checks(&j, &a, HeightNeutral::Half, &all_on());
+    assert!(parallax(&ws).is_empty(), "{ws:?}");
+    assert_eq!(
+        engine::checks::hints_for_subtype(j.profile.subtype, true).steps,
+        None
+    );
+}
+
+#[test]
+fn custom_weighting_shows_the_tuple_and_can_override_it_with_linear() {
+    use sdc_gui::model::fields::*;
+    let (mut j, _) = custom_job("values", "[a]\nkind='metallic'");
+    let p = &mut j.profile;
+    assert_eq!(weighting_value(WEIGHTING, p), "3, 4, 1, 6");
+    for own in [None, Some(json!("alpha4"))] {
+        assert_eq!(
+            weighting_writes(WEIGHTING, "linear", Some(p), None, own.as_ref()).1,
+            Some(json!("linear"))
+        );
+    }
+    p.encoder.bc7_weights = Some(engine::config::Bc7Weights::Alpha4);
+    assert_eq!(weighting_value(WEIGHTING, p), "alpha4");
+}
+
+#[test]
+fn custom_locks_identify_the_type_and_leave_scalar_guards_editable() {
+    use sdc_gui::model::fields::*;
+    for (layout, lanes) in [
+        ("values", "[a]\nkind='metallic'"),
+        ("normal_rgb", "[normal]\n[a]\nkind='data'"),
+        ("normal_ag", "[normal]"),
+        ("two_vectors", "[rg]\nkind='normal'\n[ba]\nkind='direction'"),
+    ] {
+        let (j, _) = custom_job(layout, lanes);
+        let p = &j.profile;
+        let lock = |f| flow_lock(&j, f).or_else(|| field_lock(Target::Cs, p, f));
+        for field in ["alpha.policy", "alpha.exr_straight"] {
+            assert_eq!(lock(field), Some("fixed for this type"), "{layout} {field}");
+        }
+        assert_eq!(
+            lock("alpha.exact_opaque"),
+            (layout == "normal_ag").then_some("fixed for this type"),
+            "{layout}"
+        );
+        if layout != "values" {
+            assert_eq!(
+                lock("mips.normal_base"),
+                Some("fixed for this type"),
+                "{layout}"
+            );
+        }
+    }
+}

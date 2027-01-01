@@ -164,6 +164,8 @@ fn copy_rows() -> Vec<(&'static str, &'static str)> {
 /// A3-1, A3-4: what the bulk panel's Green row reaches. Built in `bulk_view()`'s cache, never per frame.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GreenReach {
+    /// A file-defined normal may have its Y in alpha.
+    pub custom: bool,
     /// Typed textures in no locked slot whose type reads `channels.green_convention` (`engine::policy::takes_green`),
     /// in order.
     pub takes: Vec<String>,
@@ -257,6 +259,7 @@ pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
         let reason = match green_verdict(m, &locked, &dirty, k, None) {
             Ok(g) => {
                 r.takes.push(k.clone());
+                r.custom |= landed().is_some_and(Subtype::is_custom);
                 if !values.contains(&g) {
                     values.push(g);
                 }
@@ -2140,7 +2143,13 @@ impl AppModel {
         if job.is_some_and(|j| j.pack.is_some()) {
             return None;
         }
-        serde_json::from_value(table_value(self.project.as_ref()?, job, k, "subtype")?).ok()
+        let st: Subtype =
+            serde_json::from_value(table_value(self.project.as_ref()?, job, k, "subtype")?).ok()?;
+        Some(if st.is_custom() {
+            self.type_mode().bind(st)
+        } else {
+            st
+        })
     }
 
     /// Why texture `k`'s landed type is not to be used: the document gives it another type of its own, or none any more,
@@ -2326,9 +2335,9 @@ impl AppModel {
                 let retyped = writes.iter().any(|(f, v, plan)| {
                     f == "subtype"
                         && plan[n].1 == Change::Write
-                        && self.own_type(k).is_none_or(|own| {
-                            serde_json::from_value::<Subtype>(v.clone()).ok() != Some(own)
-                        })
+                        && self
+                            .own_type(k)
+                            .is_none_or(|own| v.as_str() != Some(own.id()))
                 });
                 let policy = writes
                     .iter()
@@ -2367,7 +2376,16 @@ impl AppModel {
                                 .then(|| serde_json::from_value::<Subtype>(v.clone()).ok())
                                 .flatten()
                         });
-                        let c = match (&off, green_verdict(self, &locked, &dirty, k, will_be)) {
+                        let c = match (
+                            &off,
+                            green_verdict(
+                                self,
+                                &locked,
+                                &dirty,
+                                k,
+                                will_be.map(|st| self.type_mode().bind(st)),
+                            ),
+                        ) {
                             (Some(why), _) => Change::Skip(why.clone()),
                             (_, Err(why)) => Change::Skip(why),
                             (_, Ok(_)) => Change::Write,

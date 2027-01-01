@@ -1495,6 +1495,11 @@ fn layered_profile_with(
             dropped_inherited.push((FIELD.into(), json!(false), from));
         }
     }
+    // S6 also covers a self-bake, which the mip builder reads directly from the profile.
+    if st.is_custom() && f.input.kind == crate::discover::InputKind::Dds && profile.bakes_variance()
+    {
+        profile.mips.variance_bake = Some(false);
+    }
     if st.info().normal_ag() && profile.alpha.exact_opaque {
         profile.alpha.exact_opaque = false;
         let field = "alpha.exact_opaque";
@@ -3329,7 +3334,10 @@ fn check_profile_with(
                 add(CfgKeyIgnored, message);
             }
         }
-        if def.weights.is_some() && matches!(p.format, Format::Bc1 | Format::Bc3) {
+        if p.encoder.bc7_weights.is_none()
+            && def.weights.is_some()
+            && matches!(p.format, Format::Bc1 | Format::Bc3)
+        {
             add(
                 EncWeightsIgnored,
                 format!(

@@ -77,6 +77,7 @@ pub struct Mode<'a> {
     pub(crate) base: Target,
     pub(crate) rules: Option<&'a TargetRules>,
     choices: &'a [Pairs],
+    types: Option<&'a engine::type_file::Types>,
     unavailable: bool,
 }
 
@@ -86,12 +87,18 @@ impl From<Target> for Mode<'_> {
             base,
             rules: None,
             choices: &[],
+            types: None,
             unavailable: false,
         }
     }
 }
 
 impl Mode<'_> {
+    /// Text from the document has no revision. Keep it visible even if the file is missing.
+    pub(super) fn bind(self, st: Subtype) -> Subtype {
+        self.types.and_then(|types| types.bind(st)).unwrap_or(st)
+    }
+
     // The engine's static lists cover only immutable built-in bases. Each custom
     // mode keeps the intersection for this id and directory revision.
     pub(super) fn encodings(self, st: Subtype) -> Vec<(Format, ColorTag)> {
@@ -124,7 +131,7 @@ impl Mode<'_> {
         if self.unavailable {
             return Some("Choose a mode with a readable target file");
         }
-        (availability_with(self.base, st, self.rules) != Availability::Available)
+        (availability_with(self.base, self.bind(st), self.rules) != Availability::Available)
             .then_some("this target does not have the type")
     }
 
@@ -243,22 +250,32 @@ impl AppModel {
     }
 
     pub fn type_mode(&self) -> Mode<'_> {
-        let Some(s) = &self.targets.selected else {
-            if self.export_mode.is_some() {
-                return self.target.into();
-            }
-            return self
-                .project
+        let types = self
+            .targets
+            .active
+            .as_ref()
+            .and_then(|s| s.loaded())
+            .map(|f| f.types.as_ref());
+        if let Some(s) = &self.targets.selected {
+            return Mode {
+                base: s.rules.as_ref().map_or(self.target, |r| r.base),
+                rules: s.rules.as_deref(),
+                choices: &s.choices,
+                unavailable: s.rules.is_none(),
+                types,
+            };
+        }
+        let base = if self.export_mode.is_some() {
+            self.target
+        } else {
+            self.project
                 .as_ref()
                 .and_then(|p| p.target())
                 .unwrap_or(self.target)
-                .into();
         };
         Mode {
-            base: s.rules.as_ref().map_or(self.target, |r| r.base),
-            rules: s.rules.as_deref(),
-            choices: &s.choices,
-            unavailable: s.rules.is_none(),
+            types,
+            ..base.into()
         }
     }
 
@@ -436,6 +453,22 @@ mod tests {
         let mut m = window(&dir, "");
         fs::remove_file(file).unwrap();
         assert_eq!(m.write_refused(), None);
+    }
+
+    #[test]
+    fn bulk_reads_the_reviewed_definition_of_a_text_id() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("targets");
+        let types = d.path().join("types");
+        fs::create_dir_all(&types).unwrap();
+        fs::write(types.join("stone.toml"), "schema_version=1\nname='Stone'\nlayout='normal_ag'\nformat='bc7'\n[normal]\n[r]\nkind='roughness'").unwrap();
+        let m = window(&dir, "[files.'textures/wall_n.png']\nsubtype='stone'");
+        let item = &m.items[0];
+        let st = item.job.as_ref().unwrap().profile.subtype;
+        assert_eq!(st.id(), "stone");
+        assert_eq!(m.own_type(&item.key), Some(st));
+        assert!(m.format_write_ok(&item.key, "format", &serde_json::json!("bc3")));
+        assert!(!m.format_write_ok(&item.key, "format", &serde_json::json!("bc5")));
     }
 
     #[test]

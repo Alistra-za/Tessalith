@@ -255,11 +255,14 @@ fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool
     let domain = domain_for(p);
     let alpha_present = p.alpha.policy != AlphaPolicy::Remove;
     let grayscale = p.category == Category::Grayscale;
-    // XE18: float sources are linear except for stored half-float DDS colour. Leave stored
-    // data alone (mip_edit uses it for signed halves), and keep the ranges used by cubes,
-    // heights and the roughness/gloss filters.
-    let clip_sdr = (transfer == SourceTransfer::Linear || encoded_colour(p.subtype))
-        && p.subtype.info().clips_sdr();
+    // File-defined lanes are always UNORM, including vector components before decoding.
+    // XE18 keeps signed halves and the extended ranges of built-in height and roughness.
+    let clip_sdr = p.subtype.is_custom()
+        || matches!(domain, Domain::DualVector(_))
+        || (matches!(domain, Domain::LinearLight | Domain::Stored)
+            && (transfer == SourceTransfer::Linear || encoded_colour(p.subtype))
+            && p.subtype.info().clips_sdr());
+    let flip_ag = p.subtype.info().normal_ag() && p.channels.flip_green;
     let keep_a = reads_source_alpha(p);
     let nonfinite_samples = sanitize_non_finite(&mut img, domain.is_hdr(), keep_a);
     for px in &mut img.px {
@@ -278,6 +281,9 @@ fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool
         }
         if !alpha_present {
             px[3] = 1.0; // the dropped alpha, read just above when A was picked
+        }
+        if clip_sdr {
+            *px = px.map(|c| c.clamp(0.0, 1.0));
         }
         match domain {
             // (3) `flip_green` is already set by Resolve for `green_convention = opengl`
@@ -313,27 +319,16 @@ fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool
                     *c = *c * 2.0 - 1.0;
                 }
             }
-            // The codes stay stored; a float source's values outside [0, 1] are no vector.
-            Domain::DualVector(pair) => {
-                *px = px.map(|c| c.clamp(0.0, 1.0));
-                if p.channels.flip_green {
-                    if pair.first == Renorm::RebuiltZ {
-                        px[1] = 1.0 - px[1];
-                    }
-                    if pair.second == Renorm::RebuiltZ {
-                        px[3] = 1.0 - px[3];
-                    }
+            Domain::DualVector(pair) if p.channels.flip_green => {
+                if pair.first == Renorm::RebuiltZ {
+                    px[1] = 1.0 - px[1];
+                }
+                if pair.second == Renorm::RebuiltZ {
+                    px[3] = 1.0 - px[3];
                 }
             }
-            Domain::LinearLight | Domain::Stored if clip_sdr => {
-                *px = px.map(|c| c.clamp(0.0, 1.0));
-            }
+            Domain::Stored if flip_ag => px[1] = 1.0 - px[1],
             _ => {}
-        }
-    }
-    if p.subtype.info().normal_ag() && p.channels.flip_green {
-        for px in &mut img.px {
-            px[1] = 1. - px[1];
         }
     }
     if let Some(def) = p

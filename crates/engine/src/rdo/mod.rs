@@ -126,6 +126,7 @@ fn no_level(p: &Profile) -> Option<NoLevel> {
     }
     let category = p.subtype.category();
     if matches!(category, Category::Grayscale | Category::Hdr)
+        || p.subtype.is_custom()
         || p.subtype.is_complex_material()
         || p.subtype.is_complex_grass()
         || p.subtype.is_cubemap()

@@ -123,9 +123,13 @@ pub const GUARD_HELP: &str = "Keeps a channel's flat 0 or 255 exact in BC7 where
 /// Why the A tick of a complex `_m` or an env mask written as BC7 cannot be turned off (`ALPHA-EXACT-OFF-M`).
 pub const GUARD_A_LOCK: &str = "this map keeps alpha 0 and 255 exact wherever the encoder can, and opaque alpha exactly 255: PGPatcher and ENB read it (ALPHA-EXACT-OFF-M)";
 
-/// Why a Channel guard tick cannot be changed for `p`, or `None`. `channel` is the tick's letter: only A is ever
-/// locked, and only while it is on, on a `complex_material` or `envmask` written as BC7. Off, it stays editable.
+const FIXED_BY_TYPE: &str = "fixed for this type";
+
+/// A stays off for a normal's X in alpha. A BC7 complex material or env mask keeps it on once enabled.
 pub fn guard_channel_lock(p: &Profile, channel: char) -> Option<&'static str> {
+    if channel == 'A' && p.subtype.info().normal_ag() {
+        return Some(FIXED_BY_TYPE);
+    }
     (channel == 'A' && p.format == Format::Bc7 && p.subtype.is_m_map() && p.alpha.exact_opaque)
         .then_some(GUARD_A_LOCK)
 }
@@ -156,7 +160,7 @@ pub const WEIGHTING_OPTIONS: [(&str, &str, &str); 8] = [
     (
         "alpha16",
         "Alpha ×16",
-        "Alpha ×16: strong alpha priority; best for a _n with specular in alpha.",
+        "Alpha ×16 gives alpha errors sixteen times the weight of each RGB channel.",
     ),
     (
         "alpha32",
@@ -338,15 +342,16 @@ pub fn weighting_writes(
         None => p.is_none_or(|p| p.encoder.perceptual),
         Some(v) => p.is_none() || *v == Value::Bool(false),
     };
-    let inherited_w = match own_w {
-        None if row == BC1_WEIGHTING => p
-            .and_then(|p| p.encoder.bc1_weights)
-            .is_some_and(|w| w != engine::config::Bc1Weights::Linear),
-        None => p
-            .and_then(|p| p.encoder.bc7_weights)
-            .is_some_and(|w| w != engine::config::Bc7Weights::Linear),
-        Some(v) => v.as_str() == Some("linear"),
-    };
+    let inherited_w = (row == WEIGHTING && p.is_some_and(|p| p.subtype.is_custom()))
+        || match own_w {
+            None if row == BC1_WEIGHTING => p
+                .and_then(|p| p.encoder.bc1_weights)
+                .is_some_and(|w| w != engine::config::Bc1Weights::Linear),
+            None => p
+                .and_then(|p| p.encoder.bc7_weights)
+                .is_some_and(|w| w != engine::config::Bc7Weights::Linear),
+            Some(v) => v.as_str() == Some("linear"),
+        };
     match pick {
         "perceptual" => (Some(Value::Bool(true)), None),
         "linear" if inherited_p || inherited_w => {
@@ -360,8 +365,8 @@ pub fn weighting_writes(
     }
 }
 
-/// The weighting row `row`'s value for `p`: perceptual wins (bc7e then uses its own weights; the engine ignores
-/// channel weights), else the row's weights, else `"linear"`. A Channel pick 1-bit alpha makes inert still shows as
+/// Show the active pick, falling back to the type file's RGBA weights or equal weights.
+/// A Channel pick 1-bit alpha makes inert still shows as
 /// Channel (Note NF4: ENC-BC1-WEIGHTS-IGNORED says why).
 pub fn weighting_value(row: &str, p: &Profile) -> Value {
     use engine::config::Bc1Weights;
@@ -375,10 +380,13 @@ pub fn weighting_value(row: &str, p: &Profile) -> Value {
             Some(Bc1Weights::Channel) => "channel",
         });
     }
-    p.encoder
-        .bc7_weights
-        .and_then(|w| serde_json::to_value(w).ok())
-        .unwrap_or_else(|| Value::from("linear"))
+    if let Some(w) = p.encoder.bc7_weights {
+        return serde_json::json!(w);
+    }
+    if let Some([r, g, b, a]) = p.subtype.definition().and_then(|d| d.weights) {
+        return Value::from(format!("{r}, {g}, {b}, {a}"));
+    }
+    Value::from("linear")
 }
 
 /// The encoder search fields, which the Effort row writes on the formats that read them (Note JI4). Kept in
@@ -862,6 +870,10 @@ pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
         MSN_SOURCE if p.subtype.normal_family() != Some(NormalFamily::ModelSpace) => {
             Some("model-space normal (msn) only")
         }
+        VARIANCE_BAKE | BAKE_LIMIT if p.subtype.is_custom() && !p.subtype.receives_variance() => {
+            Some("requires a roughness or gloss channel")
+        }
+        "alpha.parallax" if p.subtype.is_custom() => Some(FIXED_BY_TYPE),
         VARIANCE_BAKE | BAKE_LIMIT if !p.subtype.receives_variance() => {
             Some("roughness, coat and complex material textures only")
         }
@@ -935,8 +947,15 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
         "alpha.threshold" | "alpha.compare" if !cutout => {
             Some("used only by cutout and cutout + blend")
         }
-        "mips.normal_base" if p.subtype.info().dual_vector().is_some() => {
-            Some("fixed for this type")
+        "mips.normal_base"
+            if p.subtype.info().dual_vector().is_some()
+                || (p.subtype.is_custom() && p.subtype.always_unit_base(p.format)) =>
+        {
+            Some(FIXED_BY_TYPE)
+        }
+        "alpha.exr_straight" if p.subtype.is_custom() => Some(FIXED_BY_TYPE),
+        "alpha.policy" if p.subtype.is_custom() && p.alpha.policy == AlphaPolicy::Data => {
+            Some(FIXED_BY_TYPE)
         }
         "mips.normal_base" if p.subtype.category() != Category::Normal => Some("normal maps only"),
         "mips.normal_base" if p.subtype.is_skin_detail() => Some(UNIT_BASE_LOCKS[0]),
@@ -1089,7 +1108,7 @@ pub fn packed_lock(job: &ResolvedJob, field: &str) -> Option<&'static str> {
 /// its Alpha row too while an entry's policy is not the type's Data, so that error can be fixed there.
 pub fn flow_lock(job: &ResolvedJob, field: &str) -> Option<&'static str> {
     let p = &job.profile;
-    packed_lock(job, field).or((p.subtype.info().requires_data_alpha()
+    packed_lock(job, field).or((p.subtype.is_packed_hair()
         && FLOW_FIELDS[1..].contains(&field)
         && (field != "alpha.policy" || p.alpha.policy == AlphaPolicy::Data))
         .then_some(FLOW_ALPHA_LOCK))
@@ -1262,8 +1281,8 @@ pub fn exr_straight_view(target: Target, job: &ResolvedJob) -> Option<FieldView>
         .is_some_and(|e| e.eq_ignore_ascii_case("exr"))
         .then(|| {
             let mut v = views_of(&[EXR_STRAIGHT_FIELD], target, job).remove(0);
-            // Note PP: the engine forces a hair flow's value, so only its notice tells that the file holds another.
-            v.edited |= v.lock == Some(FLOW_ALPHA_LOCK)
+            // A forced straight read leaves only the notice as evidence of a local edit.
+            v.edited |= matches!(v.lock, Some(FLOW_ALPHA_LOCK | FIXED_BY_TYPE))
                 && job.warnings.iter().any(|w| {
                     w.code == engine::codes::Code::CfgInheritDropped
                         && w.data["field"] == EXR_STRAIGHT_FIELD.0
@@ -1434,7 +1453,19 @@ fn weighting_view(
         field: row,
         label,
         value: weighting_value(row, &job.profile),
-        provenance: prov(decided_by).unwrap_or_else(|| "builtin".into()),
+        provenance: if row == WEIGHTING
+            && !weights
+            && !e.perceptual
+            && job
+                .profile
+                .subtype
+                .definition()
+                .is_some_and(|d| d.weights.is_some())
+        {
+            format!("{}.toml", job.profile.subtype.id())
+        } else {
+            prov(decided_by).unwrap_or_else(|| "builtin".into())
+        },
         edited: [row, "encoder.perceptual"]
             .iter()
             .any(|f| prov(f).as_deref() == Some("project_file")),

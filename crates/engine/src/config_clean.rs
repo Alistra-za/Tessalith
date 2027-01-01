@@ -782,7 +782,15 @@ pub fn judge(c: &ConfigFile, origin: Origin) -> Result<(), PresetError> {
     judge_files(c)?;
     #[cfg(feature = "test-hooks")]
     CHAINS_TRIED.with(|n| n.set(n.get() + 1));
-    check_chain(&embedded().chain(DEFAULT_PRESET)?, &[c], Target::Cs)
+    let chain = embedded().chain(DEFAULT_PRESET)?;
+    // A project can be read before an installation is selected. As in check_value,
+    // only the shape of each patch matters here, not the installed revision.
+    for (_, patch) in c.subtypes.iter().filter(|(st, _)| st.is_custom()) {
+        let mut doc = chain_doc(&chain, &[], Subtype::Diffuse);
+        merge_json(&mut doc, patch);
+        finish_profile(doc, Target::Cs, Subtype::Diffuse)?;
+    }
+    check_chain(&chain, &[c], Target::Cs)
 }
 
 /// The part of [`judge`] that reads `[files]`, which reads nothing else: one profile for each distinct value.

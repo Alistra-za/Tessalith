@@ -9052,6 +9052,7 @@ impl AppModel {
         if field == "subtype" {
             if let Ok(st) = serde_json::from_value::<Subtype>(value.clone()) {
                 // Check the pick here. A shader reset can restore the user's earlier type, even in Vanilla.
+                let st = self.type_mode().bind(st);
                 if self.type_refused(st) {
                     return self.note_refused(item_key, field);
                 }

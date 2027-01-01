@@ -17,7 +17,7 @@ use crate::model::fields::{
     BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS,
     GREEN_FIELD, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HEADER_OPTIONS,
     HELPER_HELP, LEVELS_FIELD, NOT_VALID, PACKED_LOCK, PARALLAX_HOVER, UNIT_BASE_LABEL,
-    VARIANCE_BAKE,
+    VARIANCE_BAKE, WEIGHTING,
 };
 use crate::model::format_rule::Retype;
 use crate::model::helpers::packed_flow;
@@ -385,7 +385,14 @@ pub(super) fn picker_options<'a>(
         ],
         f if f == GREEN_FIELD.0 => vec![
             opt(json!(GreenConvention::Directx), "DirectX"),
-            opt(json!(GreenConvention::Opengl), "OpenGL (flip green)"),
+            opt(
+                json!(GreenConvention::Opengl),
+                if p.subtype.is_custom() {
+                    "OpenGL (flip normal Y)"
+                } else {
+                    "OpenGL (flip green)"
+                },
+            ),
         ],
         "color.content" => vec![
             opt(json!("srgb"), "sRGB-encoded colour"),
@@ -1502,7 +1509,14 @@ fn guard_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Actio
 /// row's edit goes to `actions`, and a waiting Go to for this field takes the focus here.
 pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Action>) {
     let mut edit = None;
-    let help = if f.field == VARIANCE_BAKE {
+    let custom = cx.job.profile.subtype.is_custom();
+    let help = if custom && f.field == GREEN_FIELD.0 {
+        Some("OpenGL flips the Y component of each normal. Direction and scalar channels stay as stored.")
+    } else if custom && f.field == "mips.normal_base" {
+        Some("This type writes unit vectors at every mip level.")
+    } else if custom && f.field == WEIGHTING {
+        Some("The four weights are in R, G, B, A order. Pick a weighting to override the type file. Linear gives all channels equal weight.")
+    } else if f.field == VARIANCE_BAKE {
         let own_bumps = cx.job.profile.subtype.info().self_bakes();
         Some(variance_bake_help(own_bumps))
     } else if f.field == "alpha.keep_hidden_color" {

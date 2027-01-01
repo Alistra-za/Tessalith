@@ -1543,3 +1543,347 @@ fn ag_curl_uses_alpha_and_green() {
         .iter()
         .all(|w| w.code != engine::codes::Code::ChanNormalLength));
 }
+
+fn exr_clipping(def: &str, flip: bool) {
+    for size in [16, 21] {
+        let d = tempfile::tempdir().unwrap();
+        let mut req = fixture(d.path(), size, size, def);
+        if flip {
+            req.overrides
+                .push(parse_set("channels.flip_green=true").unwrap());
+        }
+        let png = d.path().join("in/textures/wall.png");
+        fs::remove_file(&png).unwrap();
+        let run = |clip: bool| {
+            image::DynamicImage::ImageRgba32F(image::ImageBuffer::from_fn(size, size, |x, y| {
+                let p: [f32; 4] = match (x + 3 * y) % 4 {
+                    0 => [-0.5, 1.5, 0.0, 0.8],
+                    1 => [1.2, 0.8, -0.7, 1.2],
+                    2 => [0.4, -0.2, 1.7, -0.5],
+                    _ => [0.1, 0.3, 0.6, 0.4],
+                };
+                image::Rgba(if clip { p.map(|v| v.clamp(0., 1.)) } else { p })
+            }))
+            .save(png.with_extension("exr"))
+            .unwrap();
+            levels(&export(req.clone()))
+        };
+        let expected = run(true);
+        let got = run(false);
+        assert_eq!(got.last().unwrap().0, 1);
+        assert_eq!(got[0].0, 16);
+        if size == 16 && flip && def.contains("normal_ag") {
+            let [_, g, _, a] = got[0].2[0];
+            assert_eq!((a, g), (193, 18));
+        }
+        for (i, ((_, _, a), (_, _, b))) in got.iter().zip(&expected).enumerate().rev() {
+            assert!(
+                a == b,
+                "{def} {size} flip={flip} level={i} {:?} != {:?}",
+                a[0],
+                b[0]
+            );
+        }
+    }
+}
+
+#[test]
+fn ag_exr_clips_before_flipping_and_decoding() {
+    for flip in [true, false] {
+        for def in [
+            ag(),
+            ag().replace("roughness", "height").replace("gloss", "data"),
+            ag().replace("roughness", "data").replace("gloss", "data"),
+            dual("normal", "direction"),
+            HEADER
+                .replace("values", "normal_rgb")
+                .replace("bc7", "rgba8")
+                + "[normal]\n[a]\nkind='roughness'",
+        ] {
+            exr_clipping(&def, flip);
+        }
+    }
+}
+
+#[test]
+fn scalar_exr_clips_before_squaring_and_resizing() {
+    for kind in [
+        "roughness",
+        "gloss",
+        "metallic",
+        "opacity",
+        "height",
+        "data",
+    ] {
+        exr_clipping(&values([kind; 4]), false);
+    }
+}
+
+#[test]
+fn explicit_weights_reach_the_encoder() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let run = |weights: &str, setting: &str| {
+        let def = format!("{HEADER}{weights}\n[r]\nkind='data'\n{VALUE}");
+        let mut r = fixture(root, 16, 16, &def);
+        if setting.starts_with('[') {
+            let cfg = root.join("in/sdc.toml");
+            fs::write(&cfg, setting).unwrap();
+            r.project_config = Some(cfg);
+        } else if !setting.is_empty() {
+            r.overrides.push(parse_set(setting).unwrap());
+        }
+        export(r)
+    };
+    let alpha = run("weights=[1,1,1,4]", "");
+    let linear = run("", "");
+    assert!(alpha != linear);
+    for setting in [
+        "subtype:detail-pack.encoder.bc7_weights=alpha4",
+        "[subtypes.detail-pack]\nencoder.bc7_weights='alpha4'",
+        "[[rules]]\nmatch={}\noverrides={encoder.bc7_weights='alpha4'}",
+        "[files.'textures/wall.png']\nencoder.bc7_weights='alpha4'",
+    ] {
+        for base in ["", "weights=[5,9,1,2]"] {
+            assert!(run(base, setting) == alpha, "{setting} {base}");
+            assert!(
+                run(base, &setting.replace("alpha4", "linear")) == linear,
+                "{setting} linear"
+            );
+        }
+    }
+}
+
+#[test]
+fn custom_tables_recover_bad_values_in_all_sources() {
+    for kind in ["project", "user", "preset", "preset folder"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = fixture(d.path(), 16, 16, &format!("{HEADER}{VALUE}"));
+        let path = d.path().join("trial.toml");
+        let table = "[subtypes.detail-pack]\nformat='bc9'\nencoder.effort='fast'\n";
+        let pre = if kind.starts_with("preset") {
+            "schema_version=1\nid='trial'\nversion='1'\nbase='cs-quality'\n"
+        } else {
+            ""
+        };
+        fs::write(&path, format!("{pre}{table}")).unwrap();
+        match kind {
+            "user" => r.user_config = Some(path),
+            "project" => r.project_config = Some(path),
+            "preset folder" => {
+                r.user_presets = Some(d.path().to_path_buf());
+                r.preset = Some("trial".into());
+            }
+            _ => {
+                r.preset_files.push(path);
+                r.preset = Some("trial".into());
+            }
+        }
+        let checked = Engine::new().unwrap().preflight(&r).unwrap();
+        assert!(
+            checked.warnings.iter().any(|w| w.message.contains("bc9")),
+            "{kind} {:?}",
+            checked.warnings
+        );
+        let p = plan(r);
+        assert_eq!(p.jobs[0].profile.encoder.effort, Effort::Fast);
+    }
+}
+
+#[test]
+fn window_reports_only_surviving_type_references() {
+    for value in ["'Normal'", "5"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = request(d.path());
+        let path = d.path().join("in/sdc.toml");
+        fs::write(
+            &path,
+            format!("[files.'textures/wall.png']\nsubtype={value}"),
+        )
+        .unwrap();
+        r.project_config = Some(path);
+        let targets = Arc::new(engine::target_file::CommandTargets::window());
+        r.command_targets = Some(targets.clone());
+        let checked = Engine::new().unwrap().preflight(&r).unwrap();
+        assert!(!checked.warnings.is_empty());
+        assert!(
+            targets.type_problems().is_empty(),
+            "{:?}",
+            targets.type_problems()
+        );
+    }
+}
+
+#[test]
+fn forbidden_format_names_the_custom_table() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let mut r = fixture(
+        root,
+        16,
+        16,
+        &format!("{HEADER}{VALUE}").replace("bc7", "bc3"),
+    );
+    fs::create_dir(root.join("targets")).unwrap();
+    fs::write(root.join("targets/game.toml"), TARGET).unwrap();
+    r.target = Some("game".parse().unwrap());
+    let path = root.join("in/sdc.toml");
+    fs::write(&path, "[subtypes.detail-pack]\nformat='bc7'").unwrap();
+    r.project_config = Some(path);
+    let p = plan(r);
+    let w = &p.jobs[0].warnings;
+    assert!(
+        w.iter()
+            .any(|w| w.message.contains("sdc.toml [subtypes.detail-pack]")),
+        "{w:?}"
+    );
+}
+
+#[test]
+fn custom_rdo_has_only_one_type_reason() {
+    use engine::codes::Code;
+    for def in [
+        dual("normal", "normal"),
+        values(["data"; 4]),
+        ag(),
+        HEADER.replace("values", "normal_rgb") + "[normal]",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = fixture(d.path(), 16, 16, &def.replace("rgba8", "bc7"));
+        r.overrides.push(parse_set("encoder.rdo=strong").unwrap());
+        let sink = Arc::new(VecSink::default());
+        let p = Engine::new()
+            .unwrap()
+            .plan(
+                r,
+                &Reporter::new(sink.clone(), "rdo"),
+                &CancelToken::default(),
+            )
+            .unwrap();
+        let j = &p.jobs[0];
+        assert_eq!(
+            j.warnings
+                .iter()
+                .filter(|w| w.code == Code::RdoNoLevel)
+                .count(),
+            1
+        );
+        assert!(!sink.take().iter().any(|e|matches!(&e.kind,EventKind::Warning(w) if w.code==Code::RdoNoLevel && w.message.contains("some textures"))));
+        assert_eq!(
+            engine::rdo::no_level_reason(&j.profile),
+            Some("no effect: not used for this texture type")
+        );
+    }
+}
+
+fn inspect_bake(normal: &str, member: &str, size: (u32, u32), expect: bool) {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let def = values(["roughness", "height", "opacity", "data"])
+        .replace("[r]", "variance_bake=true\n[r]");
+    let mut r = fixture(root, 16, 16, &def);
+    let dir = root.join("in/textures");
+    let bytes = export(r.clone());
+    fs::remove_file(dir.join("wall.png")).unwrap();
+    r.overrides.clear();
+    r.allow.clear();
+    for (name, kind, w) in [
+        (normal, "pbr_normal", size.0),
+        (member, "detail-pack", size.1),
+    ] {
+        if name.ends_with(".dds") {
+            fs::write(dir.join(name), &bytes).unwrap();
+            r.overrides
+                .push(parse_set(&format!("file:**/{name}.reencode=true")).unwrap());
+        } else {
+            image::ImageBuffer::from_fn(w, w, |x, y| image::Rgba(sample(x, y)))
+                .save(dir.join(name))
+                .unwrap();
+        }
+        r.overrides
+            .push(parse_set(&format!("file:**/{name}.subtype={kind}")).unwrap());
+    }
+    let p = plan(r);
+    let job = |name: &str| p.jobs.iter().find(|j| j.input.ends_with(name)).unwrap();
+    let (n, m) = (job(normal), job(member));
+    for (j, w) in [(n, size.0), (m, size.1)] {
+        assert_eq!(
+            matches!(j.status, JobStatus::Ready),
+            w == 16,
+            "{} {:?} {:?}",
+            j.input.display(),
+            j.status,
+            j.warnings
+        );
+    }
+    assert_eq!(
+        m.bake.is_some(),
+        expect,
+        "{normal} {member} {size:?} {:?}",
+        m.warnings
+    );
+    if expect {
+        assert!(
+            !n.warnings.iter().any(|w| w.message.contains("no _rmaos")),
+            "{:?}",
+            n.warnings
+        );
+    }
+}
+
+#[test]
+fn a_custom_receiver_counts_as_a_companion() {
+    inspect_bake("wall_n.png", "wall.png", (16, 16), true);
+}
+#[test]
+fn blocked_bake_partners_are_still_decided() {
+    inspect_bake("wall_n.png", "wall.png", (3, 16), true);
+    inspect_bake("wall_n.png", "wall.png", (16, 3), true);
+}
+#[test]
+fn reencoded_dds_neither_gives_nor_takes_variance() {
+    inspect_bake("wall_n.dds", "wall.png", (16, 16), false);
+    inspect_bake("wall_n.png", "wall.dds", (16, 16), false);
+}
+
+#[test]
+fn a_custom_dds_cannot_bake_from_itself() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = fixture(d.path(), 16, 16, &ag());
+    let bytes = export(r.clone());
+    let dir = d.path().join("in/textures");
+    fs::remove_file(dir.join("wall.png")).unwrap();
+    fs::write(dir.join("copy.dds"), bytes).unwrap();
+    r.overrides
+        .push(parse_set("file:**/copy.dds.reencode=true").unwrap());
+    r.overrides
+        .push(parse_set("mips.variance_bake=true").unwrap());
+    let p = plan(r);
+    assert_eq!(p.jobs[0].status, JobStatus::Ready);
+    assert!(!p.jobs[0].profile.bakes_variance());
+}
+
+#[test]
+fn weights_note_follows_the_winning_choice() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = fixture(
+        d.path(),
+        16,
+        16,
+        &format!("{HEADER}weights=[2,4,1,8]\n{VALUE}").replace("bc7", "bc3"),
+    );
+    for (pick, count) in [("alpha4", 1), ("linear", 0)] {
+        r.overrides.truncate(1);
+        r.overrides
+            .push(parse_set(&format!("encoder.bc7_weights={pick}")).unwrap());
+        let p = plan(r.clone());
+        assert_eq!(
+            p.jobs[0]
+                .warnings
+                .iter()
+                .filter(|w| w.code == engine::codes::Code::EncWeightsIgnored)
+                .count(),
+            count
+        );
+    }
+}

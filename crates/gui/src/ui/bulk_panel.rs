@@ -364,7 +364,14 @@ fn green_row(ui: &mut egui::Ui, model: &AppModel, green: &GreenReach, acts: &mut
     ui.horizontal_wrapped(|ui| {
         ui.label(green.label.as_str());
         for (text, g) in [
-            (GREEN_TO_OPENGL, GreenConvention::Opengl),
+            (
+                if green.custom {
+                    "Treat as OpenGL (flip normal Y)"
+                } else {
+                    GREEN_TO_OPENGL
+                },
+                GreenConvention::Opengl,
+            ),
             (GREEN_TO_DIRECTX, GreenConvention::Directx),
         ] {
             if waiting_button(ui, &off, text).clicked() {
