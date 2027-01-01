@@ -1349,7 +1349,7 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
                     egui::Button::new("Accept all suggestions"),
                 )
                 .on_hover_text("Decide every texture that has a suggestion; the others stay listed")
-                .on_disabled_hover_text(off.as_deref().unwrap_or(if undecided.any_alpha {
+                .on_disabled_hover_text(off.as_deref().or(undecided.suggestion_lock).unwrap_or(if undecided.any_alpha {
                     "Only type suggestions are accepted here; an alpha meaning needs your answer"
                 } else {
                     "No undecided texture has a suggestion"

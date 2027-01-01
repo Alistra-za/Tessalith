@@ -9,7 +9,12 @@ use std::sync::Arc;
 type Pairs = OnceCell<Vec<(Format, ColorTag)>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ModeKey(Target, Option<Arc<str>>, u64);
+pub(crate) struct ModeKey {
+    planned: Target,
+    selected: Target,
+    id: Option<Arc<str>>,
+    revision: u64,
+}
 
 pub(crate) struct MenuMode {
     pub rules: Arc<TargetRules>,
@@ -191,11 +196,12 @@ impl AppModel {
     }
 
     pub(crate) fn mode_key(&self) -> ModeKey {
-        ModeKey(
-            self.type_target(),
-            self.targets.selected.as_ref().map(|s| s.id.clone()),
-            self.targets.revision,
-        )
+        ModeKey {
+            planned: self.target,
+            selected: self.type_target(),
+            id: self.targets.selected.as_ref().map(|s| s.id.clone()),
+            revision: self.targets.revision,
+        }
     }
 
     pub(crate) fn modes(&self) -> &[MenuMode] {
@@ -211,6 +217,13 @@ impl AppModel {
             Some(s) => &s.label,
             None => code_text::target_label(self.type_target()),
         }
+    }
+
+    // Unmatched entries describe the last full plan, even while another Mode is selected.
+    pub(crate) fn planned_mode_name(&self) -> &str {
+        self.target_rules
+            .as_ref()
+            .map_or_else(|| code_text::target_name(self.target), |r| &r.name)
     }
 
     pub(crate) fn mode_name(&self) -> &str {
@@ -261,29 +274,55 @@ impl AppModel {
         broken.chain(missing)
     }
 
-    // Commands pin one snapshot for the whole run. Window writes must still match
-    // the plan the user saw, including when the target was edited outside the app.
-    pub(super) fn target_changed(&mut self) -> Option<String> {
+    // Preview requests reuse the plan's snapshot. A write resolves the effective target again,
+    // including choices inherited from a user config or a preset. Pin this check for the worker.
+    pub(super) fn check_write_target(
+        &mut self,
+        req: &mut engine::api::BatchRequest,
+    ) -> Result<(), String> {
         if self.export_mode.is_some() {
-            return None;
+            return Ok(());
         }
         if (self.custom_mode() || self.target_rules.is_some()) && self.full_plan_pending() {
-            return Some("Wait for the new plan, then export again.".into());
+            return Err("Wait for the new plan, then export again.".into());
         }
-        let r = self.target_rules.as_ref()?;
-        if r.id
-            .resolve(self.targets_dir.as_deref())
-            .is_ok_and(|c| c.rules() == Some(r.as_ref()))
-        {
-            return None;
+        let Some(session) = &self.session else {
+            return Ok(());
+        };
+        req.command_targets = Some(Arc::default());
+        // Normally the open document includes unsaved edits. If another program has edited it,
+        // compare the on-disk choice before allowing even a NIF or sidecar write.
+        let changed = self.project.as_ref().is_some_and(|p| p.changed_on_disk());
+        let inline = changed.then(|| req.project_config_inline.take());
+        let checked = session.engine().preflight(req);
+        if let Some(doc) = inline {
+            req.project_config_inline = doc;
         }
-        let why = format!(
-            "{}.toml changed or can't be read. Check the new plan before exporting.",
-            r.id.as_str()
-        );
+        let why = match checked {
+            Ok(p)
+                if p.target.base() == self.target
+                    && p.target.rules() == self.target_rules.as_deref() =>
+            {
+                // The snapshot keeps these rules. Setting req.target would change the recorded source.
+                return Ok(());
+            }
+            Ok(p) => self.changed_mode_message(p.target.rules()),
+            Err(e) => e.to_string(),
+        };
         self.drop_waiting_export();
+        if changed {
+            self.take_hand_edit();
+        }
         self.replan();
-        Some(why)
+        Err(why)
+    }
+
+    pub(super) fn changed_mode_message(&self, new: Option<&TargetRules>) -> String {
+        let what = self.target_rules.as_deref().or(new).map_or_else(
+            || "The mode".into(),
+            |r| format!("The plan for {}.toml", r.id.as_str()),
+        );
+        format!("{what} changed. Check the new plan before exporting again.")
     }
 
     pub fn set_target_id(&mut self, id: TargetId) {
@@ -316,6 +355,68 @@ mod tests {
         m.open_folder(root);
         assert!(m.wait_idle(WAIT));
         m
+    }
+
+    #[test]
+    fn final_review_window_writes_check_the_source_of_the_mode() {
+        for (project, text) in [
+            (false, "target='Trial'"),
+            (false, "target='vanilla'"),
+            (false, "preset='vanilla-quality'"),
+            (true, "target='Trial'"),
+        ] {
+            for texture in [false, true] {
+                let d = tempfile::tempdir().unwrap();
+                let dir = d.path();
+                let mut m = window(dir, "");
+                let user = dir.join("config.toml");
+                fs::write(&user, "target='cs'").unwrap();
+                m.user_config = Some(user.clone());
+                m.set_export_folder(dir.join("out"));
+                m.replan();
+                assert!(m.wait_idle(WAIT));
+                assert!(m.target_rules.is_none() && m.target == Target::Cs);
+                assert_eq!(m.write_refused(), None);
+                let path = if project {
+                    dir.join("mod/sdc.toml")
+                } else {
+                    user
+                };
+                fs::write(&path, text).unwrap();
+                let before = m.generation;
+                if texture {
+                    m.start_export_pass_with(None, false);
+                    assert!(m.export.running.is_none() && m.dialog.is_some(), "{text}");
+                } else {
+                    assert!(m.write_refused().is_some(), "{text}");
+                }
+                assert!(m.generation > before && m.wait_idle(WAIT));
+                assert_eq!(fs::read_to_string(&path).unwrap(), text);
+                assert!(
+                    m.target_rules.is_some() || m.target == Target::Vanilla,
+                    "{text}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn final_review_unreadable_config_supersedes_the_target_error() {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = window(d.path(), "target='Lost'");
+        assert!(m.refused_plan().unwrap().contains("Lost.toml"));
+        m.dialog = None;
+        fs::write(d.path().join("mod/sdc.toml"), "target = [").unwrap();
+        m.reload_documents();
+        assert!(m.wait_idle(WAIT) && m.toml_unusable());
+        assert_eq!(m.plan_exit_code, None);
+        assert!(m.refused_plan().is_none());
+        assert!(m
+            .nif_export_hold()
+            .is_some_and(|e| e.contains("sdc.toml") && !e.contains("Lost")));
+        assert!(!super::super::bottom::problems(&m)
+            .iter()
+            .any(|p| p.text.contains("Lost.toml")));
     }
 
     #[test]

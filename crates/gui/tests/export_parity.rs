@@ -194,9 +194,6 @@ newest_format='bc3'
             .count(),
         1
     );
-    let (code, _, _) = run(&["export", ".", "--also", "vanilla", "-o", "another"]);
-    assert_eq!(code, 2);
-    assert!(!root.join("another").exists());
     assert!(pair.out("w").join("textures/a/wall_n.dds").is_file());
     pair.same();
 

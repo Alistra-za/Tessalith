@@ -2152,7 +2152,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     // row with every entry on hover.
     if !m.unmatched_keys.is_empty() {
         let keys = m.unmatched_keys.clone();
-        let mode = m.mode_name();
+        let mode = m.planned_mode_name();
         let text = match keys.len() {
             1 => format!("1 saved setting names no file in this mode ({mode})"),
             n => format!("{n} saved settings name no file in this mode ({mode})"),
