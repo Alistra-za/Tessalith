@@ -570,6 +570,12 @@ impl Session {
         let sig = req.sig_without_files();
         let (mut skel, hit) =
             Skeleton::patch_sig(skeleton, sig, changed).map_err(|e| Partial::NeedsFull(e.0))?;
+        if let Some(old) = &skel.prepared.rules {
+            if !matches!(req.resolve_target(&old.id), Ok(crate::target_file::Chosen::Custom(now)) if now == *old)
+            {
+                return Err(Partial::NeedsFull("the target file changed"));
+            }
+        }
         (skel.prepared.req.project_skips).clone_from(&req.project_skips);
         let scope = skel.scope(&hit);
         if scope.iter().any(|k| skel.clash_sets.contains(k)) {
@@ -750,6 +756,13 @@ impl Session {
         cancel: &CancelToken,
         rdo: bool,
     ) -> Result<PreviewResult, FileError> {
+        if let Some(w) = job
+            .warnings
+            .iter()
+            .find(|w| w.code == crate::codes::Code::FmtTargetForbids)
+        {
+            return Err(FileError::Failed(Stage::Resolve, w.message.clone()));
+        }
         let rep = Reporter::new(Arc::new(NullSink), "preview");
         let p = &job.profile;
         let prep = prepare(

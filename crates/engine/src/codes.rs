@@ -75,6 +75,7 @@ impl Code {
             LossReencode => "This DDS would be decoded and encoded again, losing quality — keep its format or use the original image",
             ChanNotGray => "This map should be grey but has colour — replace the file or convert it to grey",
             ChanNormalLength => "This normal map's blue (Z) channel doesn't match its red and green — use Rebuild Z or replace the file",
+            FmtTargetForbids => "Choose a format and header the target accepts",
             FmtBc5Normal => "This format can't store this normal map the way it is set up — choose another format",
             FmtCsSkinLoader => "Community Shaders can't load this skin map in this format — choose BC7, BC3, BC1 or RGBA8 (BC5 for a detail map)",
             SkinWetGrey => "Community Shaders no longer reads a grey wet map, so this file is not written — use a normal map with a mask in alpha",
@@ -169,6 +170,8 @@ codes! {
     LossReencode = "LOSS-REENCODE" => Warning,
     ChanNotGray = "CHAN-NOT-GRAY" => Warning,
     ChanNormalLength = "CHAN-NORMAL-LENGTH" => Warning,
+    FmtTargetForbids = "FMT-TARGET-FORBIDS" => Blocking,
+    FmtTargetReplaced = "FMT-TARGET-REPLACED" => Info,
     FmtBc5Normal = "FMT-BC5-NORMAL" => Blocking,
     FmtLandscapeBc1 = "FMT-LANDSCAPE-BC1" => Blocking,
     // Community Shaders' texture loader reads only RGBA8, BGRA8, BC1, BC2, BC3 and BC7 on a skin map.
@@ -391,7 +394,7 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 108);
+        assert_eq!(Code::ALL.len(), 110);
         assert_eq!(
             Code::parse("IN-NESTED-TEXTURES"),
             Some(Code::InNestedTextures)

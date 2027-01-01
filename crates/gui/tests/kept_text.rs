@@ -437,6 +437,11 @@ fn every_edit_keeps_the_text_it_is_not_for() {
         idle(&mut m);
         let text = text_of(&m);
         let bad = skipped_paths(&m);
+        if fault.starts_with("target = {") {
+            assert!(m.toml_unusable(), "{text}");
+            assert_eq!(std::fs::read_to_string(&toml).unwrap(), text);
+            continue;
+        }
         assert!(!m.toml_unusable(), "guard: {text}");
         if bad.is_empty() {
             // The cleaner knows it, but the file loads as it stands.

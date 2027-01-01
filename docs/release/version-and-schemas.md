@@ -11,6 +11,8 @@ For whoever changes what Tessalith writes, adds a field, or makes a release comm
 - After adding a code, shader or config field, regenerate the schemas with `sdc presets schema all --out schema --overwrite` and commit only real diffs.
 - A `///` doc comment on an enum variant turns that schema into `oneOf`, so use `//` there. `schemas::a_unit_enum_is_never_written_as_one_of_in_a_committed_schema` checks the committed schemas (Note JT4).
 
+A target id in a config or a batch event is a string. The built-ins are `cs` and `vanilla`. Opening that set of names and adding report fields keeps event schema 2 and result schema 1. The private command protocol and the executable resource move together to 3 (Note XE15). The base in `Profile` and the encode versions stay unchanged.
+
 ## The release commit
 1. Pick the version by semantic versioning (Note DM8): MAJOR breaks existing use, MINOR adds a backward-compatible feature, PATCH fixes a bug.
 2. Set `RELEASED_ENGINE_VERSION` to the released version.

@@ -219,6 +219,25 @@ fn grass_png(path: &Path) {
 /// X10/X3: a grass image in a folder with no `textures` ancestor is never auto-tagged; its row's `Tag as grass`
 /// writes `subtype = "complex_grass"`, and the sub-type picker offers it there.
 #[test]
+fn custom_mode_forbids_grass_row_and_stale_click() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("grassmod");
+    let key = "plants/tundragrass.png";
+    grass_png(&root.join(key));
+    std::fs::write(
+        d.path().join("Trial.toml"),
+        include_str!("../../../targets/classic-skyrim.toml"),
+    )
+    .unwrap();
+    std::fs::write(root.join("sdc.toml"), "target='Trial'").unwrap();
+    let mut m = crate::settings_tab::target_window(&root, d.path());
+    let before = m.project.as_ref().unwrap().text().to_owned();
+    assert!(row(&m, |f| matches!(f, Fix::TagAsGrass(_))).is_none());
+    m.tag_as_grass(key);
+    assert_eq!(m.project.as_ref().unwrap().text(), before);
+}
+
+#[test]
 fn tag_as_grass_writes_the_subtype() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("grassmod");

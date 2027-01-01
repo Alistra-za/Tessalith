@@ -1206,6 +1206,7 @@ mod tests {
             entries: vec![],
             unknown_suffix: false,
             format_from_preset: false,
+            target_replacement: None,
             flip_green_forced: false,
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,

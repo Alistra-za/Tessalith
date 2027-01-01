@@ -1522,16 +1522,28 @@ impl ProjectDoc {
 
     /// `target`, read from the document (no parse: the unmatched-entries row asks every frame, Note JI6).
     pub fn target(&self) -> Option<Target> {
-        let s = self.f.doc.get("target")?.as_str()?;
-        serde_json::from_value(Json::String(s.to_string())).ok()
+        let s = self.target_text()?;
+        if s.eq_ignore_ascii_case("cs") {
+            Some(Target::Cs)
+        } else if s.eq_ignore_ascii_case("vanilla") {
+            Some(Target::Vanilla)
+        } else {
+            None
+        }
+    }
+    pub(crate) fn target_text(&self) -> Option<&str> {
+        self.f.doc.get("target")?.as_str()
     }
     pub fn set_target(&mut self, t: Target) {
-        if self.read_only() {
-            return;
-        }
-        let s = serde_json::to_value(t).ok();
-        if let Some(Json::String(s)) = s {
-            set_value(self.f.doc.as_table_mut(), "target", Value::from(s));
+        self.set_target_id(&t.into());
+    }
+    pub(crate) fn set_target_id(&mut self, id: &engine::target_file::TargetId) {
+        if !self.read_only() {
+            set_value(
+                self.f.doc.as_table_mut(),
+                "target",
+                Value::from(id.as_str()),
+            );
             self.touch();
         }
     }

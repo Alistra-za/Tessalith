@@ -948,7 +948,7 @@ pub(crate) fn recipe_error_job(
         ..ResolvedJob::from_input(
             vin,
             set_key,
-            ctx.registry.base_profile(ctx.target, subtype),
+            ctx.placeholder(subtype),
             JobStatus::Error { codes: vec![code] },
         )
     }
@@ -973,7 +973,7 @@ fn pass1_profile(
     };
     layered_profile_placeholder(ctx, &facts, kind.subtype())
         .map(|(p, _)| p)
-        .unwrap_or_else(|_| ctx.registry.base_profile(ctx.target, kind.subtype()))
+        .unwrap_or_else(|_| ctx.placeholder(kind.subtype()))
 }
 
 fn first_source(recipe: &super::Recipe) -> &Path {
@@ -2342,6 +2342,7 @@ overrides = { alpha = { policy = "data" } }
         .unwrap();
         let registry = PresetRegistry::builtin().unwrap();
         let ctx = ResolveCtx {
+            rules: None,
             target: Target::Cs,
             registry: &registry,
             preset: "cs-quality",

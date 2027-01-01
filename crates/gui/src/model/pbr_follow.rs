@@ -138,6 +138,9 @@ enum Follow {
 impl AppModel {
     /// Note FC10 (X10, X3): `Tag as grass` writes `subtype = "complex_grass"`, an explicit user value (one undo step).
     pub fn tag_as_grass(&mut self, key: &str) {
+        if self.type_refused(Subtype::ComplexGrass) {
+            return self.note_refused(key, "subtype");
+        }
         self.edit_subtype("Tag as grass", key, Some(Subtype::ComplexGrass));
     }
 

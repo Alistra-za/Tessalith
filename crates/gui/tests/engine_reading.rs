@@ -23,9 +23,7 @@ fn opened(text: &str) -> (tempfile::TempDir, ProjectDoc) {
 #[test]
 fn a_mode_pick_keeps_a_key_that_is_a_nul() {
     let kept = "\"\\u0000\" = \"keep this\"\n";
-    let (d, mut p) = opened(&format!(
-        "{kept}[target] # choose a mode\nvalue = \"vanilla\"\n"
-    ));
+    let (d, mut p) = opened(&format!("{kept}# choose a mode\ntarget = \"vanilla\"\n"));
     p.set_target(Target::Cs);
     p.save(false).unwrap();
     let now = std::fs::read_to_string(d.path().join("sdc.toml")).unwrap();

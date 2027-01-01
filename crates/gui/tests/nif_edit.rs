@@ -18771,7 +18771,7 @@ fn nif_answer(h: &AppH) -> Option<GuardChoice> {
 /// Catches a held plan whose NIF routes only look at the export folder.
 #[test]
 fn an_open_choice_blocks_both_nif_routes() {
-    let (_t, _d, mut h) = user_config_app("target = \"vanila\"\n", false);
+    let (_t, _d, mut h) = user_config_app("targt = \"vanila\"\n", false);
     let (_, out_path, _) = nif_out(&h);
     assert_eq!(
         h.state().meshes.quick_export_block().as_deref(),
@@ -18862,10 +18862,10 @@ fn a_user_config_that_went_bad_refuses_the_nif() {
         assert_eq!(made, reviewed, "guard: the texture run was accepted");
         assert_eq!(std::fs::read(&out_path).unwrap(), b"theirs", "{reviewed}");
         assert_eq!(nif_answer(&h), None, "the approval is gone: {reviewed}");
-        let rows = sdc_gui::model::bottom::problems(&h.state().model);
+        let reason = h.state().model.nif_export_hold().unwrap();
         assert!(
-            rows.iter().any(|p| p.text.contains("\"target = vanila\"")),
-            "{reviewed}: {rows:#?}"
+            reason.contains("vanila") && reason.contains("user.toml"),
+            "{reviewed}: {reason}"
         );
     }
 }
@@ -18911,7 +18911,7 @@ fn review_backup_after(refuse: bool) -> (bool, bool, usize) {
         w.also_updated.iter().any(|w| w.path == aside)
     };
     assert!(listed(&h), "guard");
-    std::fs::write(t.path().join("user.toml"), "target = \"vanila\"\n").unwrap();
+    std::fs::write(t.path().join("user.toml"), "targt = \"vanila\"\n").unwrap();
     if refuse {
         right_click_3d(&mut h);
         h.get_by_role_and_label(AkRole::Button, EXPORT_THIS_NIF)

@@ -66,11 +66,15 @@ These rows are saved in the open folder's files; with none open, the section rea
 
 | Row | Writes |
 |---|---|
-| **Mode** | `target` in `sdc.toml`: **Community Shaders (cs)** or **Base game (vanilla)**. It beats a preset's Target ([which target wins](Presets-and-Targets.md#which-target)), and the header's **Preset** list shows this mode's presets. |
+| **Mode** | Choose **Community Shaders (cs)**, **Base game (vanilla)** or a [custom target](Presets-and-Targets.md#custom-targets). Hover a custom name or move to it with the arrow keys for the file and newest format. The header’s **Preset** list follows the base. |
 | **Preset** | `preset` in `sdc.toml`, the same value as the header's **Preset**. |
 | **Archive size** | [`encoder.rdo`](Project-Config-Fields.md#encoder) under `[defaults]` in `sdc.toml`. An inherited level shows where it came from, or says it varies by texture type. <!-- D:LP8 --> |
 | **Export folder** (**Choose…**, **Open**) | The export folder in `sdc-project.toml`, the same value as [Export to ▾](#export-to). |
 | **Export without review** | Sets `[project] export_without_review` in `sdc-project.toml`. [When Tessalith still opens Review](GUI-Review-and-Export.md#the-export-button). |
+
+**Problems** lists broken target files. Only the one you use stops export. Fix the file and click **Reload** on its row. You keep your unsaved edits. If the file changed since you opened the project, check the new plan before exporting again. **Save** writes the file name without `.toml` to `target` in `sdc.toml`. <!-- D:XE17 -->
+
+A custom mode turns off **Also export** in the window and in `sdc export`. Switch back to **Community Shaders (cs)** to use your saved ticks again. <!-- D:XE8 -->
 
 **Mode**, **Preset** and **Archive size** save with **Save**. The export folder saves at once, or with **Save** while `sdc-project.toml` has unsaved edits. All of them, and the set edits, are greyed while `sdc.toml` is read-only.
 

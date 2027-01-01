@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 pub(crate) struct GroupInputs<'a> {
     pub(crate) req: &'a BatchRequest,
     pub(crate) target: Target,
+    pub(crate) rules: Option<&'a crate::target_file::TargetRules>,
     pub(crate) registry: &'a PresetRegistry,
     pub(crate) preset_id: &'a str,
     pub(crate) user_config: Option<&'a ConfigFile>,
@@ -50,6 +51,7 @@ pub(crate) fn group_files(
 ) -> Result<Grouping, EngineError> {
     let &GroupInputs {
         req,
+        rules,
         target,
         registry,
         preset_id,
@@ -116,7 +118,7 @@ pub(crate) fn group_files(
     {
         let ctx = base_ctx(
             req,
-            target,
+            (target, rules),
             registry,
             preset_id,
             user_config,
@@ -141,7 +143,7 @@ pub(crate) fn group_files(
     }
     let ctx = base_ctx(
         req,
-        target,
+        (target, rules),
         registry,
         preset_id,
         user_config,
@@ -204,7 +206,7 @@ pub(crate) fn group_files(
 /// drift.
 pub(super) fn base_ctx<'a>(
     req: &'a BatchRequest,
-    target: Target,
+    (target, rules): (Target, Option<&'a crate::target_file::TargetRules>),
     registry: &'a PresetRegistry,
     preset_id: &'a str,
     user_config: Option<&'a ConfigFile>,
@@ -213,6 +215,7 @@ pub(super) fn base_ctx<'a>(
 ) -> ResolveCtx<'a> {
     ResolveCtx {
         target,
+        rules,
         registry,
         preset: preset_id,
         user_config,
@@ -1003,6 +1006,7 @@ mod tests {
         let registry = PresetRegistry::builtin().unwrap();
         let allow = BTreeSet::new();
         let ctx = ResolveCtx {
+            rules: None,
             target: Target::Cs,
             registry: &registry,
             preset: "cs-quality",

@@ -11,6 +11,527 @@ use support::*;
 
 type H = Harness<'static, AppModel>;
 
+#[test]
+fn custom_mode_user_config_blocks_the_export_button_and_reloads_on_repair() {
+    let d = tempfile::tempdir().unwrap();
+    let folder = d.path().join("targets");
+    std::fs::create_dir(&folder).unwrap();
+    let user = d.path().join("config.toml");
+    std::fs::write(&user, "target='Trial'").unwrap();
+    let root = crate::command_check::small(d.path(), "", "");
+    let mut m = AppModel::new(GuiSettings::default(), None, session());
+    m.user_config = Some(user);
+    m.targets_dir = Some(folder.clone());
+    m.open_folder(root);
+    idle_long(&mut m);
+    assert!(m.export_off().is_some_and(|why| why.contains("Trial.toml")));
+    assert_eq!(
+        sdc_gui::model::bottom::problems(&m)
+            .iter()
+            .filter(|p| p.text.contains("Trial.toml"))
+            .count(),
+        1
+    );
+    m.dialog = None;
+    std::fs::write(folder.join("Trial.toml"), GAME).unwrap();
+    m.replan();
+    idle_long(&mut m);
+    assert!(m.export_off().is_none());
+    assert!(m.items[0].job.is_some());
+    let mut h = harness(m, 1600.);
+    h.get_by_label_contains("Export to: ").click();
+    h.run();
+    assert!(h.query_by_label("Also export as Vanilla").is_none());
+    h.get_by_label_contains("Also export is off");
+}
+
+pub(crate) fn target_window(root: &std::path::Path, dir: &std::path::Path) -> AppModel {
+    let mut m = AppModel::new(GuiSettings::default(), None, session());
+    m.targets_dir = Some(dir.to_owned());
+    m.open_folder(root.to_owned());
+    idle_long(&mut m);
+    m
+}
+
+const GAME: &str = "schema_version=1\nname='Earlier game'\nbased_on='cs'\nnewest_format='bc5'\n";
+
+#[test]
+fn custom_mode_leaves_also_settings_for_the_next_builtin_mode() {
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "trial");
+    let text = "target='Trial'\n[export]\nalso=['vanilla']\n[files.'textures/a/wall_n.png']\nsubtype='normal'\n";
+    std::fs::write(root.join("sdc.toml"), text).unwrap();
+    let mut m = target_window(&root, d.path());
+    assert!(!m.also_on());
+    assert!(m.also_root().is_none());
+    assert!(m.export_hold().is_none(), "{}", m.status_line);
+    let key = m.items[0].key.clone();
+    m.set_field(&key, "subtype", serde_json::json!("complex_grass"));
+    assert_eq!(m.project.as_ref().unwrap().text(), text);
+    m.set_target(engine::config::Target::Cs);
+    idle_long(&mut m);
+    assert!(m.also_on());
+}
+
+fn game_project(dir: &std::path::Path, id: &str) -> std::path::PathBuf {
+    std::fs::write(dir.join("Trial.toml"), GAME).unwrap();
+    std::fs::write(dir.join("Bad.toml"), GAME.replace("bc5", "bc4")).unwrap();
+    crate::command_check::small(
+        dir,
+        &format!("target='{id}'\n[files.'textures/a/wall_n.png']\nsubtype='normal'\n"),
+        "",
+    )
+}
+
+#[test]
+fn custom_mode_menu_saves_the_file_id_in_one_step() {
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "cs");
+    let mut m = target_window(&root, d.path());
+    m.open_settings_tab();
+    let mut h = harness(m, 1100.0);
+    h.get_by_label(&mode_name("cs")).click();
+    h.run();
+    let rows = [
+        "Community Shaders (cs)",
+        "Base game (vanilla)",
+        "Earlier game",
+    ]
+    .map(|s| h.get_by_role_and_label(Role::Button, s));
+    assert!(
+        rows[0].rect().top() < rows[1].rect().top() && rows[1].rect().top() < rows[2].rect().top()
+    );
+    rows[2].hover();
+    h.run();
+    h.get_by_label_contains("Trial.toml · Newest format BC5");
+    h.get_by_role_and_label(Role::Button, "Earlier game")
+        .click();
+    h.run();
+    idle_long(h.state_mut());
+    h.run();
+    h.get_by_label("Mode (this project): Earlier game");
+    assert_eq!(h.state().undo_label(), Some("Mode"));
+    h.state_mut().save().unwrap();
+    let text = std::fs::read_to_string(root.join("sdc.toml")).unwrap();
+    assert_eq!(
+        text.parse::<toml::Table>().unwrap()["target"].as_str(),
+        Some("Trial")
+    );
+    h.state_mut().undo();
+    idle_long(h.state_mut());
+    h.run();
+    h.get_by_label(&mode_name("cs"));
+}
+
+#[test]
+fn custom_mode_refreshes_choices_outputs_and_problems_like_a_fresh_open() {
+    use engine::config::{Format, Target};
+    use sdc_gui::model::{bottom::problems, bulk::bulk_encodings};
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "cs");
+    let snapshot = |m: &AppModel| {
+        let rows = problems(m);
+        let issues: Vec<_> = rows.iter().map(|p| p.text.clone()).collect();
+        let jobs: Vec<_> = m
+            .items
+            .iter()
+            .filter_map(|i| {
+                i.job
+                    .as_ref()
+                    .map(|j| (i.key.clone(), j.profile.format, j.output.clone()))
+            })
+            .collect();
+        let formats = bulk_encodings(m, std::slice::from_ref(&jobs[0].0));
+        let i = &m.items[0];
+        let single = sdc_gui::model::fields::texture_format_choices(
+            m.type_mode(),
+            i.job.as_ref().unwrap(),
+            i.analysis.as_deref(),
+            i.source.as_ref(),
+            false,
+        );
+        (
+            formats,
+            jobs,
+            issues,
+            m.output_game_paths().1.to_vec(),
+            single,
+        )
+    };
+    let mut m = target_window(&root, d.path());
+    let initial = snapshot(&m);
+    assert_eq!(
+        initial
+            .2
+            .iter()
+            .filter(|s| s.contains("Bad.toml:4") && s.contains("newest_format"))
+            .count(),
+        1,
+        "{:?}",
+        initial.2
+    );
+    assert!(m.export_hold().is_none());
+    assert!(initial.0.iter().any(|(f, _)| *f == Format::Bc7));
+    m.set_target_id("trial".parse().unwrap());
+    idle_long(&mut m);
+    m.save().unwrap();
+    let limited = snapshot(&m);
+    assert_eq!(limited, snapshot(&target_window(&root, d.path())));
+    assert!(!limited
+        .0
+        .iter()
+        .any(|(f, _)| matches!(f, Format::Bc7 | Format::Bc6hUf16 | Format::Rgba16f)));
+    assert!(initial.4.iter().any(|((f, _), _)| *f == Format::Bc7));
+    assert!(!limited.4.iter().any(|((f, _), _)| *f == Format::Bc7));
+    assert_ne!(initial.1, limited.1);
+    std::fs::write(d.path().join("Trial.toml"), GAME.replace("bc5", "bc7")).unwrap();
+    assert_eq!(snapshot(&m), limited);
+    m.replan();
+    idle_long(&mut m);
+    assert_eq!(snapshot(&m), snapshot(&target_window(&root, d.path())));
+    assert!(snapshot(&m).0.iter().any(|(f, _)| *f == Format::Bc7));
+    m.set_target(Target::Cs);
+    idle_long(&mut m);
+    m.save().unwrap();
+    assert_eq!(snapshot(&m), initial);
+    assert_eq!(snapshot(&m), snapshot(&target_window(&root, d.path())));
+}
+
+#[test]
+fn custom_mode_refusal_survives_every_export_route_and_a_new_pick_recovers() {
+    for (id, need) in [("Lost", "Lost.toml"), ("Bad", "Bad.toml:4")] {
+        let d = tempfile::tempdir().unwrap();
+        let root = game_project(d.path(), id);
+        let mut m = target_window(&root, d.path());
+        assert_eq!(m.plan_exit_code, Some(2));
+        assert!(m.items.is_empty());
+        assert!(m.export_hold().unwrap().contains(need), "{}", m.status_line);
+        assert!(m.export_off().is_some_and(|msg| msg.contains(need)));
+        assert!(m.review_gate().unwrap_err().contains(need));
+        let mut meshes = sdc_gui::model::meshes::MeshesModel::new(None, Default::default());
+        meshes.export_hold = m.nif_export_hold();
+        assert!(meshes.quick_export_block().unwrap().contains(need));
+        let rows = sdc_gui::model::bottom::problems(&m);
+        assert_eq!(rows.iter().filter(|row| row.text.contains(need)).count(), 1);
+        m.dialog = None;
+        m.set_export_without_review(true);
+        m.header_export_clicked();
+        assert!(m.export.running.is_none());
+        m.dialog = None;
+        m.set_target(engine::config::Target::Cs);
+        idle_long(&mut m);
+        assert!(m.export_hold().is_none(), "{}", m.status_line);
+        assert!(!m.items.is_empty());
+    }
+}
+
+#[test]
+fn custom_mode_pending_picks_use_the_new_limits() {
+    use engine::config::{Format, Subtype, Target};
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "cs");
+    let mut m = target_window(&root, d.path());
+    let bc7 = |m: &AppModel| {
+        let key = m.items[0].key.clone();
+        sdc_gui::model::bulk::bulk_encodings(m, &[key])
+            .iter()
+            .any(|p| p.0 == Format::Bc7)
+    };
+    assert!(bc7(&m));
+    m.set_target_id("TRIAL".parse().unwrap());
+    assert!(!bc7(&m));
+    assert!(!m.type_mode().offered(Subtype::ComplexGrass, true));
+    idle_long(&mut m);
+    m.set_target(Target::Cs);
+    assert!(bc7(&m));
+    idle_long(&mut m);
+    m.set_target_id("Lost".parse().unwrap());
+    assert!(!bc7(&m));
+    idle_long(&mut m);
+    assert!(!bc7(&m));
+}
+
+#[test]
+fn custom_mode_refusal_stays_through_replan_and_holds_set_exports() {
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "cs");
+    let mut m = target_window(&root, d.path());
+    m.set_target_id("Lost".parse().unwrap());
+    idle_long(&mut m);
+    m.dialog = None;
+    m.set_target(engine::config::Target::Cs);
+    assert!(m.export_off().is_some_and(|s| s.contains("Lost.toml")));
+    assert!(m.nif_export_hold().unwrap().contains("Lost.toml"));
+    idle_long(&mut m);
+    assert!(m.export_off().is_none());
+}
+
+#[test]
+fn final_review_pick_a_matching_preset_before_or_after_the_refusal() {
+    use engine::config::Target;
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "cs");
+    std::fs::write(root.join("sdc.toml"), "target='cs'\npreset='cs-quality'").unwrap();
+    std::fs::write(
+        d.path().join("Classic.toml"),
+        include_str!("../../../targets/classic-skyrim.toml"),
+    )
+    .unwrap();
+    let mut m = target_window(&root, d.path());
+    m.set_target_id("Classic".parse().unwrap());
+    assert_eq!(m.target, Target::Cs);
+    assert!(m.preset_choices().iter().any(|s| s == "vanilla-quality"));
+    idle_long(&mut m);
+    assert!(m.export_hold().is_some());
+    assert!(!m.preset_choices().iter().any(|s| s == "cs-quality"));
+    assert_eq!(m.presets_model().fallback, Target::Vanilla);
+    m.dialog = None;
+    m.open_settings_tab();
+    let mut h = harness(m, 1280.);
+    h.get_by_role_and_label(Role::ComboBox, "Preset (this project): cs-quality")
+        .click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "vanilla-quality · default")
+        .click();
+    h.run_steps(4);
+    idle_long(h.state_mut());
+    assert!(
+        h.state().export_hold().is_none(),
+        "{}",
+        h.state().status_line
+    );
+    assert_eq!(h.state().target, Target::Vanilla);
+    assert_eq!(h.state().shown_preset().as_deref(), Some("vanilla-quality"));
+}
+
+#[test]
+fn final_review_a_locked_suggestion_is_off_in_both_places() {
+    const ROCK: &str = "landscape/rock01.png";
+    for width in [1100., 1280., 1600.] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened(d.path());
+        assert!(m.subtype_question(ROCK).flatten().is_some());
+        m.targets_dir = Some(d.path().join("targets"));
+        m.set_target_id("Lost".parse().unwrap());
+        idle_long(&mut m);
+        m.dialog = None;
+        m.select_item(ROCK);
+        m.open_review();
+        idle_long(&mut m);
+        let mut h = harness_sized(m, egui::vec2(width, 1080.));
+        sdc_gui::ui::bottom::restore_height(&h.ctx, 510.);
+        h.ctx.global_style_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        h.run_steps(6);
+        for label in ["Confirm", "Accept all suggestions"] {
+            let button = h.get_by_role_and_label(Role::Button, label);
+            assert!(button.accesskit_node().is_disabled(), "{label}");
+        }
+        let pos = h
+            .get_by_role_and_label(Role::Button, "Confirm")
+            .rect()
+            .center();
+        h.hover_at(pos);
+        h.run_steps(4);
+        h.get_by_label("Choose a mode with a readable target file");
+    }
+}
+
+#[test]
+fn custom_mode_preset_refusal_has_a_problem() {
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "cs");
+    std::fs::write(
+        root.join("sdc.toml"),
+        "target='Trial'\npreset='vanilla-quality'",
+    )
+    .unwrap();
+    let m = target_window(&root, d.path());
+    let why = m.export_hold().unwrap();
+    assert!(why.contains("vanilla-quality"));
+    let rows = crate::skipped_settings::blocks(&m);
+    assert_eq!(
+        rows.iter()
+            .filter(|p| p.text == why && p.fix.is_some())
+            .count(),
+        1,
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn custom_mode_refusal_in_review_beside_a_skipped_setting() {
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "cs");
+    std::fs::write(root.join("sdc.toml"), "target='Lost'\npreset=3").unwrap();
+    let mut m = target_window(&root, d.path());
+    m.dialog = None;
+    m.open_review();
+    idle_long(&mut m);
+    let why = m.export_hold().unwrap();
+    assert!(!sdc_gui::model::bottom::choice_rows(&m).is_empty());
+    let mut h = Harness::builder()
+        .with_context_setup(|ctx| {
+            sdc_gui::fonts::install_system_fonts(ctx).expect("system fonts");
+        })
+        .with_size(egui::vec2(1600., 800.))
+        .build_ui_state(sdc_gui::ui::review::tab, m);
+    h.run();
+    assert!(!shown_containing(&h, "preset").is_empty());
+    assert!(!shown_containing(&h, &why).is_empty(), "{why}");
+}
+
+#[test]
+fn custom_mode_reloads_only_target_files() {
+    for used in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let root = game_project(d.path(), "cs");
+        let mut m = target_window(&root, d.path());
+        m.set_target_id(if used { "Bad" } else { "Trial" }.parse().unwrap());
+        idle_long(&mut m);
+        m.dialog = None;
+        let before = m.project.as_ref().unwrap().text().to_owned();
+        assert_eq!(m.undo_label(), Some("Mode"));
+        m.open_problems(None);
+        let mut h = harness(m, 1100.);
+        h.get_by_role_and_label(Role::Button, "Open in editor");
+        if used {
+            h.get_by_role_and_label(Role::Button, "Choose mode…");
+        }
+        std::fs::write(d.path().join("Bad.toml"), GAME).unwrap();
+        h.get_by_role_and_label(Role::Button, "Reload Bad.toml")
+            .click();
+        h.run_steps(3);
+        idle_long(h.state_mut());
+        let m = h.state();
+        assert!(m.dialog.is_none());
+        assert!(m.export_off().is_none());
+        assert_eq!(m.project.as_ref().unwrap().text(), before);
+        assert_eq!(m.undo_label(), Some("Mode"));
+        assert!(!sdc_gui::model::bottom::problems(m)
+            .iter()
+            .any(|p| p.text.contains("Bad.toml")));
+    }
+}
+
+#[test]
+fn custom_mode_menu_distinguishes_duplicates_and_bounds_long_names() {
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "cs");
+    let long = "Very long ".repeat(40);
+    std::fs::write(d.path().join("Copy.toml"), GAME).unwrap();
+    std::fs::write(
+        d.path().join("Long.toml"),
+        GAME.replace("Earlier game", long.trim()),
+    )
+    .unwrap();
+    for width in [1100., 1280., 1600.] {
+        let mut m = target_window(&root, d.path());
+        m.open_settings_tab();
+        let mut h = harness(m, width);
+        h.get_by_label(&mode_name("cs")).click();
+        h.run();
+        for id in ["Copy", "Trial"] {
+            let label = format!("Earlier game ({id})");
+            let row = h.get_by_role_and_label(Role::Button, &label);
+            assert!(row
+                .accesskit_node()
+                .description()
+                .unwrap()
+                .contains(&format!("{id}.toml · Newest format BC5")));
+        }
+        let row = h.get_by_role_and_label(Role::Button, long.trim());
+        assert!(row.rect().width() <= 290.0, "{:?}", row.rect());
+    }
+}
+
+#[test]
+fn custom_mode_forbidden_format_offers_no_other_tag() {
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "Trial");
+    std::fs::write(
+        root.join("sdc.toml"),
+        "target='Trial'\n[files.'textures/a/wall_n.png']\nsubtype='diffuse'\nformat='bc7'",
+    )
+    .unwrap();
+    let mut m = target_window(&root, d.path());
+    m.select_item("textures/a/wall_n.png");
+    open_texture_groups(&mut m);
+    let mut h = harness(m, 1600.);
+    let tag = h.get_by_role_and_label(Role::ComboBox, "DDS tag");
+    assert!(tag
+        .accesskit_node()
+        .value()
+        .unwrap()
+        .contains("not valid for this map"));
+    tag.click();
+    h.run_steps(4);
+    assert!(h.query_by_label("_SRGB").is_none());
+}
+
+#[test]
+fn custom_mode_folder_problem_opens_a_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "Trial");
+    let file = d.path().join("targets");
+    std::fs::write(&file, "not a directory").unwrap();
+    let mut m = target_window(&root, &file);
+    m.dialog = None;
+    m.open_problems(None);
+    let h = harness(m, 1280.);
+    h.get_by_role_and_label(Role::Button, "Open folder");
+    h.get_by_role_and_label(Role::Button, "Reload targets");
+    assert!(h.query_by_label("Open in editor").is_none());
+}
+
+#[test]
+fn custom_mode_names_the_type_with_no_legal_format() {
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "Trial");
+    let text = "target='Trial'\n[files.'textures/a/wall_n.png']\nsubtype='complex_grass'\n";
+    std::fs::write(root.join("sdc.toml"), text).unwrap();
+    let m = target_window(&root, d.path());
+    let j = m.items[0].job.as_ref().unwrap();
+    assert!(j
+        .warnings
+        .iter()
+        .any(|w| w.code.as_str() == "CFG-UNAVAILABLE" && w.message.contains("Earlier game")));
+    assert_eq!(m.project.as_ref().unwrap().text(), text);
+}
+
+#[test]
+fn custom_mode_keeps_forbidden_file_choices_but_wont_write_new_ones() {
+    use engine::config::{ColorTag, Format};
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "trial");
+    let text = "target='Trial'\n[files.'textures/a/wall_n.png']\nsubtype='normal'\nformat='bc7'\n";
+    std::fs::write(root.join("sdc.toml"), text).unwrap();
+    let mut m = target_window(&root, d.path());
+    assert_eq!(m.plan_exit_code, None, "{}", m.status_line);
+    assert!(m.project.as_ref().unwrap().text().contains("bc7"));
+    let j = m.items[0].job.as_ref().unwrap();
+    assert_eq!(j.profile.format, Format::Bc7);
+    assert!(j
+        .warnings
+        .iter()
+        .any(|w| w.code.as_str() == "FMT-TARGET-FORBIDS"));
+    let key = m.items[0].key.clone();
+    use sdc_gui::model::bulk::{plan_bulk_edit, BulkOp, Change};
+    let pick = BulkOp::Set(serde_json::json!("bc7"));
+    assert_ne!(
+        plan_bulk_edit(&m, std::slice::from_ref(&key), "format", &pick)[0].1,
+        Change::Write
+    );
+    m.set_format(&key, Format::Bc1, ColorTag::Unorm);
+    idle_long(&mut m);
+    assert_eq!(m.items[0].job.as_ref().unwrap().profile.format, Format::Bc1);
+    m.set_format(&key, Format::Bc7, ColorTag::Unorm);
+    idle_long(&mut m);
+    assert_eq!(m.items[0].job.as_ref().unwrap().profile.format, Format::Bc1);
+}
+
 const PROJECT_HEADING: &str = "This project: saved in this folder's sdc.toml and sdc-project.toml";
 const APP_HEADING: &str = "App settings: these apply to every project";
 
@@ -642,8 +1163,7 @@ fn pick_mode(h: &mut H, shown: &str, target: &str) {
     h.run_steps(3);
 }
 
-/// The Mode shown is the landed plan's, so a pick is compared with the document: the old Mode picked again takes the pick
-/// back. Catches a compare with the shown one, and a pick that is made anew on each frame.
+/// A pick shows at once. Picking the previous Mode before the plan lands takes it back in one step.
 #[test]
 fn the_old_mode_can_be_picked_again_while_the_plan_is_out() {
     use engine::config::Target;
@@ -661,7 +1181,7 @@ fn the_old_mode_can_be_picked_again_while_the_plan_is_out() {
     pick_mode(&mut h, "cs", "vanilla");
     assert_eq!(steps(&h), before + 1);
     assert_eq!(h.state().target, Target::Cs, "premise: the plan is out");
-    pick_mode(&mut h, "cs", "cs");
+    pick_mode(&mut h, "vanilla", "cs");
     let target = |h: &H| h.state().project.as_ref().unwrap().target();
     assert_eq!(target(&h), Some(Target::Cs));
     let after = steps(&h);

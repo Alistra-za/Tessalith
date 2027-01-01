@@ -112,7 +112,11 @@ fn a_setting_that_needs_a_choice_keeps_the_sidecar_and_its_row() {
         assert_eq!(std::fs::read(&side).unwrap(), b"{not json", "{case}");
         assert!(!mixed || std::fs::read(&foreign).unwrap() == b"theirs");
         assert_eq!(m.export.not_written.len(), rows, "{case}");
-        assert_eq!(m.review_gate(), Err("Pick a mode first".into()), "{case}");
+        let why = m.review_gate().unwrap_err();
+        assert!(
+            why.contains("vanila") && why.contains("user.toml"),
+            "{case}: {why}"
+        );
 
         std::fs::write(&user, "").unwrap();
         m.replan();

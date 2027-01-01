@@ -321,7 +321,7 @@ pub(super) struct WritesKey<'a> {
     doc: u64,
     /// `sdc.toml`'s revision: the decisions and the Also ticks.
     project: u64,
-    target: engine::config::Target,
+    target: super::ModeKey,
     scan: super::cs_pbr::Stamp,
     scan_db: Option<Cow<'a, Path>>,
     known: u64,
@@ -846,7 +846,7 @@ impl AppModel {
                 .project
                 .as_ref()
                 .map_or(0, crate::project::ProjectDoc::rev),
-            target: self.target,
+            target: self.mode_key(),
             scan: self.scan_stamp,
             scan_db: self.scan_db.as_deref().map(Cow::Borrowed),
             known: self.known_rev,
@@ -1582,7 +1582,9 @@ impl AppModel {
         if self.root.is_none() {
             return (self.nif_rows.is_empty()).then(|| "open a folder first".into());
         }
-        self.toml_read_only_reason().map(Into::into)
+        self.toml_read_only_reason()
+            .or_else(|| self.refused_plan().map(str::to_owned))
+            .map(Into::into)
     }
 
     /// Note RJ7: the open folder's plan has landed and it holds no file Tessalith reads.
@@ -1706,6 +1708,10 @@ impl AppModel {
         // `toml_read_only_reason` is `Some` exactly when `project.read_only()` (both read its error).
         if let Some(why) = self.toml_read_only_reason() {
             return Err(why);
+        }
+        // A refused configuration must not leave the previous plan available to export.
+        if let Some(reason) = self.refused_plan() {
+            return Err(reason.into());
         }
         // Note RJ7: an edit that only waits for an export folder gets that reason below; one that can't be read (Note
         // KG) would leave the export with nothing to write.

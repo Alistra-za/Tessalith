@@ -915,7 +915,7 @@ mod tests {
         let bad_key: fn(&Path, &mut BatchRequest) =
             |_, r| r.overrides.push(parse_set("format=bc6h_uf16").unwrap());
         let no_input: fn(&Path, &mut BatchRequest) = |d, r| r.inputs = vec![d.join("mods/None")];
-        let vanilla: fn(&Path, &mut BatchRequest) = |_, r| r.target = Some(Target::Vanilla);
+        let vanilla: fn(&Path, &mut BatchRequest) = |_, r| r.target = Some(Target::Vanilla.into());
         let no_preset: fn(&Path, &mut BatchRequest) = |_, r| r.preset = Some("none".into());
         let no_root: fn(&Path, &mut BatchRequest) =
             |d, _| std::fs::write(d.join("out"), b"a file").unwrap();

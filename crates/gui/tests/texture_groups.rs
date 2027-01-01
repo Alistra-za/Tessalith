@@ -1993,7 +1993,7 @@ fn the_mipmaps_group_draws_the_rows_that_are_present() {
                         key: "k",
                         epoch: 0,
                         job,
-                        target: Target::Cs,
+                        target: Target::Cs.into(),
                         busy: false,
                         compact: false,
                         alpha_asked: false,

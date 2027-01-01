@@ -246,7 +246,7 @@ pub(super) fn request_for(a: &ExportArgs, status: bool) -> Result<ExportRequest,
         overwrite_foreign: a.overwrite_foreign,
         ev: a.ev,
         settings: RunSettings {
-            target: a.project.target.map(Into::into),
+            target: a.project.target.clone(),
             preset,
             set: a.project.set.clone(),
         },
@@ -414,11 +414,8 @@ fn report<W: Write + Send>(
     if a.save {
         r.settings.push("--save".into());
     }
-    if let Some(target) = a.project.target {
-        let name = match target {
-            crate::args::TargetArg::Cs => "cs",
-            crate::args::TargetArg::Vanilla => "vanilla",
-        };
+    if let Some(target) = &a.project.target {
+        let name = target.as_str();
         r.settings.push(format!("--target {name}"));
     }
     if let Some(p) = &a.project.preset {
@@ -792,6 +789,9 @@ fn text(a: &ExportArgs, summary: &Summary, r: &ExportResult) -> String {
         t: String::new(),
         max,
     };
+    if let (Some(id), Some(name)) = (&r.target, &r.target_name) {
+        t.line(&format!("Target {name} ({})", id.as_str()));
+    }
     if let Some(why) = why(r) {
         t.line(&format!("sdc: {why}\n"));
     }
@@ -1251,6 +1251,8 @@ mod tests {
     /// The result of an export with nothing to say.
     fn nothing() -> ExportResult {
         ExportResult {
+            target: None,
+            target_name: None,
             schema: RESULT_SCHEMA,
             command: "export".into(),
             exit_code: 0,
@@ -1289,7 +1291,8 @@ mod tests {
             path: None,
             job: None,
             kind: EventKind::BatchStarted {
-                target: engine::config::Target::Cs,
+                target: engine::config::Target::Cs.into(),
+                target_name: None,
                 preset: "cs-quality".into(),
                 inputs: 9,
             },

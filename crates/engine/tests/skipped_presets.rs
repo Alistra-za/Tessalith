@@ -426,7 +426,7 @@ fn a_check_in_the_alias_table_is_asked_for() {
 #[test]
 fn every_open_choice_is_in_one_error() {
     let d = fixture();
-    let project = "target = \"skyrim\"\n[defaults]\nvalidation.mips = \"al\"\n";
+    let project = "targt = \"skyrim\"\n[defaults]\nvalidation.mips = \"al\"\n";
     put(d.path().join("in/sdc.toml"), project);
     let late = |id: &str, rest: &str| {
         let tables = format!("[defaults]\nvalidation.mips = \"of\"\n{rest}");
@@ -471,7 +471,7 @@ fn every_open_choice_is_in_one_error() {
             let lines: Vec<&str> = says.lines().collect();
             assert_eq!(lines.len(), 2 + asked.len(), "{says}");
             for part in [
-                "sdc.toml: skipped \"target",
+                "sdc.toml: skipped \"targt",
                 "sdc.toml: skipped \"validation",
             ] {
                 assert_eq!(
@@ -779,7 +779,7 @@ fn a_choice_comes_before_a_clash() {
         (["mine", "mine"], ""),
     ] {
         let d = fixture();
-        put(d.path().join("in/sdc.toml"), "target = \"skyrim\"\n");
+        put(d.path().join("in/sdc.toml"), "targt = \"skyrim\"\n");
         let asks = preset(
             ids[0],
             "cs-quality",
@@ -803,7 +803,7 @@ fn a_choice_comes_before_a_clash() {
             let lines: Vec<&str> = says.lines().collect();
             assert_eq!(lines.len(), 2, "{says}");
             assert!(
-                lines[0].starts_with("sdc.toml: skipped \"target = skyrim\""),
+                lines[0].starts_with("sdc.toml: skipped \"targt\""),
                 "{says}"
             );
             let lead = format!("{}: skipped \"target = skyrim\"", asks.display());

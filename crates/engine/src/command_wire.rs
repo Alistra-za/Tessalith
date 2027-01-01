@@ -16,7 +16,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 /// Moves with any change that `sdc` or the program can't read from the other.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 /// The result schema for export and status.
 pub const RESULT_SCHEMA: u32 = 1;
 /// The longest line the program reads, in bytes with its newline.
@@ -58,7 +58,10 @@ pub struct StatusResult {
     pub message: Option<String>,
     #[serde(serialize_with = "unicode")]
     pub project: PathBuf,
-    pub target: crate::config::Target,
+    /// Empty for a failed plan or a request for DDS headers alone.
+    pub target: Option<crate::target_file::TargetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
     pub preset: String,
     pub sets: Vec<SetStatus>,
     /// Textures without a set card, including files waiting for a type.
@@ -145,7 +148,7 @@ pub struct ExportRequest {
 /// Settings of one run, above the project's.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RunSettings {
-    pub target: Option<crate::config::Target>,
+    pub target: Option<crate::target_file::TargetId>,
     /// An id or the absolute path of a preset file.
     pub preset: Option<String>,
     /// As typed, checked by sdc.
@@ -246,6 +249,10 @@ impl CommandResult {
 /// All an export has to say but its events; `sdc export --json` prints it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExportResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<crate::target_file::TargetId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_name: Option<String>,
     /// [`RESULT_SCHEMA`].
     pub schema: u32,
     /// `export`.

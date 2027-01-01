@@ -38,6 +38,7 @@ pub(crate) struct Prepared {
     pub(crate) user_config: Option<Arc<ConfigFile>>,
     pub(crate) project_config: Option<ConfigFile>,
     pub(crate) target: Target,
+    pub(crate) rules: Option<Arc<crate::target_file::TargetRules>>,
     pub(crate) target_src: Provenance,
     pub(crate) preset_id: String,
     pub(crate) files: Arc<Vec<InputFile>>,
@@ -76,7 +77,7 @@ impl Prepared {
     pub(crate) fn ctx(&self) -> ResolveCtx<'_> {
         base_ctx(
             &self.req,
-            self.target,
+            (self.target, self.rules.as_deref()),
             &self.registry,
             &self.preset_id,
             self.user_config.as_deref(),
@@ -202,10 +203,7 @@ impl Engine {
                 &req.output_root,
                 req.jobs,
                 &plan.preset_id,
-                match plan.target {
-                    Target::Cs => "cs",
-                    Target::Vanilla => "vanilla",
-                },
+                plan.target_id().as_str(),
             );
         }
         Ok((plan, p, pbr, f))
@@ -228,6 +226,7 @@ impl Engine {
             user_config,
             project_config,
             target,
+            rules,
             target_src,
             preset_id,
             warnings,
@@ -286,7 +285,10 @@ impl Engine {
             None,
             None,
             EventKind::BatchStarted {
-                target,
+                target: rules
+                    .as_ref()
+                    .map_or_else(|| target.into(), |r| r.id.clone()),
+                target_name: rules.as_ref().map(|r| r.name.clone()),
                 preset: preset_id.clone(),
                 inputs: files.len(),
             },
@@ -339,6 +341,7 @@ impl Engine {
                 &GroupInputs {
                     req,
                     target,
+                    rules: rules.as_deref(),
                     registry: &registry,
                     preset_id: &preset_id,
                     user_config: user_config.as_ref(),
@@ -364,7 +367,7 @@ impl Engine {
         }
         let ctx = base_ctx(
             req,
-            target,
+            (target, rules.as_deref()),
             &registry,
             &preset_id,
             user_config.as_ref(),
@@ -495,12 +498,15 @@ impl Engine {
             counts,
         );
         let dup_idx: BTreeSet<usize> = dups.iter().chain(&details).flatten().copied().collect();
+        let mut req = req.clone();
+        req.use_installed_id(rules.as_deref());
         Ok(Prepared {
-            req: req.clone(),
+            req,
             registry: Arc::new(registry),
             user_config: user_config.map(Arc::new),
             project_config,
             target,
+            rules,
             target_src,
             preset_id,
             files: Arc::new(files),

@@ -25,6 +25,10 @@ enum Act {
 
 /// The tab's two blocks; applies its edits once they are drawn.
 pub fn body(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
+    if model.custom_mode() {
+        ui.weak(crate::model::also::CUSTOM_MODE);
+        return;
+    }
     let mut acts = vec![];
     this_set(ui, model, v, &mut acts);
     ui.add_space(8.0);

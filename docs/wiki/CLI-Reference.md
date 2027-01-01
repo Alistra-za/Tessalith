@@ -208,7 +208,7 @@ Exit code 0 means nothing failed and no question is open. Run PGPatcher as usual
 |---|---|---|
 | `<inputs>...` | required | Image files or folders. Several are allowed. |
 | `--recursive` | off | Walk folders recursively; otherwise only the files directly inside each folder are read. Files you name are always included. |
-| `--target cs\|vanilla` | see [Target and preset](#target-and-preset-from-the-command-line) | The target game setup. |
+| `--target <id>` | see [Target and preset](#target-and-preset-from-the-command-line) | The target game setup. |
 | `--preset <id or file.toml>` | see [Target and preset](#target-and-preset-from-the-command-line) | Select a preset by id, or load a preset file and select the id it declares. |
 | `--preset-file <file>` | none | Load a preset file without selecting it, for example one that declares suffix aliases. Repeatable. Loading an id that is already loaded is an error. |
 | `--config <file>` | `sdc.toml` in the first input folder | The project config file. |
@@ -282,16 +282,16 @@ sdc export src -o out --set "set:textures/armor/iron/iron.shader=envmap"
 A blocking code stops its file until you acknowledge it ([which codes](Diagnostic-Codes.md)). `--allow <CODE>` acknowledges it for the whole batch.
 
 - `--allow CFG-UNAVAILABLE` converts a type or format the target lacks as the fallback the message names. With no fallback, change the type or the target ([which types the Vanilla target lacks](Texture-Types.md#types-what-each-file-becomes)).
-- `--allow FMT-CS-SKIN-LOADER` does nothing: that code can't be lifted.
+- `--allow` can’t clear `FMT-CS-SKIN-LOADER` or `FMT-TARGET-FORBIDS`. Choose a format the game can read.
 - `--allow SUG-LOW-CONFIDENCE` converts nothing that has no suggestion ([above](#why-you-usually-want---accept-suggestions-high)).
 
 ## Target and preset from the command line
 
 Each flag is the first thing checked; `sdc.toml`, the user config and the defaults follow ([the chain](Presets-and-Targets.md#which-target)).
 
-- `--target cs|vanilla` beats `target` in `sdc.toml`, the user config and the preset's own target.
+- `--target <id>` takes priority over `sdc.toml`, then the user config, then the preset. Use `cs`, `vanilla` or the file name without `.toml` from `targets` beside `sdc.exe`. Case doesn't matter. A missing or broken target stops the command with exit 2 before it writes anything. <!-- D:XE14 -->
 - `--preset <id>` beats `preset` in `sdc.toml`, the user config and the target's default.
-- `--target cpm` and `--preset cpm-quality` are errors ([why](Presets-and-Targets.md#which-target)).
+- `cpm` and `cpm-quality` are no longer built in ([why](Presets-and-Targets.md#which-target)).
 - Install the preset named by `sdc.toml` before exporting. If Tessalith can't load it, the preset blocks the export.
 - Load a preset file for one run with `--preset-file <file>` (load only) or `--preset <file.toml>` (load and select); copy it into `%APPDATA%\sdc\presets\` to keep it ([how to write one](Presets-and-Targets.md#writing-a-preset-by-hand)). A file given with `--preset-file` that fails to load is an error.
 - `sdc presets list` shows each preset's suffix aliases, and keeps presets marked `hidden = true` out.
@@ -545,7 +545,7 @@ Keep `tessalith.exe` from the same release beside `sdc.exe`: `sdc` runs it witho
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--target` | project setting | Pick `cs` or `vanilla` for this run. |
+| `--target` | project setting | Pick a [target](#target-and-preset-from-the-command-line) for this run. |
 | `--preset` | project setting | Pick a preset by name, or give the path to its TOML file. |
 | `--preset-file <file>` | none | As in [`convert`](#flags-shared-by-convert-and-inspect). Repeat for more files. <!-- D:XA5 --> |
 | `--config <file>` | project `sdc.toml` | Use [another config](#try-another-config) for this run. |
@@ -826,13 +826,15 @@ Runs the post-encode checks that need no source on DDS files that already exist,
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--target cs\|vanilla` | `cs` | Whose rules apply. |
+| `--target <id>` | `cs` | Whose rules apply. `validate`, `presets show` and `cubemap-marker` ignore `sdc.toml` and the user config. <!-- D:XE15 --> |
 | `--subtype <id>` | inferred from the file's suffix, its game path and, for formats with alpha, its mip-0 alpha | What the files are meant to be. A type the target doesn't have is an error. |
 | `--alpha-policy remove\|cutout\|blend\|cutout_blend\|data` | inferred | The alpha meaning to check against. Inferred as `remove` when every mip-0 alpha value is at least 254. Otherwise the type's default, except that a type whose default is `remove` is inferred as `data`. |
 | `--exact-opaque` | off | Hold BC7 files under `remove` to Tessalith's own guarantee with channel guard A on: opaque alpha decodes as exactly 255. Off by default because other encoders don't promise it. |
 | `--json` | off | One JSON object per file on stdout; the human report moves to stderr. |
 
-The format and `_SRGB` tag are taken from the file, so third-party files are judged on header and alpha rules, not on Tessalith's preferred format. For formats outside the export profiles, such as BC2, Tessalith checks only the header and reports the file as not judged.
+Tessalith reads the format and `_SRGB` tag from the DDS and checks the header and alpha. For a format Tessalith doesn’t write, like BC2, it normally checks only the header and reports the file as not judged.
+
+If your custom target limits the formats its base can read, a forbidden format or header fails validation with `FMT-TARGET-FORBIDS`. That includes BC2 and, for Classic Skyrim, any DX10 header. <!-- D:XE13 -->
 
 ```text
 ok    C:/out/rock.dds (diffuse, alpha remove)
@@ -856,7 +858,7 @@ sdc presets [--preset-file <file>]... <COMMAND>
 | Command | What it does |
 |---|---|
 | `list [--json]` | Lists selectable presets: id, version, target, description, suffix aliases, and the source file for user presets. |
-| `show <id> [--subtype <id>] [--target <t>]` | Prints the preset's resolved profile for each type (or one) as JSON, with the provenance of each field. |
+| `show <id> [--subtype <id>] [--target <t>]` | Prints the resolved profile and the source of each field as JSON. Each object includes `target` (id) and, for a custom target, `target_name` (display name). Without `--target`, uses the preset's own target or `cs` if it names none. |
 | `schema <which> [--out <dir>] [--overwrite]` | Prints a JSON Schema: `profile`, `preset`, `config`, `event`, `manifest`, `dds-info`, `dds-validation`, `project` (`sdc-project.toml`). `all` writes every schema into `--out`, which it requires. A file there that differs is kept and listed under [Not written](#not-written) (exit 1); `--overwrite` replaces it. An identical file is left as it is. After a write error the list still prints, then the error (exit 3). <!-- D:LY10 --> |
 
 ```powershell
@@ -1480,8 +1482,10 @@ Cube sources, layouts and `cubemap.*` keys are on [Cubemaps](Cubemaps.md). On th
 
 ### sdc cubemap-marker
 
+Every target accepts the marker's legacy RGBA8 format. With `--target`, `sdc` checks that the target loads. Without it the marker has no target. <!-- D:XE8 -->
+
 ```text
-sdc cubemap-marker [--color <R,G,B>] [--roughness <0..1>] -o <file.dds>
+sdc cubemap-marker [--target <id>] [--color <R,G,B>] [--roughness <0..1>] -o <file.dds>
 ```
 
 Writes the 152-byte 1×1 dynamic-cubemap marker that Community Shaders and ENB read as "reflect the live scene" ([what it is](Cubemaps.md#dynamic-marker)). The bytes equal what the GUI's **Make marker cube…** writes.
@@ -1692,7 +1696,7 @@ These don't stop the run and don't change the exit code. `sdc` prints them befor
 
 | `kind` | Extra fields |
 |---|---|
-| `batch_started` | `target`, `preset`, `inputs` (count). |
+| `batch_started` | `target` (id), `target_name` (custom targets only), `preset`, `inputs` (count). |
 | `file_discovered` | `output`. |
 | `set_resolved` | `members`, `pbr`, `bake`, `recipes`, `shader` (`shader`, `provenance`, `wanted`), `warnings`. |
 | `file_planned` | `job`: the resolved job with its profile, the provenance of every field, suggestions, warnings and status. |
@@ -1715,13 +1719,13 @@ After an error that stops the command, the last line of stdout is [an error obje
 
 **`export --json`** writes the same events, then one last line with `"kind": "result"`: everything its text says, as data. <!-- D:PX45 --> Read that line first. `exit_code` and `message` say how it ended, `blocks` and `questions` what to fix, `files` what became of each file, and in a dry run `planned` and `entries` what would. Without a result the last line is the error object. If there is neither, the command was [ended hard](#stopping-an-export): go by the exit code.
 
-The last `export` result uses schema 1. The optional `settings` list gives the flags and values for that run. `choices` lists automatic decisions. With `--manual`, `project` is the working directory. Read the file paths for the actual inputs. <!-- D:VZ1 -->
+The last `export` result uses schema 1. When planning succeeds, `target` gives the id. Custom targets also have `target_name` (display name). The optional `settings` list gives the flags and values for that run. `choices` lists automatic decisions. With `--manual`, `project` is the working directory. Read the file paths for the actual inputs. <!-- D:VZ1 -->
 
-**`status --json`** writes one schema 1 object with `"kind":"status"`. Read `command` (`status`), `exit_code` and `message` first. The project fields are `project`, `target` and `preset`. Each of the `sets` has an `id`, `shader`, `excluded` and `textures`. Each texture here and in `loose` has `key`, `subtype`, `format`, `waits`, `suggestion`, `color_tag`, `alpha_policy`, `output` and `warnings`. The `kept_dds` field appears only for a DDS kept as it is and is always `true`. Check `blocks`, `questions` and `problems`. The `outputs` array uses the same rows as `planned` in a dry run. It is `null` when you have no export folder or Tessalith could not compare the outputs. Look in `blocks` for a read error. Also check `choices`, `skipped_settings`, `recovery`, `nif_drafts`, `scan` and `notes`. A cancelled check can return an error object instead. <!-- D:VZ7 -->
+**`status --json`** writes one schema 1 object with `"kind":"status"`. Read `command` (`status`), `exit_code` and `message` first. The project fields are `project`, `target` and `preset`. `target` is the id, or `null` if planning failed or you asked only about DDS files. Custom targets also have `target_name` (display name). Each of the `sets` has an `id`, `shader`, `excluded` and `textures`. Each texture here and in `loose` has `key`, `subtype`, `format`, `waits`, `suggestion`, `color_tag`, `alpha_policy`, `output` and `warnings`. The `kept_dds` field appears only for a DDS kept as it is and is always `true`. Check `blocks`, `questions` and `problems`. The `outputs` array uses the same rows as `planned` in a dry run. It is `null` when you have no export folder or Tessalith could not compare the outputs. Look in `blocks` for a read error. Also check `choices`, `skipped_settings`, `recovery`, `nif_drafts`, `scan` and `notes`. A cancelled check can return an error object instead. <!-- D:VZ7 -->
 
 For named DDS files, read `dds`, an array of `dds-info` reports. For a folder, `dds_in_folders` gives `count`, `unreadable`, `issues` and one line per problem file in `rows`. <!-- D:XA9 -->
 
 - `skip` values: `up_to_date`, `on_existing_skip`, `unresolved`, `blocked`, `duplicate`, `dds_input`, `packing_input`, `unknown_existing`, `pack_conflict`, `packed_source`, `generated_replaced`.
 - `stage` values: `discover`, `group`, `load`, `analyse`, `resolve`, `preprocess`, `mipmaps`, `compress`, `write`, `validate`.
-- `validate --json` writes one `dds_validation` record per file (`schema` 1; `path`, `readable`, `subtype`, `alpha_policy`, `judged`, `note`, `passed`, `summary`, `warnings`). An unreadable file gets a shorter record: `kind`, `schema`, `path`, `readable` (false), `passed` (false), `error`.
-- `inspect --json` writes `dds-info` objects for DDS inputs and the event stream for images. Without an image it has no `CFG-FILE-UNMATCHED` event: only the text, without `--json`, names a `[files]` key that matches no file. The warning about a pattern still goes to stderr.
+- `validate --json` writes one `dds_validation` record per file (`schema` 1; `target` (id), `path`, `readable`, `subtype`, `alpha_policy`, `judged`, `note`, `passed`, `summary`, `warnings`). An unreadable file gets a shorter record: `kind`, `schema`, `target`, `path`, `readable` (false), `passed` (false), `error`.
+- `inspect --json` writes `dds_info` objects with `target` (id) for DDS inputs and the event stream for images. The `dds` array in `status --json` omits `target` on these objects. Without an image it has no `CFG-FILE-UNMATCHED` event: only the text, without `--json`, names a `[files]` key that matches no file. The warning about a pattern still goes to stderr.

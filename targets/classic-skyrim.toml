@@ -1,0 +1,4 @@
+schema_version = 1
+name = "Classic Skyrim"
+based_on = "vanilla"
+newest_format = "bc3"

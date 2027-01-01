@@ -1,10 +1,10 @@
 //! Engine events (spec §5.9). The CLI writes them as JSON Lines; the GUI receives the same values.
 use crate::codes::Code;
 use crate::config::Subtype;
-use crate::config::Target;
 use crate::policy::ResolvedJob;
 use crate::profile::{self, Stage as Timing};
 use crate::publish::NotWritten;
+use crate::target_file::TargetId;
 use crate::validate::ValidationSummary;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -107,7 +107,10 @@ pub enum SkipKind {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EventKind {
     BatchStarted {
-        target: Target,
+        /// Target id. Use cs, vanilla or an installed target file name without .toml.
+        target: TargetId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_name: Option<String>,
         preset: String,
         inputs: usize,
     },

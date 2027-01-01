@@ -319,8 +319,7 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         if let Some(c) = work.squared_roughness {
             px[c] = px[c].max(0.0).sqrt();
         }
-        // Only the polyphase pass overshoots (M8): a box resize and linear interpolation stay in range, so a float
-        // LDR source keeps any value > 1 until Quantise, as without resize.
+        // Only the polyphase pass overshoots (M8). Box and linear interpolation stay within the input range.
         if down && filt != MipFilter::Box {
             mips::clamp_rgb_filtered(px, work.domain, filt);
         }
@@ -1180,7 +1179,7 @@ mod tests {
         assert!(run(MipFilter::Tent)[0] > 3.9);
     }
 
-    /// M8: the box resize is area-exact and does not clamp, so a float LDR value above 1 survives until Quantise.
+    /// M8: the box resize itself is area-exact. XE18 clips SDR inputs in Preprocess.
     #[test]
     fn box_resize_keeps_linear_light_values_above_one() {
         let img = Rgba32F::new(6, 1, [1.5, 1.5, 1.5, 1.0]);

@@ -41,6 +41,258 @@ pub(crate) fn sdc(at: &Path, app: &Path, args: &[&str]) -> Command {
     command(&support::exes::stage_exes().join("sdc.exe"), at, app, args)
 }
 
+#[test]
+fn named_target_commands_use_the_installation_and_never_fall_back() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = crate::command_check::small(&at, "# mode\ntarget='Absent'\n", "");
+    let app = at.join("app");
+    let bin = at.join("bin");
+    std::fs::create_dir_all(bin.join("targets")).unwrap();
+    for exe in ["sdc.exe", "tessalith.exe"] {
+        std::fs::copy(support::exes::stage_exes().join(exe), bin.join(exe)).unwrap();
+    }
+    let path = bin.join("targets/Trial.toml");
+    let rules = r#"schema_version=1
+name='Old Game'
+based_on='vanilla'
+newest_format='bc3'
+"#;
+    std::fs::write(&path, rules).unwrap();
+    let run = |args: &[&str]| {
+        ended(
+            command(&bin.join("sdc.exe"), &root, &app, args)
+                .output()
+                .unwrap(),
+        )
+    };
+    for (id, why) in [("Absent", "Absent.toml"), ("Trial", "Trial.toml:2")] {
+        let text = format!("# mode\ntarget='{id}'\n");
+        std::fs::write(root.join("sdc.toml"), &text).unwrap();
+        if id == "Trial" {
+            std::fs::write(&path, rules.replace("name=", "typo=")).unwrap();
+        }
+        for cmd in ["status", "export"] {
+            let (code, out, err) = run(&[cmd, ".", "--json"]);
+            assert_eq!(code, 2, "{cmd} {out}{err}");
+            let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+            assert!(last["target"].is_null(), "{cmd} {last}");
+        }
+        for args in [
+            &["inspect", "."][..],
+            &["convert", ".", "-o", "out"],
+            &["status", "."],
+            &[
+                "export",
+                ".",
+                "-o",
+                "out",
+                "--save",
+                "--set",
+                "alpha.policy=remove",
+            ],
+            &["cubemap-marker", "-o", "marker.dds", "--target", id],
+            &["validate", "none.dds", "--target", id],
+            &["presets", "show", "vanilla-quality", "--target", id],
+        ] {
+            let (code, out, err) = run(args);
+            let msg = format!("{out}{err}");
+            assert_eq!(code, 2, "{args:?} {msg}");
+            assert!(msg.contains(why), "{args:?} {msg}");
+            if id == "Absent" {
+                for word in ["cs", "vanilla", "Trial"] {
+                    assert!(msg.contains(word), "{args:?} {msg}");
+                }
+            }
+            assert!(!root.join("out").exists());
+            assert_eq!(
+                std::fs::read_to_string(root.join("sdc.toml")).unwrap(),
+                text
+            );
+        }
+    }
+    std::fs::write(&path, rules).unwrap();
+    for cmd in ["inspect", "convert"] {
+        let mut args = vec![cmd, ".", "--recursive", "--json"];
+        if cmd == "convert" {
+            args.extend(["--dry-run", "--set", "subtype=normal"]);
+        }
+        let (code, out, err) = run(&args);
+        assert_eq!(code, 0, "{cmd} {out}{err}");
+        assert!(
+            out.lines()
+                .any(|s| serde_json::from_str::<Value>(s).unwrap()["target"] == "Trial"),
+            "{out}"
+        );
+    }
+    let (code, out, err) = run(&["validate", "none.dds", "--json", "--target", "trial"]);
+    assert_eq!(code, 1, "{out}{err}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["target"],
+        "Trial"
+    );
+    let (code, out, err) = run(&["cubemap-marker", "-o", "marker.dds", "--target", "trial"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        std::fs::metadata(root.join("marker.dds")).unwrap().len(),
+        152
+    );
+    let (code, out, err) = run(&["status", ".", "--json"]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["target"], "Trial");
+    assert_eq!(v["preset"], "vanilla-quality");
+    let (_, out, err) = run(&["status", "."]);
+    assert!(
+        out.contains("Old Game") && out.contains("Trial"),
+        "{out}{err}"
+    );
+    let (code, out, err) = run(&[
+        "export", ".", "--target", "tRIAl", "--save", "-o", "out", "--json",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(std::fs::read_to_string(root.join("sdc.toml"))
+        .unwrap()
+        .contains("tRIAl"));
+    let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+    assert_eq!(last["kind"], "result");
+    assert_eq!(last["target"], "Trial");
+    assert_eq!(last["target_name"], "Old Game");
+    assert_user_target(&out);
+    // Compare independent, clean copies, including all DDS files and manifest records.
+    let pair = Pair::new(|dir| {
+        let root = crate::command_check::small(dir, "target='vanilla'\n", "");
+        window(&root)
+    });
+    let mut config = std::fs::read(root.join("sdc.toml")).unwrap();
+    config.extend_from_slice(b"\n[export]\nalso=['vanilla']\n");
+    for side in ["w", "h"] {
+        std::fs::write(pair.root(side).join("sdc.toml"), &config).unwrap();
+    }
+    let mut m = crate::settings_tab::target_window(&pair.root("w"), &bin.join("targets"));
+    assert_eq!(m.plan_exit_code, None, "{}", m.status_line);
+    assert_eq!(press(&mut m), 0);
+    let mut headless = command(
+        &bin.join("sdc.exe"),
+        &pair.at.join("h"),
+        &app,
+        &[
+            "export",
+            &format!("Mod/{}", pair.name),
+            "-o",
+            "out",
+            "--json",
+        ],
+    );
+    let run_result = result(headless.output().unwrap());
+    assert_eq!(run_result.exit_code, 0, "{run_result:?}");
+    assert_eq!(
+        run_result
+            .notes
+            .iter()
+            .filter(|n| n.contains("Also export is off"))
+            .count(),
+        1
+    );
+    assert!(pair.out("w").join("textures/a/wall_n.dds").is_file());
+    pair.same();
+
+    let (code, out, err) = run(&[
+        "presets",
+        "show",
+        "vanilla-quality",
+        "--subtype",
+        "diffuse",
+        "--target",
+        "trial",
+    ]);
+    assert_eq!(code, 0, "{out}{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["profile"]["format"], "bc1");
+    assert_eq!(v["target"], "Trial");
+}
+
+fn assert_user_target(out: &str) {
+    let job = out
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .find(|e| e["kind"] == "file_planned")
+        .unwrap_or_else(|| panic!("{out}"));
+    assert_eq!(job["job"]["provenance"]["target"], "user");
+}
+
+#[test]
+fn named_target_flag_is_the_source_even_when_it_matches_the_project() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = crate::command_check::small(&at, "", "");
+    let run = |args: &[&str]| ended(sdc(&root, &at.join("app"), args).output().unwrap());
+    for id in ["Missing", "cs"] {
+        let original = format!("# mode\ntarget='{id}'\n");
+        std::fs::write(root.join("sdc.toml"), &original).unwrap();
+        for cmd in ["export", "status"] {
+            let (code, out, err) = run(&[cmd, ".", "--target", "Missing"]);
+            let msg = format!("{out}{err}");
+            assert_eq!(code, 2, "{msg}");
+            assert!(
+                msg.contains("--target")
+                    && msg.contains("Missing.toml")
+                    && !msg.contains("sdc.toml:2")
+                    && !msg.contains("Run settings"),
+                "{msg}"
+            );
+        }
+        let (code, out, err) = run(&["export", ".", "--target", "vanilla", "-o", id, "--json"]);
+        assert_eq!(code, 0, "{out}{err}");
+        assert_user_target(&out);
+        assert_eq!(
+            std::fs::read_to_string(root.join("sdc.toml")).unwrap(),
+            original
+        );
+    }
+}
+
+#[test]
+fn named_target_failure_precedes_export_folder_and_also_settings() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    for (args, extra) in [
+        (&["export", "."][..], ""),
+        (&["export", ".", "-o", "_sdc"][..], ""),
+        (
+            &["status", "."][..],
+            "[export]\nalso=['vanilla']\n[export.names]\npbr='textures'\n",
+        ),
+    ] {
+        let root =
+            crate::command_check::small(&at, &format!("# mode\ntarget='Missing'\n{extra}"), "");
+        let (code, out, err) = ended(sdc(&root, &at.join("app"), args).output().unwrap());
+        assert_eq!(code, 2, "{out}{err}");
+        let msg = format!("{out}{err}");
+        assert!(
+            msg.contains("Missing.toml") && msg.contains("sdc.toml:2"),
+            "{msg}"
+        );
+    }
+}
+
+#[test]
+fn named_target_window_refuses_to_plan_a_missing_mode() {
+    let d = tempfile::tempdir().unwrap();
+    let root = crate::command_check::small(d.path(), "target='Trial'", "");
+    let mut m = crate::settings_tab::target_window(&root, &d.path().join("targets"));
+    assert_eq!(m.plan_exit_code, Some(2), "{}", m.status_line);
+    assert!(m.status_line.contains("Trial.toml"), "{}", m.status_line);
+    m.dialog = None;
+    m.status_line = "Unrelated status".into();
+    assert!(m.review_gate().unwrap_err().contains("Trial"));
+    assert!(m.export_hold().unwrap().contains("Trial"));
+    m.header_export_clicked();
+    assert!(
+        matches!(m.dialog,Some(sdc_gui::model::Dialog::Error(ref why)) if why.contains("Trial"))
+    );
+}
+
 /// Its exit code, stdout and stderr.
 fn ended(o: std::process::Output) -> (i32, String, String) {
     let text = |b| String::from_utf8(b).unwrap();
@@ -2078,15 +2330,8 @@ fn gaps_facegen_composer_jobs_and_bytes() {
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
             .filter(|e| e["job_key"].is_string())
             .map(|mut e| {
-                // Export applies --target to the in-memory project, while convert takes it directly from the user.
                 if e["kind"] == "file_planned" {
-                    let source = e["job"]["provenance"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove("target");
-                    if verb == "export" {
-                        assert_eq!(source, Some(Value::from("project_config")));
-                    }
+                    assert_eq!(e["job"]["provenance"]["target"], "user");
                 }
                 for field in ["seq", "batch", "ts"] {
                     e.as_object_mut().unwrap().remove(field);

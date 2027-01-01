@@ -494,9 +494,12 @@ fn a_refused_configuration_writes_no_json() {
     let json = out(&m, X_N).with_extension("json");
     std::fs::remove_file(&json).unwrap();
     std::fs::write(&user, "target = \"vanila\"\n").unwrap();
-    export(&mut m);
-    let failed = m.export.detail.as_ref().unwrap().exit_code();
-    assert_eq!((failed, m.export.summary.is_some()), (2, false), "guard");
+    // The changed target stops the write before an export worker starts. The new plan reports it.
+    export_through(&mut m);
+    assert!(m.export.running.is_none());
+    idle_long(&mut m);
+    assert_eq!(m.plan_exit_code, Some(2));
+    assert!(m.export_hold().is_some_and(|why| why.contains("vanila")));
     assert!(!json.exists(), "{}", notes(&m));
 }
 

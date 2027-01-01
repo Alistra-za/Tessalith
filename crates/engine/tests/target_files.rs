@@ -1,0 +1,291 @@
+use engine::config::Target;
+use engine::target_file::{Chosen, TargetId, TargetProblem, Targets};
+use std::{fs, sync::Arc};
+
+const CLASSIC: &str = r#"schema_version = 1
+name = "Classic Skyrim"
+based_on = "vanilla"
+newest_format = "bc3"
+"#;
+
+fn id(name: &str) -> TargetId {
+    name.parse().unwrap()
+}
+
+#[test]
+fn lookup_folds_case_but_saves_the_installed_spelling() {
+    assert_eq!(id("éLITE-Sky"), id("Élite-sky"));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Élite-Sky.toml");
+    fs::write(&path, CLASSIC).unwrap();
+    let targets = Targets::load(Some(dir.path()));
+    let Chosen::Custom(rules) = targets.choose(&id("éLITE-Sky")).unwrap() else {
+        panic!()
+    };
+    assert_eq!(rules.id.as_str(), "Élite-Sky");
+    assert_eq!(serde_json::to_string(&rules.id).unwrap(), r#""Élite-Sky""#);
+    assert!(Arc::ptr_eq(&rules, &targets.rules[&id("Élite-Sky")]));
+}
+
+#[test]
+fn wrong_case_still_reports_the_broken_file_and_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Élite-Sky.toml");
+    fs::write(&path, CLASSIC.replace("name =", "title =")).unwrap();
+    let targets = Targets::load(Some(dir.path()));
+    let Err(TargetProblem::Broken(e)) = targets.choose(&id("éLITE-sKY")) else {
+        panic!("{targets:?}")
+    };
+    assert_eq!(e.id, "Élite-Sky");
+    assert_eq!(e.file, path);
+    assert_eq!(e.line, Some(2));
+}
+
+#[test]
+fn builtin_names_always_win_and_resolve_to_lowercase() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("VANILLA.toml"), CLASSIC).unwrap();
+    let t = Targets::load(Some(dir.path()));
+    for (name, canonical, base) in [
+        ("CS", "cs", Target::Cs),
+        ("VANILLA", "vanilla", Target::Vanilla),
+    ] {
+        let key = id(name);
+        assert!(matches!(t.choose(&key), Ok(Chosen::Builtin(t)) if t == base));
+        assert_eq!(t.choose(&key).unwrap().id().as_str(), canonical);
+        let read: TargetId = serde_json::from_value(serde_json::json!(name)).unwrap();
+        assert_eq!(serde_json::to_value(read).unwrap(), name);
+    }
+    fs::write(
+        dir.path().join("other.toml"),
+        CLASSIC.replace("vanilla", "Vanilla"),
+    )
+    .unwrap();
+    assert_eq!(
+        Targets::load(Some(dir.path())).rules[&id("other")].base,
+        Target::Vanilla
+    );
+}
+
+#[test]
+fn windows_bom_preserves_the_first_key_and_error_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = format!("\u{feff}{}", CLASSIC.replace('\n', "\r\n"));
+    fs::write(dir.path().join("trial.toml"), &text).unwrap();
+    let targets = Targets::load(Some(dir.path()));
+    assert!(targets.choose(&id("trial")).is_ok(), "{targets:?}");
+    broken(&text.replace("name =", "title ="), 2, &["title"]);
+    broken(
+        &text.replace("bc3", "bc6h_uf16"),
+        4,
+        &["bc3", "bc5", "bc7", "bc6h"],
+    );
+}
+
+#[test]
+fn a_dangling_targets_folder_is_broken() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("targets");
+    let dest = dir.path().join("moved");
+    fs::create_dir(&dest).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&path)
+            .arg(&dest)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&dest, &path).unwrap();
+    fs::remove_dir(dest).unwrap();
+    let targets = Targets::load(Some(&path));
+    let Err(TargetProblem::Broken(e)) = targets.choose(&id("trial")) else {
+        panic!("{targets:?}");
+    };
+    assert_eq!(e.file, path);
+    assert_eq!(e.line, None);
+    assert!(e.reason.contains("folder"));
+}
+
+fn broken(text: &str, line: usize, words: &[&str]) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trial.toml");
+    fs::write(&path, text).unwrap();
+    let targets = Targets::load(Some(dir.path()));
+    assert!(targets.rules.is_empty(), "{text}");
+    assert_eq!(targets.broken.len(), 1);
+    let problem = &targets.broken[0];
+    assert_eq!(problem.id, "trial");
+    assert_eq!(problem.file, path);
+    assert_eq!(problem.line, Some(line), "{text}\n{problem:?}");
+    for word in words {
+        assert!(
+            problem.reason.contains(word),
+            "missing {word:?} in {problem:?}"
+        );
+    }
+    assert!(matches!(targets.choose(&id("trial")), Err(TargetProblem::Broken(e)) if &e == problem));
+}
+
+#[test]
+fn chooses_by_file_stem_and_reloads_the_whole_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("classic-skyrim.toml");
+    fs::write(&file, CLASSIC).unwrap();
+    fs::write(dir.path().join("backup.toml.old"), "junk").unwrap();
+    fs::write(dir.path().join("bad.toml"), "junk").unwrap();
+    let targets = Targets::load(Some(dir.path()));
+    assert_eq!(targets.broken.len(), 1, "{targets:?}");
+    assert_eq!(targets.rules.len(), 1);
+    let key = id("classic-skyrim");
+    assert_eq!(serde_json::to_string(&key).unwrap(), r#""classic-skyrim""#);
+    assert_eq!(
+        serde_json::from_str::<TargetId>(r#""classic-skyrim""#).unwrap(),
+        key
+    );
+    let Chosen::Custom(rules) = targets.choose(&key).unwrap() else {
+        panic!()
+    };
+    assert!(Arc::ptr_eq(&rules, &targets.rules[&key]));
+    assert_eq!(rules.id, key);
+    assert_eq!(rules.name, "Classic Skyrim");
+    assert_eq!(rules.base, Target::Vanilla);
+    fs::write(file, "name = 42").unwrap();
+    assert!(matches!(
+        Targets::load(Some(dir.path())).choose(&key),
+        Err(TargetProblem::Broken(_))
+    ));
+}
+
+#[test]
+fn strict_keys_and_values_name_the_edit() {
+    for (old, new, line, words) in [
+        (
+            "version = 1",
+            "version = 2",
+            1,
+            &["schema_version", "1"][..],
+        ),
+        ("version = 1", "version = '1'", 1, &["schema_version", "1"]),
+        ("Classic Skyrim", " ", 2, &["name"]),
+        ("vanilla", "custom", 3, &["based_on", "cs", "vanilla"]),
+        (
+            "vanilla",
+            "cs",
+            4,
+            &["bc5", "bc7", "bc6h", "PBR", "sRGB", "DX10"],
+        ),
+        ("bc3", "bc4", 4, &["bc3", "bc5", "bc7", "bc6h"]),
+        ("bc3", "BC5", 4, &["bc3", "bc5", "bc7", "bc6h"]),
+        ("\"bc3\"", "5", 4, &["newest_format"]),
+    ] {
+        broken(&CLASSIC.replace(old, new), line, words);
+    }
+    for (key, value) in [
+        ("allow", "[]"),
+        ("replace", "{}"),
+        ("dx10_header", "false"),
+        ("other", "1"),
+    ] {
+        broken(&format!("{CLASSIC}{key} = {value}"), 5, &[key]);
+    }
+    broken(
+        &format!("{CLASSIC}[formats.replace]\nbc7 = 'bc1'"),
+        5,
+        &["formats"],
+    );
+    for key in ["schema_version", "name", "based_on", "newest_format"] {
+        let missing = CLASSIC
+            .lines()
+            .filter(|line| !line.starts_with(key))
+            .collect::<Vec<_>>()
+            .join("\n");
+        broken(&missing, 1, &[key]);
+    }
+}
+
+#[test]
+fn each_level_includes_exactly_the_older_formats() {
+    use engine::config::Format::{self, *};
+    let dir = tempfile::tempdir().unwrap();
+    for (level, formats) in [
+        ("bc3", &[Bc1, Bc3, Rgba8, Rgb8, R8][..]),
+        ("bc5", &[Bc1, Bc3, Bc4, Bc5, Rgba8, Rgb8, R8, L16, Rg8]),
+        ("bc7", &[Bc1, Bc3, Bc4, Bc5, Bc7, Rgba8, Rgb8, R8, L16, Rg8]),
+        ("bc6h", &Format::ALL),
+    ] {
+        fs::write(dir.path().join("game.toml"), CLASSIC.replace("bc3", level)).unwrap();
+        let targets = Targets::load(Some(dir.path()));
+        let r = &targets.rules[&id("game")];
+        assert_eq!(r.legacy_only(), level == "bc3");
+        for f in Format::ALL {
+            assert_eq!(r.allows(f), formats.contains(&f), "{level} {f:?}");
+        }
+    }
+}
+
+#[test]
+fn a_missing_folder_only_has_the_builtins() {
+    let dir = tempfile::tempdir().unwrap();
+    for folder in [None, Some(dir.path().join("absent"))] {
+        let t = Targets::load(folder.as_deref());
+        assert_eq!(t.folder, folder);
+        assert!(t.rules.is_empty() && t.broken.is_empty());
+        assert!(matches!(
+            t.choose(&id("cs")),
+            Ok(Chosen::Builtin(Target::Cs))
+        ));
+        assert!(matches!(
+            t.choose(&id("vanilla")),
+            Ok(Chosen::Builtin(Target::Vanilla))
+        ));
+        let Err(TargetProblem::Missing(e)) = t.choose(&id("missing")) else {
+            panic!()
+        };
+        assert!(e.file.ends_with("missing.toml"));
+        assert_eq!(e.line, None);
+        assert!(e.reason.contains("missing.toml"));
+    }
+}
+
+#[test]
+fn bad_file_names_cannot_shadow_builtins_or_escape_the_folder() {
+    for name in ["", "..", ".", "a/b", r"a\b", "a:b", "nul", "bad.", "a?"] {
+        assert!(name.parse::<TargetId>().is_err(), "{name}");
+        assert!(serde_json::from_value::<TargetId>(serde_json::json!(name)).is_err());
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["cs", "VANILLA", "bad."] {
+        fs::write(dir.path().join(format!("{name}.toml")), CLASSIC).unwrap();
+    }
+    let t = Targets::load(Some(dir.path()));
+    assert!(t.rules.is_empty());
+    assert_eq!(t.broken.len(), 3);
+    for e in &t.broken {
+        assert_eq!(e.line, None);
+        assert!(e.reason.contains("Rename"), "{e:?}");
+    }
+    assert!(matches!(
+        t.choose(&id("cs")),
+        Ok(Chosen::Builtin(Target::Cs))
+    ));
+}
+
+#[test]
+fn unreadable_files_and_folder_errors_are_distinct_from_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("trial.toml");
+    fs::write(&file, [0xff, 0xfe]).unwrap();
+    for path in [dir.path(), file.as_path()] {
+        let targets = Targets::load(Some(path));
+        let Err(TargetProblem::Broken(e)) = targets.choose(&id("trial")) else {
+            panic!("{targets:?}")
+        };
+        assert_eq!(e.file, file);
+        assert_eq!(e.line, None);
+        assert!(e.reason.contains("Check"), "{e:?}");
+    }
+}

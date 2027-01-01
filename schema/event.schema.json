@@ -444,6 +444,8 @@
         "LOSS-REENCODE",
         "CHAN-NOT-GRAY",
         "CHAN-NORMAL-LENGTH",
+        "FMT-TARGET-FORBIDS",
+        "FMT-TARGET-REPLACED",
         "FMT-BC5-NORMAL",
         "FMT-LANDSCAPE-BC1",
         "FMT-CS-SKIN-LOADER",
@@ -2284,6 +2286,10 @@
       ],
       "type": "string"
     },
+    "TargetId": {
+      "description": "A built-in name or one file stem, without the .toml extension.",
+      "type": "string"
+    },
     "ValidationMips": {
       "enum": [
         "all",
@@ -2395,7 +2401,14 @@
           "type": "string"
         },
         "target": {
-          "$ref": "#/$defs/Target"
+          "$ref": "#/$defs/TargetId",
+          "description": "Target id. Use cs, vanilla or an installed target file name without .toml."
+        },
+        "target_name": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

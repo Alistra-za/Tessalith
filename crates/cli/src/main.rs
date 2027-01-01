@@ -35,6 +35,8 @@ macro_rules! out_raw {
 }
 
 mod args;
+mod targets_dir;
+use targets_dir::targets_dir;
 mod bsa;
 mod cancel;
 mod dilate;
@@ -236,7 +238,13 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
             return Err(EngineError::Usage(e));
         }
     }
+    if let Some(r) = checked.target().rules().filter(|_| !a.batch.json) {
+        err!("Target {} ({})", r.name, r.id.as_str());
+    }
     let req = checked.request();
+    if checked.also_parked() {
+        err!("{}", engine::also::ALSO_OFF);
+    }
     let cfg = checked.export();
     if !cfg.also.is_empty() {
         let spec = AlsoSpec {

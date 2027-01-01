@@ -735,6 +735,7 @@ fn a_grass_stack_on_an_opaque_albedo_keeps_its_spec_alpha() {
     let allow = BTreeSet::new();
     let resolve = |overrides: &[engine::overrides::SetOverride]| {
         let ctx = ResolveCtx {
+            rules: None,
             target: Target::Vanilla,
             registry: &reg,
             preset: default_preset_for(Target::Vanilla),

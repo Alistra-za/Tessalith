@@ -82,7 +82,7 @@ fn keys_of(ev: &[EngineEvent], f: impl Fn(&EventKind) -> bool) -> Vec<String> {
 fn a_vanilla_mode_project_is_refused() {
     let (_d, m, loc) = project(cup);
     let mut req = request(&m, &loc);
-    req.target = Some(Target::Vanilla);
+    req.target = Some(Target::Vanilla.into());
     match also(req, &spec(&loc, BOTH)).0 {
         Err(EngineError::Usage(msg)) => assert!(msg.contains("cs mode"), "{msg}"),
         other => panic!("{other:?}"),
@@ -2442,7 +2442,7 @@ fn same_identity_fails_when_any_compared_field_differs() {
     let cup = job(&cs, "textures/clutter/cup.dds");
     let packed = job(&cs, "textures/clutter/plate_p.dds");
     let mut vreq = request(&m, &van_root);
-    vreq.target = Some(Target::Vanilla);
+    vreq.target = Some(Target::Vanilla.into());
     vreq.derive = Some(engine::derive::DeriveRequest {
         mode: engine::derive::DeriveMode::Vanilla,
         params: Default::default(),
@@ -3296,7 +3296,7 @@ fn a_refused_start_lists_what_it_did_not_make() {
         (stopped.error.exit_code(), files)
     };
     let mut req = request(&m, &loc);
-    req.target = Some(Target::Vanilla);
+    req.target = Some(Target::Vanilla.into());
     assert_eq!(start(req), (2, vec!["cup.png".into(), "cup_n.png".into()]));
     let mut req = request(&m, &loc);
     req.overrides.push(parse_set("format=bc6h_uf16").unwrap());
@@ -4145,7 +4145,7 @@ fn a_cs_normal_twin_is_copied_to_vanilla_again() {
     // A vanilla export alone writes the same bytes.
     let alone = tempfile::tempdir().unwrap();
     let mut vreq = req.clone();
-    vreq.target = Some(Target::Vanilla);
+    vreq.target = Some(Target::Vanilla.into());
     vreq.output_root = alone.path().to_path_buf();
     let engine = Engine::new().unwrap();
     let rep = Reporter::new(Arc::new(VecSink::default()), "vanilla alone");

@@ -4283,7 +4283,11 @@ impl MeshesModel {
         let start = Instant::now();
         let (edit_mod, project) = (self.edit_mod(), self.project_root.clone());
         let mo2 = match self.mo2_kept.take() {
-            Some((m, t, look)) if m == edit_mod && t == self.target => look,
+            Some((m, t, mode, look))
+                if m == edit_mod && t == self.target && mode == self.texture_mode =>
+            {
+                look
+            }
             _ => self.mo2_look(),
         };
         loop {
@@ -4332,7 +4336,14 @@ impl MeshesModel {
             }
         }
         let waiting = self.closed_loading();
-        self.mo2_kept = waiting.then(|| (edit_mod, self.target.clone(), mo2));
+        self.mo2_kept = waiting.then(|| {
+            (
+                edit_mod,
+                self.target.clone(),
+                self.texture_mode.clone(),
+                mo2,
+            )
+        });
         true
     }
 
@@ -4921,11 +4932,11 @@ impl MeshesModel {
         {
             return Some(why);
         }
-        if self.nif_export_root.is_none() {
-            return Some(NO_EXPORT_FOLDER.into());
-        }
         if self.export_hold.is_some() {
             return self.export_hold.clone();
+        }
+        if self.nif_export_root.is_none() {
+            return Some(NO_EXPORT_FOLDER.into());
         }
         match self.reviewed_edit() {
             Some(e) => self.review_row(e, None).blocked,

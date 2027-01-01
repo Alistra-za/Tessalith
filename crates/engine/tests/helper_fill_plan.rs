@@ -81,6 +81,7 @@ fn fx(target: Target, members: &[(&str, Kind)]) -> Fx {
             entries: vec![],
             unknown_suffix: false,
             format_from_preset: false,
+            target_replacement: None,
             flip_green_forced: false,
             bc1_alpha_before_storage: None,
             read_by_non_pbr: false,
@@ -134,6 +135,7 @@ fn run_picked(
     let overrides: Vec<_> = sets.iter().map(|s| parse_set(s).unwrap()).collect();
     let allow = Default::default();
     let ctx = ResolveCtx {
+        rules: None,
         target,
         registry: &reg,
         preset: if target == Target::Cs {
