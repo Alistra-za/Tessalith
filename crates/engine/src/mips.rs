@@ -372,7 +372,7 @@ pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (AxisEdge, AxisEdge) 
         MipEdge::Clamp => return (AxisEdge::Clamp, AxisEdge::Clamp),
         MipEdge::Auto => {}
     }
-    if p.subtype == Subtype::LandscapeDiffuse {
+    if p.subtype.is_landscape_diffuse() {
         return (AxisEdge::Wrap, AxisEdge::Wrap);
     }
     let (u, v) = p
@@ -588,11 +588,7 @@ pub(crate) fn keeps_normal_lengths(
     p.mips.normal_base == NormalBase::Keep
         && levels > 1
         && domain == Domain::Normal
-        // An explicit list, not the tangent family: detail and wet normals renormalise per level (Note PR3).
-        && matches!(
-            output,
-            Subtype::Normal | Subtype::LandscapeNormal | Subtype::PbrNormal | Subtype::CoatNormal
-        )
+        && output.info().retains_lengths()
         && stores_xyz(p.format)
 }
 
@@ -643,10 +639,7 @@ pub(crate) fn gloss_alpha_channel(work: &Work, p: &Profile) -> Option<usize> {
     if work.domain != Domain::Stored {
         return None;
     }
-    p.subtype
-        .mip_rules()
-        .iter()
-        .position(|r| *r == MipRule::InverseSquaredRoughness)
+    p.subtype.info().channel_of(ChannelKind::Glossiness)
 }
 
 fn kept_normal_chain(
@@ -883,12 +876,8 @@ pub(crate) fn bake_smallest_gloss(
 /// `_cnr` self-bake (owner 2026-10-11, DECISIONS R2): the clamp `t` when a tangent normal whose alpha is declared
 /// Roughness (`coat_normal`) has its switch on ([`Profile::bakes_variance`]) and keeps that data alpha, else `None`.
 pub(crate) fn coat_self_bake(p: &Profile, domain: Domain, alpha_present: bool) -> Option<f64> {
-    (matches!(
-        p.subtype.normal_family(),
-        Some(NormalFamily::Tangent(TangentGroup::XyzA(
-            ChannelKind::Roughness
-        )))
-    ) && domain == Domain::Normal
+    (p.subtype.info().self_bakes()
+        && domain == Domain::Normal
         && p.bakes_variance()
         && alpha_present
         && p.alpha.policy == AlphaPolicy::Data)

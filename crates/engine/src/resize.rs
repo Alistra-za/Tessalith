@@ -7,7 +7,7 @@
 //! Mitchell one never does (Note NQ3). Roughness is resized on r², alpha-weighted colour on area × alpha,
 //! exactly as the box chain does. Normals are not renormalised here (that is `base_level`'s job). A dual-vector normal
 //! (`Domain::DualVector`) takes its own path, [`crate::dual_vector::resize`].
-use crate::config::{MipFilter, MipKeyword, MipLevels, Profile, ResizeMode, Subtype};
+use crate::config::{MipFilter, MipKeyword, MipLevels, Profile, ResizeMode};
 use crate::filter::AxisEdge;
 use crate::image::Rgba32F;
 use crate::mips;
@@ -59,11 +59,13 @@ pub(crate) fn target_dims_with(dims: (u32, u32), p: &Profile, exempt: bool) -> (
     if !exempt || !p.format.is_block() {
         return (w, h);
     }
-    match p.subtype {
-        Subtype::Cubemap => (w, h),
+    if p.subtype.is_cubemap() {
+        (w, h)
+    } else if p.subtype.is_complex_grass() {
         // `grass::build` sizes each half on its own.
-        Subtype::ComplexGrass => (up(w), 2 * up(h.div_ceil(2))),
-        _ => (up(w), up(h)),
+        (up(w), 2 * up(h.div_ceil(2)))
+    } else {
+        (up(w), up(h))
     }
 }
 
@@ -78,7 +80,7 @@ pub(crate) fn is_block_aligned(dims: (u32, u32), p: &Profile) -> bool {
 }
 
 fn unaligned_dims(dims: (u32, u32), p: &Profile, exempt: bool) -> (u32, u32) {
-    if p.subtype == Subtype::Cubemap {
+    if p.subtype.is_cubemap() {
         return dims;
     }
     let pot = |d| if exempt { d } else { pot_dims(d) };
@@ -112,7 +114,7 @@ pub(crate) fn plan_references(
     // A cube is sized by `cubemap.face_size`, as `target_dims` says (ruling FR-c).
     let slot_of = |p: &Profile| {
         p.resize_relative_to.slot().filter(|&n| {
-            !p.resize.is_none() && p.subtype != Subtype::Cubemap && p.subtype.txst_slot() != Some(n)
+            !p.resize.is_none() && !p.subtype.is_cubemap() && p.subtype.txst_slot() != Some(n)
         })
     };
     let mut in_slot: HashMap<(&str, u8), Vec<&crate::policy::ResolvedJob>> = HashMap::new();

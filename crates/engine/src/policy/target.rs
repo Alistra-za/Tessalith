@@ -6,7 +6,11 @@ pub fn availability_with(base: Target, st: Subtype, rules: Option<&TargetRules>)
     let available = availability(base, st);
     if let Some(r) = rules {
         if available == Availability::Available
-            && !encoding_pairs(st, base).iter().any(|(f, _)| r.allows(*f))
+            && !st
+                .info()
+                .encoding_pairs(base)
+                .iter()
+                .any(|(f, _)| r.allows(*f))
         {
             return Availability::Unavailable { fallback: None };
         }
@@ -45,7 +49,7 @@ fn by_hand(from: Option<&Provenance>, preset_rule: bool) -> bool {
 // shrink to L8. BC1 has room for RGB but cannot carry a full alpha channel.
 fn replacement(rules: &TargetRules, p: &Profile) -> Option<(Format, ColorTag)> {
     use Format::*;
-    let legal = encoding_pairs(p.subtype, p.target);
+    let legal = p.subtype.info().encoding_pairs(p.target);
     [Bc7, R8, Bc1, Bc3, Rgba8]
         .into_iter()
         .filter(|&f| {
@@ -283,7 +287,7 @@ impl TargetRules {
 
     /// Format names for an error on an available type.
     pub fn formats_for(&self, st: Subtype) -> String {
-        let pairs = encoding_pairs(st, self.base);
+        let pairs = st.info().encoding_pairs(self.base);
         Format::ALL
             .into_iter()
             .filter(|f| self.allows(*f) && pairs.iter().any(|(fmt, _)| fmt == f))

@@ -21,7 +21,7 @@ use super::sets::{
     SlotCommand, SlotKind, NOTHING, PLAN_AGAIN, SLOT_LOCKED,
 };
 use super::{AppModel, Dialog, Selection, SetTarget};
-use engine::config::{AlphaPolicy, ColorTag, Format, MipFilter, Subtype};
+use engine::config::{AlphaPolicy, ColorTag, Format, MipFilter, NormalFamily, Subtype};
 use engine::policy::ResolvedJob;
 use engine::presets::Provenance;
 use engine::sets::{fold_id, same_id};
@@ -218,7 +218,7 @@ fn green_type_verdict<'a>(
         (None, None) => Err(SKIP_NO_PLAN),
         // Copy settings writes the type in the same step: green reads the type that lands (Note NS8).
         (None, Some(i)) if will_be.is_some() => match will_be {
-            Some(Subtype::Msn) => Err(SKIP_MSN),
+            Some(st) if st.normal_family() == Some(NormalFamily::ModelSpace) => Err(SKIP_MSN),
             Some(st) if !engine::policy::takes_green(st) => Err(SKIP_NOT_NORMAL),
             _ => Ok(i
                 .job
@@ -229,7 +229,9 @@ fn green_type_verdict<'a>(
         (None, Some(i)) if i.waiting => Err(SKIP_UNDECIDED),
         (None, Some(i)) => match i.job.as_ref() {
             None => Err(SKIP_NO_PLAN),
-            Some(j) if j.profile.subtype == Subtype::Msn => Err(SKIP_MSN),
+            Some(j) if j.profile.subtype.normal_family() == Some(NormalFamily::ModelSpace) => {
+                Err(SKIP_MSN)
+            }
             Some(j) if !engine::policy::takes_green(j.profile.subtype) => Err(SKIP_NOT_NORMAL),
             Some(j) => Ok(green_read(&j.profile)),
         },
@@ -1387,9 +1389,7 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
     let target = m.type_mode();
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
-        cube = job
-            .map(|j| &j.profile)
-            .filter(|p| p.subtype == Subtype::Cubemap);
+        cube = job.map(|j| &j.profile).filter(|p| p.subtype.is_cubemap());
         all_cubes &= cube.is_some();
         show_keep_hidden |=
             job.is_some_and(|j| hidden_reason(&j.profile, "alpha.keep_hidden_color").is_none());
@@ -2875,7 +2875,7 @@ impl AppModel {
             })
             .flatten()
             .filter(|t| t.receives_variance())
-            .all(|t| t == Subtype::CoatNormal);
+            .all(|t| t.info().self_bakes());
         let view = std::sync::Arc::new(BulkView {
             coats_only,
             green,

@@ -61,12 +61,14 @@ impl Bc7Route {
     }
 }
 
-fn row(p: &Profile) -> Option<A1Row> {
-    match p.subtype {
-        Subtype::PbrNormal => Some(A1Row::PbrNormal),
-        Subtype::CoatNormal => Some(A1Row::CoatNormal),
-        Subtype::Normal if p.alpha.policy == AlphaPolicy::Remove => Some(A1Row::NormalRemove),
-        _ => None,
+impl crate::config::TypeInfo {
+    fn a1_row(self, alpha: AlphaPolicy) -> Option<A1Row> {
+        match self.subtype {
+            Subtype::PbrNormal => Some(A1Row::PbrNormal),
+            Subtype::CoatNormal => Some(A1Row::CoatNormal),
+            Subtype::Normal if alpha == AlphaPolicy::Remove => Some(A1Row::NormalRemove),
+            _ => None,
+        }
     }
 }
 
@@ -101,10 +103,7 @@ fn landscape_normal(row: A1Row, game_path: &str) -> bool {
 fn signed(p: &Profile, effort: Effort, opaque_or_data: bool) -> bool {
     p.format == Format::Bc7
         && effort == Effort::Max
-        && matches!(
-            p.subtype,
-            Subtype::Rmaos | Subtype::SkinRfaos | Subtype::ComplexMaterial | Subtype::GenericData
-        )
+        && p.subtype.info().packed_rgb()
         && opaque_or_data
         && !p.encoder.perceptual
         && matches!(p.encoder.bc7_weights, None | Some(Bc7Weights::Linear))
@@ -144,17 +143,17 @@ pub(crate) fn profile_route(
     if p.format != Format::Bc7 {
         return Bc7Route::Std;
     }
-    let admitted = row(p)
+    let admitted = p
+        .subtype
+        .info()
+        .a1_row(p.alpha.policy)
         .is_some_and(|r| A1_ADMITTED.contains(&(r, effort)) && !landscape_normal(r, game_path))
         && !p.encoder.perceptual
         && crate::rdo::lambda(p).is_none()
         && !terrain(game_path);
     if admitted {
         Bc7Route::Nm
-    } else if matches!(
-        p.subtype,
-        Subtype::Rmaos | Subtype::SkinRfaos | Subtype::ComplexMaterial
-    ) {
+    } else if p.subtype.info().bc7_pdm() {
         Bc7Route::Pdm
     } else {
         Bc7Route::Std

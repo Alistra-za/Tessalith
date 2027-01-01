@@ -95,8 +95,9 @@ impl Mode<'_> {
     // The engine's static lists cover only immutable built-in bases. Each custom
     // mode keeps the intersection for this id and directory revision.
     pub(super) fn encodings(self, st: Subtype) -> Vec<(Format, ColorTag)> {
-        let base = || engine::policy::allowed_encodings(st, self.base);
-        let Some(cache) = self.choices.get(st as usize) else {
+        let info = st.info();
+        let base = || info.encoding_pairs(self.base).to_vec();
+        let Some(cache) = self.choices.get(info.builtin_index()) else {
             return base();
         };
         cache

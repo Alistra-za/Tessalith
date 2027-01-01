@@ -43,8 +43,7 @@ pub fn likely_types(m: &AppModel, keys: &[String]) -> Vec<(Subtype, String)> {
     }
     // Note PP: only the user knows that a normal map carries a flow, so that type is never proposed.
     let offers = m.type_offer();
-    let offered =
-        |st: Subtype| st != Subtype::HairNormalFlow && eligible.iter().all(|k| offers(k, st));
+    let offered = |st: Subtype| !st.is_packed_hair() && eligible.iter().all(|k| offers(k, st));
 
     // 1. The engine's suggestions: one vote per key per type; the reason comes from the first key in key order.
     let mut engine_votes: BTreeMap<String, (Subtype, usize, String)> = BTreeMap::new();

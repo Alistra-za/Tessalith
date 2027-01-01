@@ -34,10 +34,8 @@ pub enum RdoClass {
 /// Perceptual has a level only on opaque colour BC1 (Note NR2); the other perceptual exclusions are provisional
 /// (RDO-Q5).
 pub fn class(p: &Profile) -> Option<RdoClass> {
-    use AlphaPolicy::Remove;
     use Format::{Bc1, Bc3, Bc7};
     use RdoClass::*;
-    use Subtype::*;
 
     // BC5 missed the owner's 10% saving criterion within the angle budget (RDO-C-R16).
     if !matches!(p.format, Bc1 | Bc3 | Bc7)
@@ -47,33 +45,47 @@ pub fn class(p: &Profile) -> Option<RdoClass> {
         return None;
     }
 
-    let found = match p.subtype {
-        Diffuse | LandscapeDiffuse | PbrAlbedo | SkinAlbedo | Glow | PbrSubsurface | PbrFuzz
-        | PbrEmissive | SubsurfaceTint | BacklightTint | UiSky => {
-            match (p.format, p.alpha.policy) {
-                (Bc7, Remove) => Some(Bc7Colour),
-                (Bc7, _) => Some(Bc7ColourAlpha),
-                (Bc1, Remove) if p.encoder.perceptual => Some(Bc1Perceptual),
-                (Bc1, Remove) => Some(Bc1Colour),
-                (Bc3, Remove) => None,
-                (Bc3, _) => Some(Bc3ColourAlpha),
-                _ => None,
-            }
-        }
-        // Note NR2 measured only the opaque `rmaos`; the other packed maps share its BC1 packing but not its numbers.
-        Rmaos if p.format == Bc1 => (p.alpha.policy == Remove).then_some(Bc1Data),
-        Normal | LandscapeNormal | PbrNormal | DetailNormal | Msn | CoatNormal | SkinWet
-        | SkinDetail => (p.format == Bc7).then_some(Bc7Normal),
-        Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData => {
-            (p.format == Bc7).then_some(Bc7Data)
-        }
-        HairNormalFlow => None,  // Unmeasured (Note PP).
-        ComplexMaterial => None, // Exact-zero alpha and margin guard.
-        ComplexGrass => None,    // Corner-block guard.
-        Cubemap => None,         // Six faces.
-        Envmask | Height | MsnSpecular | SkinSk | ProjectedNoise | Gray | HdrSky => None, // Grayscale or HDR by design.
-    };
+    let found = p
+        .subtype
+        .info()
+        .rdo_class(p.format, p.alpha.policy, p.encoder.perceptual);
     found.filter(|&c| !p.encoder.perceptual || c == Bc1Perceptual)
+}
+
+impl crate::config::TypeInfo {
+    fn rdo_class(self, format: Format, alpha: AlphaPolicy, perceptual: bool) -> Option<RdoClass> {
+        use AlphaPolicy::Remove;
+        use Format::{Bc1, Bc3, Bc7};
+        use RdoClass::*;
+        use Subtype::*;
+
+        match self.subtype {
+            Diffuse | LandscapeDiffuse | PbrAlbedo | SkinAlbedo | Glow | PbrSubsurface
+            | PbrFuzz | PbrEmissive | SubsurfaceTint | BacklightTint | UiSky => {
+                match (format, alpha) {
+                    (Bc7, Remove) => Some(Bc7Colour),
+                    (Bc7, _) => Some(Bc7ColourAlpha),
+                    (Bc1, Remove) if perceptual => Some(Bc1Perceptual),
+                    (Bc1, Remove) => Some(Bc1Colour),
+                    (Bc3, Remove) => None,
+                    (Bc3, _) => Some(Bc3ColourAlpha),
+                    _ => None,
+                }
+            }
+            // Note NR2 measured only opaque RMAOS on BC1.
+            Rmaos if format == Bc1 => (alpha == Remove).then_some(Bc1Data),
+            Normal | LandscapeNormal | PbrNormal | DetailNormal | Msn | CoatNormal | SkinWet
+            | SkinDetail => (format == Bc7).then_some(Bc7Normal),
+            Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData => {
+                (format == Bc7).then_some(Bc7Data)
+            }
+            HairNormalFlow => None,  // Unmeasured (Note PP).
+            ComplexMaterial => None, // Exact-zero alpha and margin guard.
+            ComplexGrass => None,    // Corner-block guard.
+            Cubemap => None,         // Six faces.
+            Envmask | Height | MsnSpecular | SkinSk | ProjectedNoise | Gray | HdrSky => None,
+        }
+    }
 }
 
 /// Why RDO does nothing for a profile. The private variants decide which reasons the run-level RDO-NO-LEVEL note
@@ -114,14 +126,13 @@ fn no_level(p: &Profile) -> Option<NoLevel> {
     }
     let category = p.subtype.category();
     if matches!(category, Category::Grayscale | Category::Hdr)
-        || matches!(
-            p.subtype,
-            Subtype::ComplexMaterial | Subtype::ComplexGrass | Subtype::Cubemap
-        )
+        || p.subtype.is_complex_material()
+        || p.subtype.is_complex_grass()
+        || p.subtype.is_cubemap()
     {
         return Some(NoLevel::ByType);
     }
-    if p.subtype == Subtype::HairNormalFlow {
+    if p.subtype.info().dual_vector().is_some() {
         return Some(NoLevel::Unmeasured);
     }
     let supported_format = match p.format {

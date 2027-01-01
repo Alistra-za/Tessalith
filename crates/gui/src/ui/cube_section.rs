@@ -8,7 +8,7 @@ use crate::model::fields::{provenance_text, FieldView};
 use crate::model::nav::RevealField;
 use crate::model::AppModel;
 use eframe::egui;
-use engine::config::{CubeLayout, FaceFlip, Subtype};
+use engine::config::{CubeLayout, FaceFlip};
 use engine::policy::{JobStatus, Need, ResolvedJob};
 use serde_json::{json, Value};
 use std::ops::RangeInclusive;
@@ -31,7 +31,7 @@ fn all_cubes(model: &AppModel, key: &str) -> bool {
         model
             .item(k)
             .and_then(|i| i.job.as_ref())
-            .is_some_and(|j| j.profile.subtype == Subtype::Cubemap)
+            .is_some_and(|j| j.profile.subtype.is_cubemap())
     };
     if model.in_bulk() && !model.multi.sets {
         return model.multi.keys.iter().all(|k| cube(k));
@@ -276,7 +276,7 @@ pub fn cube_section(
     instant: bool,
 ) -> (Edits, bool, bool) {
     let (key, job) = (panel.key, panel.job);
-    if job.profile.subtype != Subtype::Cubemap || !all_cubes(model, key) {
+    if !job.profile.subtype.is_cubemap() || !all_cubes(model, key) {
         return (vec![], false, false);
     }
     let cx = Cx {

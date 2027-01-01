@@ -9,7 +9,7 @@
 use crate::api::{BatchRequest, CancelToken, LowDetailMode};
 use crate::bake::NormalVariance;
 use crate::checks::low_detail_profile_eligible;
-use crate::config::{Format, Profile, RdoLevel, Subtype};
+use crate::config::{Format, Profile, RdoLevel};
 use crate::coverage::fit_coverage;
 use crate::dds::{
     dds_bytes, dds_bytes_cube, read_dds_header, resolve_header, DdsDesc, DDS_HEADER_MAX,
@@ -445,7 +445,7 @@ fn prepare_stamped(
 
     enter(Stage::Preprocess);
     // Complex grass builds each half's chain on its own (design §3.4); the stacked chain comes with its Work.
-    let grass = p.subtype == Subtype::ComplexGrass;
+    let grass = p.subtype.is_complex_grass();
     let (mut work, grass_chain) = if grass {
         let _span = profile::span(Timing::Preprocess);
         let (w, c) = crate::grass::build(img, p, transfer).map_err(fail(Stage::Preprocess))?;

@@ -12,7 +12,7 @@ use super::fields::{
 };
 use crate::settings::GuiSettings;
 use crate::ui::settings_panel::option_label;
-use engine::config::{Profile, Subtype, Target};
+use engine::config::{Profile, Target};
 use engine::policy::ResolvedJob;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,7 +147,7 @@ pub fn panel_views(target: Target, job: &ResolvedJob) -> Vec<FieldView> {
     views.push(filter_view(target, job));
     views.push(edge_view(target, job));
     views.extend(exr_straight_view(target, job));
-    if job.profile.subtype == Subtype::Cubemap {
+    if job.profile.subtype.is_cubemap() {
         views.extend(cube_views(target, job));
     }
     views.retain(|v| !field_hidden(&job.profile, v.field));

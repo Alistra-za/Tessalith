@@ -186,7 +186,7 @@ impl super::AppModel {
         // A `pbr_normal` the landed plan does not know yet: whether it would be on Keep is not judged, so one texture
         // takes no two-channel format until it lands. A batch leaves that to validation.
         let new_normal = own == Some(Subtype::PbrNormal)
-            && p.subtype != Subtype::PbrNormal
+            && !p.subtype.is_pbr_normal()
             && p.subtype.category() == Category::Normal;
         let (requested, tag) = super::fields::requested_pair(p);
         let pair = match field {

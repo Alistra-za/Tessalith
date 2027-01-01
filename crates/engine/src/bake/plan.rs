@@ -381,7 +381,7 @@ fn first_of(jobs: &[ResolvedJob], idx: &[usize], st: Subtype) -> Option<usize> {
 /// A packed roughness output (`_rmaos`, `_rfaos`; Note PR4) that is (or will be) written, whatever its switch: also
 /// one that is off is its `_n`'s companion.
 fn is_roughness_member(j: &ResolvedJob) -> bool {
-    !is_dds(j) && j.profile.subtype.packs_roughness() && writable(j)
+    !is_dds(j) && j.profile.subtype.info().packs_roughness() && writable(j)
 }
 
 /// Why a shared roughness has no `_n` to bake from. The text is built only for a note, so an off producer builds none.
@@ -489,7 +489,7 @@ pub(crate) fn plan_bakes(
         let producer = key(&group.producer);
         let Some(&m) = of(&producer).iter().find(|&&i| {
             let j = &jobs[i];
-            j.profile.subtype.packs_roughness()
+            j.profile.subtype.info().packs_roughness()
                 && j.profile.subtype == group.subtype
                 && j.pack.is_none().then_some(&j.input) == group.source.as_ref()
         }) else {
@@ -627,6 +627,7 @@ pub(crate) fn plan_gloss_bakes(
                     && jobs[i]
                         .profile
                         .subtype
+                        .info()
                         .channel_of(ChannelKind::Glossiness)
                         .is_some()
                     && writable(&jobs[i])

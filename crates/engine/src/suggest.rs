@@ -214,12 +214,12 @@ pub fn suggest_alpha(
     near_binary_share: f64,
 ) -> Option<(AlphaPolicy, Confidence, String)> {
     // Note PP: its alpha is flow Y, whatever the source holds.
-    if st == Subtype::HairNormalFlow {
+    if st.info().requires_data_alpha() {
         return None;
     }
     match alpha {
         // DECISIONS AH1: the complex `_m` keeps a written alpha, filled with 0 (`ops::complex_alpha_zero`).
-        AlphaContent::None if st == Subtype::ComplexMaterial => Some((
+        AlphaContent::None if st.is_complex_material() => Some((
             AlphaPolicy::Data,
             Confidence::High,
             "source has no alpha channel: alpha 0 (complex material on, parallax off)".into(),

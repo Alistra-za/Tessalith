@@ -112,15 +112,12 @@ pub fn hints_for(suffix: Option<&str>, checks: bool) -> AnalyseHints {
 /// sub-type would carry. A sub-type with no checked suffix measures the bands only. A packed hair normal is read as stored
 /// with the checks off too.
 pub fn hints_for_subtype(subtype: Subtype, checks: bool) -> AnalyseHints {
-    let suffix = match subtype {
-        Subtype::Normal | Subtype::LandscapeNormal | Subtype::PbrNormal => Some("n"),
-        Subtype::Height => Some("p"),
-        Subtype::ComplexMaterial | Subtype::Envmask => Some("m"),
-        _ => None,
-    };
+    let info = subtype.info();
     AnalyseHints {
-        exr_straight: subtype == Subtype::HairNormalFlow,
-        ..hints_for(suffix, checks)
+        bands: checks,
+        curl: checks && subtype.is_base_normal(),
+        steps: if checks { info.checked_height() } else { None },
+        exr_straight: info.requires_straight_exr(),
     }
 }
 
@@ -258,8 +255,7 @@ pub fn low_detail_eligible(p: &Profile, dims: (u32, u32)) -> bool {
 pub fn low_detail_profile_eligible(p: &Profile) -> bool {
     p.resize == ResizeMode::None
         && matches!(p.category, Category::Color | Category::Normal)
-        && p.subtype.dual_vector().is_none()
-        && !matches!(p.subtype, Subtype::ComplexGrass | Subtype::Cubemap)
+        && p.subtype.info().checks_detail()
         && !matches!(
             p.mips.levels,
             MipLevels::Keyword(MipKeyword::None) | MipLevels::Count(0..=2)

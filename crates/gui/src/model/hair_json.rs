@@ -202,7 +202,7 @@ fn set_rows(
         let flow = is_hair(v)
             .then(|| {
                 let mut jobs = v.members.iter().filter_map(|k| job(k));
-                jobs.find(|j| j.profile.subtype == Subtype::Flow)
+                jobs.find(|j| j.profile.subtype.is_hair_flow())
             })
             .flatten();
         // `outputs` holds the set's own files, also one a borrow hides, and never a borrowed one.
@@ -210,7 +210,7 @@ fn set_rows(
             let Some(j) = job(key).filter(|_| *kind == Some(SlotKind::Normal)) else {
                 continue;
             };
-            let packed = j.profile.subtype == Subtype::HairNormalFlow;
+            let packed = j.profile.subtype.is_packed_hair();
             if !packed && flow.is_none() {
                 continue;
             }
@@ -378,7 +378,7 @@ pub(super) fn prepare_export(m: &AppModel) -> Option<PendingHair> {
     let Ok(entries) = Manifest::at(&manifest_root).read() else {
         return p;
     };
-    let packed = |e: &ManifestEntry| e.subtype() == Some(Subtype::HairNormalFlow);
+    let packed = |e: &ManifestEntry| e.subtype().is_some_and(Subtype::is_packed_hair);
     let mut before: Vec<_> = entries
         .values()
         .filter(|e| packed(e))
@@ -678,7 +678,7 @@ impl PendingHair {
         let mut known = Alike::default();
         self.rows.iter().for_each(|r| known.push(&r.normal, ()));
         let path = |e: &ManifestEntry| self.manifest_root.join(&e.output);
-        let packed = |e: &ManifestEntry| e.subtype() == Some(Subtype::HairNormalFlow);
+        let packed = |e: &ManifestEntry| e.subtype().is_some_and(Subtype::is_packed_hair);
         let mut others = None;
         entries
             .clone()
@@ -777,7 +777,7 @@ impl PendingHair {
             }
         }
         if let Some((output, game_path)) = &r.flow {
-            if on_disk(output)? == Some(Subtype::Flow) {
+            if on_disk(output)?.is_some_and(Subtype::is_hair_flow) {
                 match game_path {
                     Ok(flow) => return Ok(Some(HairState::Separate { flow: flow.clone() })),
                     Err(why) => notes.push(format!(
@@ -949,7 +949,7 @@ impl super::json_finish::Guarded for PendingHair {
             let json = normal.with_extension("json");
             let ordinary = matches!(
                 on_disk(normal),
-                Ok(Some(st)) if st != Subtype::HairNormalFlow && slot_kind(st) == Some(SlotKind::Normal)
+                Ok(Some(st)) if !st.is_packed_hair() && slot_kind(st) == Some(SlotKind::Normal)
             );
             if ordinary && record_for(&out, &json).is_none() && says_packed(&json) {
                 fin.notes.push(format!(

@@ -841,9 +841,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
     let explicit: Option<Subtype> = a
         .subtype
         .as_ref()
-        .map(|id| {
-            serde_json::from_value(Value::String(id.clone())).map_err(|_| unknown_subtype(id))
-        })
+        .map(|id| Subtype::from_id(id).ok_or_else(|| unknown_subtype(id)))
         .transpose()?;
     if let Some(st) = explicit.filter(|&st| {
         !matches!(
@@ -1086,9 +1084,9 @@ fn policy_id(p: AlphaPolicy) -> String {
 /// The types that `presets show` prints.
 fn shown_types(subtype: Option<&str>) -> Result<Vec<Subtype>, EngineError> {
     match subtype {
-        Some(s) => serde_json::from_value(Value::String(s.to_string()))
+        Some(s) => Subtype::from_id(s)
             .map(|st| vec![st])
-            .map_err(|_| unknown_subtype(s)),
+            .ok_or_else(|| unknown_subtype(s)),
         None => Ok(Subtype::ALL.to_vec()),
     }
 }

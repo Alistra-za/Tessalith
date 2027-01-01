@@ -126,7 +126,7 @@ impl ValidationSummary {
 
 /// Note LG9: these types are validated whatever BatchRequest::validate says.
 pub fn always_validated(st: Subtype) -> bool {
-    matches!(st, Subtype::ComplexMaterial | Subtype::ComplexGrass)
+    st.is_complex_material() || st.is_complex_grass()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -365,7 +365,7 @@ pub(crate) fn validate_with_edges(
     }
 
     // CS and ENB use the decoded bottom-left texel of mip 0 to detect complex grass (Design §3.6, ruling R8).
-    if p.subtype == Subtype::ComplexGrass {
+    if p.subtype.is_complex_grass() {
         if let Some((lw, lh, Decoded::Ldr(px))) = decoded.first() {
             let q = px[((lh - 1) * lw) as usize];
             let e = crate::grass::unit_err([q[0], q[1], q[2]].map(|c| f32::from(c) / 255.0));
@@ -464,7 +464,7 @@ pub(crate) fn validate_with_edges(
             }
         }
 
-        if p.subtype == Subtype::ComplexMaterial {
+        if p.subtype.is_complex_material() {
             if let Some((_, _, px)) = ldr.last() {
                 let gate = CsComplexGate::of(px);
                 if gate.grey && !gate.black {
@@ -525,7 +525,7 @@ pub(crate) fn validate_with_edges(
             }
         }
 
-        if p.subtype == Subtype::Envmask && alpha_present {
+        if p.subtype.is_envmask() && alpha_present {
             if let Some(a0) = s.alpha.first() {
                 if a0.share_not_255() >= PGPATCHER_NON_WHITE_SHARE {
                     w.push(Warning::new(

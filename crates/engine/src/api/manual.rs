@@ -245,7 +245,7 @@ pub(super) fn resolve(mode: Manual, ctx: &ResolveCtx, f: &FileFacts) -> Resolved
         job.input.clone_from(&f.input.path);
         job.output.clone_from(&f.input.output);
         job
-    } else if decision.subtype == Subtype::Cubemap {
+    } else if decision.subtype.is_cubemap() {
         // Keep the name for settings, but never infer a six-file layout from a face tag.
         let single = InputFile {
             path: Default::default(),
@@ -264,7 +264,7 @@ pub(super) fn resolve(mode: Manual, ctx: &ResolveCtx, f: &FileFacts) -> Resolved
     } else {
         policy::resolve_decided(ctx, f, decision)
     };
-    if job.profile.subtype == Subtype::Cubemap {
+    if job.profile.subtype.is_cubemap() {
         let a = f.analysis;
         let layout = policy::cube_layout_of(&job.profile, None, a.dds_cube, (a.width, a.height));
         crate::cube::plan::plan_single(&mut job, layout, a.width, a.height);

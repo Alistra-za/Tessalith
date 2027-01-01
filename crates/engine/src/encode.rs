@@ -412,7 +412,7 @@ fn encode_band(b: &[[u8; 4]], o: &mut [u8], p: &Profile, route: Bc7Route, alpha_
 /// The exact-0 alpha fix is for the complex `_m` written with alpha 0 only; parallax on keeps the source alpha as
 /// data, byte for byte as before (DECISIONS AH1), unless the job has no source alpha (`EncodeCtx::alpha_zero`, Note NU2).
 fn zero_fix(p: &Profile) -> bool {
-    p.subtype == Subtype::ComplexMaterial && p.alpha.parallax != Some(true)
+    p.subtype.is_complex_material() && p.alpha.parallax != Some(true)
 }
 
 /// The BC7 opaque fix-ups on blocks `o` whose source texels `b` (16 per
@@ -564,7 +564,7 @@ fn encode_level_with(
                 encode_band(b, o, p, route, alpha_zero);
             };
             profile::for_each_row(rows, Timing::EncodeBand, encode);
-            if p.subtype == Subtype::ComplexGrass
+            if p.subtype.is_complex_grass()
                 && p.format == Format::Bc7
                 && !skipped.load(Ordering::Relaxed)
             {

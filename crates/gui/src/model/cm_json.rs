@@ -202,8 +202,8 @@ pub(super) fn is_cm_member(v: &SetView, subtype: Subtype) -> bool {
     if v.is_group() {
         return false;
     }
-    subtype == Subtype::ComplexMaterial
-        || (subtype == Subtype::Envmask
+    subtype.is_complex_material()
+        || (subtype.is_envmask()
             && v.shader_choice
                 .as_ref()
                 .or_else(|| v.shader.as_ref().map(|p| &p.shader))

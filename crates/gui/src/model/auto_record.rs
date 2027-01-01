@@ -559,7 +559,7 @@ impl AppModel {
                 else {
                     continue;
                 };
-                if held == Subtype::PbrNormal
+                if held.is_pbr_normal()
                     || retyped.contains(k)
                     || self.history.normal_followed.contains(k)
                     || !safe(k)

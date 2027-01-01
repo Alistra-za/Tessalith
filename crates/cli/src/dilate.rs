@@ -91,9 +91,11 @@ fn kind_of(stem: &str, reg: &PresetRegistry, forced: Option<DilateKind>) -> (Kin
     let Some(st) = sug.first().map(|s| s.subtype) else {
         return (Kind::Data, "no type from the name, filled as stored".into());
     };
-    let kind = if st.category() == Category::Normal
-        && !matches!(st, Subtype::CoatNormal | Subtype::SkinWet)
-    {
+    let dilate_as_normal = |st: Subtype| {
+        st.info().category() == Category::Normal
+            && !matches!(st, Subtype::CoatNormal | Subtype::SkinWet)
+    };
+    let kind = if dilate_as_normal(st) {
         Kind::Normal
     } else if reg.base_profile(Target::Vanilla, st).color.content
         == engine::config::ColorContent::Srgb

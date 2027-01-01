@@ -1253,7 +1253,18 @@ pub fn slot_kind(st: Subtype) -> Option<SlotKind> {
         Subtype::DetailNormal => SlotKind::DetailNormal,
         Subtype::SkinWet => SlotKind::SkinWet,
         Subtype::SkinDetail => SlotKind::SkinDetail,
-        _ => return None,
+        Subtype::SubsurfaceTint
+        | Subtype::BacklightTint
+        | Subtype::UiSky
+        | Subtype::Envmask
+        | Subtype::ComplexMaterial
+        | Subtype::Flow
+        | Subtype::MsnSpecular
+        | Subtype::GenericTwoChannel
+        | Subtype::GenericData
+        | Subtype::HdrSky
+        | Subtype::Cubemap
+        | Subtype::Gray => return None,
     })
 }
 

@@ -8947,7 +8947,7 @@ impl AppModel {
         if self
             .item(item)
             .and_then(|i| i.job.as_ref())
-            .is_some_and(|j| j.profile.subtype == Subtype::ComplexMaterial)
+            .is_some_and(|j| j.profile.subtype.is_complex_material())
         {
             own.parallax = state("alpha.parallax");
             own.parallax_pick = tables

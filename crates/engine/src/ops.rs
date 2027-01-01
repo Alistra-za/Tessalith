@@ -60,7 +60,7 @@ impl Domain {
 /// A colour sub-type CS samples as stored (sRGB-coded) values: `Category::Color` but not PBR colour (Note NC3). The
 /// cubemap is left out: its content is the game's 1.6 gamma, which `cube::run` decodes and encodes (Note DS11).
 pub fn encoded_colour(st: Subtype) -> bool {
-    st.category() == Category::Color && !st.is_pbr_color() && st != Subtype::Cubemap
+    st.category() == Category::Color && !st.is_pbr_color() && !st.is_cubemap()
 }
 
 /// Output of [`preprocess`]: the image in its working domain plus what later stages need to know.
@@ -91,7 +91,7 @@ pub fn domain_for(p: &Profile) -> Domain {
         Domain::DualVector(dv)
     } else if p.category == Category::Normal {
         Domain::Normal
-    } else if p.subtype == Subtype::Flow {
+    } else if p.subtype.info().signed_rg() {
         Domain::SignedRg
     } else if p.color.content == ColorContent::Srgb {
         Domain::LinearLight
@@ -224,7 +224,7 @@ impl SourceTransfer {
 /// DECISIONS AH1/AH2: a `complex_material` writes alpha 0 (complex material on, parallax off) when parallax is off
 /// or the source has no alpha channel. CS runs parallax only for 4/255 < alpha < 251/255 (Spike S8).
 pub fn complex_alpha_zero(p: &Profile, source_has_alpha: bool) -> bool {
-    p.subtype == Subtype::ComplexMaterial
+    p.subtype.is_complex_material()
         && p.alpha.policy != AlphaPolicy::Remove
         && (p.alpha.parallax == Some(false) || !source_has_alpha)
 }
@@ -260,8 +260,7 @@ fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool
     // data alone (mip_edit uses it for signed halves), and keep the ranges used by cubes,
     // heights and the roughness/gloss filters.
     let clip_sdr = (transfer == SourceTransfer::Linear || encoded_colour(p.subtype))
-        && !matches!(p.subtype, Subtype::Cubemap | Subtype::Height)
-        && !p.subtype.receives_variance();
+        && p.subtype.info().clips_sdr();
     let keep_a = reads_source_alpha(p);
     let nonfinite_samples = sanitize_non_finite(&mut img, domain.is_hdr(), keep_a);
     for px in &mut img.px {
@@ -378,7 +377,7 @@ fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool
         img,
         alpha_present,
         domain,
-        squared_roughness: p.subtype.squared_roughness_channel(),
+        squared_roughness: p.subtype.info().squared_roughness_channel(),
         nonfinite_samples,
         source_coverage,
     };

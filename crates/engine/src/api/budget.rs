@@ -485,7 +485,7 @@ pub(super) fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
         } else {
             0
         };
-        let grass = if p.subtype == Subtype::ComplexGrass {
+        let grass = if p.subtype.is_complex_grass() {
             texels * 16 * 134 / 100
         } else {
             0
@@ -512,7 +512,11 @@ pub(super) fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
         // Note PS3: two rolling float levels, 16 + 8 B a texel of mip 1 when one axis is already 1. The smallest level
         // reads them only for a bake.
         let levels = crate::mips::level_count(to.0, to.1, &p.mips.levels);
-        let gloss = if p.subtype == Subtype::ComplexMaterial
+        let gloss = if p
+            .subtype
+            .info()
+            .channel_of(ChannelKind::Glossiness)
+            .is_some()
             && domain == crate::ops::Domain::Stored
             && (levels > 2 || (levels == 2 && job.bake.is_some()))
         {

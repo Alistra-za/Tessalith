@@ -125,13 +125,10 @@ impl Slot {
 
 /// The channel of a CS `_rmaos` that holds `slot` (R roughness, G metallic, B AO, A specular; DECISIONS Note CN).
 pub fn rmaos_channel(slot: Slot) -> Option<u8> {
-    match slot {
-        Slot::Roughness => Some(0),
-        Slot::Metallic => Some(1),
-        Slot::Ao => Some(2),
-        Slot::Specular => Some(3),
-        _ => None,
-    }
+    Subtype::Rmaos
+        .info()
+        .channel_of(slot.kind())
+        .map(|c| c as u8)
 }
 
 /// Whether the B (AO) of a pre-packed `_rmaos`/`_rfaos` image holds AO (Note CO103): it varies by 2/255 or more, or
@@ -289,20 +286,17 @@ pub fn recipes_for_with(
 
 /// The slot channel `ch` of a `kind` recipe holds; `None` for a mirrored or opaque filler.
 pub(crate) fn slot_of(kind: RecipeKind, ch: usize) -> Option<Slot> {
-    use Slot::*;
-    let slots = match kind {
-        RecipeKind::Rmaos => [Some(Roughness), Some(Metallic), Some(Ao), Some(Specular)],
-        RecipeKind::Rfaos => [Some(Roughness), Some(Fuzz), Some(Ao), Some(Specular)],
-        RecipeKind::Parallax => [Some(Height), None, None, None],
-        RecipeKind::CpmM => [
-            Some(EnvMask),
-            Some(Glossiness),
-            Some(Metallic),
-            Some(Height),
-        ],
-        RecipeKind::VanillaM => [Some(EnvMask), None, None, None],
-    };
-    slots[ch]
+    Some(match kind.subtype().info().channel_layout()[ch]? {
+        ChannelKind::Roughness => Slot::Roughness,
+        ChannelKind::Glossiness => Slot::Glossiness,
+        ChannelKind::Metallic => Slot::Metallic,
+        ChannelKind::Ao => Slot::Ao,
+        ChannelKind::Specular => Slot::Specular,
+        ChannelKind::EnvMask => Slot::EnvMask,
+        ChannelKind::Height => Slot::Height,
+        ChannelKind::FuzzMask => Slot::Fuzz,
+        _ => return None,
+    })
 }
 
 /// [`recipes_for_with`] with each raw input's hand-set `helper.*` selectors (DECISIONS Note DY; empty = today).

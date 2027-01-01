@@ -21,7 +21,7 @@ use crate::pgp::validate::validate;
 use crate::pgp::writer::{document, live, to_text, EntryInput};
 use crate::project::toml_text;
 use crate::sets_doc::{intended_line, SetEntry};
-use engine::config::{Subtype, Target};
+use engine::config::Target;
 use engine::outcome::{FileKind, FileOutcome, FileState, Omission};
 use engine::pack::plan::refused_name;
 use engine::sets::{fold_id, same_id, OutputKey};
@@ -568,7 +568,7 @@ fn build_blocks(m: &AppModel) -> Vec<ExportIssue> {
         if unread.peek().is_some()
             && m.primary_items().any(|i| {
                 i.job.as_ref().is_some_and(|j| {
-                    j.profile.subtype == Subtype::PbrNormal
+                    j.profile.subtype.is_pbr_normal()
                         && engine::config::stores_two_channels(j.profile.format)
                 })
             })
@@ -1002,7 +1002,7 @@ pub(super) fn holds_two_channels(path: &Path) -> Result<bool, String> {
 
 /// The id of the set of `job` when it is a `pbr_normal` (Note SG).
 pub(super) fn normal_set(m: &AppModel, job: &engine::policy::ResolvedJob) -> Option<String> {
-    let normal = job.profile.subtype == Subtype::PbrNormal;
+    let normal = job.profile.subtype.is_pbr_normal();
     normal.then(|| engine::sets::set_id(&m.sets_root(), &job.set_key))
 }
 

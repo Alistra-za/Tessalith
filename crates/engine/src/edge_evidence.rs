@@ -2,7 +2,7 @@
 //! sends it on `BatchRequest::edge_evidence`; the planner puts it on the profile of an `mips.edge = auto` output, where
 //! `mips::resolve_edges` lets it beat the seam ratio.
 
-use crate::config::{MipEdge, Subtype};
+use crate::config::MipEdge;
 use crate::policy::ResolvedJob;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -19,10 +19,8 @@ pub struct EdgeEvidence {
 /// not `landscape_diffuse` (always wraps, Note LX5).
 pub fn qualifies(job: &ResolvedJob) -> bool {
     job.profile.mips.edge == MipEdge::Auto
-        && !matches!(
-            job.profile.subtype,
-            Subtype::Cubemap | Subtype::LandscapeDiffuse
-        )
+        && !job.profile.subtype.is_cubemap()
+        && !job.profile.subtype.is_landscape_diffuse()
         && job.cube.is_none()
 }
 
@@ -53,7 +51,7 @@ pub fn recordable(e: &EdgeEvidence) -> Option<MipEdge> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{CubeLayout, Target};
+    use crate::config::{CubeLayout, Subtype, Target};
 
     fn job(game: &str, out: &str, st: Subtype, edge: MipEdge, cube: bool) -> ResolvedJob {
         let mut profile = crate::presets::PresetRegistry::builtin()

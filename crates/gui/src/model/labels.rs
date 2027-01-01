@@ -5,13 +5,13 @@ use super::sets::{SetView, SlotKind};
 use engine::config::Subtype;
 use engine::shader::Shader;
 
-pub struct TypeInfo {
+pub struct TypeLabel {
     pub label: &'static str,
     pub description: &'static str,
     pub suffix: &'static str,
 }
 
-pub fn type_info(st: Subtype) -> TypeInfo {
+pub fn type_info(st: Subtype) -> TypeLabel {
     use Subtype::*;
     let (label, description, suffix) = match st {
         Diffuse => ("Diffuse", "The colour map of an ordinary (non-PBR) material.", "none, or _d"),
@@ -50,7 +50,7 @@ pub fn type_info(st: Subtype) -> TypeInfo {
         GenericData => ("Other data", "A data map Tessalith has no type for. Stored as it is.", "none (picked by hand)"),
         HdrSky => ("HDR sky", "A sky image brighter than white, written as BC6H.", "none, a float source under sky"),
     };
-    TypeInfo {
+    TypeLabel {
         label,
         description,
         suffix,

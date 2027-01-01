@@ -43,7 +43,7 @@ G = metallic from its B, B = AO from its R; specular (A) comes from a loose _spe
 pub const GROUPS: [&str; 4] = ["Colour", "Normal", "Data", "Special"];
 
 pub fn group_of(st: Subtype) -> &'static str {
-    if matches!(st, Subtype::ComplexGrass | Subtype::Cubemap) {
+    if st.is_complex_grass() || st.is_cubemap() {
         return "Special";
     }
     match st.category() {
@@ -64,12 +64,12 @@ pub const FAMILIES: [(&str, &str); 2] = [
 /// anything vanilla also has → Vanilla (the CPM family folded into Vanilla, Note AZ). complex_grass is placed in
 /// PBR / CS by hand.
 pub fn family_of(st: Subtype) -> &'static str {
-    use engine::policy::{availability, Availability};
+    use engine::policy::Availability;
     // Owner ruling (AP9): available under every target, but a Community Shaders feature in practice.
-    if st == Subtype::ComplexGrass {
+    if st.is_complex_grass() {
         return FAMILIES[0].0;
     }
-    let i = usize::from(availability(Target::Vanilla, st) == Availability::Available);
+    let i = usize::from(st.info().availability(Target::Vanilla) == Availability::Available);
     FAMILIES[i].0
 }
 
@@ -352,7 +352,7 @@ fn shown_format(mut p: Profile, bc5: bool) -> Profile {
 /// built-in BC7, which the engine turns into BC5 where every reader rebuilds blue. A Keep base or an `_SRGB` tag keeps
 /// BC7 everywhere.
 fn bc5_by_default<E>(target: Target, st: Subtype, chosen: bool, p: Result<&Profile, E>) -> bool {
-    st == Subtype::PbrNormal
+    st.is_pbr_normal()
         && target == Target::Cs
         && !chosen
         && p.is_ok_and(|p| {
@@ -1129,10 +1129,7 @@ impl PresetsModel {
 
     /// The suffixes that can name `st` under the draft's target (`suffixes_of`, cached).
     pub fn suffixes(&self, st: Subtype) -> Vec<&'static str> {
-        let i = Subtype::ALL
-            .iter()
-            .position(|s| *s == st)
-            .expect("a sub-type");
+        let i = st.info().builtin_index();
         self.suffixes.1.get(i).cloned().unwrap_or_default()
     }
 
