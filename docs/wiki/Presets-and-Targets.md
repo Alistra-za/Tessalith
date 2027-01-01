@@ -9,20 +9,54 @@ For anyone choosing which renderer the textures are for and which bundle of sett
 | Community Shaders | `cs` | Everything: TruePBR materials, Advanced skin, `_SRGB` tags on PBR colour maps, BC6H and RGBA16F for HDR data, every set shader. The default. |
 | Vanilla | `vanilla` | Bethesda shaders, plus the complex-material `_m` and complex grass. No `_SRGB`, no BC6H, no PBR. |
 
-The target is chosen from the first of these that is set:
+The project's `sdc.toml` (**Mode** in the window) takes priority over the [user config](Project-Config.md#where-the-files-are), then the preset's own target, then `cs`. On the [command line](CLI-Reference.md#target-and-preset-from-the-command-line), `--target` wins.
 
-1. `target` in the project `sdc.toml` (the GUI's **Mode** row writes this).
-2. `target` in the [user config](Project-Config.md#where-the-files-are).
-3. The selected preset's own `target`.
-4. `cs`.
+Your choice affects [types and colour tags](Texture-Types.md#types-what-each-file-becomes), [packing](Texture-Packing.md) and [shaders](Set-Shaders.md#which-maps-each-shader-needs).
 
-On the command line: [CLI reference](CLI-Reference.md#target-and-preset-from-the-command-line).
+## Custom targets
 
-What a target changes lives with the thing it changes:
+For **Classic Skyrim**, run `sdc export OakBeam -o OakBeam-out --target classic-skyrim --preset vanilla-quality`.
 
-- Types and colour tags: [Texture types](Texture-Types.md#types-what-each-file-becomes).
-- Packed maps: [Texture packing](Texture-Packing.md).
-- Shaders: [Set shaders](Set-Shaders.md#which-maps-each-shader-needs).
+To keep that choice, put `target = "classic-skyrim"` and `preset = "vanilla-quality"` on separate lines above the first table in `sdc.toml`.
+
+Nobody has tried these exports in Classic Skyrim yet. <!-- D:XE16 -->
+
+### Write a target for your game setup
+
+Open the `targets` folder beside `sdc.exe`. Copy `classic-skyrim.toml` to `my-game.toml`, edit the copy and use `--target my-game`. When you unpack a release over your installation, only `classic-skyrim.toml` gets replaced in that folder. <!-- D:XE16 -->
+
+```toml
+schema_version = 1
+name = "Classic Skyrim"
+based_on = "vanilla"
+dx10_header = false
+
+[formats]
+allow = ["bc1", "bc3", "rgba8", "rgb8", "r8"]
+
+[formats.replace]
+bc7 = { opaque = "bc1", alpha = "bc3" }
+bc5 = "bc1"
+bc4 = "r8"
+```
+
+- Keep `schema_version = 1`. Give `name` some text to show in reports. The file name without `.toml` is the id. Use a plain Windows name. Case doesn't count, so `My-Game` clashes with `my-game`. Both `cs` and `vanilla` are reserved.
+- `based_on` picks the types, shaders and presets of `vanilla` or `cs`. A preset that names a target must name that base.
+- `dx10_header = false` asks for legacy headers only. Use `vanilla` and leave out `bc7`, `bc6h_uf16`, `rgba16f` and `rg8`. With `true`, DX10 headers are allowed. Community Shaders needs them for sRGB.
+
+### Choose formats and replacements
+
+- Under `[formats]`, list the [formats](Project-Config-Fields.md#format-and-size) the game can read in `allow`. At least one type must have a usable format left. A type with none left is unavailable. Classic Skyrim rules out complex grass because it needs BC7.
+- Under `[formats.replace]`, give each excluded format that a built-in preset can pick for an available type a replacement from `allow`. It must work for every such type. Here BC4 becomes L8, which keeps all eight bits of a grey map. BC5 becomes BC1.
+- To split the choice by alpha, give both `opaque` and `alpha`. Here BC7 becomes BC1 when the export drops alpha and BC3 when it keeps it, even for data like gloss. The `alpha` choice must keep full alpha. A single replacement must do that too if the type can use the original format with full alpha. One bit in BC1 won't do. <!-- D:XE3,XE4 -->
+
+If you see blocks on a smooth normal map, try `format = "rgba8"` just for that file.
+
+Leave out `[formats.replace]` if nothing needs replacing. A missing required key, an unknown key or a bad value makes the whole file unusable. If you select a missing or broken target, `sdc` stops before writing anything.
+
+Replacements also apply to your own presets. If one asks for a forbidden format with no replacement, that texture fails. A forbidden format or DX10 header you picked by hand in either config, on a texture or with `--set` also stops that texture. Remove the setting to use the preset or pick an allowed value. `--allow` can't lift the restriction. <!-- D:XE6,XE7 -->
+
+Use `sdc` for custom targets. The window can't plan or export them. You can't use **Also export** or define groups or texture types in a target file. A cubemap marker needs `rgba8`. <!-- D:XE8,XE14 -->
 
 ## Built-in presets
 
@@ -121,7 +155,7 @@ Notice: blended and hair textures keep cs-max's Kaiser.
 | `id` | yes | The preset's id. Must not clash with one already loaded, built-in or user. |
 | `version` | yes | Your version string. |
 | `base` | in practice | The preset this one inherits from, such as `cs-quality`. Every type's profile must resolve completely, so a preset without a `base` must supply every field itself, except `mips`; the load names what is missing. A cycle is an error. |
-| `target` | no | The preset's target, used when nothing else sets one. Leave it out for a target-neutral preset like `fast-preview`. |
+| `target` | no | `cs` or `vanilla`, used when nothing else sets a target. Leave it out for a target-neutral preset like `fast-preview`. |
 | `hidden` | no | `true` keeps the preset out of the preset lists. |
 | `description` | no | A one-line description, shown with the preset in lists. |
 | `[defaults]` | no | Partial profile for every type, without `mips`: colour, normal and data maps need different mipmaps. <!-- D:RC2 --> |

@@ -19,7 +19,8 @@ Set-Location $root
 
 # The entries every release ZIP must hold below its Tessalith-<version>/ folder.
 $required = 'tessalith.exe', 'sdc.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.md', 'CHANGELOG.md', 'README.txt',
-    'LICENSES/Apache-2.0-bc7e.txt', 'LICENSES/ISPCTextureCompressor-license.txt', 'LICENSES/bc7enc_rdo-LICENSE.txt'
+    'LICENSES/Apache-2.0-bc7e.txt', 'LICENSES/ISPCTextureCompressor-license.txt', 'LICENSES/bc7enc_rdo-LICENSE.txt',
+    'targets/classic-skyrim.toml'
 
 # The required entries missing from $zip. The comparison is case-sensitive: the ZIP is read on case-sensitive systems too.
 function Get-MissingEntries([string]$zip, [string]$name) {
@@ -68,6 +69,9 @@ foreach ($f in 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.md', '
 }
 Copy-Item (Join-Path $root 'LICENSES') (Join-Path $stage 'LICENSES') -Recurse
 Copy-Item (Join-Path $dist 'README.txt') (Join-Path $stage 'README.txt')
+# Extracting over an installation must leave every other target alone.
+New-Item -ItemType Directory (Join-Path $stage 'targets') | Out-Null
+Copy-Item (Join-Path $root 'targets/classic-skyrim.toml') (Join-Path $stage 'targets/classic-skyrim.toml')
 
 Compress-Archive -Path $stage -DestinationPath $zip
 

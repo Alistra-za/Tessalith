@@ -53,6 +53,12 @@ target\x86_64-pc-windows-msvc\release\tessalith.exe
 
 To build only one of them, use `cargo build --release -p sdc` or `cargo build --release -p sdc-gui`. `sdc --version` lists the encoder libraries that were linked in.
 
+### Trying a custom target
+
+Create a `targets` folder beside the executable you run and copy `targets\classic-skyrim.toml` from the repository into it. For `cargo run -p sdc`, look beside the `sdc.exe` Cargo prints, usually in `target\x86_64-pc-windows-msvc\debug\`. Use the same layout beside a test executable or a separate development build. Cargo doesn't install the file and the program only looks beside its own executable.
+
+Engine tests can pass the repository's `targets` folder in `BatchRequest.targets_dir`, as `crates/engine/tests/classic_skyrim.rs` does.
+
 ### Workspace layout
 
 | Crate | Role |
