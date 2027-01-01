@@ -30,7 +30,9 @@ Click a reason to go to its fix:
 
 ## Slot rows
 
-One row per PGPatcher slot the set's shader uses, in slot order, at most 8. An empty row adds its slot number, such as "Height (slot 4)"; **Skin wet**, **Skin detail**, **Projected noise** and **Detail normal** have none. <!-- D:PA7 --> A filled slot the shader can't use stays, amber, with the reason on hover. The cubemap has no row: set it with a slot command. A stored link or cleared slot that no row shows gets a line below the rows, with **Unlink** or **Restore**. <!-- D:NS14 -->
+For a [custom shader group](Presets-and-Targets.md#add-a-shader-group), look under the target's name in **Shader**. The rows show the type and file ending for each slot.
+
+Built-in shaders have one row per PGPatcher slot they use, in slot order, at most 8. An empty row adds its slot number, such as "Height (slot 4)"; **Skin wet**, **Skin detail**, **Projected noise** and **Detail normal** have none. <!-- D:PA7 --> A filled slot the shader can't use stays, amber, with the reason on hover. The cubemap has no row: set it with a slot command. A stored link or cleared slot that no row shows gets a line below the rows, with **Unlink** or **Restore**. <!-- D:NS14 -->
 
 A heading line names the columns ("Slot", "File", "Size", "Format") while a row has a format dropdown, and "Alpha" while the Diffuse row has one. As the editor narrows, the file goes under the slot's name and an empty slot takes one line, then the dropdowns go to a second line. A name or value cut short shows in full on hover. <!-- D:JR4,NZ3,RI2 -->
 

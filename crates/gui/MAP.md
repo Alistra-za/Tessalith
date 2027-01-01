@@ -47,7 +47,7 @@ How to use it: go from a feature (a panel, a button, a rule) to its file in "Whe
 
 ### Sets, textures column, multi-select
 - Textures column and its filters: `src/ui/columns.rs` `textures`; Sets column: `src/ui/sets_column.rs` `draw`.
-- Set slots, ownership, engine inputs: `src/model/sets.rs`; groups: `set_groups.rs`; filters: `sets_filter.rs`.
+- `src/model/sets.rs` handles set slots, ownership and engine inputs. For shader groups, use `active_entries` to read settings and `skyrim_active` to guard edits (Note XG10). `set_groups.rs` handles set groups and `sets_filter.rs` handles filters.
 - Set editor body, slot rows, name box: `src/ui/set_editor.rs` `draw`; name box: `src/ui/input_name.rs`; Match row: `src/ui/match_row.rs`; Also export: `src/ui/also_tab.rs`; CM card: `src/ui/cm_card.rs`; PBR cards: `src/ui/cs_pbr.rs`.
 - Multi-select and bulk edits: `src/model/bulk.rs`; UI in `src/ui/bulk_panel.rs`.
 

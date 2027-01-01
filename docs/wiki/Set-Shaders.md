@@ -4,7 +4,7 @@ For modders converting whole materials: which shader a set is made for, what map
 
 ## Which maps each shader needs
 
-Each set is made for one Skyrim shader. The shader says which maps the set should have and can change some members' types and settings. **vanilla** is whether the Vanilla target has the shader.
+The built-in shaders cover Skyrim sets. Each shader says which maps the set should have and can change some members' types and settings. **vanilla** is whether the Vanilla target has the shader.
 
 | Shader | Required maps | Optional maps | vanilla |
 |---|---|---|---|
@@ -30,7 +30,7 @@ For roughness inputs, see [Variance and gloss bake](Texture-Packing.md#variance-
 
 ## How the shader is picked
 
-Pick it yourself in the [set editor](GUI-Set-Editor.md#the-set-editor). Otherwise the first rule that fits decides, and `SHADER-AUTO` names it:
+Pick it yourself in the [set editor](GUI-Set-Editor.md#the-set-editor). If no [custom shader group](Presets-and-Targets.md#add-a-shader-group) fits automatically, `SHADER-AUTO` names the first built-in rule that fits.
 
 1. Advanced skin members or an `_rfaos`: `advanced_skin`.
 2. A PBR set or PBR members: `pbr_grass` when a grass record uses the albedo (GUI, after a scan with plugins); under `cs`, `pbr_landscape` for a landscape set (GUI; [what counts](PBR-Landscape.md)); otherwise `pbr`.

@@ -6,7 +6,7 @@ For anyone choosing which renderer the textures are for and which bundle of sett
 
 | Target | Id | What it allows |
 |---|---|---|
-| Community Shaders | `cs` | Everything: TruePBR materials, Advanced skin, `_SRGB` tags on PBR colour maps, BC6H and RGBA16F for HDR data, every set shader. The default. |
+| Community Shaders | `cs` | Everything: TruePBR materials, Advanced skin, `_SRGB` tags on PBR colour maps, BC6H and RGBA16F for HDR data, every built-in set shader. The default. |
 | Vanilla | `vanilla` | Bethesda shaders, plus the complex-material `_m` and complex grass. No `_SRGB`, no BC6H, no PBR. |
 
 The project's `sdc.toml` (**Mode** in the window) takes priority over the [user config](Project-Config.md#where-the-files-are), then the preset's own target, then `cs`. On the [command line](CLI-Reference.md#target-and-preset-from-the-command-line), `--target` wins.
@@ -23,7 +23,7 @@ Nobody has tried these exports in Classic Skyrim yet. <!-- D:XE16 -->
 
 ### Write a target for your game setup
 
-Open the `targets` folder beside `tessalith.exe` and `sdc.exe`. Copy `classic-skyrim.toml` to `my-game.toml`, edit the copy and reload the project. Pick its name under **Mode** or use `--target my-game`. When you unpack a release over your installation, only `classic-skyrim.toml` gets replaced in that folder. <!-- D:XE16 -->
+In `targets` beside `tessalith.exe` and `sdc.exe`, copy `classic-skyrim.toml` to `my-game.toml`. Updates replace only `classic-skyrim.toml`. Edit your copy, reload the project and pick its name under **Mode** or use `--target my-game`. <!-- D:XE16 -->
 
 ```toml
 schema_version = 1
@@ -43,15 +43,47 @@ Keep all four keys. Give `name` a display name and set `based_on` to `vanilla` o
 
 Community Shaders needs at least `"bc5"` because PBR colour needs an sRGB tag in a DX10 header. Complex grass needs BC7. <!-- D:XE4 -->
 
-If a preset asks for a newer format, Tessalith chooses one the type can use. For example, Classic Skyrim gets BC1 in place of BC7 when the export drops alpha and BC3 when it keeps alpha. If a smooth normal looks blocky, try `format = "rgba8"` for that file. <!-- D:XE6 -->
+Tessalith replaces unsupported preset formats. For Classic Skyrim, BC7 becomes BC1 when the export drops alpha and BC3 when it keeps alpha. For blocky normals try `format = "rgba8"`. <!-- D:XE6 -->
 
 Below `"bc6h"`, an HDR preset uses BC7 where available, otherwise BC1, BC3 or RGBA8. Highlights above 1 clip to 1. Tessalith warns you with `LOSS-CLAMP-HDR` and writes the file. <!-- D:XE10 -->
 
 A format or header you set by hand above the limit blocks that texture. Remove the setting or pick an allowed value. `--allow` can't lift this block. <!-- D:XE7 -->
 
-Use a unique Windows file name. Case doesn't count and `cs` and `vanilla` are reserved. Keep the file under 1 MB. A missing, extra or invalid setting breaks the whole file. A missing or broken target stops export if you picked it. Fix the file and click **Reload** on its row in **Problems**, or run your command again. <!-- D:XE17 -->
+Use a unique Windows file name (case ignored, `cs` and `vanilla` reserved). Limit the file to 1 MiB. Missing, extra or invalid settings break the file. A missing or broken target blocks export only if selected. Fix it and click **Reload** in **Problems** or rerun the command. <!-- D:XE17 -->
 
-A target file can’t add groups or texture types. **Also export** uses its own formats, so it could write files your game can’t read. Both the window and `sdc export` skip those copies and keep your settings for when you switch back to `cs`. <!-- D:XE8,XE17 -->
+Both the window and `sdc export` skip **Also export** because its copies could use unsupported formats. Your settings apply again under `cs`. <!-- D:XE8,XE17 -->
+
+### Add a shader group
+
+Paste this at the end of `targets\my-game.toml` and reload the project. **Stone** pairs `rock.png` with `rock_detailp.png`. `rock_m.png` is optional.
+
+```toml
+[[group]]
+id = "stone"
+name = "Stone"
+slots = [
+    { suffix = "",         type = "diffuse", required = true },
+    { suffix = "_detailp", type = "gray",    required = true },
+    { suffix = "_m",       type = "gray" }
+]
+```
+
+| Key | What to enter |
+|---|---|
+| `id` | 1 to 64 characters (`a-z`, `0-9`, `_`, `-`). Start with a lowercase letter. Use a unique id per target. Built-in shader ids are reserved. <!-- D:XG6 --> |
+| `name` | A nonblank name for the **Shader** menu. <!-- D:XG6 --> |
+| `slots` | Maps in card order. At least one needs `required = true`. <!-- D:XG6 --> |
+| `suffix` | `""` for the bare file alone (`rock.png`), or `_` followed by one or more ASCII letters, digits or underscores. Unique within the group regardless of case. <!-- D:XG5 --> |
+| `type` | Any [texture type](Texture-Types.md#types-what-each-file-becomes) the target allows. Slots can share a type. <!-- D:XG4,XG6 --> |
+| `required` | `true` or `false` (default). <!-- D:XG6 --> |
+
+**Auto** needs an ending no built-in rule knows, like `_detailp`. Exactly one group must fit every map, including kept DDS files, with all required slots filled. Tessalith only joins whole sets automatically. <!-- D:XG1,XG4 -->
+
+You can pick a group for any set under **Shader**. Do this if two groups fit or two sets need the same file. A missing required map gives a warning and export continues. If two files fill one slot, move or exclude one to unblock the other. <!-- D:XG1,XG3,XG4 -->
+
+Inside a group, the slot decides what an ending means. In **Stone**, `rock_m.png` is a plain grey map, not an environment mask. Tessalith uses the group's longest matching ending and keeps your spelling on export. A manual type or an `sdc.toml` rule takes priority. <!-- D:XG2,XG5,XG7 -->
+
+Groups use file endings instead of numbered Skyrim slots. There's no borrowing, mesh lookup, 3D preview or JSON export. You can still preview individual textures. Saved Skyrim settings stay in `sdc-project.toml` and apply again with a built-in shader. <!-- D:XG10 -->
 
 ## Built-in presets
 
