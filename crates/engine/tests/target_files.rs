@@ -160,6 +160,111 @@ fn chooses_by_file_stem_and_reloads_the_whole_file() {
     ));
 }
 
+const DETAIL: &str = "[[group]]
+id = 'detail'
+name = 'Detail'
+slots = [
+    { suffix = '', type = 'diffuse', required = true },
+    { suffix = '_N', type = 'normal' },
+    { suffix = '_detail_N', type = 'normal', required = false },
+]
+";
+
+#[test]
+fn groups_can_share_endings_and_repeat_a_type_in_different_slots() {
+    let d = tempfile::tempdir().unwrap();
+    let other = DETAIL.replace("'detail'", "'second'");
+    let text = format!("{CLASSIC}{DETAIL}{other}");
+    fs::write(d.path().join("game.toml"), text).unwrap();
+    fs::write(
+        d.path().join("classic.toml"),
+        include_str!("../../../targets/classic-skyrim.toml"),
+    )
+    .unwrap();
+    let t = Targets::load(Some(d.path()));
+    assert!(t.broken.is_empty(), "{t:?}");
+    assert_eq!(t.rules.len(), 2);
+    assert!(t.rules[&id("classic")].groups.is_empty());
+    let groups = &t.rules[&id("game")].groups;
+    assert_eq!(groups.len(), 2);
+    assert_eq!(&*groups[0].id, "detail");
+    assert_eq!(&*groups[1].id, "second");
+    assert_eq!(groups[0].name, "Detail");
+    for g in groups {
+        let slots: Vec<_> = g
+            .slots
+            .iter()
+            .map(|s| (s.suffix.as_str(), s.st.id(), s.required))
+            .collect();
+        assert_eq!(
+            slots,
+            [
+                ("", "diffuse", true),
+                ("_N", "normal", false),
+                ("_detail_N", "normal", false)
+            ]
+        );
+    }
+}
+
+#[test]
+fn group_ids_and_names_point_to_the_group_at_fault() {
+    for shader in engine::shader::Shader::ALL {
+        broken(
+            &format!(
+                "{CLASSIC}{}",
+                DETAIL.replace("'detail'", &format!("'{}'", shader.id()))
+            ),
+            6,
+            &["id", shader.id()],
+        );
+    }
+    broken(&format!("{CLASSIC}{DETAIL}{DETAIL}"), 14, &["id", "detail"]);
+    for (from, to, n, word) in [
+        ("'detail'", "' '", 6, "id"),
+        ("'Detail'", "''", 7, "name"),
+        ("id =", "typo =", 6, "typo"),
+        ("name = 'Detail'", "", 5, "name"),
+        ("'Detail'", "5", 7, "name"),
+        ("true", "false", 8, "required"),
+    ] {
+        broken(
+            &format!("{CLASSIC}{}", DETAIL.replace(from, to)),
+            n,
+            &[word],
+        );
+    }
+    let group = format!("{CLASSIC}[[group]]\nid='detail'\nname='Detail'\n");
+    broken(&group, 5, &["slots"]);
+    broken(&format!("{group}slots=[]"), 8, &["required"]);
+    broken(&format!("{group}slots=1"), 8, &["slots"]);
+    broken(&format!("{CLASSIC}[group]\nid='detail'"), 5, &["[[group]]"]);
+}
+
+#[test]
+fn group_slot_errors_refuse_the_target_on_the_slot_line() {
+    for bad in ["_n", "", "_ñ", "_a/b", "_a-b", "normal", "_a.b", "_a "] {
+        let text = DETAIL.replace("_detail_N", bad);
+        broken(&format!("{CLASSIC}{text}"), 11, &["suffix"]);
+    }
+    for (from, to, word) in [
+        ("'normal'", "'not_a_type'", "not_a_type"),
+        ("'normal'", "'pbr_normal'", "pbr_normal"),
+        ("type = 'normal'", "kind = 'normal'", "kind"),
+        (", type = 'normal'", "", "type"),
+        ("suffix = '_N', ", "", "suffix"),
+        ("'_N'", "false", "suffix"),
+        ("'normal'", "3", "type"),
+        ("'normal'", "'normal', required = 0", "required"),
+    ] {
+        broken(
+            &format!("{CLASSIC}{}", DETAIL.replacen(from, to, 1)),
+            10,
+            &[word],
+        );
+    }
+}
+
 #[test]
 fn strict_keys_and_values_name_the_edit() {
     for (old, new, line, words) in [
