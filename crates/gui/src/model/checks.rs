@@ -328,7 +328,11 @@ impl AppModel {
         let mut scales = vec![];
         let mut items: HashMap<String, Vec<Warning>> = HashMap::new();
         for v in views.iter().filter(|v| !v.key.is_empty()) {
-            let shader = v.shader_choice.or(v.shader.as_ref().map(|p| p.shader));
+            let shader = v
+                .shader_choice
+                .as_ref()
+                .or_else(|| v.shader.as_ref().map(|p| &p.shader))
+                .and_then(|s| s.builtin());
             let resolved = super::auto_flags::resolved_for(
                 v.json,
                 feature_slots(v),

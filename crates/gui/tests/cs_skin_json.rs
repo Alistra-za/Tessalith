@@ -558,7 +558,7 @@ fn controls_names_the_sets_own_rfaos_where_its_map_was_moved_in() {
     let id = id_of(&m, "x/h");
     m.edit_docs("t", None, true, |_, s| {
         s.add_member(&id, "textures/x/k_roughness.png");
-        s.set_shader(&id, Some(Shader::AdvancedSkin));
+        s.set_shader(&id, Some(Shader::AdvancedSkin.into()));
     });
     idle(&mut m);
     m.set_skin_value(&id, "Roughness", Some(json!(0.62)));

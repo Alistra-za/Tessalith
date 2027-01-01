@@ -36,6 +36,115 @@ pub enum Shader {
     ComplexGrass,
 }
 
+/// A set's choice is saved as one plain id. Only the selected target knows which groups exist.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, JsonSchema)]
+#[schemars(with = "String", extend("pattern" = SetShader::ID_PATTERN))]
+pub enum SetShader {
+    Builtin(Shader),
+    Group(std::sync::Arc<str>),
+}
+
+impl SetShader {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Builtin(s) => s.id(),
+            Self::Group(id) => id,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        match self {
+            Self::Builtin(s) => s.label(),
+            Self::Group(id) => id,
+        }
+    }
+
+    pub fn builtin(&self) -> Option<Shader> {
+        match self {
+            Self::Builtin(s) => Some(*s),
+            Self::Group(_) => None,
+        }
+    }
+
+    pub fn is_pbr_family(&self) -> bool {
+        self.builtin().is_some_and(Shader::is_pbr_family)
+    }
+
+    pub fn is_pbr_or_advanced_skin(&self) -> bool {
+        self.builtin().is_some_and(Shader::is_pbr_or_advanced_skin)
+    }
+
+    pub fn rebuilds_bc5_normal_z(&self) -> bool {
+        self.builtin().is_some_and(Shader::rebuilds_bc5_normal_z)
+    }
+
+    pub fn has_member_defaults(&self) -> bool {
+        self.builtin().is_some_and(Shader::has_member_defaults)
+    }
+
+    pub const ID_PATTERN: &'static str = "^[a-z][a-z0-9_-]{0,63}$";
+
+    pub fn valid_id(id: &str) -> bool {
+        id.len() <= 64
+            && id.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    }
+}
+
+impl From<Shader> for SetShader {
+    fn from(value: Shader) -> Self {
+        Self::Builtin(value)
+    }
+}
+
+impl PartialEq<Shader> for SetShader {
+    fn eq(&self, other: &Shader) -> bool {
+        self.builtin() == Some(*other)
+    }
+}
+
+impl FromStr for SetShader {
+    type Err = &'static str;
+
+    fn from_str(id: &str) -> Result<Self, Self::Err> {
+        if let Some(shader) = Shader::ALL.into_iter().find(|s| s.id() == id) {
+            Ok(shader.into())
+        } else if Self::valid_id(id) {
+            Ok(Self::Group(id.into()))
+        } else {
+            Err("Use 1 to 64 characters for the shader id. Start with a-z and use only a-z, 0-9, _ and -.")
+        }
+    }
+}
+
+impl Serialize for SetShader {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.id())
+    }
+}
+
+impl<'de> Deserialize<'de> for SetShader {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ShaderId;
+
+        impl<'de> serde::de::Visitor<'de> for ShaderId {
+            type Value = SetShader;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a shader id")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, id: &str) -> Result<SetShader, E> {
+                id.parse().map_err(E::custom)
+            }
+        }
+
+        deserializer.deserialize_str(ShaderId)
+    }
+}
+
 /// One map slot of a shader: a member fills it when its sub-type and suffix match (spec §3).
 #[derive(Debug)]
 pub struct MapRole {
@@ -503,6 +612,7 @@ pub fn mesh_alpha_policy(shapes: &[MeshAlpha]) -> Option<(AlphaPolicy, Option<u8
 /// The auto-pick rule that chose a shader (spec §4.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoRule {
+    Group,
     AdvancedSkin,
     Pbr,
     PbrGrass,
@@ -523,7 +633,8 @@ pub enum AutoRule {
 }
 
 impl AutoRule {
-    const ALL: [AutoRule; 17] = [
+    const ALL: [AutoRule; 18] = [
+        AutoRule::Group,
         AutoRule::AdvancedSkin,
         AutoRule::Pbr,
         AutoRule::PbrGrass,
@@ -545,6 +656,7 @@ impl AutoRule {
 
     pub fn id(self) -> &'static str {
         match self {
+            AutoRule::Group => "group",
             AutoRule::AdvancedSkin => "advanced_skin",
             AutoRule::Pbr => "pbr",
             AutoRule::PbrGrass => "pbr_grass",
@@ -566,7 +678,7 @@ impl AutoRule {
     }
 }
 
-/// Why a set has its shader (spec §4.4). Serialises as a string: `set`, `auto:<rule id>`, `fallback`.
+/// Why a set has its shader (spec §4.4). Serialises as `set`, `auto:<rule id>` (including `auto:group`), `derived` or `fallback`.
 #[derive(Debug, Clone, PartialEq, Eq, JsonSchema)]
 #[schemars(with = "String")]
 pub enum ShaderOrigin {
@@ -620,10 +732,10 @@ impl<'de> Deserialize<'de> for ShaderOrigin {
 /// A set's shader, why it was chosen, and the shader asked for when that one was not available (`wanted`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ShaderPick {
-    pub shader: Shader,
+    pub shader: SetShader,
     pub provenance: ShaderOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wanted: Option<Shader>,
+    pub wanted: Option<SetShader>,
 }
 
 impl ShaderPick {
@@ -755,15 +867,15 @@ pub fn pick(i: &PickInput) -> ShaderPick {
     };
     if shader.is_available(i.target) {
         ShaderPick {
-            shader,
+            shader: shader.into(),
             provenance,
             wanted: None,
         }
     } else {
         ShaderPick {
-            shader: Shader::default_for(i.target),
+            shader: Shader::default_for(i.target).into(),
             provenance: ShaderOrigin::Fallback,
-            wanted: Some(shader),
+            wanted: Some(shader.into()),
         }
     }
 }
@@ -941,7 +1053,10 @@ pub fn check_maps(pick: &ShaderPick, target: Target, members: &[MemberMap]) -> V
         return vec![];
     }
     let id = pick.shader.id();
-    let spec = pick.shader.spec_for(target);
+    let Some(shader) = pick.shader.builtin() else {
+        return vec![];
+    };
+    let spec = shader.spec_for(target);
     let filled = assign(spec, members);
     let unfilled = |r: &MapRole| !filled.iter().flatten().any(|f| std::ptr::eq(*f, r));
     let extra = members
@@ -975,7 +1090,7 @@ pub fn check_maps(pick: &ShaderPick, target: Target, members: &[MemberMap]) -> V
 /// `{"wanted", "shader"}`); nothing for `set`.
 pub fn pick_notes(pick: &ShaderPick, target: Target) -> Vec<Warning> {
     let id = pick.shader.id();
-    match (&pick.provenance, pick.wanted) {
+    match (&pick.provenance, &pick.wanted) {
         (ShaderOrigin::Auto(r), _) => vec![Warning::new(
             Code::ShaderAuto,
             format!("shader {id} picked automatically ({})", r.id()),
@@ -1153,7 +1268,7 @@ mod tests {
     #[test]
     fn origin_serialises_as_a_string() {
         let p = ShaderPick {
-            shader: Shader::Hair,
+            shader: Shader::Hair.into(),
             provenance: ShaderOrigin::Auto(AutoRule::HairPath),
             wanted: None,
         };
@@ -1274,7 +1389,7 @@ mod tests {
         s.iter().map(|x| x.to_string()).collect()
     }
     fn auto(p: &ShaderPick) -> (Shader, ShaderOrigin) {
-        (p.shader, p.provenance.clone())
+        (p.shader.builtin().unwrap(), p.provenance.clone())
     }
 
     #[test]
@@ -1480,9 +1595,9 @@ mod tests {
         assert_eq!(
             pick(&i),
             ShaderPick {
-                shader: Shader::Default,
+                shader: Shader::Default.into(),
                 provenance: ShaderOrigin::Fallback,
-                wanted: Some(Shader::Pbr)
+                wanted: Some(Shader::Pbr.into())
             }
         );
         // Auto `pbr` under vanilla falls back too.
@@ -1491,9 +1606,9 @@ mod tests {
         assert_eq!(
             pick(&i),
             ShaderPick {
-                shader: Shader::Default,
+                shader: Shader::Default.into(),
                 provenance: ShaderOrigin::Fallback,
-                wanted: Some(Shader::Pbr)
+                wanted: Some(Shader::Pbr.into())
             }
         );
     }
@@ -1671,7 +1786,7 @@ mod tests {
     fn extra_and_missing_maps() {
         use crate::codes::Code::*;
         let glow = ShaderPick {
-            shader: Shader::Glow,
+            shader: Shader::Glow.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         };
@@ -1701,7 +1816,7 @@ mod tests {
     /// Named `pick_of`, not `pick`: `use super::*` brings the module's own `pick` into the tests.
     fn pick_of(shader: Shader, provenance: ShaderOrigin) -> ShaderPick {
         ShaderPick {
-            shader,
+            shader: shader.into(),
             provenance,
             wanted: None,
         }
@@ -1809,9 +1924,9 @@ mod tests {
             m("x_n.dds", Some("n"), Some(Subtype::Normal)),
         ];
         let fallback = ShaderPick {
-            shader: Shader::Default,
+            shader: Shader::Default.into(),
             provenance: ShaderOrigin::Fallback,
-            wanted: Some(Shader::Pbr),
+            wanted: Some(Shader::Pbr.into()),
         };
         assert!(check_maps(&fallback, Target::Vanilla, &vanilla).is_empty());
         let derived = pick_of(Shader::Pbr, ShaderOrigin::Derived);
@@ -1842,7 +1957,7 @@ mod tests {
     #[test]
     fn a_complex_grass_set_raises_no_map_warnings() {
         let p = ShaderPick {
-            shader: Shader::Default,
+            shader: Shader::Default.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         };
@@ -1853,7 +1968,7 @@ mod tests {
     #[test]
     fn envmap_without_m_is_complete() {
         let p = ShaderPick {
-            shader: Shader::Envmap,
+            shader: Shader::Envmap.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         };
@@ -1867,7 +1982,7 @@ mod tests {
     #[test]
     fn an_i_that_resolves_diffuse_fills_i_not_diffuse() {
         let p = ShaderPick {
-            shader: Shader::Multilayer,
+            shader: Shader::Multilayer.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         };
@@ -1902,7 +2017,7 @@ mod tests {
     #[test]
     fn a_member_without_a_subtype_fills_its_role_by_suffix() {
         let p = ShaderPick {
-            shader: Shader::Envmap,
+            shader: Shader::Envmap.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         };
@@ -1911,7 +2026,7 @@ mod tests {
             m("a_n.dds", Some("n"), Some(Subtype::Normal)),
             m("a_e.dds", Some("e"), None),
         ];
-        let filled = assign(p.shader.spec(), &ms);
+        let filled = assign(p.shader.builtin().unwrap().spec(), &ms);
         assert_eq!(filled[2].map(|r| r.label), Some("_e"));
         assert!(check_maps(&p, Target::Cs, &ms).is_empty());
     }
@@ -1987,7 +2102,7 @@ mod tests {
     #[test]
     fn flow_is_a_cs_hair_map_and_extra_on_vanilla() {
         let p = ShaderPick {
-            shader: Shader::Hair,
+            shader: Shader::Hair.into(),
             provenance: ShaderOrigin::Auto(AutoRule::Flow),
             wanted: None,
         };
@@ -2008,9 +2123,9 @@ mod tests {
     #[test]
     fn a_packed_hair_normal_fills_the_cs_hair_normal_role_only() {
         use crate::codes::Code::{ShaderExtraMap, ShaderMissingMap};
-        let check = |shader, target| {
+        let check = |shader: Shader, target| {
             let p = ShaderPick {
-                shader,
+                shader: shader.into(),
                 provenance: ShaderOrigin::Set,
                 wanted: None,
             };
@@ -2039,15 +2154,15 @@ mod tests {
     fn notes_for_auto_and_fallback() {
         use crate::codes::Code::*;
         let a = ShaderPick {
-            shader: Shader::Hair,
+            shader: Shader::Hair.into(),
             provenance: ShaderOrigin::Auto(AutoRule::HairPath),
             wanted: None,
         };
         assert_eq!(codes(&pick_notes(&a, Target::Cs)), vec![ShaderAuto]);
         let f = ShaderPick {
-            shader: Shader::Default,
+            shader: Shader::Default.into(),
             provenance: ShaderOrigin::Fallback,
-            wanted: Some(Shader::Pbr),
+            wanted: Some(Shader::Pbr.into()),
         };
         let w = pick_notes(&f, Target::Vanilla);
         assert_eq!(codes(&w), vec![ShaderUnavailable]);
@@ -2056,7 +2171,7 @@ mod tests {
             "shader pbr is not available under Vanilla; using default"
         );
         let s = ShaderPick {
-            shader: Shader::Hair,
+            shader: Shader::Hair.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         };
@@ -2108,7 +2223,7 @@ mod tests {
     #[test]
     fn auto_mesh_label_is_mesh() {
         let a = ShaderPick {
-            shader: Shader::Hair,
+            shader: Shader::Hair.into(),
             provenance: ShaderOrigin::Auto(AutoRule::Mesh),
             wanted: None,
         };
@@ -2268,7 +2383,11 @@ mod tests {
             assert_eq!(auto(&pick(&i)), (Shader::Pbr, ShaderOrigin::Set));
             i.explicit = None;
             i.target = Target::Vanilla;
-            assert_eq!(pick(&i).wanted, Some(Shader::Pbr), "vanilla unchanged");
+            assert_eq!(
+                pick(&i).wanted,
+                Some(Shader::Pbr.into()),
+                "vanilla unchanged"
+            );
         }
         let paths = ["textures/rocks/r.png"];
         let mut i = input(Target::Cs, &s, &st, &paths);
@@ -2294,7 +2413,7 @@ mod tests {
             subtype: Some(st),
         };
         let p = ShaderPick {
-            shader: Shader::PbrLandscape,
+            shader: Shader::PbrLandscape.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         };
@@ -2343,9 +2462,9 @@ mod tests {
         assert_eq!(
             pick(&i),
             ShaderPick {
-                shader: Shader::Default,
+                shader: Shader::Default.into(),
                 provenance: ShaderOrigin::Fallback,
-                wanted: Some(Shader::PbrGrass)
+                wanted: Some(Shader::PbrGrass.into())
             }
         );
         // GRAS evidence alone does not make a set PBR grass.
@@ -2359,7 +2478,7 @@ mod tests {
     #[test]
     fn pbr_grass_reports_the_maps_grass_cannot_read() {
         let p = ShaderPick {
-            shader: Shader::PbrGrass,
+            shader: Shader::PbrGrass.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         };
@@ -2390,12 +2509,12 @@ mod tests {
     #[test]
     fn a_pbr_grass_albedo_that_reads_as_complex_grass_is_noted() {
         let grass = ShaderPick {
-            shader: Shader::PbrGrass,
+            shader: Shader::PbrGrass.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         };
         let pbr = ShaderPick {
-            shader: Shader::Pbr,
+            shader: Shader::Pbr.into(),
             ..grass.clone()
         };
         let note = |p: &ShaderPick, st, e| pbr_grass_albedo_note(p, st, e).map(|w| w.code);

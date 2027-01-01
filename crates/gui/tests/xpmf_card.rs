@@ -77,11 +77,11 @@ fn card_only_on_landscape_sets() {
     let mut h = tall(opened(d.path()));
     h.run_steps(4);
     assert!(has(&h, TOGGLE), "PBR Landscape shows the card");
-    h.state_mut().set_shader(ID, Some(Shader::Pbr));
+    h.state_mut().set_shader(ID, Some(Shader::Pbr.into()));
     idle(h.state_mut());
     h.run_steps(4);
     assert!(!has(&h, TOGGLE), "a plain PBR set has no card");
-    h.state_mut().set_shader(ID, Some(Shader::Landscape));
+    h.state_mut().set_shader(ID, Some(Shader::Landscape.into()));
     idle(h.state_mut());
     h.run_steps(4);
     assert!(has(&h, TOGGLE), "Landscape shows the card");
@@ -627,7 +627,7 @@ fn a_block_on_a_non_landscape_set_can_be_removed() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     set_block(&mut m, json!({"shelterFade": 40}));
-    m.set_shader(ID, Some(Shader::Pbr));
+    m.set_shader(ID, Some(Shader::Pbr.into()));
     idle(&mut m);
     let mut h = tall(m);
     h.run_steps(4);

@@ -75,8 +75,20 @@ fn blocks(e: &SetEntry) -> impl Iterator<Item = (Kind, &CsBlock)> {
     .filter_map(|(k, b)| Some((k, b?)))
 }
 
+pub(crate) type Refusals = BTreeMap<(String, Kind, String), String>;
+pub(crate) fn active_refusals(m: &AppModel) -> std::sync::Arc<Refusals> {
+    super::cached(
+        m,
+        |c| c.edids.clone(),
+        |c, v| c.edids = Some(v),
+        || std::sync::Arc::new(refusals(&m.active_entries())),
+    )
+}
+
 /// The sets that bind each EDID, by its kind and its name in lower case.
-pub(super) fn binders(entries: &[SetEntry]) -> BTreeMap<(Kind, String), Vec<&str>> {
+pub(super) fn binders<'a>(
+    entries: impl Iterator<Item = &'a SetEntry>,
+) -> BTreeMap<(Kind, String), Vec<&'a str>> {
     let mut owners: BTreeMap<(Kind, String), Vec<&str>> = BTreeMap::new();
     for e in entries {
         for (kind, b) in blocks(e) {
@@ -94,7 +106,13 @@ pub(super) fn binders(entries: &[SetEntry]) -> BTreeMap<(Kind, String), Vec<&str
 /// Per (set id, kind, EDID as typed): why that file is not written (design §5, ruling R5). Two sets binding one
 /// EDID of one kind both refuse it; EDIDs compare case-insensitively because Windows file names do.
 pub fn refusals(entries: &[SetEntry]) -> BTreeMap<(String, Kind, String), String> {
-    let owners = binders(entries);
+    check_bindings(entries.iter())
+}
+
+pub(crate) fn check_bindings<'a>(
+    entries: impl Iterator<Item = &'a SetEntry> + Clone,
+) -> BTreeMap<(String, Kind, String), String> {
+    let owners = binders(entries.clone());
     let mut out = BTreeMap::new();
     for e in entries {
         for (kind, b) in blocks(e) {
@@ -153,8 +171,10 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
     if m.target != Target::Cs {
         return None;
     }
-    let entries = m.sets_doc.as_ref()?.entries();
-    let refused = refusals(&entries);
+    m.sets_doc.as_ref()?;
+    let entries = m.active_entries();
+    let writes = |e: &&SetEntry| m.in_run_id(&e.id);
+    let refused = active_refusals(m);
     let mut p = PendingCs {
         root: m.output_root(),
         scoped: !m.reports_orphans(),
@@ -167,7 +187,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
     // A repeated id can have the block on a later document entry than the one the view reads.
     let txst: BTreeSet<_> = entries
         .iter()
-        .filter(|e| e.cs_txst.is_some() && m.in_run_id(&e.id))
+        .filter(|e| e.cs_txst.is_some() && writes(e))
         .map(|e| fold_id(&e.id))
         .collect();
     let mut written = BTreeMap::new();
@@ -183,7 +203,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
         );
     }
     // Note HF9: only the sets in the run write their files; the others' stay as they are.
-    for e in entries.iter().filter(|e| m.in_run_id(&e.id)) {
+    for e in entries.iter().filter(writes) {
         for (kind, b) in blocks(e) {
             let mut values = b.values.clone();
             values.retain(|k, v| writable(kind, k, v));

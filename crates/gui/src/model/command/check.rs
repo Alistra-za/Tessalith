@@ -711,15 +711,15 @@ pub(super) fn excluded<S: AsRef<str>>(m: &AppModel, sets: &[S]) -> String {
 
 /// The Community Shaders files `cs_pbr_export` refuses to a set in the run.
 fn cs_pbr_clashes(m: &AppModel) -> Vec<Issue> {
-    let doc = m
-        .sets_doc
-        .as_ref()
-        .filter(|_| m.target == engine::config::Target::Cs);
-    let entries = doc.map(|d| d.entries()).unwrap_or_default();
-    let binders = cs_pbr_export::binders(&entries);
+    if m.target != engine::config::Target::Cs {
+        return vec![];
+    }
+    let entries = m.active_entries();
+    let active = entries.iter();
+    let binders = cs_pbr_export::binders(active.clone());
     let mut said = BTreeSet::new();
     let mut out = vec![];
-    for ((set, kind, edid), why) in cs_pbr_export::refusals(&entries) {
+    for ((set, kind, edid), why) in cs_pbr_export::check_bindings(active) {
         let one: (cs_pbr::Kind, String) = (kind, edid.to_lowercase());
         if !m.in_run_id(&set) || !said.insert(one.clone()) {
             continue;

@@ -525,7 +525,7 @@ impl AppModel {
                 .collect();
             return Follow::Revert(members, back, owned);
         }
-        let shader = v.shader.as_ref().map(|s| s.shader);
+        let shader = v.shader.as_ref().and_then(|s| s.shader.builtin());
         let switch = v
             .members
             .iter()

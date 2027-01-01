@@ -66,7 +66,7 @@ fn a_packing_only_helper_lists_its_skipped_alpha_target() {
     std::fs::remove_file(root.join("props/crate_cnr.png")).unwrap();
     m.open_folder(root);
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-    m.set_shader("props/crate", Some(engine::shader::Shader::Pbr));
+    m.set_shader("props/crate", Some(engine::shader::Shader::Pbr.into()));
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let h = m
         .item("props/crate_roughness.png")
@@ -612,7 +612,7 @@ fn the_shader_popup_counts_sets_per_shader() {
     h.run_steps(2);
     assert_eq!(
         h.state().model.sets_filter.shader,
-        Some(engine::shader::Shader::Glow)
+        Some(engine::shader::Shader::Glow.into())
     );
 }
 
@@ -628,8 +628,8 @@ fn sets_with_shader_counts_keyed_sets_per_pick() {
         (S::Glow, 0),
     ] {
         let m = &mut h.state_mut().model;
-        assert_eq!(m.sets_with_shader(s), n, "{s:?}");
-        m.sets_filter.shader = Some(s);
+        assert_eq!(m.sets_with_shader(s.into()), n, "{s:?}");
+        m.sets_filter.shader = Some(s.into());
         assert_eq!(m.visible_sets().len(), n, "{s:?} shows what it counts");
     }
 }
@@ -1816,7 +1816,7 @@ fn a_helper_whose_fills_land_on_no_chip_is_a_small_tile() {
             let m = &mut h.state_mut().model;
             m.set_target(engine::config::Target::Vanilla);
             assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-            m.set_shader("props/crate", Some(engine::shader::Shader::Envmap));
+            m.set_shader("props/crate", Some(engine::shader::Shader::Envmap.into()));
             assert!(m.wait_idle(std::time::Duration::from_secs(60)));
             m.set_helper_fills("props/crate_metallic.png", Some(vec![fill]));
             crate::app_harness::settle(h, 3);

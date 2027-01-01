@@ -360,7 +360,7 @@ fn two_sets_one_name_refused() {
 fn non_landscape_set_is_left_out_of_the_fold_clash() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, other) = two_sets(d.path());
-    m.set_shader(&other, Some(engine::shader::Shader::Pbr));
+    m.set_shader(&other, Some(engine::shader::Shader::Pbr.into()));
     assert!(m.wait_idle(Duration::from_secs(60)));
     set_block(&mut m, ID, json!({}));
     set_block(&mut m, &other, json!({"editorIds": ["MatoC"]}));
@@ -456,7 +456,7 @@ fn unexported_texture_blocks_file() {
 fn non_landscape_set_not_written() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path(), true);
-    m.set_shader(ID, Some(engine::shader::Shader::Pbr));
+    m.set_shader(ID, Some(engine::shader::Shader::Pbr.into()));
     assert!(m.wait_idle(Duration::from_secs(60)));
     set_block(&mut m, ID, json!({}));
     let note = format!("{ID}: not a landscape set; XPMF profile not written");
@@ -655,13 +655,13 @@ fn pbr_default_off_unless_pbr_landscape_on_cs() {
     let mut m = opened(d.path(), true);
     set_block(&mut m, ID, json!({}));
     m.set_target(engine::config::Target::Vanilla);
-    m.set_shader(ID, Some(Shader::PbrLandscape));
+    m.set_shader(ID, Some(Shader::PbrLandscape.into()));
     assert!(m.wait_idle(Duration::from_secs(60)));
     // On vanilla PBR Landscape is not available: the pick falls back (`wanted` keeps it), so the set is not a
     // landscape set and writes no profile; `pbr` can only be on under CS.
     let v = set_views(&m).into_iter().find(|v| v.id == ID).unwrap();
     let pick = v.shader.unwrap();
-    assert_eq!(pick.wanted, Some(Shader::PbrLandscape), "{pick:?}");
+    assert_eq!(pick.wanted, Some(Shader::PbrLandscape.into()), "{pick:?}");
     assert_ne!(pick.shader, Shader::PbrLandscape);
     assert_eq!(
         profile(&m, &entry(&m, ID)),
@@ -670,10 +670,10 @@ fn pbr_default_off_unless_pbr_landscape_on_cs() {
         ))
     );
     m.set_target(engine::config::Target::Cs);
-    m.set_shader(ID, Some(Shader::Landscape));
+    m.set_shader(ID, Some(Shader::Landscape.into()));
     assert!(m.wait_idle(Duration::from_secs(60)));
     let v = set_views(&m).into_iter().find(|v| v.id == ID).unwrap();
-    assert_eq!(v.shader.map(|p| p.shader), Some(Shader::Landscape));
+    assert_eq!(v.shader.map(|p| p.shader), Some(Shader::Landscape.into()));
     let doc = profile(&m, &entry(&m, ID)).unwrap();
     assert_eq!(doc["pbr"], json!(false), "Landscape on CS");
 }

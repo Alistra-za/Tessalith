@@ -76,7 +76,7 @@ fn a_pbr_landscape_set_gets_the_card_and_edits_write_the_blocks_with_undo() {
     assert_eq!(
         (p.shader, p.provenance),
         (
-            Shader::PbrLandscape,
+            Shader::PbrLandscape.into(),
             ShaderOrigin::Auto(AutoRule::PbrLandscape)
         )
     );
@@ -362,7 +362,7 @@ fn a_pbr_pick_without_a_pbr_albedo_is_not_called_vanilla() {
 fn a_plain_pbr_set_still_reaches_the_advanced_records_panel() {
     let d = tempfile::tempdir().unwrap();
     let mut m = support::pbr_opened(d.path());
-    m.set_shader(ID, Some(Shader::Pbr));
+    m.set_shader(ID, Some(Shader::Pbr.into()));
     m.add_cs_block(ID, Kind::Txst); // explicit pbr beats the block
     settle(&mut m);
     assert_eq!(badge_text(&m, &view(&m)), "PBR → JSON");
@@ -397,7 +397,7 @@ fn an_old_project_with_a_texture_set_block_exports_the_same_files() {
     let landscape = files(&m);
     assert!(!landscape.0.is_empty());
     assert!(landscape.1.is_some());
-    m.set_shader(ID, Some(Shader::Pbr));
+    m.set_shader(ID, Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(view(&m).shader.unwrap().shader, Shader::Pbr);
     assert_eq!(files(&m), landscape);

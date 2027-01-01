@@ -316,7 +316,7 @@ fn kept_dds_normal_wall(dir: &std::path::Path) -> AppModel {
         .expect("the set")
         .id
         .clone();
-    m.set_shader(&id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(&id, Some(engine::shader::Shader::Pbr.into()));
     m.decide(
         "test/wall.png",
         sdc_gui::model::Answer::Subtype(engine::config::Subtype::PbrAlbedo),
@@ -2380,7 +2380,7 @@ fn flat_parallax_wall(dir: &std::path::Path) -> AppModel {
         .expect("the set")
         .id
         .clone();
-    m.set_shader(&id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(&id, Some(engine::shader::Shader::Pbr.into()));
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     m
 }
@@ -2706,7 +2706,7 @@ fn a_missing_map_row_offers_change_shader() {
     h.run();
     assert!(h.state_mut().wait_idle(std::time::Duration::from_secs(60)));
     h.run();
-    assert_eq!(rock01(h.state()).shader_choice, Some(first));
+    assert_eq!(rock01(h.state()).shader_choice, Some(first.clone()));
     // Fix round 1: the menu marks the set's shader, as the sets column's combo does. The pick planned again, which
     // replaced the injected warning. Final fix wave B5: no "picking it again is no edit" check, because `edit_docs`
     // records nothing for an unchanged edit, so it could not fail; the menu's guard is `(!on).then_some(s)`.
@@ -2720,11 +2720,11 @@ fn a_missing_map_row_offers_change_shader() {
     let at = opener.rect();
     opener.click();
     h.run();
-    let toggled = |h: &Harness<'static, AppModel>, s: engine::shader::Shader| {
+    let toggled = |h: &Harness<'static, AppModel>, s: &engine::shader::SetShader| {
         nearest(h, s.label(), at).accesskit_node().toggled()
     };
     assert_eq!(
-        toggled(&h, first),
+        toggled(&h, &first),
         Some(egui::accesskit::Toggled::True),
         "the current shader"
     );
@@ -2732,7 +2732,7 @@ fn a_missing_map_row_offers_change_shader() {
         .into_iter()
         .find(|s| *s != first)
         .expect("precondition: a second shader");
-    assert_eq!(toggled(&h, other), Some(egui::accesskit::Toggled::False));
+    assert_eq!(toggled(&h, &other), Some(egui::accesskit::Toggled::False));
 }
 
 /// Review E10: each code's row carries the fix the table gives it, and SHADER-EXTRA-MAP's member is matched by the
@@ -3738,7 +3738,7 @@ fn a_slot_target_outlines_the_card_its_pair_shows() {
     use sdc_gui::model::sets::{slot_row, SlotKind};
     let (_d, mut m) = with_set_warnings(&[]);
     // The PBR shader's optional maps give rock01 the emissive (slot 3) and coat (slot 7) cards.
-    m.set_shader(&rock01(&m).id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(&rock01(&m).id, Some(engine::shader::Shader::Pbr.into()));
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let v = rock01(&m);
     let shown = slot_row(v.shader.as_ref(), &v.slots)

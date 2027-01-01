@@ -31,7 +31,7 @@ use crate::sets_doc::TxstMap;
 use eframe::egui;
 use engine::codes::Warning;
 use engine::sets::fold_id;
-use engine::shader::{Shader, ShaderOrigin};
+use engine::shader::ShaderOrigin;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -377,7 +377,7 @@ enum Act {
     /// Note DU1: the "?" chip's Remove from set.
     RemoveMissing(String, Missing),
     /// The Shader dropdown: `None` is Auto.
-    Shader(String, Option<Shader>),
+    Shader(String, Option<engine::shader::SetShader>),
     /// A pill click with its modifiers (F3a D1).
     Click(String, bool, bool),
     /// The card menu's Edit match…: select the set and focus the first match of its Match row.
@@ -1179,7 +1179,7 @@ fn slot_menu_ui(
     if !entries.is_empty() {
         let title = match k.game_slot() {
             Some(n) => format!("Slot {n}: {}", v.slot_text(k)),
-            None => v.slot_text(k).to_string(),
+            None => v.slot_label(k).to_string(),
         };
         if let Some(a) = bulk_menu(ui, &title, &entries, &links) {
             acts.push(Act::Slot(a));
@@ -1746,19 +1746,30 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
         if let Some(p) = turned_on {
             *f = with_part(f, p);
         }
-        let (text, name) = match f.shader {
-            None => ("Filter ▾", "Filter, Sets shader filter".to_string()),
+        let (text, name) = match &model.sets_filter.shader {
+            None => (
+                "Filter ▾",
+                std::borrow::Cow::Borrowed("Filter, Sets shader filter"),
+            ),
             Some(s) => (
                 "Filter (1) ▾",
-                format!("Filter (1), Sets shader filter: {}", s.label()),
+                std::borrow::Cow::Owned(format!(
+                    "Filter (1), Sets shader filter: {}",
+                    shader_label(model, s)
+                )),
             ),
         };
-        // A9: a saved shader the Mode does not offer is listed too, so it is never invisible.
-        let mut shaders = shader_options(model.target);
-        if let Some(s) = f.shader.filter(|s| !shaders.contains(s)) {
-            shaders.push(s);
-        }
         let r = crate::ui::path_picker::menu(ui, text, |ui| {
+            // A9: a saved shader the Mode does not offer is listed too, so it is never invisible.
+            let mut shaders = shader_choices(model);
+            if let Some(s) = model
+                .sets_filter
+                .shader
+                .as_ref()
+                .filter(|s| !shaders.contains(s))
+            {
+                shaders.push(s.clone());
+            }
             if ui
                 .selectable_label(model.sets_filter.shader.is_none(), "Any")
                 .clicked()
@@ -1768,17 +1779,13 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
             }
             let counts = model.sets_with_shaders(&shaders);
             for (s, n) in shaders.into_iter().zip(counts) {
-                // A9: a shader with no sets stays pickable, in the weak colour.
-                let label = format!("{} {n}", s.label());
-                let label = if n == 0 {
-                    egui::RichText::new(label).color(ui.visuals().weak_text_color())
-                } else {
-                    egui::RichText::new(label)
-                };
-                if ui
-                    .selectable_label(model.sets_filter.shader == Some(s), label)
-                    .clicked()
-                {
+                if shader_row(
+                    ui,
+                    model,
+                    &s,
+                    model.sets_filter.shader.as_ref() == Some(&s),
+                    Some(n),
+                ) {
                     model.sets_filter.shader = Some(s);
                     ui.close();
                 }
@@ -1786,7 +1793,7 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
         })
         .response;
         // The Textures column has its own "Filter ▾", so this one is named apart.
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name.as_ref()));
         r.on_hover_text("Only sets with this shader");
     });
 }
@@ -3433,7 +3440,7 @@ fn pill(
                     }
                     // Note HP: the rects a badge's hit area must keep clear of: the combo, then every chip and tile.
                     let mut fixed: Vec<egui::Rect> = vec![];
-                    if !v.key.is_empty() {
+                    if !v.key.is_empty() || v.is_group() {
                         fixed.push(shader_combo(ui, model, v, editing, acts));
                     }
                     if v.key.is_empty() && v.created && v.missing.is_empty() {
@@ -3888,15 +3895,26 @@ fn shader_combo(
     editing: &Editing,
     acts: &mut Vec<Act>,
 ) -> egui::Rect {
-    let text = v.shader.as_ref().map_or(String::new(), |p| {
-        let tag = match p.provenance {
-            ShaderOrigin::Set => "",
-            ShaderOrigin::Auto(_) => " (auto)",
-            ShaderOrigin::Fallback => " (fallback)",
-            ShaderOrigin::Derived => " (derived)",
-        };
-        format!("{}{tag}", p.shader.label())
-    });
+    let unavailable = v
+        .group_id()
+        .filter(|id| model.type_mode().rules.and_then(|r| r.group(id)).is_none());
+    let text = if let Some(id) = unavailable {
+        format!("{id} (unavailable)")
+    } else {
+        v.shader.as_ref().map_or_else(String::new, |p| {
+            let tag = match p.provenance {
+                ShaderOrigin::Set => "",
+                ShaderOrigin::Auto(_) => " (auto)",
+                ShaderOrigin::Fallback => " (fallback)",
+                ShaderOrigin::Derived => " (derived)",
+            };
+            let name = shader_label(model, &p.shader);
+            let mut shown = String::with_capacity(name.len() + tag.len());
+            shown.push_str(name);
+            shown.push_str(tag);
+            shown
+        })
+    };
     // Note HP: its own row under the title, right-aligned and as wide as its value (capped at the card's inner width
     // less COMBO_FREE). The row's free left part allocates nothing, so a click there reaches the card.
     let (w, natural) = combo_w(ui, &text);
@@ -3913,21 +3931,16 @@ fn shader_combo(
                     {
                         acts.push(Act::Shader(v.id.clone(), None));
                     }
-                    for s in shader_options(model.target) {
-                        if ui
-                            .selectable_label(v.shader_choice == Some(s), s.label())
-                            .clicked()
-                        {
+                    for s in shader_choices(model) {
+                        if shader_row(ui, model, &s, v.shader_choice.as_ref() == Some(&s), None) {
                             acts.push(Act::Shader(v.id.clone(), Some(s)));
                         }
                     }
                 });
-                super::helper_panel::named(
-                    &r,
-                    egui::Role::ComboBox,
-                    &format!("Shader for {}", v.id),
-                    Some(&text),
-                );
+                let mut label = String::with_capacity("Shader for ".len() + v.id.len());
+                label.push_str("Shader for ");
+                label.push_str(&v.id);
+                super::helper_panel::named(&r, egui::Role::ComboBox, &label, Some(&text));
                 let r = r.on_disabled_hover_text(editing.why);
                 // The cut value first, then what "(auto)" means. A read-only card's combo is disabled: only the
                 // disabled hover reaches it.
@@ -4152,7 +4165,9 @@ fn menu(
         .sets_doc
         .as_ref()
         .is_some_and(|d| d.target_mod().is_some());
-    let why_not = if model.known.records.is_empty() && !has_target {
+    let why_not = if v.is_group() {
+        Some(crate::model::sets::GROUP_SLOTS)
+    } else if model.known.records.is_empty() && !has_target {
         Some("Scan your mods first")
     } else if model.record_ignored(v) && !has_target {
         Some("PGPatcher PBR sets name their outputs in the JSON; use Rename outputs")
@@ -5228,6 +5243,65 @@ fn image_over(
             })
 }
 
+pub(super) fn shader_choices(m: &AppModel) -> Vec<engine::shader::SetShader> {
+    if !m.custom_mode() {
+        return shader_options(m.target);
+    }
+    let mode = m.type_mode();
+    let mut list = shader_options(mode.base);
+    if let Some(r) = mode.rules {
+        list.extend(
+            r.groups
+                .iter()
+                .map(|g| engine::shader::SetShader::Group(g.id.clone())),
+        );
+    }
+    list
+}
+
+fn shader_label<'a>(m: &'a AppModel, s: &'a engine::shader::SetShader) -> &'a str {
+    if let engine::shader::SetShader::Group(id) = s {
+        if let Some(g) = m.type_mode().rules.and_then(|r| r.group(id)) {
+            return &g.name;
+        }
+    }
+    s.label()
+}
+
+pub(super) fn shader_row(
+    ui: &mut egui::Ui,
+    m: &AppModel,
+    s: &engine::shader::SetShader,
+    selected: bool,
+    count: Option<usize>,
+) -> bool {
+    let name = shader_label(m, s);
+    if s.builtin().is_none() {
+        if let Some(r) = m.type_mode().rules {
+            if r.groups.first().is_some_and(|g| &*g.id == s.id()) {
+                ui.separator();
+                ui.add(egui::Label::new(&r.name).truncate())
+                    .on_hover_text(&r.name);
+            }
+        }
+    }
+    let mut label = match count {
+        Some(n) => egui::RichText::new(format!("{name} {n}")),
+        None => egui::RichText::new(name),
+    };
+    if count == Some(0) {
+        label = label.color(ui.visuals().weak_text_color());
+    }
+    if s.builtin().is_some() {
+        return ui.selectable_label(selected, label).clicked();
+    }
+    let r = ui.add(egui::Button::selectable(selected, label).truncate());
+    r.on_hover_ui(|ui| {
+        ui.label(format!("{name} ({})", s.id()));
+    })
+    .clicked()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5466,7 +5540,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut v = SetView::new("k/a".into(), "a".into(), vec![]);
         v.shader = Some(engine::shader::ShaderPick {
-            shader: Shader::Pbr,
+            shader: engine::shader::Shader::Pbr.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         });
@@ -5576,7 +5650,7 @@ mod tests {
     fn empty_slots_take_no_rows_in_the_height_estimate() {
         let mut v = SetView::new("k/a".into(), "a".into(), vec![]);
         v.shader = Some(engine::shader::ShaderPick {
-            shader: Shader::Pbr,
+            shader: engine::shader::Shader::Pbr.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         });

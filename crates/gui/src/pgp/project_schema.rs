@@ -12,7 +12,7 @@ use crate::model::skin::{self, skin_value_problem, SkinField};
 use crate::model::xpmf_json;
 use crate::sets_doc::{diffuse_type, slot_no, PackFamily, SlotRef, HASH_KEYS, LAST_SHA, RESERVED};
 use engine::config::Subtype;
-use engine::shader::Shader;
+use engine::shader::SetShader;
 use serde_json::{json, Map, Value};
 use std::sync::OnceLock;
 
@@ -49,6 +49,7 @@ pub enum ValueKind {
     Texts,
     /// One of these words.
     Choice(Vec<&'static str>),
+    Shader,
     /// A list of `slot1` up to this number.
     Slots(u8),
     /// A file name that can take a map suffix; empty is none.
@@ -136,7 +137,7 @@ fn list() -> Vec<ProjectKey> {
             "renamed_from" => V::Text,
             "add" | "remove" | "share" => V::Texts,
             "borrow" => V::Table("sets.borrow"),
-            "shader" => V::Choice(Shader::ALL.map(Shader::id).to_vec()),
+            "shader" => V::Shader,
             "lock" | "no_fill" => V::Slots(LAST_SLOT),
             "output_name" => V::OutputName,
             "txst" => V::Table("sets.txst"),
@@ -345,6 +346,7 @@ impl ProjectKey {
             V::True => is(*v == json!(true), "true"),
             V::Text | V::Id => is(v.is_string(), "a text"),
             V::Texts => is(all_texts(v), "a list of texts"),
+            V::Shader => is(v.as_str().is_some_and(SetShader::valid_id), "a shader id"),
             V::Choice(words) => {
                 let known = v.as_str().is_some_and(|s| words.contains(&s));
                 is(known, &format!("one of {}", words.join(", ")))
@@ -450,6 +452,7 @@ impl ProjectKey {
             V::True => json!({ "const": true }),
             V::Text | V::Id | V::OutputName => text(),
             V::Texts => texts(),
+            V::Shader => json!({ "type": "string", "pattern": SetShader::ID_PATTERN }),
             V::Choice(words) => json!({ "type": "string", "enum": words }),
             V::Slots(last) => json!({
                 "type": "array",

@@ -591,6 +591,58 @@ fn check_up_front(
     Ok(())
 }
 
+// A saved choice or flag has to be checked even for a set with no matching files.
+// Group ids cannot go through the built-in picker as Auto.
+fn check_set_shaders(
+    req: &BatchRequest,
+    target: Target,
+    rules: Option<&TargetRules>,
+) -> Result<(), EngineError> {
+    use crate::shader::{SetShader, Shader};
+    let refused = |set: &str, id: &str, source: &str| {
+        let mode = rules.map_or_else(|| TargetId::from(target), |r| r.id.clone());
+        let choices = Shader::available(target)
+            .iter()
+            .map(|s| s.id().to_owned())
+            .chain(
+                rules
+                    .into_iter()
+                    .flat_map(|r| r.groups.iter().map(|g| format!("{} ({})", g.name, g.id))),
+            )
+            .collect::<Vec<_>>()
+            .join(", ");
+        EngineError::Config(format!("{source} set '{set}': unknown shader '{id}' for target '{}'. Choose one of: {choices}.", mode.as_str()))
+    };
+    let known = |id: &str| rules.is_some_and(|r| r.group_ids.contains_key(id));
+    for (set, shader) in &req.set_shaders {
+        if let SetShader::Group(id) = shader {
+            if known(id) {
+                continue;
+            }
+            // Use the planner's exact and short-id matching for command-line repairs.
+            let key = crate::sets::set_key(&req.output_root, set);
+            let (replacement, _) = super::match_shaders(
+                &req.output_root,
+                std::iter::once(&key),
+                &Default::default(),
+                &req.overrides,
+            );
+            if replacement.is_empty() {
+                return Err(refused(set, id, "sdc-project.toml"));
+            }
+        }
+    }
+    for o in &req.overrides {
+        if let Scope::Set(set) = &o.scope {
+            let id = o.value.as_str().unwrap_or_default();
+            if !Shader::ALL.iter().any(|s| s.id() == id) && !known(id) {
+                return Err(refused(set, id, "--set"));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl Engine {
     pub fn new() -> Result<Self, EngineError> {
         Ok(Engine {
@@ -710,6 +762,7 @@ impl Engine {
             r.check_preset(&preset_id, &chain)
                 .map_err(EngineError::Config)?;
         }
+        check_set_shaders(req, target, rules.as_deref())?;
         let said = lost.and_then(|id| registry.refused_as(id));
         let mut warnings = registry.warnings_without(said.as_slice());
         let missing = lost.and_then(|id| missing_preset(req, &registry, &sources, id));

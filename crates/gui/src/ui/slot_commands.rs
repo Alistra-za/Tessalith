@@ -39,14 +39,19 @@ const CHOICES: [&str; 3] = ["From this set", "Path", "Clear"];
 pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
     let Some(set) = st.open.clone() else { return };
     let entry = model
-        .sets_doc
-        .as_ref()
-        .and_then(|d| d.entries().iter().find(|e| same_id(&e.id, &set)).cloned())
+        .active_entries()
+        .iter()
+        .find(|e| same_id(&e.id, &set))
+        .cloned()
         .unwrap_or_default();
     let locks = entry.lock;
     let all = views(model);
     let view = all.iter().find(|v| same_id(&v.id, &set));
     // Note RG1: a slot that follows a texture has its path in the view.
+    if view.is_some_and(|v| v.is_group()) {
+        *st = SlotCmdState::default();
+        return;
+    }
     let settings = view.map_or(&entry.settings, |v| &v.settings);
     let name = |n| view.map_or_else(|| slot_name(None, n), |v| v.slot_name(n));
     let off = model.sets_read_only_reason();

@@ -115,7 +115,7 @@ fn run_sets(target: Target, sets: &[&str], fx: &mut Fx, texture_sets: &[TextureS
 /// [`run`] with the set's shader picked by hand as `shader`.
 fn run_as(target: Target, shader: Shader, sets: &[&str], fx: &mut Fx) -> FillPlan {
     let pick = ShaderPick {
-        shader,
+        shader: shader.into(),
         provenance: ShaderOrigin::Set,
         wanted: None,
     };

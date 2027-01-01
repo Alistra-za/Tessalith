@@ -148,7 +148,10 @@ fn a_pbr_grass_sets_checks_read_the_keys_its_export_writes() {
         .save(d.path().join("textures/landscape/rock01_cnr.png"))
         .unwrap();
     let mut m = pbr_opened(d.path());
-    m.set_shader("landscape/rock01", Some(engine::shader::Shader::PbrGrass));
+    m.set_shader(
+        "landscape/rock01",
+        Some(engine::shader::Shader::PbrGrass.into()),
+    );
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let views = sdc_gui::model::sets::views(&m);
     let v = views.iter().find(|v| v.id == "landscape/rock01").unwrap();

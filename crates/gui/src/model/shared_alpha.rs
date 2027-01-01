@@ -63,8 +63,9 @@ pub(super) fn facts(m: &AppModel) -> Facts {
             .shader
             .as_ref()
             .filter(|p| p.provenance != ShaderOrigin::Set)
+            .and_then(|p| p.shader.builtin())
         {
-            f.auto.insert(id.clone(), p.shader);
+            f.auto.insert(id.clone(), p);
         }
         // N8-b: the set's own file, not the displayed slot, which shows a borrow line in place of it.
         if let Some(SlotFill::Own { item }) = own_fills(m, &v.members).get(&SlotKind::Normal) {
@@ -130,7 +131,7 @@ pub(super) fn shared_into_regular(
 ) -> Share {
     let mut chosen = BTreeMap::new();
     for e in super::sets::first_entries(&s.entries()) {
-        if let Some(x) = e.shader {
+        if let Some(x) = e.shader.as_ref().and_then(|s| s.builtin()) {
             chosen.insert(fold_id(&e.id), x);
         }
     }
@@ -518,7 +519,7 @@ fn touched(m: &AppModel, b: &Before, s: &SetsDoc) -> BTreeSet<String> {
 /// line the step wrote with the file's full key changes that: `no_set` ends the lock, an `add` gives the lock of the set
 /// it is in. Nothing else is worked out: a lock kept too long ends with the next edit, one lost takes the user's alpha.
 fn locked_normals(m: &AppModel, b: &Before, s: &SetsDoc) -> BTreeSet<String> {
-    let (was, now, entries) = (&b.members, membership(s), s.entries());
+    let (was, now, entries) = (&b.members, membership(s), m.active_entries());
     // A Rename or Delete set takes an id away: its lines under a new id are not written by the step.
     let renamed = was.entries.keys().any(|id| !now.entries.contains_key(id));
     let mut named: HashMap<String, bool> = now
@@ -565,9 +566,9 @@ fn rejoins(b: &Before, s: &SetsDoc) -> bool {
 }
 
 /// Slot 2 reads the first entry for a folded set id, even if that entry has no borrow.
-fn normal_borrows(s: &SetsDoc) -> BTreeMap<String, String> {
+fn normal_borrows(m: &AppModel) -> BTreeMap<String, String> {
     let mut seen = HashSet::new();
-    s.entries()
+    m.active_entries()
         .iter()
         .filter_map(|e| {
             let id = fold_id(&e.id);
@@ -591,7 +592,7 @@ pub(super) fn before(m: &AppModel, pre: &Tables) -> Option<Before> {
         .values()
         .map(|k| (k.clone(), pre.subtype(k)))
         .collect();
-    let borrows = normal_borrows(s);
+    let borrows = normal_borrows(m);
     let targets = borrows.values().cloned().collect();
     // N8-f: the views' members are what the documents say only when the last landed full plan was asked with the
     // documents as they are outside `[files]`: the fast re-plan's request signature (`plan_sig`, set by every
@@ -868,7 +869,7 @@ fn changes(
     let f = facts(m);
     let inputs = std::cell::LazyCell::new(|| input_matches(m));
     let gone: BTreeSet<String> = f.empty.intersection(&b.empty).cloned().collect();
-    let sh = shared_into_regular(&f, s, &normal_borrows(s), &gone, &b.targets, touched);
+    let sh = shared_into_regular(&f, s, &normal_borrows(m), &gone, &b.targets, touched);
     let held = locked_normals(m, b, s);
     let (now, unsure) = (&sh.out, &sh.unsure);
     // N8-a, N8-j, N8-o: alpha is read as Task 6 reads it, from every `[files]` table that matches the file, through the

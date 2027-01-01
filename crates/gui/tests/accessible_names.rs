@@ -633,7 +633,7 @@ fn every_input_has_a_name_in_presets_and_rename() {
         sdc_gui::model::Answer::Subtype(engine::config::Subtype::PbrAlbedo),
     );
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
-    m.set_shader("landscape/leaf", Some(engine::shader::Shader::Pbr));
+    m.set_shader("landscape/leaf", Some(engine::shader::Shader::Pbr.into()));
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     m.set_json_value(
         "landscape/rock01",

@@ -12,7 +12,7 @@ use crate::overrides::{FileScopes, GlobHits, Scope, SetOverride};
 use crate::pack;
 use crate::policy::*;
 use crate::presets::*;
-use crate::shader::Shader;
+use crate::shader::{SetShader, Shader};
 use crate::suggest::{is_pbr_set, SuggestContext};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -27,18 +27,20 @@ pub(crate) struct GroupInputs<'a> {
     pub(crate) user_config: Option<&'a ConfigFile>,
     pub(crate) project_config: Option<&'a ConfigFile>,
     pub(crate) scope_root: Option<&'a Path>,
+    pub(crate) no_set: &'a BTreeSet<PathBuf>,
 }
 
 /// The sets of a plan's files, and what making them worked out.
 #[derive(Default)]
 pub(crate) struct Grouping {
+    pub(crate) pre_groups: Option<crate::shader_groups::Picks>,
     pub(crate) file_scopes: FileScopes,
     pub(crate) hand: Vec<Option<crate::helper::HelperRole>>,
     pub(crate) typed: BTreeSet<usize>,
     pub(crate) grouped: Vec<TextureSet>,
     pub(crate) joined: Vec<TextureSet>,
     pub(crate) sets: Vec<TextureSet>,
-    pub(crate) explicit: BTreeMap<String, Shader>,
+    pub(crate) explicit: BTreeMap<String, SetShader>,
     pub(super) stale_shaders: Vec<String>,
     pub(crate) stale: Vec<crate::sets::StaleEdit>,
 }
@@ -47,7 +49,7 @@ pub(crate) struct Grouping {
 /// reads no disk, so `Skeleton::regroup` asks it what other names would give.
 pub(crate) fn group_files(
     inputs: &GroupInputs,
-    files: &[InputFile],
+    files: &mut [InputFile],
 ) -> Result<Grouping, EngineError> {
     let &GroupInputs {
         req,
@@ -58,6 +60,7 @@ pub(crate) fn group_files(
         user_config,
         project_config,
         scope_root,
+        ..
     } = inputs;
     let mut sets = group_only_with(files, registry.alias_table());
     let (file_overrides, mut file_allow) = match project_config {
@@ -105,7 +108,7 @@ pub(crate) fn group_files(
     file_scopes.index(files);
     // Note PT: a file a glob names counts even when it gets no settings (a skipped DDS, an unread image).
     if file_scopes.globs.is_some() {
-        for f in files {
+        for f in files.iter() {
             file_scopes.note_globs(f);
         }
     }
@@ -150,10 +153,12 @@ pub(crate) fn group_files(
         project_config,
         &file_scopes,
     );
-    let typed: BTreeSet<usize> = (0..files.len())
+    let mut typed: BTreeSet<usize> = (0..files.len())
         .filter(|&i| is_typed(&ctx, &files[i], hand[i]))
         .collect();
     // The skeleton keeps the grouping before the joins, so a patch can rerun them (fast re-plan).
+    let mut membership =
+        crate::shader_groups::Membership::start(inputs, files, &mut sets, &hand, &typed);
     let grouped = sets.clone();
     drop_typed_roles(&mut sets, files, &typed);
     let explicit = pre_edit_shaders(req, &sets);
@@ -164,20 +169,48 @@ pub(crate) fn group_files(
         &ctx,
         &hand,
         &explicit,
+        membership
+            .as_ref()
+            .map(|m| move |key: &str| m.contains(key)),
     );
+    let pre_groups = membership.as_ref().map(|m| m.chosen.clone());
     let joined = sets.clone();
-    let stale = crate::sets::apply_set_edits(
+    let mut changes = crate::sets::Changes::default();
+    let stale = crate::sets::edit_members(
         &mut sets,
         files,
         scope_root,
         &req.output_root,
         registry.alias_table(),
         &req.set_edits,
+        membership.as_ref().map(|_| &mut changes),
     );
-    // A touched set's suffixes were rebuilt from its members' names.
-    drop_typed_roles(&mut sets, files, &typed);
-    // Note HG2: decided on the edited sets, so a created or renamed set is shared by the same rule.
+    if let Some(m) = membership.as_mut().filter(|_| !changes.touched.is_empty()) {
+        let released = m.edited(&mut sets, files, inputs, changes, &grouped, &joined);
+        if !released.is_empty() {
+            let (picks, _) = explicit_shaders(req, &sets);
+            join_companions(
+                &mut sets,
+                files,
+                registry.alias_table(),
+                &ctx,
+                &picks,
+                Some(|key: &str| {
+                    m.contains(key)
+                        || !(released.contains(key)
+                            || key
+                                .strip_suffix("_detail")
+                                .is_some_and(|base| released.contains(base))
+                            || key
+                                .strip_suffix("_wet")
+                                .is_some_and(|base| released.contains(base)))
+                }),
+            );
+        }
+    }
     let (explicit, stale_shaders) = explicit_shaders(req, &sets);
+    file_scopes.groups = membership.and_then(|m| m.finish(&mut sets, files, &explicit, &mut typed));
+    drop_typed_roles(&mut sets, files, &typed);
     if target == Target::Cs {
         crate::group::mark_shared_skin(&mut sets, files, registry.alias_table(), &explicit);
     }
@@ -190,6 +223,7 @@ pub(crate) fn group_files(
             });
     }
     Ok(Grouping {
+        pre_groups,
         hand,
         typed,
         grouped,
@@ -258,6 +292,20 @@ pub(crate) fn waiting_images(
 ) -> BTreeSet<PathBuf> {
     let mut waits = BTreeSet::new();
     for set in sets {
+        if let Some(group) = ctx.files.group(&set.key) {
+            for &i in &set.members {
+                let f = &files[i];
+                if group.slot(f).is_none()
+                    && f.kind.is_image()
+                    && !typed.contains(&i)
+                    && (matches!(hand[i], Some(crate::helper::HelperRole::Raw(_)))
+                        || pack::plan::raw_role(f).is_some())
+                {
+                    waits.insert(f.path.clone());
+                }
+            }
+            continue;
+        }
         let mut predicted = set.clone();
         let skin_fuzz = skin_fuzz(ctx, set, files);
         predict_suffixes(&mut predicted, skin_fuzz, target, false, files, typed, hand);
@@ -308,6 +356,7 @@ pub(crate) fn untyped_fuzz_map(ctx: &ResolveCtx, f: &InputFile) -> bool {
 // borrowing set (TK1). Revisit when one file can have two jobs (F10).
 pub(super) fn pbr_read_fuzz(ctx: &ResolveCtx, set: &TextureSet, files: &[InputFile]) -> bool {
     ctx.target == Target::Cs
+        && ctx.files.group(&set.key).is_none()
         && pack::plan::pbr_f_members(ctx, set, files).next().is_none()
         && set
             .members
@@ -401,11 +450,29 @@ pub(crate) fn join_members(
     aliases: &BTreeMap<String, String>,
     ctx: &ResolveCtx,
     hand: &[Option<crate::helper::HelperRole>],
-    explicit: &BTreeMap<String, Shader>,
+    explicit: &BTreeMap<String, SetShader>,
+    hold: Option<impl Fn(&str) -> bool>,
 ) {
     // Note DY: a hand-set helper with no recognised suffix (`x_mask`) joins set `x` when it exists.
     crate::group::join_helpers(sets, files, aliases, |i| {
         hand[i].is_some_and(|r| r != crate::helper::HelperRole::NotHelper)
+    });
+    // A group can be neither the source nor the host of a built-in companion join.
+    join_companions(sets, files, aliases, ctx, explicit, hold);
+}
+
+fn join_companions(
+    sets: &mut Vec<TextureSet>,
+    files: &[InputFile],
+    aliases: &BTreeMap<String, String>,
+    ctx: &ResolveCtx,
+    explicit: &BTreeMap<String, SetShader>,
+    hold: Option<impl Fn(&str) -> bool>,
+) {
+    let protected = hold.map(|skip| {
+        let (held, regular): (Vec<_>, Vec<_>) = sets.drain(..).partition(|s| skip(&s.key));
+        *sets = regular;
+        held
     });
     // Final review I3 (DECISIONS Note R): `x_wet` joins set `x` as its skin `_wet` member only on cs and only
     // when `x` is Advanced skin. Before set edits, so they see the joined set like any automatic one.
@@ -422,6 +489,10 @@ pub(crate) fn join_members(
     }
     // Note GW1: `x_detail_n` joins any detail host, on every target (Landscape is on both).
     join_detail_n(sets, files, aliases, detail_host(ctx, files, explicit));
+    if let Some(held) = protected {
+        sets.extend(held);
+        sets.sort_by(|a, b| a.key.cmp(&b.key));
+    }
 }
 
 /// Note GW1: a set takes the detail names `_detail`, `_detailnorm` and `_detail_n` as one map when it is an Advanced skin
@@ -431,15 +502,18 @@ pub(crate) fn join_members(
 pub(super) fn detail_host<'a>(
     ctx: &'a ResolveCtx<'a>,
     files: &'a [InputFile],
-    explicit: &'a BTreeMap<String, Shader>,
+    explicit: &'a BTreeMap<String, SetShader>,
 ) -> impl Fn(&TextureSet) -> bool + 'a {
     move |s| {
+        if ctx.files.group(&s.key).is_some() {
+            return false;
+        }
         let first = s.members.first().map(|&i| &files[i]);
         first.is_some_and(|f| {
             (ctx.target == Target::Cs && pack::plan::set_is_advanced_skin(ctx, s, f))
                 || crate::suggest::landscape_path(&f.game_path)
         }) || matches!(
-            explicit.get(&s.key),
+            explicit.get(&s.key).and_then(SetShader::builtin),
             Some(Shader::Landscape | Shader::PbrLandscape)
         )
     }
@@ -519,7 +593,7 @@ const SHADER_INDEX_FROM: usize = 8;
 pub(crate) fn explicit_shaders(
     req: &BatchRequest,
     sets: &[TextureSet],
-) -> (BTreeMap<String, Shader>, Vec<String>) {
+) -> (BTreeMap<String, SetShader>, Vec<String>) {
     match_shaders(
         &req.output_root,
         sets.iter().map(|s| &s.key),
@@ -532,16 +606,12 @@ pub(crate) fn explicit_shaders(
 pub fn match_shaders<'a>(
     root: &Path,
     keys: impl ExactSizeIterator<Item = &'a String> + Clone,
-    saved: &BTreeMap<String, Shader>,
+    saved: &BTreeMap<String, SetShader>,
     overrides: &[SetOverride],
-) -> (BTreeMap<String, Shader>, Vec<String>) {
-    let gui = saved.iter().map(|(k, s)| (k, *s, false));
+) -> (BTreeMap<String, SetShader>, Vec<String>) {
+    let gui = saved.iter().map(|(k, s)| (k, s.clone(), false));
     let cli = overrides.iter().filter_map(|o| match &o.scope {
-        Scope::Set(id) => Some((
-            id,
-            serde_json::from_value::<Shader>(o.value.clone()).ok()?,
-            true,
-        )),
+        Scope::Set(id) => Some((id, o.value.as_str()?.parse::<SetShader>().ok()?, true)),
         _ => None,
     });
     let choices: Vec<_> = gui.chain(cli).collect();
@@ -568,7 +638,7 @@ pub fn match_shaders<'a>(
         let folded = crate::sets::fold_id(id);
         if let Some(by_id) = &by_id {
             for &key in by_id.get(&folded).into_iter().flatten() {
-                out.insert(key.clone(), shader);
+                out.insert(key.clone(), shader.clone());
                 hit = true;
             }
         } else {
@@ -576,7 +646,7 @@ pub fn match_shaders<'a>(
                 visit!(ExplicitShaders, 1);
                 let own = crate::sets::fold_id(&crate::sets::set_id(root, key));
                 if own == folded {
-                    out.insert(key.clone(), shader);
+                    out.insert(key.clone(), shader.clone());
                     hit = true;
                 }
             }
@@ -585,7 +655,7 @@ pub fn match_shaders<'a>(
             let tail = format!("/{}", crate::sets::fold_id(id));
             visit!(ExplicitShaders, keys.len());
             for key in keys.clone().filter(|k| k.ends_with(&tail)) {
-                out.insert(key.clone(), shader);
+                out.insert(key.clone(), shader.clone());
                 hit = true;
             }
         }
@@ -606,7 +676,7 @@ pub fn match_shaders<'a>(
 pub(crate) fn pre_edit_shaders(
     req: &BatchRequest,
     sets: &[TextureSet],
-) -> BTreeMap<String, Shader> {
+) -> BTreeMap<String, SetShader> {
     let (mut out, _) = explicit_shaders(req, sets);
     let root = &req.output_root;
     let renames: Vec<_> = req
@@ -639,8 +709,8 @@ pub(crate) fn pre_edit_shaders(
                 shares: vec![],
             };
             let (found, _) = explicit_shaders(req, std::slice::from_ref(&renamed));
-            if let Some(&shader) = found.get(&renamed.key) {
-                out.insert(s.key.clone(), shader);
+            if let Some(shader) = found.get(&renamed.key) {
+                out.insert(s.key.clone(), shader.clone());
             }
         }
     }
@@ -782,14 +852,10 @@ mod tests {
     fn scanning_explicit_shaders(
         req: &BatchRequest,
         sets: &[TextureSet],
-    ) -> (BTreeMap<String, Shader>, Vec<String>) {
-        let gui = req.set_shaders.iter().map(|(k, s)| (k, *s, false));
+    ) -> (BTreeMap<String, SetShader>, Vec<String>) {
+        let gui = req.set_shaders.iter().map(|(k, s)| (k, s.clone(), false));
         let cli = req.overrides.iter().filter_map(|o| match &o.scope {
-            Scope::Set(id) => Some((
-                id,
-                serde_json::from_value::<Shader>(o.value.clone()).ok()?,
-                true,
-            )),
+            Scope::Set(id) => Some((id, o.value.as_str()?.parse::<SetShader>().ok()?, true)),
             _ => None,
         });
         let mut out = BTreeMap::new();
@@ -801,7 +867,7 @@ mod tests {
                 if crate::sets::same_id(&crate::sets::set_id(&req.output_root, &s.key), id)
                     || (tail_match && !id.contains('/') && s.key.ends_with(&tail))
                 {
-                    out.insert(s.key.clone(), shader);
+                    out.insert(s.key.clone(), shader.clone());
                     hit = true;
                 }
             }
@@ -814,7 +880,10 @@ mod tests {
 
     fn shader_req(gui: &[(&str, Shader)], cli: &[&str]) -> BatchRequest {
         let mut req = BatchRequest::new(vec![], PathBuf::from("out"), Target::Cs);
-        req.set_shaders = gui.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+        req.set_shaders = gui
+            .iter()
+            .map(|(k, s)| (k.to_string(), (*s).into()))
+            .collect();
         req.overrides = cli
             .iter()
             .map(|s| crate::overrides::parse_set(s).unwrap())

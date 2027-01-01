@@ -17,7 +17,7 @@ use crate::pack::plan::{key_clashes, key_refused, pack_keys, project_base, raw_r
 use crate::policy::{subtype_override, JobStatus, ResolveCtx};
 use crate::presets::ReadAs;
 use crate::sets::{set_id, SetEdit};
-use crate::shader::Shader;
+use crate::shader::SetShader;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -73,6 +73,9 @@ pub struct Regrouped {
     pub own: BTreeMap<String, String>,
     /// The automatic sets by id, before any set edit.
     pub auto: Vec<(String, TextureSet)>,
+    /// Slot endings after regrouping, by on-disk file. A file can leave or join
+    /// a group when the user changes even one other input name.
+    pub group_endings: BTreeMap<String, String>,
     /// The sets by id.
     pub sets: Vec<(String, TextureSet)>,
 }
@@ -415,7 +418,17 @@ impl Skeleton {
                         return Err(NeedsFull(DIFFUSE_CHANGE));
                     }
                 }
-                if is_typed(&new_ctx, f, hand) {
+                let slot = set.and_then(|s| p.file_scopes.group(&s.key)?.slot(f));
+                let now_typed =
+                    is_typed(&new_ctx, f, hand) || (slot.is_some() && raw_role(f).is_some());
+                // An unclaimed ingredient can become a real map (or vice versa), changing
+                // which groups fit, including sets that previously matched none.
+                if now_typed != typed.contains(&i)
+                    && p.rules.as_ref().is_some_and(|r| !r.groups.is_empty())
+                {
+                    return Err(NeedsFull(MEMBERSHIP_CHANGE));
+                }
+                if now_typed {
                     typed.insert(i);
                 } else {
                     typed.remove(&i);
@@ -453,14 +466,20 @@ impl Skeleton {
             let mut joined = p.grouped.to_vec();
             drop_typed_roles(&mut joined, &p.files, &typed);
             let explicit = pre_edit_shaders(&next.prepared.req, &joined);
+            // This is the pre-edit join. Skin and detail checks must not see the final picks either.
+            let final_groups = next.prepared.file_scopes.groups.take();
             join_members(
                 &mut joined,
                 &p.files,
                 p.registry.alias_table(),
-                &new_ctx,
+                &next.prepared.ctx(),
                 &p.hand,
                 &explicit,
+                p.pre_groups
+                    .as_ref()
+                    .map(|held| move |key: &str| held.contains_key(key)),
             );
+            next.prepared.file_scopes.groups = final_groups;
             let same = |a: &TextureSet, b: &TextureSet| {
                 a.key == b.key && a.members == b.members && a.shared_skin == b.shared_skin
             };
@@ -493,6 +512,9 @@ impl Skeleton {
             .collect();
         n.typed = Arc::new(typed);
         for s in flipped {
+            if n.file_scopes.group(&n.sets[s as usize].key).is_some() {
+                continue;
+            }
             refresh_suffixes(
                 &mut Arc::make_mut(&mut n.sets)[s as usize],
                 &n.files,
@@ -504,7 +526,12 @@ impl Skeleton {
         for &s in &hit_sets {
             let mut set = n.sets[s as usize].clone();
             let (explicit, _) = explicit_shaders(&n.req, std::slice::from_ref(&set));
-            let complex = explicit.get(&set.key) == Some(&crate::shader::Shader::ComplexMaterial);
+            let complex = explicit
+                .get(&set.key)
+                .is_some_and(|s| *s == crate::shader::Shader::ComplexMaterial);
+            if ctx.files.group(&set.key).is_some() {
+                continue;
+            }
             let skin_fuzz = skin_fuzz(&ctx, &set, &n.files);
             predict_suffixes(
                 &mut set, skin_fuzz, n.target, complex, &n.files, &n.typed, &n.hand,
@@ -536,7 +563,7 @@ impl Skeleton {
         &self,
         inputs: &BTreeMap<String, ReadAs>,
         set_edits: Vec<SetEdit>,
-        set_shaders: BTreeMap<String, Shader>,
+        set_shaders: BTreeMap<String, SetShader>,
     ) -> Result<Regrouped, EngineError> {
         let p = &self.prepared;
         let own = p.project_config.as_ref().map(|c| &c.inputs);
@@ -573,8 +600,9 @@ impl Skeleton {
                 user_config: p.user_config.as_deref(),
                 project_config: p.project_config.as_ref(),
                 scope_root: root,
+                no_set: &crate::sets::no_set_paths(&files, root, &req.set_edits),
             },
-            &files,
+            &mut files,
         )?;
         Ok(self.regrouped(&files, g.joined, g.sets, &g.file_scopes))
     }
@@ -592,7 +620,20 @@ impl Skeleton {
         let rel = |f| root.and_then(|r| project_rel(r, f)).unwrap_or_default();
         let rels: Vec<String> = files.iter().map(rel).collect();
         let own = scopes.own_diffuses.iter();
+        let mut group_endings = BTreeMap::new();
+        if scopes.groups.is_some() {
+            for set in &sets {
+                if let Some(g) = scopes.group(&set.key) {
+                    for &i in &set.members {
+                        if let Some(slot) = g.slot(&files[i]) {
+                            group_endings.insert(rels[i].clone(), slot.suffix.clone());
+                        }
+                    }
+                }
+            }
+        }
         Regrouped {
+            group_endings,
             bases: rels
                 .iter()
                 .zip(files)
@@ -646,6 +687,9 @@ fn partner_groups(p: &Prepared) -> Vec<BTreeSet<String>> {
     // an edit can make or unmake a face; an untagged output named like the base clashes with the merged cube.
     let mut cube: HashMap<(String, String), (bool, BTreeSet<String>)> = HashMap::new();
     for set in p.sets.iter() {
+        if p.file_scopes.group(&set.key).is_some() {
+            continue;
+        }
         for &m in &set.members {
             let out = &p.files[m].output;
             let Some(stem) = out.file_stem().and_then(|s| s.to_str()) else {
@@ -858,8 +902,10 @@ mod tests {
             from: "dir/cave".into(),
             to: "dir/grotto".into(),
         });
-        next.set_shaders
-            .insert("dir/grotto".into(), Shader::AdvancedSkin);
+        next.set_shaders.insert(
+            "dir/grotto".into(),
+            crate::shader::Shader::AdvancedSkin.into(),
+        );
         let other = regroups_as(&s, &next);
         let set = |id: &str| {
             let at = other.sets.iter().find(|(i, _)| i == id);
@@ -1130,7 +1176,7 @@ mod tests {
             .prepared
             .req
             .set_shaders
-            .insert("dir/w".into(), crate::shader::Shader::AdvancedSkin);
+            .insert("dir/w".into(), crate::shader::Shader::AdvancedSkin.into());
         assert_eq!(
             shaded
                 .patch(&[(
@@ -1163,7 +1209,7 @@ mod tests {
             }
             fx.req
                 .set_shaders
-                .insert("dir/y".into(), crate::shader::Shader::AdvancedSkin);
+                .insert("dir/y".into(), crate::shader::Shader::AdvancedSkin.into());
             fx.req.set_edits = edits;
             let s = skeleton(&fx.req);
             let (next, _) = s
@@ -1232,7 +1278,7 @@ mod tests {
                 r.file_allow.entry(k.into()).or_default().insert(c);
                 r.pinned_files.insert(k.into());
                 r.set_shaders
-                    .insert(format!("set{i}"), crate::shader::Shader::Pbr);
+                    .insert(format!("set{i}"), crate::shader::Shader::Pbr.into());
             }
             let text = if order[0] == 0 {
                 "[defaults]\nmips.filter = \"kaiser\"\nalpha.policy = \"cutout\"\n"

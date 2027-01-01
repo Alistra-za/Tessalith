@@ -534,7 +534,10 @@ fn a_pbr_grass_set_shows_the_approximation_badge() {
     assert!(h.query_by_label(GRASS_APPROX).is_none());
     let d = tempfile::tempdir().unwrap();
     let mut m = rock_selected(d.path());
-    m.set_shader("landscape/rock01", Some(engine::shader::Shader::PbrGrass));
+    m.set_shader(
+        "landscape/rock01",
+        Some(engine::shader::Shader::PbrGrass.into()),
+    );
     assert!(m.wait_idle(Duration::from_secs(60)));
     let mut h = harness(m, SetPreview::new(None, DEFAULT_CAP));
     settle(&mut h);
@@ -552,7 +555,9 @@ fn the_approximation_badge_follows_the_shader_in_the_same_preview() {
         (engine::shader::Shader::PbrGrass, true),
         (engine::shader::Shader::Pbr, false),
     ] {
-        h.state_mut().0.set_shader("landscape/rock01", Some(shader));
+        h.state_mut()
+            .0
+            .set_shader("landscape/rock01", Some(shader.into()));
         assert!(h.state_mut().0.wait_idle(Duration::from_secs(60)));
         std::thread::sleep(THROTTLE);
         settle(&mut h);

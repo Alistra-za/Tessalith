@@ -89,7 +89,7 @@ fn unread(m: &AppModel) -> bool {
 }
 
 fn pick(m: &mut AppModel, shader: Option<Shader>) {
-    m.set_shader(SET, shader);
+    m.set_shader(SET, shader.map(Into::into));
     idle(m);
 }
 
@@ -130,7 +130,7 @@ fn advanced_skin_after_a_shared_fuzz_map_changes_the_recorded_diffuse() {
     let before = texts(&m);
     let steps = m.history.undo.len();
 
-    m.set_shader(SET, Some(Shader::AdvancedSkin));
+    m.set_shader(SET, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert_eq!(written(&m, DIFFUSE), Some(json!("skin_albedo")));
     assert_eq!(planned(&m, DIFFUSE), Subtype::SkinAlbedo);
@@ -729,19 +729,19 @@ fn a_sequence_of_picks_keeps_the_type_from_before_the_first() {
         let mut m = open(&root, accept);
         for (n, (step, want)) in r.steps.iter().enumerate() {
             match step {
-                Pick(s) => m.set_shader(set, *s),
+                Pick(s) => m.set_shader(set, s.map(Into::into)),
                 Quick(a, b) | Through(a, b) => {
-                    m.set_shader(set, *a);
+                    m.set_shader(set, a.map(Into::into));
                     let logged = m.messages.entries().count();
-                    m.set_shader(set, *b);
+                    m.set_shader(set, b.map(Into::into));
                     let views = set_views(&m);
                     let v = views.iter().find(|v| v.id == set).unwrap();
                     let through = matches!(step, Through(..));
-                    let took = v.shader_choice == if through { *b } else { *a };
+                    let took = v.shader_choice == if through { *b } else { *a }.map(Into::into);
                     let waits = m.messages.entries().skip(logged);
                     let waits = waits.filter(|e| e.text == PLAN_WAIT).count();
                     if !took || waits != usize::from(!through) {
-                        let has = v.shader_choice;
+                        let has = &v.shader_choice;
                         failed.push(format!("{} [{n}]: {has:?}, {waits} refusals", r.name));
                     }
                 }
@@ -795,7 +795,7 @@ fn a_pick_writes_no_type_it_cannot_take_back() {
     std::fs::write(root.join("sdc.toml"), "this is = [not toml").unwrap();
     let mut m = open(&root, High);
     let before = texts(&m);
-    m.set_shader("m/rock", PBR);
+    m.set_shader("m/rock", PBR.map(Into::into));
     idle(&mut m);
     assert_eq!(texts(&m), before);
 
@@ -807,7 +807,7 @@ fn a_pick_writes_no_type_it_cannot_take_back() {
     let mut m = open(&root, Off);
     let before = texts(&m);
     let logged = m.messages.entries().count();
-    m.set_shader("m/rock", GLOW);
+    m.set_shader("m/rock", GLOW.map(Into::into));
     idle(&mut m);
     assert_eq!(texts(&m), before);
     let mut said = m.messages.entries().skip(logged);
@@ -827,7 +827,7 @@ fn the_entry_stays_readable_for_an_older_version() {
     std::fs::write(root.join("sdc-project.toml"), sets).unwrap();
     let mut m = open(&root, Off);
     for s in [SKIN, GLOW] {
-        m.set_shader("m/rock", s);
+        m.set_shader("m/rock", s.map(Into::into));
         idle(&mut m);
         let sets = texts(&m).1;
         assert!(sets.contains(others), "{sets}");
@@ -852,7 +852,7 @@ fn a_displaced_own_diffuse_stays_under_a_borrow() {
     });
     idle(&mut m);
     for s in [LAND, PBR, GLOW, AUTO] {
-        m.set_shader("m/rock", s);
+        m.set_shader("m/rock", s.map(Into::into));
         idle(&mut m);
         for f in ["m/rock.png", "o/other.png"] {
             assert_eq!(written(&m, f), Some(json!("diffuse")), "{s:?} {f}");
@@ -888,7 +888,7 @@ fn a_pinned_and_a_borrowed_diffuse_stay() {
     };
     assert_eq!(slot, lent, "premise");
     for s in [Shader::AdvancedSkin, Shader::Glow] {
-        m.set_shader("bake/two", Some(s));
+        m.set_shader("bake/two", Some(s.into()));
         idle(&mut m);
         assert_eq!(written(&m, DIFFUSE), Some(json!("pbr_albedo")), "borrowed");
     }
@@ -1008,12 +1008,12 @@ fn the_row_names_the_member_the_shader_does_not_read() {
         rgb(&root, f, [128, 128, 255]);
     }
     let mut m = open(&root, Off);
-    m.set_shader("m/rock", Some(Shader::Eye));
+    m.set_shader("m/rock", Some(Shader::Eye.into()));
     idle(&mut m);
     set_type(&mut m, "m/rock_n.png", Subtype::Normal);
     let row = extra_row(&m, "rock_n.dds").expect("the second normal");
     assert_eq!(change(&row), Some(("m/rock_n.png", Subtype::Msn)));
-    m.set_shader("m/rock", PBR);
+    m.set_shader("m/rock", PBR.map(Into::into));
     idle(&mut m);
     let row = extra_row(&m, "rock_i.dds").expect("the inner layer");
     assert!(matches!(row.fix, Some(Fix::RemoveMember { .. })));

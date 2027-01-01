@@ -1,9 +1,9 @@
 //! Strict, independent target files (Note XE). Only the caller knows the installation folder.
 
-use crate::config::{Format, Target};
+use crate::config::{Format, Subtype, Target};
 use crate::presets;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::{fs, io, str::FromStr};
@@ -111,11 +111,30 @@ pub enum NewestFormat {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub struct Group {
+    pub order: usize,
+    pub id: Arc<str>,
+    pub name: String,
+    pub slots: Vec<Slot>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Slot {
+    /// Empty means the bare file. Keep the declared spelling for export.
+    pub suffix: String,
+    pub st: Subtype,
+    pub required: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct TargetRules {
     pub id: TargetId,
     pub name: String,
     pub base: Target,
     pub newest_format: NewestFormat,
+    pub groups: Vec<Arc<Group>>,
+    pub(crate) endings: Vec<(String, BTreeMap<usize, usize>)>,
+    pub(crate) group_ids: BTreeMap<Arc<str>, usize>,
     // Window write guard. Even a comment-only edit belongs to a new review.
     source_hash: [u8; 32],
 }
@@ -380,6 +399,26 @@ struct Document {
     name: Spanned<String>,
     based_on: Spanned<String>,
     newest_format: Spanned<String>,
+    #[serde(default)]
+    group: Vec<GroupFile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, expecting = "a [[group]] table")]
+struct GroupFile {
+    id: Spanned<String>,
+    name: Spanned<String>,
+    slots: Spanned<Vec<SlotFile>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, expecting = "a slot with suffix and type")]
+struct SlotFile {
+    suffix: Spanned<String>,
+    #[serde(rename = "type")]
+    st: Spanned<String>,
+    #[serde(default)]
+    required: bool,
 }
 
 fn line(text: &str, start: usize) -> usize {
@@ -396,12 +435,105 @@ fn syntax(e: &toml::de::Error) -> String {
     } else if let Some(field) = message.strip_prefix("missing field ") {
         format!("Add {field} to this file.")
     } else if message.contains("expected a string") {
-        "Use quoted text for name, based_on and newest_format.".into()
+        "Use quoted text for name, based_on, newest_format, id, suffix and type.".into()
+    } else if message.contains("expected a sequence") {
+        "Start each group with [[group]] and put its slots in a list, slots = [{ ... }].".into()
+    } else if message.contains("expected a boolean") {
+        "Set required to true or false without quotes.".into()
     } else if message.contains("expected i64") {
         "Set schema_version = 1 without quotes.".into()
     } else {
         format!("Fix the TOML here. {message}")
     }
+}
+
+fn read_groups(
+    source: &str,
+    groups: Vec<GroupFile>,
+    rules: &mut TargetRules,
+) -> Result<Vec<Arc<Group>>, Problem> {
+    use crate::policy::{availability_with, Availability};
+
+    let at = |span: std::ops::Range<usize>, why| (Some(line(source, span.start)), why);
+    let mut result = Vec::with_capacity(groups.len());
+    for group in groups {
+        let id = group.id.get_ref();
+        let crate::shader::SetShader::Group(id) = id
+            .parse()
+            .map_err(|why: &str| at(group.id.span(), why.to_owned()))?
+        else {
+            return Err(at(
+                group.id.span(),
+                format!("A built-in shader uses '{id}'. Choose another group id."),
+            ));
+        };
+        if rules.group_ids.insert(id.clone(), result.len()).is_some() {
+            return Err(at(
+                group.id.span(),
+                format!("Another group uses '{id}'. Choose a different id."),
+            ));
+        }
+        if group.name.get_ref().trim().is_empty() {
+            return Err(at(
+                group.name.span(),
+                format!("Give group '{id}' a name to show in the window."),
+            ));
+        }
+        let mut endings = BTreeSet::new();
+        let mut slots = Vec::with_capacity(group.slots.get_ref().len());
+        let span = group.slots.span();
+        for slot in group.slots.into_inner() {
+            let suffix = slot.suffix.get_ref();
+            if !suffix.is_empty()
+                && (suffix.len() == 1
+                    || !suffix.starts_with('_')
+                    || !suffix
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            {
+                let why = "Use suffix = \"\" for the bare file, or put one or more letters A-Z, a-z, digits or _ after the first _.";
+                return Err(at(slot.suffix.span(), why.into()));
+            }
+            if !endings.insert(suffix.to_ascii_lowercase()) {
+                let why = format!("Group '{id}' already uses suffix '{suffix}'. Choose a different ending. Case doesn't count.");
+                return Err(at(slot.suffix.span(), why));
+            }
+            let ty = slot.st.get_ref();
+            let Some(st) = Subtype::from_id(ty) else {
+                let why = format!(
+                    "Unknown type '{ty}'. Use a texture type such as 'diffuse' or 'normal'."
+                );
+                return Err(at(slot.st.span(), why));
+            };
+            if availability_with(rules.base, st, Some(rules)) != Availability::Available {
+                return Err(at(
+                    slot.st.span(),
+                    format!(
+                        "{} cannot use '{ty}'. Choose a type available in this mode.",
+                        rules.name
+                    ),
+                ));
+            }
+            slots.push(Slot {
+                suffix: slot.suffix.into_inner(),
+                st,
+                required: slot.required,
+            });
+        }
+        if !slots.iter().any(|s| s.required) {
+            return Err(at(
+                span,
+                format!("Give group '{id}' at least one slot with required = true."),
+            ));
+        }
+        result.push(Arc::new(Group {
+            order: result.len(),
+            id,
+            name: group.name.into_inner(),
+            slots,
+        }));
+    }
+    Ok(result)
 }
 
 fn parse(id: TargetId, source: &str) -> Result<TargetRules, Problem> {
@@ -450,13 +582,19 @@ fn parse(id: TargetId, source: &str) -> Result<TargetRules, Problem> {
             ))
         }
     };
-    Ok(TargetRules {
+    let mut rules = TargetRules {
         id,
         name: raw.name.into_inner(),
         base,
         newest_format,
+        groups: Vec::new(),
+        group_ids: BTreeMap::new(),
+        endings: Default::default(),
         source_hash: Sha256::digest(source).into(),
-    })
+    };
+    rules.groups = read_groups(text, raw.group, &mut rules)?;
+    rules.index_groups();
+    Ok(rules)
 }
 
 #[cfg(test)]

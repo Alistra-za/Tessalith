@@ -725,9 +725,9 @@ fn a_rename_is_not_saved_by_half_beside_a_file_that_cannot_be_replaced() {
         });
         idle(m);
     };
-    step(&mut m, "y.png", engine::shader::Shader::Default);
+    step(&mut m, "y.png", engine::shader::Shader::Default.into());
     m.save().unwrap();
-    step(&mut m, "z.png", engine::shader::Shader::Pbr);
+    step(&mut m, "z.png", engine::shader::Shader::Pbr.into());
     let files = ["sdc.toml", "sdc-project.toml"].map(|f| d.path().join(f));
     let on_disk = || {
         files

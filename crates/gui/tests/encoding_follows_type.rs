@@ -46,7 +46,7 @@ fn grass_with(dir: &std::path::Path, e: Option<(Format, ColorTag)>) -> (AppModel
         .find(|v| v.members.iter().any(|k| k == KEY))
         .expect("the set")
         .id;
-    m.set_shader(&set, Some(Shader::ComplexGrass));
+    m.set_shader(&set, Some(Shader::ComplexGrass.into()));
     idle(&mut m);
     assert_eq!(job_of(&m).profile.subtype, Subtype::ComplexGrass);
     if let Some((f, t)) = e {
@@ -65,7 +65,7 @@ fn switching_grass_to_pbr_resets_a_linear_albedo_and_says_so() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, set) = grass_with(d.path(), Some(LINEAR));
     assert_eq!(file(&m, "format"), Some(json!("bc7")));
-    m.set_shader(&set, Some(Shader::Pbr));
+    m.set_shader(&set, Some(Shader::Pbr.into()));
     idle(&mut m);
     let p = job_of(&m).profile;
     assert_ne!(p.subtype, Subtype::ComplexGrass);
@@ -146,7 +146,7 @@ fn one_undo_restores_the_type_and_the_cleared_encoding() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, set) = grass_with(d.path(), Some(LINEAR));
     let steps = m.history.undo.len();
-    m.set_shader(&set, Some(Shader::Pbr));
+    m.set_shader(&set, Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(file(&m, "format"), None);
     assert_eq!(
@@ -172,7 +172,7 @@ fn the_cleanup_costs_one_extra_plan() {
         let d = tempfile::tempdir().unwrap();
         let (mut m, set) = grass_with(d.path(), e);
         let g = m.generation();
-        m.set_shader(&set, Some(Shader::Pbr));
+        m.set_shader(&set, Some(Shader::Pbr.into()));
         idle(&mut m);
         m.generation() - g
     };
@@ -273,7 +273,7 @@ fn the_verdict_clears_or_pins() {
 fn undo_after_the_encoding_cleanup_names_the_step_that_caused_it() {
     let d = tempfile::tempdir().unwrap();
     let (mut m, set) = grass_with(d.path(), Some(LINEAR));
-    m.set_shader(&set, Some(Shader::Pbr));
+    m.set_shader(&set, Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(file(&m, "format"), None, "the cleanup ran");
     // The cleanup folded into the Shader step: no step of its own.
@@ -605,7 +605,7 @@ fn a_cleared_format_is_an_info_row_with_undo() {
     use sdc_gui::model::bottom::{counts_as_ready_problem, problems, At, Fix, Level};
     let d = tempfile::tempdir().unwrap();
     let (mut m, set) = grass_with(d.path(), Some(LINEAR));
-    m.set_shader(&set, Some(Shader::Pbr));
+    m.set_shader(&set, Some(Shader::Pbr.into()));
     idle(&mut m);
     // Note FC1's "types set automatically" row is the opening's, not this edit's. The fixture's PACK-DEFAULTED notes
     // are Info rows too (review E2); the cleared format's row has no code.

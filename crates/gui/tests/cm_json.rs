@@ -313,7 +313,7 @@ fn the_card_shows_for_complex_m_sets_on_both_targets_and_hides_otherwise() {
         "a plain env mask under the Envmap shader"
     );
     let bolt = set_id(&m, "m/bolt");
-    m.set_shader(&bolt, Some(Shader::ComplexMaterial));
+    m.set_shader(&bolt, Some(Shader::ComplexMaterial.into()));
     idle(&mut m);
     assert_eq!(cm_members(&m, &view(&m, "m/bolt")), [BOLT_M]);
     m.set_shader(&bolt, None);
@@ -376,7 +376,7 @@ fn a_packed_complex_m_gets_its_json_next_to_the_packed_output() {
     }
     let mut m = open(d.path(), Target::Vanilla);
     let steel = set_id(&m, "p/steel");
-    m.set_shader(&steel, Some(Shader::ComplexMaterial));
+    m.set_shader(&steel, Some(Shader::ComplexMaterial.into()));
     idle(&mut m);
     let r = rels(&m);
     assert!(r.contains(&ok("steel_m", "p/steel_m.json")), "{r:?}");
@@ -914,7 +914,7 @@ fn env_mask_members_and_bad_keys_warn_and_a_vanilla_complex_m_does_not() {
     let d = tempfile::tempdir().unwrap();
     let mut m = fixture(d.path(), Target::Cs);
     let bolt = set_id(&m, "m/bolt");
-    m.set_shader(&bolt, Some(Shader::ComplexMaterial));
+    m.set_shader(&bolt, Some(Shader::ComplexMaterial.into()));
     idle(&mut m);
     let w = warns(&m, &view(&m, "m/bolt"));
     assert!(

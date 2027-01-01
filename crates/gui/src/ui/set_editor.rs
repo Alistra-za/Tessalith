@@ -555,6 +555,9 @@ pub fn draw(
     }
     let out = area.show(ui, |ui| {
         head(ui, model, v, view);
+        if v.is_group() {
+            ui.label("This shader group has no 3D preview, JSON files or mesh lookup.");
+        }
         outputs(ui, model, v);
         // The skin `_wet` and `_detail_n` cards belong to an Advanced skin set only.
         let cells = editor_cells(v);
@@ -573,17 +576,23 @@ pub fn draw(
         ui.add_space(6.0);
         // A2: a normal button, not stretched across the justified column.
         ui.horizontal(|ui| {
-            ui.add_enabled_ui(editable, |ui| {
+            ui.add_enabled_ui(editable && !v.is_group(), |ui| {
                 if ui.button("Slot commands…").clicked() {
                     cmds.open = Some(v.id.clone());
                 }
             })
             .response
-            .on_disabled_hover_text(&why);
+            .on_disabled_hover_text(if v.is_group() {
+                crate::model::sets::GROUP_SLOTS
+            } else {
+                &why
+            });
         });
         under_grid(ui, v);
         ui.add_space(6.0);
-        tabs(ui, model, v, view.noise_uv);
+        if !v.is_group() {
+            tabs(ui, model, v, view.noise_uv);
+        }
     });
     #[cfg(feature = "test-hooks")]
     ui.data_mut(|d| {
@@ -818,8 +827,9 @@ fn outputs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
                     kind,
                     item,
                     member_name,
+                    kind.and_then(|k| v.group_title(k)),
                     v.rfaos,
-                    v.shader.as_ref().map(|s| s.shader),
+                    v.shader.as_ref().map(|s| &s.shader),
                 ));
                 let line = super::paint_cached(ui.ctx(), key, || {
                     #[cfg(feature = "test-hooks")]
@@ -1425,7 +1435,7 @@ struct SlotRow<'a> {
     /// Review E1: what the exported JSON carries. A linked texture belongs to the other set, so a `Linked` row has no
     /// item: no thumbnail, format, alpha or status of its own, and no row to reveal.
     shown: SlotShown<'a>,
-    title: &'static str,
+    title: &'a str,
     item_key: Option<&'a str>,
     item: Option<&'a TextureItem>,
     /// The set a borrowed file comes from.
@@ -1475,7 +1485,10 @@ impl<'a> SlotRow<'a> {
 
     /// The row's Size and Format: named for the slot.
     fn names(&self) -> CellNames<'a> {
-        let slot = self.cell.kind.label();
+        let slot = self
+            .v
+            .group_title(self.cell.kind)
+            .unwrap_or_else(|| self.cell.kind.label());
         CellNames {
             id: (&self.v.id, slot),
             name: slot,
@@ -1519,7 +1532,7 @@ fn row(
     };
     let ([size_w, alpha_w, format_w, format_base_w], status_w) = match room.shape {
         RowShape::Line => {
-            slot_w = title_cell(ui, s, (!room.wide).then_some(SLOT_W));
+            slot_w = title_cell(ui, s, (!room.wide || s.v.is_group()).then_some(SLOT_W));
             thumbnail(ui, s, thumbs, acts);
             ui.vertical(|ui| {
                 ui.set_width(room.file_w);
@@ -2578,7 +2591,7 @@ fn slot_menu(
     acts: &mut Vec<Act>,
 ) {
     // The XPMF maps have no slot commands, lock or borrow: no menu.
-    if slot.slot_number().is_none() {
+    if !matches!(slot, SlotKind::Group(..)) && slot.slot_number().is_none() {
         return;
     }
     resp.context_menu(|ui| {

@@ -1287,8 +1287,7 @@ fn share_drift(m: &AppModel, views: &[sets::SetView]) -> Vec<Problem> {
     use sets::{SlotFill::Borrowed, SlotKind};
 
     let mut out = Vec::new();
-    let Some(doc) = &m.sets_doc else { return out };
-    let lines = doc.entries();
+    let lines = m.active_entries();
     if !lines.iter().any(|e| !e.borrow.is_empty())
         || !views.iter().any(|v| {
             v.json
@@ -1757,6 +1756,11 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             };
             // Review E10: Go to set outlines the slot the missing map goes in.
             let target = match w.code {
+                Code::ShaderMissingMap if v.is_group() => w.data["group_slot"]
+                    .as_u64()
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| v.group_kind(i))
+                    .map(SlotTarget::Slot),
                 Code::ShaderMissingMap => w.data["map"]
                     .as_str()
                     .and_then(sets::slot_for_shader_map)
@@ -2381,7 +2385,7 @@ fn extra_member(m: &AppModel, v: &sets::SetView, w: &engine::codes::Warning) -> 
         })
     };
     only(named()).or_else(|| {
-        let spec = v.shader.as_ref()?.shader.spec_for(m.target);
+        let spec = v.shader.as_ref()?.shader.builtin()?.spec_for(m.target);
         only(named().filter(|i| {
             let job;
             let map = if let Some(kept) = &i.kept_map {
@@ -2877,7 +2881,11 @@ fn reason(v: &sets::SetView, p: &Problem, drawn: &[sets::SlotKind]) -> Reason {
             if drawn.contains(kind) =>
         {
             Reason {
-                text: format!("no {} (Assign…)", unnested(v.slot_label(*kind))),
+                text: match v.group_suffix(*kind) {
+                    Some("") => "Assign the bare file".into(),
+                    Some(end) => format!("Assign the missing {end} map"),
+                    None => format!("no {} (Assign…)", unnested(v.slot_label(*kind))),
+                },
                 go: ReasonGo::Slot(*kind),
             }
         }

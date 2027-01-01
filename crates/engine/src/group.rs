@@ -714,11 +714,12 @@ pub fn mark_shared_skin(
     sets: &mut [TextureSet],
     files: &[InputFile],
     aliases: &BTreeMap<String, String>,
-    explicit: &BTreeMap<String, crate::shader::Shader>,
+    explicit: &BTreeMap<String, crate::shader::SetShader>,
 ) {
     for s in sets.iter_mut() {
         s.shared_skin = false;
-        if explicit.get(&s.key) != Some(&crate::shader::Shader::AdvancedSkin)
+        if explicit.get(&s.key).and_then(|s| s.builtin())
+            != Some(crate::shader::Shader::AdvancedSkin)
             || s.members.is_empty()
         {
             continue;

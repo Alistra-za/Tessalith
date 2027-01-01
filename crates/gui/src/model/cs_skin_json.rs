@@ -176,7 +176,7 @@ fn build_plan(m: &AppModel) -> Plan {
     }
     let vs = views(m);
     let out_root = m.output_root();
-    for v in vs.iter() {
+    for v in vs.iter().filter(|v| !v.is_group()) {
         let job = |k: &str| m.item(k).and_then(|i| i.job.as_ref());
         let has_skin_member = v
             .members

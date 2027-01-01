@@ -186,7 +186,7 @@ fn wall_with_a_check(dir: &std::path::Path) -> AppModel {
         .expect("the set")
         .id
         .clone();
-    m.set_shader(&id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(&id, Some(engine::shader::Shader::Pbr.into()));
     assert!(m.wait_idle(Duration::from_secs(60)));
     m
 }
@@ -1541,7 +1541,7 @@ fn an_extra_map_beside_a_kept_dds_of_its_name_names_the_other_file() {
     );
     accept_drop(&mut m, "b/wall_msn.png", "a/wall", DropChoice::Move).unwrap();
     support::idle(&mut m);
-    m.set_shader("a/wall", Some(engine::shader::Shader::Eye));
+    m.set_shader("a/wall", Some(engine::shader::Shader::Eye.into()));
     support::idle(&mut m);
     let rows = problems(&m);
     let row = rows
@@ -1564,7 +1564,7 @@ fn a_set_outside_the_export_gives_no_row_that_counts() {
     let mut m = project_with(d.path(), &["a", "b"], &[]);
     std::fs::write(d.path().join("textures/g/b_n.png"), b"not a png").unwrap();
     m.replan();
-    m.set_shader("g/b", Some(engine::shader::Shader::Glow));
+    m.set_shader("g/b", Some(engine::shader::Shader::Glow.into()));
     idle_long(&mut m);
     let counted = |m: &AppModel| -> Vec<String> {
         problems(m)
@@ -1652,7 +1652,7 @@ fn a_kept_dds_renamed_by_an_input_alias_is_the_extra_map() {
         &["a/iron.png", "a/iron_n.png"],
         "[inputs.\"a/foo.dds\"]\nas = \"a/iron_p.dds\"\n",
     );
-    m.set_shader("a/iron", Some(engine::shader::Shader::Default));
+    m.set_shader("a/iron", Some(engine::shader::Shader::Default.into()));
     support::idle(&mut m);
     let rows = problems(&m);
     let row = rows
@@ -1696,7 +1696,7 @@ fn kept_glow_target(dir: &std::path::Path, fuzz: bool) {
     support::idle(&mut m);
     accept_drop(&mut m, "b/wall_g.png", "a/wall", DropChoice::Move).unwrap();
     support::idle(&mut m);
-    m.set_shader("a/wall", Some(engine::shader::Shader::Pbr));
+    m.set_shader("a/wall", Some(engine::shader::Shader::Pbr.into()));
     support::idle(&mut m);
     if fuzz {
         m.decide(

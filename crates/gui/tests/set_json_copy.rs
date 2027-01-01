@@ -29,7 +29,7 @@ fn three_sets(dir: &std::path::Path) -> AppModel {
     let mut m = pbr_opened_plain(dir);
     m.decide(LEAF_FILE, Answer::Subtype(Subtype::PbrAlbedo));
     idle(&mut m);
-    m.set_shader(LEAF, Some(engine::shader::Shader::Pbr));
+    m.set_shader(LEAF, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     m
 }
@@ -254,7 +254,7 @@ fn the_clipboard_survives_opening_another_project() {
     idle(&mut m);
     m.decide(LEAF_FILE, Answer::Subtype(Subtype::PbrAlbedo));
     idle(&mut m);
-    m.set_shader(LEAF, Some(engine::shader::Shader::Pbr));
+    m.set_shader(LEAF, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     assert!(
         is_json_set(&view(&m, LEAF), m.target),
@@ -1060,7 +1060,7 @@ fn a_material_object_alone_takes_glint_rows() {
 fn pbr_grass_takes_no_ignored_key_even_a_mapped_one() {
     let d = tempfile::tempdir().unwrap();
     let mut m = three_sets(d.path());
-    m.set_shader(LEAF, Some(engine::shader::Shader::PbrGrass));
+    m.set_shader(LEAF, Some(engine::shader::Shader::PbrGrass.into()));
     idle(&mut m);
     let v = view(&m, LEAF);
     assert!(is_pbr_grass(&v) && is_json_set(&v, m.target));
@@ -1343,7 +1343,7 @@ fn export_ready(dir: &Path) -> AppModel {
     let mut m = pbr_opened_plain(dir);
     m.decide(LEAF_FILE, Answer::Subtype(Subtype::PbrAlbedo));
     idle(&mut m);
-    m.set_shader(LEAF, Some(engine::shader::Shader::Pbr));
+    m.set_shader(LEAF, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     m.set_field("landscape/leaf_s.png", "subtype", json!("pbr_subsurface"));
     idle(&mut m);

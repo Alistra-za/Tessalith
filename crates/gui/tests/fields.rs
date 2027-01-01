@@ -1501,7 +1501,10 @@ fn a_bc5_format_write_is_kept_on_a_pbr_normal_only() {
 
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
-    m.set_shader("landscape/rock01", Some(engine::shader::Shader::Default));
+    m.set_shader(
+        "landscape/rock01",
+        Some(engine::shader::Shader::Default.into()),
+    );
     wait(&mut m);
     m.decide(N, Answer::Subtype(Subtype::Normal));
     wait(&mut m);

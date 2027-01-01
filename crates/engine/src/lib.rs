@@ -37,6 +37,7 @@ pub mod grass;
 pub mod group;
 pub mod helper;
 pub mod inventory;
+mod shader_groups;
 pub use texcore::image;
 pub use texcore::load;
 pub mod manifest;

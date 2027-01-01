@@ -2115,7 +2115,7 @@ fn a_linked_slot_6_row_is_named_by_its_source() {
                 ("pelt.png", [90, 60, 30], Subtype::PbrAlbedo),
             ],
         );
-        m.set_shader(set, Some(shader));
+        m.set_shader(set, Some(shader.into()));
         settle(&mut m);
         // Links are PGPatcher's: the skin set keeps its entry with a PBR albedo only (the pick made it a skin one).
         if shader == Shader::AdvancedSkin {
@@ -3124,7 +3124,7 @@ fn a_linked_s_uses_the_subsurface_mode_of_its_destination_on_disk() {
     let fern = "arch/plants/fern";
     let fern_match = r"arch\plants\fern.dds";
     let skin = "arch/skin_s.png";
-    m.set_shader(fern, Some(engine::shader::Shader::PbrGrass));
+    m.set_shader(fern, Some(engine::shader::Shader::PbrGrass.into()));
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     for (set, n, item) in [
         (fern, 8, skin),
@@ -3176,7 +3176,7 @@ fn a_height_link_and_clear_change_the_scale_rows_for_both_landscapes() {
         ],
     );
     for id in [LEAF, "arch/wall"] {
-        m.set_shader(id, Some(engine::shader::Shader::PbrLandscape));
+        m.set_shader(id, Some(engine::shader::Shader::PbrLandscape.into()));
         assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     }
     m.set_json_value(LEAF, "displacement_scale", Some(json!(5.0)));
@@ -3375,7 +3375,7 @@ fn export_takes_a_typed_path_over_a_clashing_slot_7_or_3() {
 fn export_takes_a_clear_over_a_fill_with_no_output_path() {
     let d = tempfile::tempdir().unwrap();
     let mut m = no_albedo_pair_with(d.path(), &extra());
-    m.set_shader("arch/bump", Some(Shader::Default));
+    m.set_shader("arch/bump", Some(Shader::Default.into()));
     m.edit_docs("share", None, true, |_, s| {
         s.set_borrow(LEAF, 4, Some("arch/bump"))
     });
@@ -4140,7 +4140,7 @@ fn rock_height(root: &std::path::Path, input: &str, export: std::path::PathBuf) 
     let mut m = opened_as_the_app(root.to_path_buf(), export);
     m.decide(input, Answer::Subtype(Subtype::Height));
     let id = views(&m)[0].id.clone();
-    m.set_shader(&id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(&id, Some(engine::shader::Shader::Pbr.into()));
     m
 }
 
@@ -5747,7 +5747,7 @@ fn unlink_and_restore_keep_clear_of_the_scroll_bar() {
 fn unlink_by_keyboard_does_not_move_focus_to_the_next_slots_row() {
     let d = tempfile::tempdir().unwrap();
     let mut m = cape_project(d.path(), &[(E, &["", "_n"], "")]);
-    m.set_shader(E, Some(engine::shader::Shader::PbrGrass));
+    m.set_shader(E, Some(engine::shader::Shader::PbrGrass.into()));
     settle(&mut m);
     for n in [3, 5] {
         m.set_json_value(
@@ -5903,7 +5903,7 @@ fn a_linked_diffuse_row_is_named_complex_grass_by_its_source() {
     const TUFT: &str = "arch/tuft.png";
     let d = tempfile::tempdir().unwrap();
     let mut m = no_albedo_pair_with(d.path(), &[("tuft.png", [60, 120, 40], Subtype::Diffuse)]);
-    m.set_shader("arch/tuft", Some(Shader::ComplexGrass));
+    m.set_shader("arch/tuft", Some(Shader::ComplexGrass.into()));
     settle(&mut m);
     let view = |m: &AppModel, id: &str| views(m).iter().find(|v| v.id == id).unwrap().clone();
     assert_eq!(
@@ -5927,7 +5927,7 @@ fn a_linked_diffuse_row_is_named_complex_grass_by_its_source() {
         (Shader::Default, "Diffuse"),
         (Shader::ComplexGrass, "Complex grass"),
     ] {
-        m.set_shader("arch/tuft", Some(shader));
+        m.set_shader("arch/tuft", Some(shader.into()));
         settle(&mut m);
         assert_eq!(title(&m), name, "after a full plan");
     }
@@ -5960,7 +5960,7 @@ fn a_typed_slot_3_path_in_a_skin_set_is_named_skin() {
     const PELT: &str = "arch/pelt";
     let d = tempfile::tempdir().unwrap();
     let mut m = no_albedo_pair_with(d.path(), &[("pelt.png", [90, 60, 30], Subtype::PbrAlbedo)]);
-    m.set_shader(PELT, Some(Shader::AdvancedSkin));
+    m.set_shader(PELT, Some(Shader::AdvancedSkin.into()));
     settle(&mut m);
     // Slot commands are PGPatcher's: the set keeps its entry with a PBR albedo only (the pick made it a skin one).
     m.decide("arch/pelt.png", Answer::Subtype(Subtype::PbrAlbedo));

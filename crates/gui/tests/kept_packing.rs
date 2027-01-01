@@ -99,7 +99,10 @@ fn a_type_change_takes_no_unusable_text_along() {
                 assert_eq!(both(&m), before, "copy: {more}");
                 let said = m.bulk.report.clone().unwrap_or_default();
                 assert!(said.contains(&place), "copy, {place}: {said}");
-                m.set_shader(&set_of(&m), Some(engine::shader::Shader::AdvancedSkin));
+                m.set_shader(
+                    &set_of(&m),
+                    Some(engine::shader::Shader::AdvancedSkin.into()),
+                );
                 assert_eq!(both(&m), before, "shader: {more}");
                 assert!(last_message(&m).contains(&place), "shader: {more}");
             }
@@ -379,7 +382,12 @@ fn every_packing_edit_keeps_the_text_it_is_not_for() {
         ),
         (
             "shader",
-            |m| m.set_shader(&set_of(m), Some(engine::shader::Shader::AdvancedSkin)),
+            |m| {
+                m.set_shader(
+                    &set_of(m),
+                    Some(engine::shader::Shader::AdvancedSkin.into()),
+                )
+            },
             &[ZINC],
             "subtype",
             &["packing", "recipe", "fill", "ao", "subtype"],
@@ -511,7 +519,7 @@ fn a_shader_pick_takes_no_unusable_type_along() {
         let set = set_of(&m);
         let before = both(&m);
         for s in [Shader::AdvancedSkin, Shader::Glow] {
-            m.set_shader(&set, Some(s));
+            m.set_shader(&set, Some(s.into()));
             assert_eq!(both(&m), before, "{s:?}: {more}");
             let said = last_message(&m);
             assert!(said.contains(&format!("\"{place}\"")), "{place}: {said}");
@@ -522,7 +530,7 @@ fn a_shader_pick_takes_no_unusable_type_along() {
     let d = tempfile::tempdir().unwrap();
     let mut m = zinc_of(d.path(), &ENDS, &good);
     let set = set_of(&m);
-    m.set_shader(&set, Some(Shader::Glow));
+    m.set_shader(&set, Some(Shader::Glow.into()));
     idle(&mut m);
     m.save().unwrap();
     let toml = d.path().join("textures/sdc.toml");
@@ -538,7 +546,7 @@ fn a_shader_pick_takes_no_unusable_type_along() {
     let beside = "formt = 1 # mine\n";
     let mut m = zinc_of(d.path(), &ENDS, &format!("{good}{beside}"));
     let set = set_of(&m);
-    m.set_shader(&set, Some(Shader::AdvancedSkin));
+    m.set_shader(&set, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     let now = text_of(&m);
     assert!(
@@ -573,7 +581,7 @@ fn a_type_and_a_shader_pick_beat_the_entry_that_decides() {
             v.expect("premise: a set").id.clone()
         };
         match shader {
-            Some(s) => m.set_shader(&set, Some(s)),
+            Some(s) => m.set_shader(&set, Some(s.into())),
             None => m.set_field(KEY, "subtype", json!(Subtype::Diffuse)),
         }
         idle(&mut m);
@@ -610,7 +618,7 @@ fn the_types_from_before_keep_their_comments() {
     let set = set_of(&m);
     let notes = ["# theirs", "# about b", "# b\n", "# why", "# mine", "# c\n"];
     for s in [Some(Shader::AdvancedSkin), Some(Shader::Glow), None] {
-        m.set_shader(&set, s);
+        m.set_shader(&set, s.map(Into::into));
         idle(&mut m);
         m.save().unwrap();
         let now = std::fs::read_to_string(root.join("sdc-project.toml")).unwrap();

@@ -561,7 +561,8 @@ fn shared_cloak(dir: &Path, overrides: &[&str]) -> BatchRequest {
         "textures/pbr/09/cloak",
     ] {
         gray(dir, &format!("{id}_d.png"), 100);
-        r.set_shaders.insert(id.into(), engine::shader::Shader::Pbr);
+        r.set_shaders
+            .insert(id.into(), engine::shader::Shader::Pbr.into());
         r.borrowed_normal.insert(id.into(), lender.into());
         users.insert(
             id.into(),
@@ -882,8 +883,10 @@ fn an_off_receiver_raises_no_bake_note() {
             normal(d, "textures/pbr/iron_n.png", 64, 64);
             rough(d, "textures/pbr/iron_rmaos.png", 64, 64);
             let mut r = req(d, &["file:**/iron_n.png.subtype=normal"]);
-            r.set_shaders
-                .insert("textures/pbr/iron".into(), engine::shader::Shader::Default);
+            r.set_shaders.insert(
+                "textures/pbr/iron".into(),
+                engine::shader::Shader::Default.into(),
+            );
             r
         }),
         ("an empty lender", Code::SetMissingCompanion, |d| {
@@ -1381,8 +1384,10 @@ fn advanced_skin_reports_its_landscape_normal_as_extra_and_leaves_roughness_unba
     )
     .unwrap();
     let mut r = req(d.path(), &[]);
-    r.set_shaders
-        .insert("skin/body".into(), engine::shader::Shader::AdvancedSkin);
+    r.set_shaders.insert(
+        "skin/body".into(),
+        engine::shader::Shader::AdvancedSkin.into(),
+    );
     let (p, ev) = plan(r);
     let n = job(&p, "body_n.png");
     assert_eq!(n.profile.subtype, Subtype::LandscapeNormal);
@@ -1433,7 +1438,7 @@ fn a_plain_normal_under_a_regular_shader_does_not_bake() {
     let mut r = req(d.path(), &["file:**/iron_n.png.subtype=normal"]);
     r.set_shaders = [(
         "textures/pbr/iron".to_string(),
-        engine::shader::Shader::Default,
+        engine::shader::Shader::Default.into(),
     )]
     .into();
     let (p, _) = plan(r);
@@ -1462,7 +1467,7 @@ fn a_regular_borrower_of_a_plain_normal_does_not_bake() {
     borrow(&mut r, &[("textures/armor/steel", "textures/pbr/iron")]);
     r.set_shaders = [(
         "textures/armor/steel".to_string(),
-        engine::shader::Shader::Default,
+        engine::shader::Shader::Default.into(),
     )]
     .into();
     let (p, _) = plan(r);
@@ -1643,8 +1648,8 @@ fn lent_to(
     normal(d.path(), &format!("textures/pbr/02/{name}"), 64, 64);
     gray(d.path(), &format!("{lender}_d.png"), 100);
     gray(d.path(), &format!("{borrower}_d.png"), 100);
-    r.set_shaders.insert(lender.into(), own);
-    r.set_shaders.insert(borrower.into(), shader);
+    r.set_shaders.insert(lender.into(), own.into());
+    r.set_shaders.insert(borrower.into(), shader.into());
     r.borrowed_normal.insert(borrower.into(), lender.into());
     let (p, _) = plan(r);
     let n = job(&p, &format!("02/{name}"));
@@ -1701,7 +1706,7 @@ fn a_two_channel_pbr_n_is_judged_by_its_own_sets_default_shader() {
         gray(d.path(), "textures/pbr/02/cloak_d.png", 100);
         r.set_shaders.insert(
             "textures/pbr/02/cloak".into(),
-            engine::shader::Shader::Default,
+            engine::shader::Shader::Default.into(),
         );
         let (p, _) = plan(r);
         let n = job(&p, "02/cloak_n.png");
@@ -1802,8 +1807,9 @@ fn a_bc5_block_names_only_the_borrowed_normal() {
         file: second.into(),
         to: lender.into(),
     });
-    r.set_shaders.insert(lender.into(), Shader::Pbr);
-    r.set_shaders.insert(borrower.into(), Shader::Default);
+    r.set_shaders.insert(lender.into(), Shader::Pbr.into());
+    r.set_shaders
+        .insert(borrower.into(), Shader::Default.into());
     r.borrowed_normal.insert(borrower.into(), lender.into());
     let both = ["02/cloak_n.png", "02/cloak_b_n.png"];
     let (p, _) = plan(r.clone());
@@ -1929,8 +1935,8 @@ fn a_borrower_that_retypes_the_n_leaves_the_lenders_resolve_alone() {
         normal(d.path(), &format!("{lender}_n.png"), 64, 64);
         gray(d.path(), &format!("{lender}_d.png"), 100);
         gray(d.path(), &format!("{borrower}_d.png"), 100);
-        r.set_shaders.insert(lender.into(), Shader::Pbr);
-        r.set_shaders.insert(borrower.into(), Shader::Eye);
+        r.set_shaders.insert(lender.into(), Shader::Pbr.into());
+        r.set_shaders.insert(borrower.into(), Shader::Eye.into());
         if share {
             r.borrowed_normal.insert(borrower.into(), lender.into());
         }

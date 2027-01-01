@@ -1050,7 +1050,7 @@ fn rename_refuses_the_name_of_a_deleted_automatic_set() {
         .iter()
         .find(|e| e.id == "landscape/rock01")
         .expect("rock01's entry");
-    assert_eq!(rock.shader, Some(engine::shader::Shader::Pbr));
+    assert_eq!(rock.shader, Some(engine::shader::Shader::Pbr.into()));
     assert!(entries.iter().all(|e| e.renamed_from.is_none()));
     assert!(!set_views(&m).iter().any(|s| s.id == "landscape/leaf"));
     assert!(engine_inputs(&m)
@@ -1926,7 +1926,7 @@ fn borrow_rock01_normal_as(
 ) -> sdc_gui::model::AppModel {
     let mut m = rock02_opened(dir, true, false);
     let id = "landscape/rock02";
-    m.set_shader(id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(id, Some(engine::shader::Shader::Pbr.into()));
     m.decide(
         "landscape/rock01_normal.png",
         sdc_gui::model::Answer::Subtype(st),
@@ -2015,7 +2015,7 @@ fn a_borrowed_rfaos_keeps_the_missing_rmaos() {
         .unwrap();
     let mut m = rock02_opened(d.path(), false, true);
     let id = "landscape/rock02";
-    m.set_shader(id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(id, Some(engine::shader::Shader::Pbr.into()));
     m.decide(
         "landscape/skin01_rfaos.png",
         Answer::Subtype(Subtype::SkinRfaos),
@@ -2053,7 +2053,7 @@ fn a_borrowed_packed_rmaos_answers_the_missing_map_warning() {
     let mut m = rock02_opened(d.path(), false, true);
     let id = "landscape/rock02";
     // Under `textures/landscape/` the auto pick is PBR Landscape, which needs no `_rmaos`; plain `pbr` does.
-    m.set_shader(id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(id, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(missing_maps(&m, id), ["_rmaos"], "before the borrow");
     assert_eq!(needs_rows(&m, id, "_rmaos"), 1);
@@ -2124,7 +2124,7 @@ fn a_chain_to_a_model_space_normal_keeps_the_missing_normal() {
     let d = tempfile::tempdir().unwrap();
     let mut m = rock02_opened(d.path(), true, false);
     let id = "landscape/rock02";
-    m.set_shader(id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(id, Some(engine::shader::Shader::Pbr.into()));
     m.decide("landscape/rock01_normal.png", Answer::Subtype(Subtype::Msn));
     m.edit_docs("t", None, true, |_, s| {
         s.set_borrow("landscape/rock02", 2, Some("landscape/leaf"));
@@ -2153,7 +2153,7 @@ fn a_borrowed_tangent_space_normal_keeps_the_eye_shaders_model_space_warning() {
         let d = tempfile::tempdir().unwrap();
         let mut m = rock02_opened(d.path(), false, false);
         let id = "landscape/rock02";
-        m.set_shader(id, Some(engine::shader::Shader::Eye));
+        m.set_shader(id, Some(engine::shader::Shader::Eye.into()));
         m.decide("landscape/rock01_normal.png", Answer::Subtype(st));
         idle(&mut m);
         let map = "_n (model-space)".to_string();
@@ -2288,7 +2288,7 @@ fn a_lenders_entry_and_its_borrowers_entry_name_the_same_file() {
         s.set_borrow("landscape/rock01", 2, Some("landscape/rock02"));
     });
     // leaf is no PBR set by its files: the pick gives it an entry.
-    m.set_shader("landscape/leaf", Some(engine::shader::Shader::Pbr));
+    m.set_shader("landscape/leaf", Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     let entries = sdc_gui::model::pbr_export::json_entries(&m);
     let slot2 = |id: &str| {
@@ -4328,12 +4328,12 @@ fn a_target_switch_replans_when_only_the_shared_roughness_changed() {
 fn shader_dropdown_lists_match_the_mode() {
     use engine::{config::Target, shader::Shader};
     assert_eq!(shader_options(Target::Cs).len(), 15);
-    assert!(!shader_options(Target::Vanilla).contains(&Shader::PbrLandscape));
-    assert!(!shader_options(Target::Vanilla).contains(&Shader::PbrGrass));
-    assert!(!shader_options(Target::Vanilla).contains(&Shader::Pbr));
+    assert!(!shader_options(Target::Vanilla).contains(&Shader::PbrLandscape.into()));
+    assert!(!shader_options(Target::Vanilla).contains(&Shader::PbrGrass.into()));
+    assert!(!shader_options(Target::Vanilla).contains(&Shader::Pbr.into()));
     // Note AZ (reverses ruling R1): vanilla lists complex grass and complex material.
-    assert!(shader_options(Target::Vanilla).contains(&Shader::ComplexGrass));
-    assert!(shader_options(Target::Vanilla).contains(&Shader::ComplexMaterial));
+    assert!(shader_options(Target::Vanilla).contains(&Shader::ComplexGrass.into()));
+    assert!(shader_options(Target::Vanilla).contains(&Shader::ComplexMaterial.into()));
     assert_eq!(shader_options(Target::Vanilla).len(), 11);
 }
 
@@ -4356,16 +4356,16 @@ fn choosing_and_clearing_a_shader_round_trips_in_sdc_project_toml() {
             .provenance,
         ShaderOrigin::Auto(_)
     ));
-    m.set_shader("landscape/leaf", Some(Shader::Hair));
+    m.set_shader("landscape/leaf", Some(Shader::Hair.into()));
     idle(&mut m);
     let v = set_views(&m);
     let leaf = view(&v, "landscape/leaf");
     assert_eq!(
         (
-            leaf.shader_choice,
+            leaf.shader_choice.clone(),
             leaf.shader.as_ref().unwrap().provenance.clone()
         ),
-        (Some(Shader::Hair), ShaderOrigin::Set)
+        (Some(Shader::Hair.into()), ShaderOrigin::Set)
     );
     assert!(m
         .sets_doc
@@ -4373,7 +4373,10 @@ fn choosing_and_clearing_a_shader_round_trips_in_sdc_project_toml() {
         .unwrap()
         .text()
         .contains("shader = \"hair\""));
-    assert_eq!(set_shaders(&m).get("landscape/leaf"), Some(&Shader::Hair));
+    assert_eq!(
+        set_shaders(&m).get("landscape/leaf"),
+        Some(&Shader::Hair.into())
+    );
     m.set_shader("landscape/leaf", None);
     idle(&mut m);
     assert!(!m.sets_doc.as_ref().unwrap().text().contains("shader"));
@@ -4390,7 +4393,7 @@ fn switching_mode_falls_back_and_back() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     idle(&mut m);
-    m.set_shader("landscape/rock01", Some(Shader::Pbr));
+    m.set_shader("landscape/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     m.set_target(Target::Vanilla);
     idle(&mut m);
@@ -4398,8 +4401,8 @@ fn switching_mode_falls_back_and_back() {
     let rock = view(&v, "landscape/rock01");
     let pick = rock.shader.as_ref().unwrap();
     assert_eq!(
-        (pick.shader, &pick.provenance),
-        (Shader::Default, &ShaderOrigin::Fallback)
+        (pick.shader.clone(), &pick.provenance),
+        (Shader::Default.into(), &ShaderOrigin::Fallback)
     );
     assert!(rock
         .set_warnings
@@ -4407,7 +4410,7 @@ fn switching_mode_falls_back_and_back() {
         .any(|w| w.code == Code::ShaderUnavailable));
     assert_eq!(
         rock.shader_choice,
-        Some(Shader::Pbr),
+        Some(Shader::Pbr.into()),
         "the saved choice stays"
     );
     m.set_target(Target::Cs);
@@ -4555,7 +4558,7 @@ fn a_scan_database_picks_the_set_shader() {
         .unwrap();
     assert_eq!(
         (leaf.shader, leaf.provenance),
-        (Shader::Hair, ShaderOrigin::Auto(AutoRule::Mesh))
+        (Shader::Hair.into(), ShaderOrigin::Auto(AutoRule::Mesh))
     );
     // No database: the suffix rules again (the leaf is under textures/landscape).
     m.scan_db = None;
@@ -4794,7 +4797,10 @@ fn a_pbr_set_shows_its_pbr_slots_in_slot_order() {
     let mut m = pbr_without_rmaos(d.path());
     idle(&mut m);
     let v = view(&set_views(&m), "landscape/rock01").clone();
-    assert_eq!(v.shader.as_ref().map(|p| p.shader), Some(Shader::Pbr));
+    assert_eq!(
+        v.shader.as_ref().map(|p| p.shader.clone()),
+        Some(Shader::Pbr.into())
+    );
     let row = slot_row(v.shader.as_ref(), &v.slots);
     assert_eq!(
         row.iter().map(|c| c.kind).collect::<Vec<_>>(),
@@ -4843,9 +4849,9 @@ fn a_fallback_shader_keeps_filled_slots_it_cannot_use() {
             .into_iter()
             .collect();
     let fallback = ShaderPick {
-        shader: Shader::Default,
+        shader: Shader::Default.into(),
         provenance: ShaderOrigin::Fallback,
-        wanted: Some(Shader::Pbr),
+        wanted: Some(Shader::Pbr.into()),
     };
     let row = slot_row(Some(&fallback), &slots);
     assert_eq!(
@@ -5209,7 +5215,7 @@ fn one_card_per_pgpatcher_slot_and_the_slot_7_card_holds_cnr_or_f() {
     use std::collections::BTreeMap;
     let own = |i: &str| SlotFill::Own { item: i.into() };
     let pbr = ShaderPick {
-        shader: Shader::Pbr,
+        shader: Shader::Pbr.into(),
         provenance: ShaderOrigin::Fallback,
         wanted: None,
     };
@@ -5319,7 +5325,7 @@ fn a_filled_row_is_its_name_and_an_empty_one_adds_its_game_slot() {
     ] {
         let mut v = base.clone();
         v.shader = shader.map(|shader| ShaderPick {
-            shader,
+            shader: shader.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         });
@@ -5442,7 +5448,7 @@ fn shared_slot_cards_are_named_by_the_shader() {
             ],
         ),
     ] {
-        m.set_shader("landscape/rock01", Some(shader));
+        m.set_shader("landscape/rock01", Some(shader.into()));
         idle(&mut m);
         for (kind, want) in named {
             let menu = m.slot_menu("landscape/rock01", kind);
@@ -5481,7 +5487,7 @@ fn a_sets_places_agree_on_its_slot_names() {
             "Subsurface",
         ),
     ] {
-        m.set_shader("landscape/rock01", Some(shader));
+        m.set_shader("landscape/rock01", Some(shader.into()));
         idle(&mut m);
         // After the pick, which gives the diffuse the shader's own type (Note PW).
         m.decide("landscape/rock01.png", Answer::Subtype(diffuse));
@@ -6240,7 +6246,7 @@ fn an_idle_project_never_waits() {
         });
         idle(&mut m);
         m.edit_docs("t", None, false, |_, s| {
-            s.set_shader("landscape/odd", Some(engine::shader::Shader::Envmap))
+            s.set_shader("landscape/odd", Some(engine::shader::Shader::Envmap.into()))
         });
         assert!(!m.full_plan_pending(), "premise: no plan is out");
         assert!(
@@ -6459,10 +6465,10 @@ fn the_plan_reads_the_same_entry_of_a_doubled_id_as_the_card() {
                 .to_string_lossy()
                 .into_owned();
             let planned = v.shader.as_ref().unwrap();
-            let chosen =
-                (planned.provenance == engine::shader::ShaderOrigin::Set).then_some(planned.shader);
+            let chosen = (planned.provenance == engine::shader::ShaderOrigin::Set)
+                .then_some(&planned.shader);
             let shown = format!("{}.dds", named.as_deref().unwrap_or("iron"));
-            if (chosen, &file) != (v.shader_choice, &shown) {
+            if (chosen, &file) != (v.shader_choice.as_ref(), &shown) {
                 wrong.push(format!(
                     "{first} {second}, {one} | {two}: {chosen:?} {file}"
                 ));
@@ -6470,7 +6476,7 @@ fn the_plan_reads_the_same_entry_of_a_doubled_id_as_the_card() {
             (v.shader_choice, named)
         };
         let (hair, eye) = ("shader = \"hair\"", "shader = \"eye\"");
-        assert_eq!(read(hair, eye).0, Some(Shader::Hair));
+        assert_eq!(read(hair, eye).0, Some(Shader::Hair.into()));
         assert_eq!(read("", eye).0, None);
         let (steel, brass) = ("output_name = \"steel\"", "output_name = \"brass\"");
         assert_eq!(read(steel, brass).1.as_deref(), Some("steel"));
@@ -6512,8 +6518,8 @@ fn a_record_of_a_later_entry_of_a_doubled_id_is_not_used() {
                 .iter()
                 .find(|(id, _)| id.eq_ignore_ascii_case("s/x"));
             assert_eq!(
-                shader.map(|(_, s)| *s),
-                alone.then_some(Shader::AdvancedSkin)
+                shader.map(|(_, s)| s.clone()),
+                alone.then_some(Shader::AdvancedSkin.into())
             );
             let (_, paths) = engine_inputs(&m);
             let moved = paths.contains_key(&engine::sets::OutputKey::File("s/x_normal.png".into()));
@@ -7157,7 +7163,10 @@ fn a_clear_after_a_failed_plan_sees_a_cleared_alias_bring_the_file_back() {
     ];
     let toml = format!("[inputs.\"{file}\"]\nas = \"mod/{file}\"\n");
     let mut m = textures_fixture(d.path(), &files, &toml);
-    m.set_shader("mod/textures/a/rock01", Some(engine::shader::Shader::Pbr));
+    m.set_shader(
+        "mod/textures/a/rock01",
+        Some(engine::shader::Shader::Pbr.into()),
+    );
     idle(&mut m);
     clear_alias_then_borrow(m, file, "textures/a/rock01");
 }
@@ -8113,7 +8122,7 @@ fn rename_rechecks_automatic_sets_after_a_shader_only_edit() {
         &["rock.png", "skin_n.png", "skin_wet.png", "sand.png"],
         "",
     );
-    m.set_shader("skin", Some(Shader::AdvancedSkin));
+    m.set_shader("skin", Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert!(m.delete_set("sand"));
     idle(&mut m);

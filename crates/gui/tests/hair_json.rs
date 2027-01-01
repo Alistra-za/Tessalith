@@ -212,7 +212,7 @@ fn another_shader_clears_the_flag() {
         let mut m = project(d.path(), packed);
         export(&mut m);
         let id = id_of(&m, "x");
-        m.set_shader(&id, Some(Shader::Default));
+        m.set_shader(&id, Some(Shader::Default.into()));
         idle_long(&mut m);
         // A helper that packs nowhere exports nothing: the flow is a texture of its own again.
         pack(&mut m, X_FLOW, false);
@@ -672,7 +672,7 @@ fn a_hand_typed_packed_normal_gets_its_json() {
     );
     let mut m = open(d.path(), &root, &toml);
     let misc = id_of(&m, "misc/x");
-    m.set_shader(&misc, Some(Shader::Default));
+    m.set_shader(&misc, Some(Shader::Default.into()));
     export(&mut m);
     assert!(out(&m, "textures/hair/x_flow.dds").is_file());
     for n in ["textures/misc/x_n.dds", X_N] {
@@ -1065,7 +1065,7 @@ fn vanilla_and_non_hair_sets_write_none() {
             m.set_target(Target::Vanilla);
         } else {
             let id = id_of(&m, "x");
-            m.set_shader(&id, Some(Shader::Default));
+            m.set_shader(&id, Some(Shader::Default.into()));
         }
         idle_long(&mut m);
         assert!(lines(&m).is_empty());
@@ -1274,7 +1274,7 @@ fn the_record_survives_restart_and_undo() {
     let d = tempfile::tempdir().unwrap();
     let mut m = project(d.path(), true);
     let id = id_of(&m, "x");
-    m.set_shader(&id, Some(Shader::Hair));
+    m.set_shader(&id, Some(Shader::Hair.into()));
     export(&mut m);
     m.undo();
     idle_long(&mut m);

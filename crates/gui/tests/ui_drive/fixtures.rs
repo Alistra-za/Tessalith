@@ -302,7 +302,7 @@ fn open_project(
         "planning did not finish"
     );
     for (set, shader) in shaders {
-        m.set_shader(set, Some(*shader));
+        m.set_shader(set, Some((*shader).into()));
     }
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.set_export_folder(export);

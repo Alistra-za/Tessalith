@@ -324,7 +324,7 @@ fn a_bad_set_starts_no_program() {
         "formt=bc1",
         "file:**/a.png.subtype=norml",
         "encoder.effort=wrong",
-        "set:iron.shader=no",
+        "set:iron.shader=9no", // A well-formed id needs the target before it can be refused.
     ];
     let error = |verb| {
         let mut args = vec![verb, r"..\project"];

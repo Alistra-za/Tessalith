@@ -50,7 +50,10 @@ fn plan_with(
     let mut r = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
     r.recursive = true;
     r.accept = accept;
-    r.set_shaders = shaders.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+    r.set_shaders = shaders
+        .iter()
+        .map(|(k, s)| (k.to_string(), (*s).into()))
+        .collect();
     r.overrides = sets.iter().map(|s| parse_set(s).unwrap()).collect();
     let rep = Reporter::new(Arc::new(VecSink::default()), "t");
     Engine::new()
@@ -102,7 +105,10 @@ fn g(j: &ResolvedJob) -> &ChannelSource {
 
 /// The shader picked for the set of `rock01.png`.
 fn shader(p: &Plan) -> Shader {
-    p.shaders[&job(p, "rock01.png").set_key].shader
+    p.shaders[&job(p, "rock01.png").set_key]
+        .shader
+        .builtin()
+        .unwrap()
 }
 
 /// The `PACK-UNUSED-INPUT` message of the raw map `file`, wherever the plan keeps it.
@@ -752,7 +758,10 @@ fn a_hand_set_none_role_is_an_ordinary_file_under_every_shader() {
 fn plan_shared(shaders: &[(&str, Shader)]) -> Plan {
     let d = shared_fixture("");
     let mut r = shared_request(&d);
-    r.set_shaders = shaders.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+    r.set_shaders = shaders
+        .iter()
+        .map(|(k, s)| (k.to_string(), (*s).into()))
+        .collect();
     warnings_for(r, "stone.png").0
 }
 
@@ -811,7 +820,8 @@ fn check_fuzz_share(config: &str) {
     patched_equals_fresh(&r, "b.png");
 
     put(d.path(), "b_roughness.png");
-    r.set_shaders.insert("b".into(), Shader::AdvancedSkin);
+    r.set_shaders
+        .insert("b".into(), Shader::AdvancedSkin.into());
     let (p, w) = warnings_for(r, "b.png");
     let mask = packed(&p, "b_rfaos.dds").unwrap();
     assert_eq!(*g(mask), ChannelSource::Default { value: 0.0 });
@@ -827,12 +837,13 @@ fn check_fuzz_share(config: &str) {
 #[test]
 fn a_fuzz_share_alone_only_warns_when_the_lender_uses_it_and_the_borrower_is_auto() {
     let (d, mut r) = fuzz_share("");
-    r.set_shaders.insert("a".into(), Shader::Glow);
+    r.set_shaders.insert("a".into(), Shader::Glow.into());
     let (p, w) = warnings_for(r.clone(), "b.png");
     assert!(unused_reason(&p, "a_fuzz.png").contains("set b"));
     assert!(!w.iter().any(|w| w.message.contains("a_fuzz.png")), "{w:?}");
 
-    r.set_shaders.insert("a".into(), Shader::AdvancedSkin);
+    r.set_shaders
+        .insert("a".into(), Shader::AdvancedSkin.into());
     put(d.path(), "a_roughness.png");
     let (p, w) = warnings_for(r.clone(), "b.png");
     assert!(packed(&p, "a_rfaos.dds").is_some());
@@ -844,7 +855,7 @@ fn a_fuzz_share_alone_only_warns_when_the_lender_uses_it_and_the_borrower_is_aut
         "{w:?}"
     );
 
-    r.set_shaders.insert("b".into(), Shader::Default);
+    r.set_shaders.insert("b".into(), Shader::Default.into());
     let (_, w) = warnings_for(r, "b.png");
     assert!(!w.iter().any(|w| w.message.contains("a_fuzz.png")), "{w:?}");
 }
@@ -876,7 +887,8 @@ fn a_shared_fuzz_map_is_consumed_by_a_skin_borrower_and_unused_otherwise() {
     assert_eq!(shared_fuzz_job(&p), None);
     let d = shared_fixture("");
     let mut r = shared_request(&d);
-    r.set_shaders.insert("textures/a/rock".into(), Shader::Glow);
+    r.set_shaders
+        .insert("textures/a/rock".into(), Shader::Glow.into());
     let (p, warnings) = warnings_for(r, "stone.png");
     assert!(
         !warnings.iter().any(|w| w.code == Code::PackUnusedInput),
@@ -923,7 +935,7 @@ fn a_shared_fuzz_map_packed_by_its_lender_names_the_missing_pbr_output() {
     let d = shared_fixture("");
     let mut r = shared_request(&d);
     r.set_shaders
-        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin.into());
     patched_equals_fresh(&r, "textures/b/stone.png");
     let (p, warnings) = warnings_for(r, "stone.png");
     assert_eq!(p.shaders[&job(&p, "stone.png").set_key].shader, Shader::Pbr);
@@ -968,8 +980,9 @@ fn a_shared_fuzz_map_packed_into_rmaos_also_leaves_explicit_pbr_without_f() {
     );
     let mut r = shared_request(&d);
     r.set_shaders
-        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
-    r.set_shaders.insert("textures/b/stone".into(), Shader::Pbr);
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin.into());
+    r.set_shaders
+        .insert("textures/b/stone".into(), Shader::Pbr.into());
     let (p, warnings) = warnings_for(r, "stone.png");
     let j = packed(&p, "rock_rmaos.dds").unwrap_or_else(|| panic!("{:?}", out_names(&p)));
     assert!(matches!(&j.pack.as_ref().unwrap().channels[2],
@@ -993,8 +1006,9 @@ fn a_shared_fuzz_map_needs_no_missing_file_note_when_the_set_has_its_own() {
         put(d.path(), &format!("textures/b/{own}"));
         let mut r = shared_request(&d);
         r.set_shaders
-            .insert("textures/a/rock".into(), Shader::AdvancedSkin);
-        r.set_shaders.insert("textures/b/stone".into(), Shader::Pbr);
+            .insert("textures/a/rock".into(), Shader::AdvancedSkin.into());
+        r.set_shaders
+            .insert("textures/b/stone".into(), Shader::Pbr.into());
         let (p, warnings) = warnings_for(r, "stone.png");
         assert_eq!(out_name(job(&p, own)), "stone_f.dds");
         assert!(
@@ -1033,8 +1047,9 @@ fn check_no_fuzz_note(shader: Shader, own: Option<&str>) {
     }
     let mut r = shared_request(&d);
     r.set_shaders
-        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
-    r.set_shaders.insert("textures/b/stone".into(), shader);
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin.into());
+    r.set_shaders
+        .insert("textures/b/stone".into(), shader.into());
     let (p, warnings) = warnings_for(r, "stone.png");
     assert_eq!(p.shaders[&job(&p, "stone.png").set_key].shader, shader);
     assert!(matches!(g(packed(&p, "rock_rfaos.dds").unwrap()),
@@ -1095,7 +1110,7 @@ fn a_packed_share_read_by_an_alpha_fill_is_used() {
     );
     let mut r = shared_request(&d);
     r.set_shaders
-        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin.into());
     let (p, warnings) = warnings_for(r, "stone.png");
     assert!(matches!(g(packed(&p, "rock_rfaos.dds").unwrap()),
         ChannelSource::Source { path, .. } if path.ends_with("rock_fuzz.png")));
@@ -1116,7 +1131,7 @@ fn a_packed_share_waits_for_the_lenders_recipe() {
         .unwrap();
     let mut r = shared_request(&d);
     r.set_shaders
-        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin.into());
     let (p, warnings) = warnings_for(r.clone(), "stone.png");
     assert!(p.jobs.iter().any(|j| matches!(&j.status,
         JobStatus::Error { codes } if codes.contains(&Code::PackSizeMismatch))));
@@ -1137,7 +1152,7 @@ fn a_packed_share_respects_a_raw_map_typed_as_fuzz() {
     put(d.path(), "textures/b/stone_metallic.png");
     let mut r = shared_request(&d);
     r.set_shaders
-        .insert("textures/a/rock".into(), Shader::AdvancedSkin);
+        .insert("textures/a/rock".into(), Shader::AdvancedSkin.into());
     let (p, warnings) = warnings_for(r, "stone.png");
     let fuzz = job(&p, "stone_metallic.png");
     assert_eq!(fuzz.set_key, job(&p, "stone.png").set_key);
@@ -1162,7 +1177,7 @@ fn a_shared_fuzz_map_has_no_pbr_share_warning_on_vanilla_or_complex_material() {
         let mut r = shared_request(&d);
         r.target = Some(Target::Vanilla.into());
         if let Some(sh) = pick {
-            r.set_shaders.insert("textures/b/stone".into(), sh);
+            r.set_shaders.insert("textures/b/stone".into(), sh.into());
         }
         let (p, warnings) = warnings_for(r, "stone.png");
         if let Some(sh) = pick {
@@ -1185,7 +1200,9 @@ fn no_rfaos_is_named(shader: Shader) {
     );
     let mut r = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
     r.recursive = true;
-    r.set_shaders = [("rock01".to_string(), shader)].into_iter().collect();
+    r.set_shaders = [("rock01".to_string(), shader.into())]
+        .into_iter()
+        .collect();
     let sink = Arc::new(VecSink::default());
     let rep = Reporter::new(sink.clone(), "t");
     let p = Engine::new()
@@ -1326,7 +1343,7 @@ fn a_rule_typed_fuzz_map_is_listed_once_by_its_written_name_under_glow() {
     for explicit in [false, true] {
         let mut r = request(&d);
         if explicit {
-            r.set_shaders.insert("rock01".into(), Shader::Glow);
+            r.set_shaders.insert("rock01".into(), Shader::Glow.into());
         }
         let (p, warnings) = warnings_for(r, "rock01.png");
         assert_eq!(shader(&p), Shader::Glow);
@@ -1359,7 +1376,7 @@ fn a_rule_typed_fuzz_map_has_no_extra_row_when_pbr_reads_it_or_cs_is_off() {
     ] {
         let mut r = request(&d);
         r.target = Some(target.into());
-        r.set_shaders.insert("rock01".into(), pick);
+        r.set_shaders.insert("rock01".into(), pick.into());
         let (p, warnings) = warnings_for(r, "rock01.png");
         assert_eq!(shader(&p), pick);
         let fuzz = job(&p, "rock01_fuzz.png");

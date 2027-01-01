@@ -75,6 +75,7 @@ pub struct KeptInput {
 pub struct Plan {
     /// Made for a `plan_only` request. `request` is the caller's to change, so the plan keeps this itself (Note PV).
     pub(super) preview: bool,
+    pub(super) groups: Option<Arc<crate::shader_groups::Groups>>,
     pub request: BatchRequest,
     pub registry: PresetRegistry,
     pub preset_id: String,
@@ -235,6 +236,14 @@ impl Checked {
 }
 
 impl Plan {
+    /// Slot indices by original input path, including kept DDS files.
+    pub fn group_slots(
+        &self,
+        key: &str,
+    ) -> Option<&Arc<std::collections::HashMap<PathBuf, usize>>> {
+        self.groups.as_ref()?.slots(key)
+    }
+
     pub fn target_id(&self) -> crate::target_file::TargetId {
         self.rules
             .as_ref()
@@ -283,6 +292,7 @@ impl Plan {
             no_set: BTreeSet::new(),
             no_set_sets: BTreeSet::new(),
             rfaos_inherited: BTreeSet::new(),
+            groups: None,
             recipe_names: BTreeMap::new(),
             carried_not_written: vec![],
             kept_twins: KeptTwins::default(),

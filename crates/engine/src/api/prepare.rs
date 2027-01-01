@@ -21,7 +21,7 @@ use crate::policy::*;
 use crate::presets::*;
 use crate::profile::{self, Stage as Timing};
 use crate::session::AnalysisCache;
-use crate::shader::Shader;
+use crate::shader::SetShader;
 use crate::unmade::Unmade;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -44,6 +44,7 @@ pub(crate) struct Prepared {
     pub(crate) files: Arc<Vec<InputFile>>,
     /// `group_sets_with`'s sets, before `drop_typed_roles` and the joins.
     pub(crate) grouped: Arc<Vec<TextureSet>>,
+    pub(crate) pre_groups: Option<crate::shader_groups::Picks>,
     /// The sets after [`join_members`], before set edits.
     pub(crate) joined: Arc<Vec<TextureSet>>,
     /// The sets of [`group_files`], before a generated map that loses to a real one leaves its set.
@@ -52,7 +53,7 @@ pub(crate) struct Prepared {
     /// so every producer (grouping, set edits, scope filters) must keep that order.
     pub(crate) sets: Arc<Vec<TextureSet>>,
     // A skeleton patch changes suffixes, never set keys, shader choices or file identities (Note TN).
-    pub(super) explicit: Arc<BTreeMap<String, Shader>>,
+    pub(super) explicit: Arc<BTreeMap<String, SetShader>>,
     pub(super) stale_shaders: Arc<Vec<String>>,
     pub(super) no_set: Arc<BTreeSet<PathBuf>>,
     pub(crate) file_scopes: FileScopes,
@@ -324,7 +325,9 @@ impl Engine {
         //     members against a clone holding `f`, and its `set_resolved` reads a copy with `f`.
         let scope_root =
             project_root(req).or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned());
+        let no_set = crate::sets::no_set_paths(&files, scope_root.as_deref(), &req.set_edits);
         let Grouping {
+            pre_groups,
             file_scopes,
             hand,
             typed,
@@ -347,8 +350,9 @@ impl Engine {
                     user_config: user_config.as_ref(),
                     project_config: project_config.as_ref(),
                     scope_root: scope_root.as_deref(),
+                    no_set: &no_set,
                 },
-                &files,
+                &mut files,
             )?
         };
         let made = sets.clone();
@@ -402,6 +406,9 @@ impl Engine {
                 .iter_mut()
                 .find(|s| s.members.contains(&g))
                 .expect("a loser is a set member");
+            if file_scopes.group(&set.key).is_some() {
+                continue;
+            }
             set.members.retain(|&i| i != g);
             let suffix_of = |i: usize| {
                 let stem = files[i]
@@ -453,7 +460,6 @@ impl Engine {
         }
         let waits = waiting_images(&ctx, target, &sets, &files, &typed, &hand);
         // Note HF1: a no-set file writes nothing, so it blocks no same-named file.
-        let no_set = crate::sets::no_set_paths(&files, scope_root.as_deref(), &req.set_edits);
         let counts = |f: &InputFile| {
             !losers.contains(&f.path)
                 && !waits.contains(&f.path)
@@ -497,8 +503,29 @@ impl Engine {
             detail_host(&ctx, &files, &explicit),
             counts,
         );
-        let dup_idx: BTreeSet<usize> = dups.iter().chain(&details).flatten().copied().collect();
+        let mut dup_idx: BTreeSet<usize> = dups.iter().chain(&details).flatten().copied().collect();
+        if let Some(groups) = &file_scopes.groups {
+            dup_idx.extend(&groups.duplicates);
+        }
         let mut req = req.clone();
+        // A stored recipe may predate the mode change or the set edit that chose this group.
+        if let (Some(_), Some(d)) = (&file_scopes.groups, &mut req.derive) {
+            let grouped: BTreeSet<_> = sets
+                .iter()
+                .filter(|s| file_scopes.group(&s.key).is_some())
+                .flat_map(|s| s.members.iter().map(|&i| &files[i].path))
+                .collect();
+            d.sets.retain(|s| {
+                !s.members.iter().any(|p| grouped.contains(p))
+                    && file_scopes
+                        .group(&crate::sets::set_key(&req.output_root, &s.id))
+                        .is_none()
+            });
+            d.drop.retain(|p| !grouped.contains(p));
+            if d.sets.is_empty() && d.drop.is_empty() && d.left_out.ids.is_empty() {
+                req.derive = None;
+            }
+        }
         req.use_installed_id(rules.as_deref());
         Ok(Prepared {
             req,
@@ -510,6 +537,7 @@ impl Engine {
             target_src,
             preset_id,
             files: Arc::new(files),
+            pre_groups,
             grouped: Arc::new(grouped),
             joined: Arc::new(joined),
             made: Arc::new(made),

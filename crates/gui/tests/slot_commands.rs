@@ -81,7 +81,7 @@ fn an_advanced_skin_set_names_slots_3_and_8_by_its_shader() {
     m.decide("landscape/rock01.png", Answer::Subtype(Subtype::SkinAlbedo));
     m.set_shader(
         "landscape/rock01",
-        Some(engine::shader::Shader::AdvancedSkin),
+        Some(engine::shader::Shader::AdvancedSkin.into()),
     );
     assert!(m.wait_idle(Duration::from_secs(60)));
     let (mut h, _) = open_dialog_of(m, "landscape/rock01");

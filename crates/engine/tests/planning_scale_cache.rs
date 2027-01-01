@@ -116,8 +116,9 @@ fn a_file_is_looked_up_once_to_admit_it_and_once_more_only_when_that_missed() {
     // The second shader types its set's files again, the first does not.
     for (shader, splits) in [(Shader::Pbr, 3 + 2), (Shader::PbrGrass, 3 + 2)] {
         let mut req = request(&lent);
-        req.set_shaders.insert(lender.into(), shader);
-        req.set_shaders.insert(borrower.into(), Shader::Default);
+        req.set_shaders.insert(lender.into(), shader.into());
+        req.set_shaders
+            .insert(borrower.into(), Shader::Default.into());
         req.borrowed_normal.insert(borrower.into(), lender.into());
         visits::reset();
         let plan = (session.plan(req, &reporter, &CancelToken::default())).unwrap();

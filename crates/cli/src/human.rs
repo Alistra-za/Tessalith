@@ -229,12 +229,25 @@ impl HumanSink {
                 Some(warned((!path.is_empty()).then_some(path), w))
             }
             // A set's SHADER-* warnings, as `inspect` lists them; the set takes the file's place.
-            EventKind::SetResolved { warnings, .. } => {
+            EventKind::SetResolved {
+                warnings,
+                shader,
+                shader_name,
+                ..
+            } => {
                 let set = ev.set.as_deref().unwrap_or("");
-                let lines: Vec<String> = warnings
-                    .iter()
-                    .filter(|w| w.severity >= Severity::Warning)
-                    .map(|w| warned(Some(set), w))
+                let group = shader_name
+                    .as_ref()
+                    .zip(shader.as_ref())
+                    .map(|(name, p)| format!("{set}: {name} ({})", p.shader.id()));
+                let lines: Vec<String> = group
+                    .into_iter()
+                    .chain(
+                        warnings
+                            .iter()
+                            .filter(|w| w.severity >= Severity::Warning)
+                            .map(|w| warned(Some(set), w)),
+                    )
                     .collect();
                 (!lines.is_empty()).then(|| lines.join("\n"))
             }

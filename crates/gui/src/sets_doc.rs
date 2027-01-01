@@ -928,8 +928,8 @@ pub struct SetEntry {
     pub share: Vec<String>,
     /// Slot number (1–8) → the id of the set whose finished output this set uses.
     pub borrow: BTreeMap<u8, String>,
-    /// M6: the explicit shader choice (`shader = "<id>"`); an unknown id reads as `None` and stays in the file.
-    pub shader: Option<engine::shader::Shader>,
+    /// M6: the explicit shader choice (`shader = "<id>"`); the selected target decides which ids it knows.
+    pub shader: Option<engine::shader::SetShader>,
     /// F3a Task 8: locked slot numbers (`lock = ["slot2"]`), kept as they are by drops, slot commands and bulk edits.
     pub lock: BTreeSet<u8>,
     /// The texture set record the set is mapped to (`[sets.txst]`); its paths name the set's outputs.
@@ -1374,7 +1374,7 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
         shader: t
             .get("shader")
             .and_then(Item::as_str)
-            .and_then(|s| serde_json::from_value(Json::String(s.to_string())).ok()),
+            .and_then(|s| s.parse().ok()),
         lock: strings(t.get("lock"))
             .iter()
             .filter_map(|s| slot_no(s))
@@ -3243,7 +3243,7 @@ impl SetsDoc {
     }
 
     /// --save has no question at which to agree to dropping unreadable or ambiguous text.
-    pub(crate) fn save_shader(&mut self, id: &str, shader: engine::shader::Shader) -> bool {
+    pub(crate) fn save_shader(&mut self, id: &str, shader: engine::shader::SetShader) -> bool {
         if let Some(tables) = self.f.doc.get(SETS) {
             let Some(tables) = tables.as_array_of_tables() else {
                 return false;
@@ -3907,7 +3907,7 @@ impl SetsDoc {
     }
 
     /// Set (or with `None` remove) set `id`'s explicit shader (M6 spec §7).
-    pub fn set_shader(&mut self, id: &str, shader: Option<engine::shader::Shader>) {
+    pub fn set_shader(&mut self, id: &str, shader: Option<engine::shader::SetShader>) {
         if self.read_only() {
             return;
         }
@@ -3917,7 +3917,7 @@ impl SetsDoc {
             return;
         }
         // An equal write is no edit and must not rewrite the line (its comment); Note NW9.
-        if let Some(s) = shader {
+        if let Some(s) = &shader {
             let same = self
                 .table(id)
                 .is_some_and(|t| t.get("shader").and_then(Item::as_str) == Some(s.id()));
@@ -5029,7 +5029,7 @@ mod tests {
             ("set_no_fill", Box::new(|s| s.set_no_fill("a/x", 2, true))),
             (
                 "set_shader",
-                Box::new(|s| s.set_shader("a/x", Some(engine::shader::Shader::Pbr))),
+                Box::new(|s| s.set_shader("a/x", Some(engine::shader::Shader::Pbr.into()))),
             ),
             (
                 "set_output_name",

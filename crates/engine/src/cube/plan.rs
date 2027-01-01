@@ -142,8 +142,12 @@ pub fn plan_cubes(
             continue;
         }
         let (w, h, dds_cube) = size(j);
-        let layout = cube_layout_of(&j.profile, &j.input, dds_cube, (w, h));
-        let stem = j.output.file_stem().and_then(|s| s.to_str());
+        let tags = j
+            .shader
+            .as_ref()
+            .is_none_or(|p| p.shader.builtin().is_some());
+        let layout = cube_layout_of(&j.profile, tags.then_some(&j.input), dds_cube, (w, h));
+        let stem = tags.then(|| j.output.file_stem()?.to_str()).flatten();
         match (layout, stem.and_then(face_tag)) {
             (Some(CubeLayout::Faces), Some((base, face))) => {
                 let dir = fold(j.output.parent().unwrap_or(Path::new("")));

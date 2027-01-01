@@ -525,15 +525,15 @@ fn derive_sets_naming(
         }
     }
     for (key, pick) in &pbr.shaders {
-        if !pick.shader.is_pbr_family() {
+        let Some(shader) = pick.shader.builtin().filter(|s| s.is_pbr_family()) else {
             continue;
-        }
+        };
         visit!(DerivedKeys, 1);
         let jobs: &[&ResolvedJob] = jobs_of.get(key.as_str()).map_or(&[], Vec::as_slice);
         let set_skipped = skipped_of.get(key.as_str()).map_or(&[][..], Vec::as_slice);
         let mut leave_out = || {
             if let Some(l) = left_out.as_deref_mut() {
-                l.push(left_out_set(pbr, pick.shader, jobs, set_skipped));
+                l.push(left_out_set(pbr, shader, jobs, set_skipped));
             }
         };
         let mut members: Vec<PathBuf> = vec![];
@@ -616,7 +616,7 @@ fn derive_sets_naming(
             });
             continue;
         }
-        let roles = SetRoles::of(pick.shader, jobs);
+        let roles = SetRoles::of(shader, jobs);
         let role = |label: &str| roles.role(label);
         let albedo = role("albedo");
         let normal = roles.normal();
@@ -672,7 +672,7 @@ fn derive_sets_naming(
         }
         out.push(DeriveSet {
             id,
-            shader: pick.shader,
+            shader,
             dds,
             members,
             albedo: albedo.map(|j| j.input.clone()),

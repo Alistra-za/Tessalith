@@ -908,7 +908,7 @@ fn a_metallic_only_skin_set_says_why_it_keeps_rmaos() {
     let d = tempfile::tempdir().unwrap();
     let mut m = metallic_only(d.path());
     let id = set_id(&m);
-    m.set_shader(&id, Some(Shader::AdvancedSkin));
+    m.set_shader(&id, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert!(m.item(RMAOS).is_some(), "DQ2: still _rmaos");
     let mut h = editor(m);
@@ -929,7 +929,7 @@ fn a_metallic_only_skin_set_says_why_it_keeps_rmaos() {
     let d = tempfile::tempdir().unwrap();
     let mut m = fixture(d.path());
     let id = set_id(&m);
-    m.set_shader(&id, Some(Shader::AdvancedSkin));
+    m.set_shader(&id, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     let mut h = editor(m);
     settle(&mut h);
@@ -1192,7 +1192,7 @@ fn the_extra_packed_map_row_offers_clear_recipe_first() {
     let d = tempfile::tempdir().unwrap();
     let mut m = fixture(d.path());
     let id = set_id(&m);
-    m.set_shader(&id, Some(Shader::Pbr));
+    m.set_shader(&id, Some(Shader::Pbr.into()));
     idle(&mut m);
     m.set_packing_recipe(RMAOS, PackRecipe::Rfaos);
     idle(&mut m);
@@ -1217,8 +1217,8 @@ fn the_extra_packed_map_row_offers_clear_recipe_first() {
     let id = set_id(&m);
     let v = views(&m).iter().find(|v| v.id == id).cloned().unwrap(); // `views` returns `Arc<Vec<SetView>>`
     assert_eq!(
-        v.shader.as_ref().map(|p| p.shader),
-        Some(Shader::AdvancedSkin),
+        v.shader.as_ref().map(|p| p.shader.clone()),
+        Some(Shader::AdvancedSkin.into()),
         "fixture: the shader is read"
     );
     assert!(
@@ -1279,7 +1279,7 @@ fn a_written_auto_recipe_gets_no_clear_recipe() {
         "\n[files.\"m/rock01_rmaos\".packing]\nrecipe = \"auto\"\n",
     );
     let id = set_id(&m);
-    m.set_shader(&id, Some(Shader::AdvancedSkin));
+    m.set_shader(&id, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert!(
         m.project
@@ -1308,7 +1308,7 @@ fn the_extra_packed_map_row_without_a_recipe_offers_change_shader_alone() {
     let d = tempfile::tempdir().unwrap();
     let mut m = metallic_only(d.path());
     let id = set_id(&m);
-    m.set_shader(&id, Some(Shader::AdvancedSkin));
+    m.set_shader(&id, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert_eq!(
         m.project
@@ -1937,7 +1937,7 @@ fn bc4_set(dir: &Path) -> AppModel {
         .expect("the rock01 set")
         .key
         .clone();
-    m.set_shader(&key, Some(Shader::Pbr));
+    m.set_shader(&key, Some(Shader::Pbr.into()));
     idle(&mut m);
     m
 }
@@ -2043,7 +2043,7 @@ fn a_format_value_has_its_full_text_on_hover() {
     let mut m = suffix_set(d.path(), &["p"], engine::policy::AcceptSuggestions::None);
     m.decide(DIFFUSE, sdc_gui::model::Answer::Subtype(Subtype::Diffuse));
     idle(&mut m);
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     m.set_slot_lock("m/rock01", 7, true).unwrap();
     idle(&mut m);
     // Half float is offered to a plain diffuse only, and the pick made this one an albedo (Note PW).
@@ -2207,7 +2207,7 @@ const CONFLICT: &str = "[files.\"m/rock01.png\"]\nsubtype = \"pbr_albedo\"\n[fil
 
 fn advanced_skin(m: &mut AppModel) {
     let set = set_id(m);
-    m.set_shader(&set, Some(engine::shader::Shader::AdvancedSkin));
+    m.set_shader(&set, Some(engine::shader::Shader::AdvancedSkin.into()));
 }
 
 /// Redo restores a recipe the landed plan was not made from, so the wait is read from the documents, not counted (C2).

@@ -97,12 +97,16 @@ pub fn slot_type_label(kind: SlotKind, pbr: bool, skin: bool, rfaos: bool) -> &'
         SlotKind::DetailNormal => "Detail normal",
         SlotKind::SkinWet => "Skin wet",
         SlotKind::SkinDetail => "Skin detail",
+        SlotKind::Group(..) => "Group map",
     }
 }
 
 /// `slot_type_label` for `kind` on set `v`. The resolved shader decides (an Advanced skin set takes its own column);
 /// a card with no files yet reads its saved shader; only a view with neither falls back to the member flags.
-pub fn set_slot_label(v: &SetView, kind: SlotKind) -> &'static str {
+pub fn set_slot_label(v: &SetView, kind: SlotKind) -> &str {
+    if let Some(title) = v.group_title(kind) {
+        return title;
+    }
     let document_only = v.shader.is_none() && v.key.is_empty();
     let pbr = if v.shader.is_some() {
         also::is_pbr_set(v)
@@ -111,10 +115,14 @@ pub fn set_slot_label(v: &SetView, kind: SlotKind) -> &'static str {
     } else {
         v.pbr
     };
-    let saved = if document_only { v.shader_choice } else { None };
+    let saved = if document_only {
+        v.shader_choice.as_ref()
+    } else {
+        None
+    };
     let skin = match (v.shader.as_ref(), saved) {
         (Some(p), _) => p.shader == Shader::AdvancedSkin,
-        (None, Some(saved)) => saved == Shader::AdvancedSkin,
+        (None, Some(saved)) => *saved == Shader::AdvancedSkin,
         (None, None) => v.skin,
     };
     slot_type_label(kind, pbr, skin, v.rfaos)
@@ -253,7 +261,7 @@ mod tests {
 
     fn pick(shader: Shader) -> ShaderPick {
         ShaderPick {
-            shader,
+            shader: shader.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         }
@@ -274,10 +282,10 @@ mod tests {
         assert_eq!(set_slot_label(&v, SlotKind::Emissive), "Glow");
         // a card with no files: the saved shader, then the flags
         let mut doc = SetView::new(String::new(), "s".into(), vec![]);
-        doc.shader_choice = Some(Shader::PbrLandscape);
+        doc.shader_choice = Some(Shader::PbrLandscape.into());
         assert_eq!(set_slot_label(&doc, SlotKind::Normal), "PBR normal");
         doc.pbr = true;
-        doc.shader_choice = Some(Shader::Default);
+        doc.shader_choice = Some(Shader::Default.into());
         assert_eq!(set_slot_label(&doc, SlotKind::Diffuse), "Diffuse");
         doc.shader_choice = None;
         assert_eq!(set_slot_label(&doc, SlotKind::Diffuse), "PBR albedo");

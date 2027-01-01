@@ -348,7 +348,7 @@ pub fn capture(
     l.filter_set = filter.set.name().to_string();
     l.sort = prefs.sort.name().to_string();
     l.tile = prefs.tile;
-    l.sets_shader = sets.shader.map(|s| s.id().to_string());
+    l.sets_shader = sets.shader.as_ref().map(|s| s.id().to_string());
     l.preview_channel = view.channel.shader_id() as u8;
     l.look = look_now(looks.0, &prev.look);
     l.set_look = look_now(looks.1, &prev.set_look);
@@ -499,11 +499,7 @@ pub fn restore_model(
     };
     *sets = SetsFilter {
         search: std::mem::take(&mut sets.search),
-        shader: l.sets_shader.as_deref().and_then(|id| {
-            engine::shader::Shader::ALL
-                .into_iter()
-                .find(|s| s.id() == id)
-        }),
+        shader: l.sets_shader.as_deref().and_then(|id| id.parse().ok()),
         ..SetsFilter::default()
     };
     view.channel = Channel::from_id(u32::from(l.preview_channel)).unwrap_or_default();

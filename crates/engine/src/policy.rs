@@ -533,11 +533,18 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
     // An invalid chain is reported by `layered_profile`; here it only contributes no rules.
     let chain = preset_chain(ctx, f).unwrap_or_default();
     // Note GY6: a scanned mesh that uses the file in slot 0, or a GRAS model, says it is a diffuse, as a path does.
-    let mesh_diffuse = gras_diffuse
-        || crate::shader::colour_mesh_key(&f.input.game_path, &f.input.output, None)
-            .is_some_and(|k| ctx.mesh_alpha.contains_key(&k));
+    let group = ctx.files.group(&f.set.key);
+    let slot = group.and_then(|g| g.slot(f.input));
+    let mesh_diffuse = group.is_none()
+        && (gras_diffuse
+            || crate::shader::colour_mesh_key(&f.input.game_path, &f.input.output, None)
+                .is_some_and(|k| ctx.mesh_alpha.contains_key(&k)));
     let may_wait = f.set.members.len() == 1 && !mesh_diffuse;
-    let mut suggestions = name_suggestions(ctx, f, may_wait);
+    let mut suggestions = if slot.is_some() {
+        vec![]
+    } else {
+        name_suggestions(ctx, f, may_wait)
+    };
     // Note DV: a set whose chosen shader is Advanced Skin (cs only: elsewhere the pick falls back) reads its diffuse
     // member (no suffix, or `_d`) as `skin_albedo` when plain `diffuse`, written or inferred. A written choice keeps
     // its provenance, so it stays protected from packing; other members and other written sub-types stay. Not while
@@ -568,7 +575,8 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
     }
     // rules: highest-precedence source with a matching rule that names a sub-type. The sub-type is decided by the
     // first matching rule of a source, as before; only the field overrides layer (AP10)
-    for (src, rules) in rule_sources(ctx, &chain).into_iter().rev() {
+    let type_chain = if slot.is_some() { &[][..] } else { &chain };
+    for (src, rules) in rule_sources(ctx, type_chain).into_iter().rev() {
         if let Some((i, r)) = matching(rules, f, None, Some(f.analysis.alpha)).next() {
             if let Some(st) = r.subtype {
                 let (subtype, provenance) = skin(st, Provenance::Rule(format!("{src}#{i}")));
@@ -583,6 +591,15 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
         }
     }
     // DECISIONS DS7: a cube DDS can only be a cubemap (an explicit sub-type above gets CFG-INVALID in `check_profile`).
+    if let Some(slot) = slot {
+        return SubtypeDecision {
+            subtype: slot.st,
+            provenance: Provenance::Set,
+            decided: true,
+            suggestions,
+            waits: false,
+        };
+    }
     if f.analysis.dds_cube {
         return SubtypeDecision {
             subtype: Subtype::Cubemap,
@@ -612,8 +629,8 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
         // Note GI (R5): a landscape set's `_noise` is its projected noise, whatever origin the pick has. Note GW1:
         // likewise its `_detail`, `_detailnorm` and `_detail_n` are its detail normal.
         let landscape = matches!(
-            p.shader,
-            crate::shader::Shader::Landscape | crate::shader::Shader::PbrLandscape
+            p.shader.builtin(),
+            Some(crate::shader::Shader::Landscape | crate::shader::Shader::PbrLandscape)
         );
         let retyped = if !landscape {
             None
@@ -638,7 +655,7 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
         }
         if let Some((st, why)) = suggestions
             .first()
-            .and_then(|s| crate::shader::member_subtype(p.shader, s.subtype))
+            .and_then(|s| crate::shader::member_subtype(p.shader.builtin()?, s.subtype))
         {
             if p.provenance == crate::shader::ShaderOrigin::Set {
                 return SubtypeDecision {
@@ -1206,8 +1223,7 @@ fn layered_profile_with(
         }
     }
     // M6 Track E (spec §4.3, DECISIONS Note U5): what the meshes that use this colour member say about its alpha.
-    let mesh = st
-        .alpha_from_mesh()
+    let mesh = (st.alpha_from_mesh() && ctx.files.group(&f.set.key).is_none())
         .then(|| crate::shader::colour_mesh_key(&f.input.game_path, &f.input.output, Some(st)))
         .flatten()
         .and_then(|k| ctx.mesh_alpha.get(&k))
@@ -1349,13 +1365,15 @@ fn layered_profile_with(
         );
     }
     if let Some(p) = ctx.shaders.get(&f.set.key) {
-        shader_layer(ctx, p.shader, st, &mut doc, &mut prov, &mut sources);
+        if let Some(shader) = p.shader.builtin() {
+            shader_layer(ctx, shader, st, &mut doc, &mut prov, &mut sources);
+        }
     }
     // Spec §4.4: `_normalgl`/`_normaldx` state the green convention, a fact at the analysis position (--set wins).
     if let Some(Vocab {
         term,
         role: VocabRole::Normal(Some(g)),
-    }) = vocab_for(f)
+    }) = vocab_for(f).filter(|_| ctx.files.group(&f.set.key).is_none())
     {
         if takes_green(st) {
             let value = serde_json::to_value(g).expect("GreenConvention serialises");
@@ -2128,10 +2146,19 @@ pub fn offered_for(t: Target, s: Subtype, grass: bool) -> bool {
 /// folder is above the file, so the GRAS auto-detect (which reads the game path, X10) can never tag it.
 pub fn grass_context(job: &ResolvedJob) -> bool {
     use crate::shader::Shader;
-    job.shader
+    if job
+        .shader
         .as_ref()
-        .is_some_and(|p| matches!(p.shader, Shader::ComplexGrass | Shader::PbrGrass))
-        || !job.game_path.starts_with("textures/")
+        .is_some_and(|p| p.shader.builtin().is_none())
+    {
+        return false;
+    }
+    job.shader.as_ref().is_some_and(|p| {
+        matches!(
+            p.shader.builtin(),
+            Some(Shader::ComplexGrass | Shader::PbrGrass)
+        )
+    }) || !job.game_path.starts_with("textures/")
 }
 
 /// What an unresolved job is waiting for (DECISIONS N9), so a GUI can offer the right control.
@@ -2868,20 +2895,25 @@ fn encoding_warnings(
 
 /// How a cubemap source is laid out: `cubemap.layout`, else six face files for a face-tagged name, else a cube DDS
 /// (a 6:1 strip), else the aspect ratio; `None` when nothing says (DECISIONS DS7).
-fn cube_layout(p: &Profile, f: &FileFacts) -> Option<crate::config::CubeLayout> {
+fn cube_layout(p: &Profile, f: &FileFacts, group: bool) -> Option<crate::config::CubeLayout> {
     let a = f.analysis;
-    cube_layout_of(p, &f.input.path, a.dds_cube, (a.width, a.height))
+    cube_layout_of(
+        p,
+        (!group).then_some(&f.input.path),
+        a.dds_cube,
+        (a.width, a.height),
+    )
 }
 
 /// `cube_layout` from the loaded size and the cube-DDS flag; `cube::plan::plan_cubes` reads the same order.
 pub(crate) fn cube_layout_of(
     p: &Profile,
-    path: &std::path::Path,
+    path: Option<&std::path::Path>,
     dds_cube: bool,
     (w, h): (u32, u32),
 ) -> Option<crate::config::CubeLayout> {
     use crate::config::CubeLayout;
-    let stem = path.file_stem().and_then(|s| s.to_str());
+    let stem = path.and_then(|p| p.file_stem()).and_then(|s| s.to_str());
     // A cube DDS has loaded as its six faces side by side, whatever its name or `cubemap.layout` say.
     dds_cube
         .then_some(CubeLayout::Hstrip)
@@ -3087,6 +3119,7 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
         "mips.filter",
         availability(p.target, p.subtype),
         None,
+        false,
     )
 }
 
@@ -3098,6 +3131,7 @@ fn check_profile_with(
     filter_key: &str,
     available: Availability,
     rules: Option<&TargetRules>,
+    group: bool,
 ) -> Vec<Warning> {
     use Code::*;
     let a = f.analysis;
@@ -3522,7 +3556,7 @@ fn check_profile_with(
     }
     if st == Subtype::Cubemap {
         resized = None;
-        if let Some(layout) = cube_layout(p, f) {
+        if let Some(layout) = cube_layout(p, f, group) {
             use crate::cube::layout::{face_size, source_cell};
             let src = (a.width, a.height);
             let cell = source_cell(layout, src);
@@ -3786,6 +3820,8 @@ pub(crate) fn resolve_file_read_by(
     gras_diffuse: bool,
     read_by_non_pbr: bool,
 ) -> ResolvedJob {
+    let group = ctx.files.group(&f.set.key);
+    let gras_diffuse = gras_diffuse && group.is_none();
     let mut d = decide_subtype_with(ctx, f, gras_diffuse);
     // Note DY (rulings 12, 13): a hand-set helper role on an image wins over its name and a requested sub-type;
     // `none` makes it an ordinary file.
@@ -3810,6 +3846,19 @@ pub(crate) fn resolve_file_read_by(
         None => {}
     }
     // Spec §4.4: a raw map is a packing input unless a rule or --set names its sub-type.
+    if let Some(group) = group {
+        if group.slot(f.input).is_none()
+            && !matches!(
+                d.provenance,
+                Provenance::User | Provenance::Rule(_) | Provenance::ProjectFile
+            )
+        {
+            if let Some(raw) = crate::pack::plan::raw_role(f.input) {
+                return packing_input_job(ctx, f, raw.id(), raw, false);
+            }
+        }
+        return resolve_unhinted(ctx, f, d, Inherit::Own, false);
+    }
     if let Some(Vocab {
         term,
         role: VocabRole::PackingInput(role),
@@ -4003,7 +4052,10 @@ pub fn resolve_decided_inheriting(
 /// after anything that renames the output (Fuzz-10's `_f`). The last word on the profile, so the hash,
 /// `resolve_edges` and the plan-time fill all read it.
 fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
-    if !ctx.edge_evidence.is_empty() && crate::edge_evidence::qualifies(job) {
+    if !ctx.edge_evidence.is_empty()
+        && ctx.files.group(&job.set_key).is_none()
+        && crate::edge_evidence::qualifies(job)
+    {
         job.profile.edge_evidence = crate::edge_evidence::edge_key(job, ctx.export)
             .and_then(|k| ctx.edge_evidence.get(&k))
             .copied();
@@ -4185,7 +4237,7 @@ fn resolve_unhinted(
     if let Some(Vocab {
         term,
         role: VocabRole::Normal(None),
-    }) = vocab_for(f)
+    }) = vocab_for(f).filter(|_| ctx.files.group(&f.set.key).is_none())
     {
         if available
             && takes_green(profile.subtype)
@@ -4216,6 +4268,7 @@ fn resolve_unhinted(
         filter_key,
         type_availability,
         ctx.rules,
+        ctx.files.group(&f.set.key).is_some(),
     ));
     if let Some(rules) = ctx.rules.filter(|_| available) {
         target::judge(

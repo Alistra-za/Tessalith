@@ -568,7 +568,7 @@ fn plan_shader(rel: &str, shader: Option<engine::shader::Shader>, gras: bool) ->
         r.gras_diffuses = [key.to_string()].into();
     }
     if let Some(s) = shader {
-        r.set_shaders = [(key.to_string(), s)].into();
+        r.set_shaders = [(key.to_string(), s.into())].into();
     }
     let plan = plan_req(r);
     (d, plan)
@@ -619,7 +619,10 @@ fn an_auto_shader_with_a_gras_diffuse_is_grass() {
     let (_d, p) = plan_shader("textures/plants/g.png", None, true);
     assert_eq!(job(&p, "g.png").profile.subtype, Subtype::ComplexGrass);
     assert_eq!(
-        p.shaders.values().next().map(|s| s.shader),
+        p.shaders
+            .values()
+            .next()
+            .map(|s| s.shader.builtin().unwrap()),
         Some(engine::shader::Shader::ComplexGrass)
     );
 }

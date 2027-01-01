@@ -137,8 +137,8 @@ fn plus_offers_one_to_eight_with_the_sets_names() {
     let d = tempfile::tempdir().unwrap();
     let m = pbr_opened_plain(d.path());
     assert_eq!(
-        view(&m, ROCK).shader.as_ref().map(|p| p.shader),
-        Some(engine::shader::Shader::Pbr),
+        view(&m, ROCK).shader.as_ref().map(|p| p.shader.clone()),
+        Some(engine::shader::Shader::Pbr.into()),
         "premise"
     );
     let mut h = harness(m, ROCK);
@@ -277,7 +277,7 @@ fn lava_with_an_rfaos(dir: &Path) -> AppModel {
             .unwrap();
     }
     // Without a pack of its own the set needs the pick to stay PBR.
-    m.set_shader(LAVA, Some(engine::shader::Shader::Pbr));
+    m.set_shader(LAVA, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     let lava = view(&m, LAVA);
     assert!(lava.json && lava.rfaos, "premise: {lava:?}");
@@ -1676,7 +1676,7 @@ fn a_rename_ends_the_all_slots_tick() {
     use egui::accesskit::Toggled;
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_plain(d.path());
-    m.set_shader("landscape/leaf", Some(engine::shader::Shader::Pbr));
+    m.set_shader("landscape/leaf", Some(engine::shader::Shader::Pbr.into()));
     m.set_field("landscape/leaf.png", "subtype", json!("pbr_albedo"));
     idle(&mut m);
     let mut h = harness(m, ROCK);
@@ -1738,7 +1738,7 @@ fn a_tap_on_fix_path_commits_the_typed_path_first() {
     const LEAF: &str = "landscape/leaf";
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_plain(d.path());
-    m.set_shader(LEAF, Some(engine::shader::Shader::Pbr));
+    m.set_shader(LEAF, Some(engine::shader::Shader::Pbr.into()));
     m.set_json_value(LEAF, "match2", Some(json!(r"..\bad-match")));
     idle(&mut m);
     m.open_problems(None);
@@ -2342,7 +2342,10 @@ fn refusals() -> [Refusal; 22] {
                     p.set_read_as("arch/lid.png", Some("pbr/arch/eave.png"));
                 });
                 idle(&mut m);
-                m.set_shader("pbr/arch/eave", Some(engine::shader::Shader::Default));
+                m.set_shader(
+                    "pbr/arch/eave",
+                    Some(engine::shader::Shader::Default.into()),
+                );
                 idle(&mut m);
                 m
             },

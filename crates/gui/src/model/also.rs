@@ -26,7 +26,10 @@ pub fn is_pbr_set(v: &sets::SetView) -> bool {
 
 // Document-only cards have no engine shader pick. Use their saved shader or borrowed diffuse.
 pub(crate) fn document_pbr_set(v: &sets::SetView) -> bool {
-    v.key.is_empty() && v.shader_choice.map_or(v.pbr, Shader::is_pbr_family)
+    v.key.is_empty()
+        && v.shader_choice
+            .as_ref()
+            .map_or(v.pbr, |s| s.is_pbr_family())
 }
 
 /// (Vanilla, CM) ticked in configuration `c`.

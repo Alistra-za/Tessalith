@@ -564,7 +564,7 @@ pub fn plan_derived(
             out.picks.insert(
                 key.clone(),
                 ShaderPick {
-                    shader,
+                    shader: shader.into(),
                     provenance: ShaderOrigin::Derived,
                     wanted: None,
                 },

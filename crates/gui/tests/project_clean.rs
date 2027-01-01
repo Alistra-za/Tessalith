@@ -312,7 +312,7 @@ fn a_blocks_only_bad_key_changes_no_file() {
         assert_eq!(m.project_cleaned.stops, []);
         let views = sdc_gui::model::sets::views(&m);
         let r = views.iter().find(|v| v.id == "rocks/r").unwrap();
-        let shader = r.shader.as_ref().map(|p| p.shader);
+        let shader = r.shader.as_ref().map(|p| p.shader.clone());
         let skipped = m.project_cleaned.skipped.len();
         (skipped, shader, planned(&mut m))
     };
@@ -334,7 +334,11 @@ fn a_blocks_only_bad_key_changes_no_file() {
         ),
     ] {
         let want = run(&(beside.to_string() + &alone(block, name, good)[0]));
-        assert_eq!((want.0, want.1), (0, Some(Shader::PbrLandscape)), "guard");
+        assert_eq!(
+            (want.0, want.1.clone()),
+            (0, Some(Shader::PbrLandscape.into())),
+            "guard"
+        );
         let profile = |p: &PathBuf| p.ends_with("tessalith_r.json");
         assert!(want.2.iter().any(profile), "guard: {:#?}", want.2);
         let mut forms = alone(block, name, bad).to_vec();
@@ -344,7 +348,7 @@ fn a_blocks_only_bad_key_changes_no_file() {
         }
         for form in forms {
             let got = run(&(beside.to_string() + &form));
-            if got != (1, want.1, want.2.clone()) {
+            if got != (1, want.1.clone(), want.2.clone()) {
                 wrong.push(format!("{form}: {} {:?} {:#?}", got.0, got.1, got.2));
             }
         }

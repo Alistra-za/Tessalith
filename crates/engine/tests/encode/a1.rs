@@ -147,7 +147,7 @@ fn convert_at(
     export(rel, root, &|p| img.save(p).unwrap(), sets, target, &|req| {
         req.jobs = jobs;
         if let Some((set, shader)) = pick {
-            req.set_shaders.insert(set.into(), shader);
+            req.set_shaders.insert(set.into(), shader.into());
         }
     })
 }
@@ -454,7 +454,7 @@ fn a_pbr_landscape_normal_takes_the_weights() {
         2,
     );
     assert_eq!(
-        c.job.shader.as_ref().map(|s| s.shader),
+        c.job.shader.as_ref().map(|s| s.shader.builtin().unwrap()),
         Some(Shader::PbrLandscape)
     );
     assert_eq!(c.job.profile.subtype, Subtype::PbrNormal);
@@ -481,7 +481,7 @@ fn a_landscape_pick_outside_the_landscape_folder_routes_as_the_cli_does() {
     let gui = plan(Some(("textures/a/x", Shader::Landscape)));
     let cli = plan(None);
     assert_eq!(
-        gui.job.shader.as_ref().map(|s| s.shader),
+        gui.job.shader.as_ref().map(|s| s.shader.builtin().unwrap()),
         Some(Shader::Landscape),
         "premise"
     );

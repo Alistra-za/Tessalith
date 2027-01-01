@@ -332,7 +332,7 @@ fn overflow_name_identifies_each_visible_set_with_the_same_count_and_slot() {
         "landscape/rock02.png",
         sdc_gui::model::Answer::Subtype(Subtype::PbrAlbedo),
     );
-    m.set_shader(other, Some(engine::shader::Shader::Pbr));
+    m.set_shader(other, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     let mut h = harness(m);
     h.run();

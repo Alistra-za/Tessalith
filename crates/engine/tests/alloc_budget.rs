@@ -264,6 +264,18 @@ fn the_counter_counts_each_allocation() {
     );
 }
 
+#[test]
+fn builtin_shader_ids_read_from_manifest_text_do_not_allocate() {
+    use engine::shader::{SetShader, Shader};
+    let _x = exclusive();
+    for shader in Shader::ALL {
+        let text = serde_json::to_string(&shader).unwrap();
+        let (choice, calls, _) = counted_here(|| serde_json::from_str::<SetShader>(&text).unwrap());
+        assert_eq!(choice, SetShader::Builtin(shader));
+        assert_eq!(calls, 0, "{text}");
+    }
+}
+
 /// Note LH4: an enum id is a name, not a new string. Counted on this thread only: the ids run here, and the
 /// harness's own threads must not reach an exact-zero count.
 #[test]
@@ -1294,4 +1306,48 @@ fn checking_face_tags_does_not_copy_stems() {
         counts.push(calls);
     }
     assert_eq!(counts, [0, 0]);
+}
+
+#[test]
+fn review_twenty_thousand_unmatched_files_cost_no_group_allocations() {
+    use engine::{
+        discover::{InputFile, InputKind},
+        presets::PresetRegistry,
+        target_file::Targets,
+        visits::{self, Row},
+    };
+    let _guard = exclusive();
+    let d = tempfile::tempdir().unwrap();
+    let text = "schema_version=1\nname='Test'\nbased_on='cs'\nnewest_format='bc6h'\n";
+    std::fs::write(d.path().join("plain.toml"), text).unwrap();
+    std::fs::write(d.path().join("extra.toml"),format!("{text}[[group]]\nid='stone'\nname='Stone'\nslots=[{{suffix='',type='diffuse'}},{{suffix='_n',type='gray'}},{{suffix='_detailp',type='gray',required=true}}]")).unwrap();
+    let targets = Targets::load(Some(d.path()));
+    for ending in ["_Other", "_n"] {
+        let mut files = (0..20_000)
+            .map(|i| InputFile {
+                rel: format!("a{i}{ending}.png").into(),
+                path: format!("in/a{i}{ending}.png").into(),
+                output: format!("out/a{i}{ending}.dds").into(),
+                game_path: format!("textures/a{i}{ending}.png"),
+                kind: InputKind::Image,
+                real_rel: None,
+            })
+            .collect::<Vec<_>>();
+        let registry = PresetRegistry::builtin().unwrap();
+        let mut measure = |id: &str| {
+            let chosen = targets.choose(&id.parse().unwrap()).unwrap();
+            let r = chosen.rules().unwrap();
+            let req = BatchRequest::new(vec!["in".into()], "out".into(), r.base);
+            visits::reset();
+            let (sets, calls, bytes) =
+                counted_here(|| r.measure_grouping(&req, &registry, &mut files));
+            assert_eq!(sets, 20_000);
+            eprintln!("{id} 20,000 files: {calls} calls, {bytes} bytes");
+            (calls, bytes)
+        };
+        measure("plain");
+        let plain = measure("plain");
+        assert_eq!(measure("extra"), plain);
+        assert_eq!(visits::get(Row::GroupEndings), 20_000);
+    }
 }

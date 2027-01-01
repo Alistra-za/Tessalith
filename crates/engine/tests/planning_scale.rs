@@ -589,7 +589,7 @@ fn pbr_plan(keys: &[String], jobs: Vec<ResolvedJob>, skipped: Vec<SkippedFile>) 
         .iter()
         .map(|k| {
             let pick = ShaderPick {
-                shader: Shader::Pbr,
+                shader: Shader::Pbr.into(),
                 provenance: ShaderOrigin::Set,
                 wanted: None,
             };
@@ -743,7 +743,7 @@ fn derive_sets_indexes_only_the_pbr_family_sets() {
         }
         let mut plan = pbr_plan(&keys, jobs, skipped);
         for k in &keys[pbr_sets..] {
-            plan.shaders.get_mut(k).unwrap().shader = Shader::Default;
+            plan.shaders.get_mut(k).unwrap().shader = Shader::Default.into();
         }
         plan
     };
@@ -1059,7 +1059,7 @@ fn a_scoped_plan_reuses_the_project_choices() {
     req.set_edits.push(SetEdit::NoSet {
         file: "s1.png".into(),
     });
-    req.set_shaders.insert("s0".into(), Shader::Glow);
+    req.set_shaders.insert("s0".into(), Shader::Glow.into());
     req.project_config_inline = Some(engine::presets::ConfigFile::parse("", "scoped").unwrap());
     let session = Session::new().unwrap();
     let rep = Reporter::new(std::sync::Arc::new(VecSink::default()), "t");

@@ -310,9 +310,6 @@ pub(super) fn left_out(m: &AppModel) -> Vec<Omission> {
     use super::sets::{views, SlotFill, SlotKind};
     use engine::config::Target;
     const EXCLUDED: &str = "left out of this export";
-    let Some(doc) = m.sets_doc.as_ref() else {
-        return vec![];
-    };
     let mut out = vec![];
     let mut add = |kind, set: &str, why: &str| {
         out.push(Omission {
@@ -324,7 +321,7 @@ pub(super) fn left_out(m: &AppModel) -> Vec<Omission> {
     };
     let cs = m.target == Target::Cs;
     let mut seen = std::collections::HashSet::new();
-    for e in doc.entries().iter() {
+    for e in m.active_entries().iter() {
         let excluded = !m.in_run_id(&e.id);
         let records = [&e.cs_txst, &e.cs_mato];
         // The CS PBR files are those of every entry; for the other kinds the first with an id decides, as in their own

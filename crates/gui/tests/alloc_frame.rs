@@ -1080,8 +1080,9 @@ fn the_shader_popup_counts_every_shader_in_one_pass() {
     let _redirect = redirected_app_data(tmp.path());
     let mut m = pbr_landscape_sets(tmp.path(), SKIPPED_PBR_SETS, "");
     m.sets_filter.search = "landscape".into();
-    let (one_by_one, before, _) = counted(|| Shader::ALL.map(|s| m.sets_with_shader(s)).to_vec());
-    let (together, calls, _) = counted(|| m.sets_with_shaders(&Shader::ALL));
+    let (one_by_one, before, _) =
+        counted(|| Shader::ALL.map(|s| m.sets_with_shader(s.into())).to_vec());
+    let (together, calls, _) = counted(|| m.sets_with_shaders(&Shader::ALL.map(Into::into)));
     eprintln!(
         "15 shader counts over {SKIPPED_PBR_SETS} sets: one by one {before} calls, in one pass {calls}"
     );
@@ -2052,12 +2053,14 @@ fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
     m.invalidate_views();
     let _ = m.visible_sets();
     // The open shader popup asks every frame, with No JSON off: it reads no export.
-    let (_, popup_calls, _) = counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr]));
+    let (_, popup_calls, _) =
+        counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr.into()]));
     let (counts, count_calls, _) = counted(|| m.set_counts());
     m.sets_filter.no_json = true;
     let (list, list_calls, _) = counted(|| m.visible_sets());
     // The export set is read once per unchanged document: with No JSON on, the popup and the counts find it kept.
-    let (_, popup_on_calls, _) = counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr]));
+    let (_, popup_on_calls, _) =
+        counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr.into()]));
     m.sets_filter.ready = false;
     m.sets_filter.attention = false;
     let (on_counts, on_calls, _) = counted(|| m.set_counts());
@@ -2861,7 +2864,10 @@ fn review_checks_grass_without_reading_all_groups_again() {
     let tmp = tempfile::tempdir().unwrap();
     let _redirect = redirected_app_data(tmp.path());
     let mut m = pbr_landscape_sets(tmp.path(), SKIPPED_PBR_SETS, "");
-    m.set_shader("landscape/p0000", Some(engine::shader::Shader::PbrGrass));
+    m.set_shader(
+        "landscape/p0000",
+        Some(engine::shader::Shader::PbrGrass.into()),
+    );
     support::idle(&mut m);
     assert!(m.also_grass());
     let ids: Vec<_> = sdc_gui::model::sets::views(&m)
@@ -2900,4 +2906,59 @@ fn cached_scan_facts_share_the_meshes_and_record_names() {
     assert_eq!(facts.statics.len(), 1000);
     assert_eq!(facts.txst_edids.len(), 10);
     assert_eq!(calls, 0);
+}
+
+#[test]
+fn round16_open_edids_do_not_recheck_every_binding_per_frame() {
+    use eframe::egui;
+    use sdc_gui::model::cs_pbr::Kind;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::pbr_opened(tmp.path());
+    let targets = tmp.path().join("targets");
+    std::fs::create_dir(&targets).unwrap();
+    std::fs::write(
+        targets.join("Trial.toml"),
+        r#"schema_version=1
+name="Trial"
+based_on="cs"
+newest_format="bc6h"
+[[group]]
+id="stone"
+name="Stone"
+slots=[{suffix="_x",type="gray",required=true}]
+"#,
+    )
+    .unwrap();
+    m.targets_dir = Some(targets);
+    m.set_target_id("Trial".parse().unwrap());
+    let id = "landscape/rock01";
+    m.add_cs_block(id, Kind::Txst);
+    m.set_cs_edids(id, Kind::Txst, &["Rock01".into()]);
+    support::idle_long(&mut m);
+    let measure = |m: &mut sdc_gui::model::AppModel| {
+        let views = sdc_gui::model::sets::views(m);
+        let v = views.iter().find(|v| v.id == id).unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).unwrap();
+            })
+            .with_size(egui::vec2(1000., 2000.))
+            .build_ui(|ui| sdc_gui::ui::cs_pbr::card(ui, m, v));
+        h.run_steps(10);
+        h.get_by_label("Rock01");
+        counted(|| h.step()).1
+    };
+    let few = measure(&mut m);
+    let d = m.sets_doc.as_mut().unwrap();
+    for n in 0..300 {
+        let key = format!("extra{n}");
+        d.set_shader(&key, Some("stone".parse().unwrap()));
+        d.add_cs_block(&key, Kind::Txst);
+    }
+    m.replan();
+    support::idle_long(&mut m);
+    let many = measure(&mut m);
+    eprintln!("Open EDIDs: {few} allocations, with 300 saved group sets: {many}");
+    assert!(many <= few + 10);
 }

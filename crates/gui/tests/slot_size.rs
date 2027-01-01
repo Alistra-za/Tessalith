@@ -508,7 +508,7 @@ fn a_packed_size_reset_leaves_another_textures_table_alone() {
     idle(&mut m);
     let set = m.sets.iter().find(|s| s.key.ends_with("landscape/rock.v2"));
     let set = set.expect("the set").key.clone();
-    m.set_shader(&set, Some(engine::shader::Shader::Pbr));
+    m.set_shader(&set, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     let pack = packed(&m, "rock.v2_rmaos");
     write(&mut m, OTHER, "resize_relative_to", json!("slot2"));
@@ -738,7 +738,7 @@ fn complex_grass_lists_only_the_sizes_the_engine_takes() {
         .find(|v| v.members.iter().any(|k| k == GRASS))
         .expect("the set")
         .clone();
-    m.set_shader(&set.id, Some(engine::shader::Shader::ComplexGrass));
+    m.set_shader(&set.id, Some(engine::shader::Shader::ComplexGrass.into()));
     idle(&mut m);
     // 64x128: one halving stays at the floor, so Half, Quarter and Eighth all shrink it once.
     for (f, v) in [("resize_floor", json!(64)), ("resize", json!("half"))] {
@@ -815,7 +815,7 @@ fn refused_grass(dir: &Path, w: u32, near: u32) -> AppModel {
         .find(|v| v.members.iter().any(|k| k == GRASS))
         .expect("the set")
         .clone();
-    m.set_shader(&set.id, Some(engine::shader::Shader::ComplexGrass));
+    m.set_shader(&set.id, Some(engine::shader::Shader::ComplexGrass.into()));
     idle(&mut m);
     for (f, v) in [
         ("resize_floor", json!(64)),

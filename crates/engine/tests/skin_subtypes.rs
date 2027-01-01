@@ -442,7 +442,7 @@ fn a_bc5_pbr_normal_passes_in_an_advanced_skin_set_as_in_a_pbr_set() {
     // Control: the same file under a Default pick is still a BC5 `pbr_normal` (the explicit type) and blocks, so the
     // allow cases above are not a retype to `normal`.
     let mut r = req(&d, Target::Cs, &sets);
-    r.set_shaders = [("x".to_string(), engine::shader::Shader::Default)].into();
+    r.set_shaders = [("x".to_string(), engine::shader::Shader::Default.into())].into();
     let rep = Reporter::new(Arc::new(VecSink::default()), "t");
     let p = Engine::new()
         .unwrap()
@@ -736,7 +736,7 @@ fn the_gui_choice_and_the_cli_set_plan_alike() {
     let d = pbr_set("");
     let cli = plan(&d, Target::Cs, &[SKIN]);
     let mut r = req(&d, Target::Cs, &[]);
-    r.set_shaders = [("x".to_string(), engine::shader::Shader::AdvancedSkin)].into();
+    r.set_shaders = [("x".to_string(), engine::shader::Shader::AdvancedSkin.into())].into();
     let rep = Reporter::new(Arc::new(VecSink::default()), "t");
     let gui = Engine::new()
         .unwrap()
@@ -878,7 +878,7 @@ fn a_hand_rfaos_fill_builds_rfaos_on_a_shader_skin_set() {
 /// A GUI plan of `d` with `x` chosen Advanced Skin and `pinned` sent as the pinned files (Note DW3).
 fn plan_pinned(d: &TempDir, pinned: &[&str]) -> Plan {
     let mut r = req(d, Target::Cs, &[]);
-    r.set_shaders = [("x".to_string(), engine::shader::Shader::AdvancedSkin)].into();
+    r.set_shaders = [("x".to_string(), engine::shader::Shader::AdvancedSkin.into())].into();
     r.pinned_files = pinned.iter().map(|s| s.to_string()).collect();
     let rep = Reporter::new(Arc::new(VecSink::default()), "t");
     Engine::new()

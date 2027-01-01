@@ -4,7 +4,7 @@
 use super::sets::{self, SetView};
 use super::{bottom, cm_json, AppModel, ViewKey};
 use engine::sets::fold_id;
-use engine::shader::Shader;
+use engine::shader::SetShader;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -15,16 +15,16 @@ pub struct SetsFilter {
     pub attention: bool,
     pub ready: bool,
     pub no_json: bool,
-    pub shader: Option<Shader>,
+    pub shader: Option<SetShader>,
 }
 
 /// One part of the filter, to switch on for a count (Note HP, SC5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
     Attention,
     Ready,
     NoJson,
-    Shader(Shader),
+    Shader(SetShader),
 }
 
 /// A copy of `f` with `p` switched on: the filter a click on that part leaves (the parts combine with AND). No set is
@@ -92,7 +92,7 @@ struct ListKey {
 /// Whether the set writes a JSON: a complex-material export (A8), or a PBR Landscape set's CS records or PGPatcher
 /// entry, or a PGPatcher JSON set; never an Advanced skin set.
 pub fn writes_json(m: &AppModel, v: &SetView) -> bool {
-    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    let entries = m.active_entries();
     writes_json_in(m, &cm_json::exporting_ids(&entries), v)
 }
 
@@ -174,17 +174,14 @@ impl AppModel {
             && (!f.ready || bottom::set_ready_in(flagged, v))
             && exporting.is_none_or(|e| !writes_json_in(self, e, v))
             && f.shader
-                .is_none_or(|s| v.shader.as_ref().map(|p| p.shader) == Some(s))
+                .as_ref()
+                .is_none_or(|s| v.shader.as_ref().is_some_and(|p| p.shader == *s))
     }
 
     /// The folded ids of the sets whose first matching set entry (one without a CM block included) exports, kept for the document entries it was read
     /// from (`SetsDoc::entries` hands out the same `Arc` until the document changes or another one is open).
     fn cm_exporting(&self) -> Arc<std::collections::HashSet<String>> {
-        let entries = self
-            .sets_doc
-            .as_ref()
-            .map(|d| d.entries())
-            .unwrap_or_default();
+        let entries = self.active_entries();
         if let Some((e, ids)) = &self.sets_filter_cache.borrow().cm {
             if Arc::ptr_eq(e, &entries) {
                 return ids.clone();
@@ -233,13 +230,13 @@ impl AppModel {
     }
 
     /// How many sets the list shows when shader `s` is picked. Uncached: only the open shader popup asks.
-    pub fn sets_with_shader(&self, s: Shader) -> usize {
+    pub fn sets_with_shader(&self, s: SetShader) -> usize {
         self.count_with(&self.count_base(), Part::Shader(s))
     }
 
     /// `sets_with_shader` for each of `shaders`, in one pass over the views: a pick differs from the filter now on
     /// only in its shader (`with_part`), so each set is tested against the search and the pills once.
-    pub fn sets_with_shaders(&self, shaders: &[Shader]) -> Vec<usize> {
+    pub fn sets_with_shaders(&self, shaders: &[SetShader]) -> Vec<usize> {
         let base = self.count_base();
         let f = SetsFilter {
             shader: None,
@@ -248,16 +245,29 @@ impl AppModel {
         let q = engine::sets::fold_id(f.search.trim());
         let exporting = f.no_json.then(|| self.cm_exporting());
         let mut counts = vec![0; shaders.len()];
+        let positions = self.has_shader_groups().then(|| {
+            shaders
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (s, i))
+                .collect::<std::collections::HashMap<_, _>>()
+        });
         for v in base
             .views
             .iter()
             .filter(|v| self.passes(&f, v, &base.flagged, exporting.as_deref(), &q))
         {
-            let Some(own) = v.shader.as_ref().map(|p| p.shader) else {
+            let Some(own) = v.shader.as_ref().map(|p| &p.shader) else {
                 continue;
             };
+            if let Some(positions) = &positions {
+                if let Some(&i) = positions.get(own) {
+                    counts[i] += 1;
+                }
+                continue;
+            }
             for (n, s) in shaders.iter().enumerate() {
-                counts[n] += usize::from(*s == own);
+                counts[n] += usize::from(s == own);
             }
         }
         counts

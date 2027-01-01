@@ -1583,6 +1583,7 @@ mod tests {
                 bake: false,
                 recipes: vec![],
                 shader: None,
+                shader_name: None,
                 warnings: vec![],
             },
             ..(*started).clone()

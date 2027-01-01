@@ -345,10 +345,7 @@ impl AppModel {
     /// The rows set `set_id` carries, in group order, then in the order of the group's key table. Empty without an
     /// entry: a set's values live in its `[[sets]]` entry.
     pub fn json_rows(&self, set_id: &str) -> Vec<JsonRow> {
-        let Some(doc) = self.sets_doc.as_ref() else {
-            return vec![];
-        };
-        let entries = doc.entries();
+        let entries = self.active_entries();
         let Some(e) = entries.iter().find(|e| same_id(&e.id, set_id)) else {
             return vec![];
         };
@@ -405,10 +402,7 @@ impl AppModel {
 
     /// The blocks set `id` holds in the document (not the plan's view, which can lag an edit that adds one).
     fn blocks_of(&self, id: &str) -> Blocks {
-        let Some(doc) = self.sets_doc.as_ref() else {
-            return Blocks::default();
-        };
-        let entries = doc.entries();
+        let entries = self.active_entries();
         entries
             .iter()
             .find(|e| same_id(&e.id, id))

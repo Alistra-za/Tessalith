@@ -534,7 +534,7 @@ fn the_json_editor_add_menu_hides_grass_ignored_keys_on_a_pbr_grass_set() {
         let d = tempfile::tempdir().unwrap();
         let mut m = pbr_opened(d.path());
         if grass {
-            m.set_shader(ROCK_SET, Some(engine::shader::Shader::PbrGrass));
+            m.set_shader(ROCK_SET, Some(engine::shader::Shader::PbrGrass.into()));
             idle_long(&mut m);
         }
         m.open_json_editor();

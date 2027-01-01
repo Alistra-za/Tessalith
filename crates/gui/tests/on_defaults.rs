@@ -37,7 +37,7 @@ fn model(dir: &std::path::Path, edits: &[(&str, Value)]) -> AppModel {
 fn a_texture_block_on_the_second_entry_mirrors_the_first() {
     let d = tempfile::tempdir().unwrap();
     let mut m = model(d.path(), &[("subsurface", json!(true))]);
-    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr.into()));
     m.add_cs_block(SET, Kind::Txst);
     m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
     m.set_cs_statics(SET, sdc_gui::model::cs_pbr::Statics::Always);
@@ -616,7 +616,7 @@ fn a_wrong_kind_companion_is_not_dead() {
 fn a_wrong_type_texture_set_row_reads_as_set_and_a_click_keeps_it_out_of_the_way() {
     let d = tempfile::tempdir().unwrap();
     let mut m = model(d.path(), &[]);
-    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr.into()));
     m.add_cs_block(SET, Kind::Txst);
     m.set_cs_value(SET, Kind::Txst, "subsurfaceOpacity", Some(json!("half")));
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
@@ -648,7 +648,7 @@ fn a_wrong_type_texture_set_row_reads_as_set_and_a_click_keeps_it_out_of_the_way
 fn a_click_keeps_a_wrong_type_texture_set_value() {
     let d = tempfile::tempdir().unwrap();
     let mut m = model(d.path(), &[]);
-    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr.into()));
     m.add_cs_block(SET, Kind::Txst);
     m.set_cs_value(SET, Kind::Txst, "subsurfaceOpacity", Some(json!("half")));
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
@@ -908,7 +908,7 @@ fn the_texture_set_file_mirrors_the_pgpatcher_entry() {
     use sdc_gui::model::cs_pbr::Statics;
     let d = tempfile::tempdir().unwrap();
     let mut m = model(d.path(), &[("subsurface", json!(true))]);
-    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr.into()));
     m.add_cs_block(SET, Kind::Txst);
     m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
     m.set_cs_value(
@@ -964,7 +964,7 @@ fn a_missing_scan_keeps_the_texture_set_mirror() {
     use sdc_gui::model::cs_pbr::{Statics, StaticsStatus};
     let d = tempfile::tempdir().unwrap();
     let mut m = model(d.path(), &[("subsurface", json!(true))]);
-    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr.into()));
     m.add_cs_block(SET, Kind::Txst);
     m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
     m.set_cs_value(
@@ -1040,7 +1040,7 @@ fn the_texture_set_mirror_turns_glint_on_and_keeps_a_wrong_type_value_out() {
         d.path(),
         &[("subsurface", json!(true)), ("glint_on", json!(true))],
     );
-    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr.into()));
     m.add_cs_block(SET, Kind::Txst);
     m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
     m.set_cs_value(SET, Kind::Txst, "subsurfaceOpacity", Some(json!("half")));
@@ -1095,7 +1095,7 @@ fn the_glint_density_box_starts_from_the_mirrored_value() {
     let shown = |extra: Edits, statics: Statics| -> f64 {
         let d = tempfile::tempdir().unwrap();
         let mut m = model(d.path(), extra);
-        m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+        m.set_shader(SET, Some(engine::shader::Shader::Pbr.into()));
         m.add_cs_block(SET, Kind::Txst);
         m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
         m.set_cs_value(
@@ -1138,7 +1138,7 @@ fn the_card_and_the_file_agree_for_a_set_that_matches_nothing() {
     use sdc_gui::model::cs_pbr::Statics;
     let d = tempfile::tempdir().unwrap();
     let mut m = model(d.path(), &[("match1", json!(""))]);
-    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr.into()));
     m.add_cs_block(SET, Kind::Txst);
     m.set_cs_edids(SET, Kind::Txst, &["RockTXST".to_string()]);
     m.set_cs_value(
@@ -1179,7 +1179,7 @@ fn the_edid_picker_keeps_scan_suggestions_on_every_statics_mode() {
     for statics in [Statics::Auto, Statics::Always, Statics::Never] {
         let d = tempfile::tempdir().unwrap();
         let mut m = model(d.path(), &[]);
-        m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+        m.set_shader(SET, Some(engine::shader::Shader::Pbr.into()));
         m.add_cs_block(SET, Kind::Txst);
         m.set_cs_statics(SET, statics);
         assert!(m.wait_idle(std::time::Duration::from_secs(60)));
@@ -1353,7 +1353,7 @@ fn texture_set_ticks_start_subsurface_and_fuzz_visible() {
     // Subsurface on (set literally, so nothing is filled) so the entry writes the subsurface group.
     let mut m = model(d.path(), &[("subsurface", json!(true))]);
     // An explicit PBR shader keeps the set out of PBR Landscape, whose card hides the subsurface and fuzz rows.
-    m.set_shader(SET, Some(engine::shader::Shader::Pbr));
+    m.set_shader(SET, Some(engine::shader::Shader::Pbr.into()));
     m.add_cs_block(SET, Kind::Txst);
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     assert_eq!(stored(&m, "subsurface_color"), None);

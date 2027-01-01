@@ -330,9 +330,9 @@ impl AppModel {
     fn shaders_by_member(&self) -> std::collections::HashMap<String, Shader> {
         let mut out = std::collections::HashMap::new();
         for v in super::sets::views(self).iter() {
-            if let Some(p) = &v.shader {
+            if let Some(shader) = v.shader.as_ref().and_then(|p| p.shader.builtin()) {
                 for m in &v.members {
-                    out.insert(m.clone(), p.shader);
+                    out.insert(m.clone(), shader);
                 }
             }
         }
@@ -385,7 +385,14 @@ impl AppModel {
                     && !matches!(i.status, ItemStatus::PackedInto(_) | ItemStatus::Skipped(_))
             })
             .filter_map(|i| Some((i, i.job.as_ref()?)))
-            .filter(|(_, j)| j.pack.is_none() && engine::edge_evidence::qualifies(j))
+            .filter(|(_, j)| {
+                j.pack.is_none()
+                    && !j
+                        .shader
+                        .as_ref()
+                        .is_some_and(|p| p.shader.builtin().is_none())
+                    && engine::edge_evidence::qualifies(j)
+            })
             .filter(|(i, _)| {
                 let held = tables
                     .file_key(&i.key)
@@ -420,7 +427,7 @@ impl AppModel {
                     .filter(|p| p.provenance == ShaderOrigin::Set)?;
                 matches!(j.provenance.get("subtype"), Some(Provenance::Shader(_)))
                     .then_some(j.profile.subtype)
-                    .filter(|st| self.auto_pick(key, Some(pick.shader)) == Some(*st))
+                    .filter(|st| self.auto_pick(key, pick.shader.builtin()) == Some(*st))
             })
             .map(|st| json!(st));
         let mesh = |f: &str| j.provenance.get(f) == Some(&Provenance::MeshAlpha);

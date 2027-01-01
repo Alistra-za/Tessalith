@@ -392,7 +392,7 @@ fn a_linked_slot_follows_an_output_name_a_mapping_and_a_recipe() {
     settle(&mut m);
     assert_eq!(game(&m, &pack_of(&m, STEEL)), plain);
     follows(&m, HELM, 8, &pack_of(&m, STEEL), "unmapped");
-    m.set_shader(STEEL, Some(Shader::AdvancedSkin));
+    m.set_shader(STEEL, Some(Shader::AdvancedSkin.into()));
     settle(&mut m);
     let skin = pack_of(&m, STEEL);
     assert!(game(&m, &skin).ends_with("_rfaos.dds"), "premise: {skin}");
@@ -855,7 +855,7 @@ fn a_slot_whose_texture_is_gone_says_so_and_holds_the_entry() {
     );
     settle(&mut m);
     let spare = holder_of(&m, "textures/armor/spare_f.png");
-    m.set_shader(&spare, Some(Shader::Pbr));
+    m.set_shader(&spare, Some(Shader::Pbr.into()));
     settle(&mut m);
     let map = TxstMap {
         plugin: "a.esp".into(),
@@ -2830,7 +2830,7 @@ fn every_move_exports_the_slot_and_the_file_to_one_place() {
         }),
         ("the mapping removed", |m| m.unmap_record(PLATE).unwrap()),
         ("another recipe", |m| {
-            m.set_shader(PLATE, Some(Shader::AdvancedSkin))
+            m.set_shader(PLATE, Some(Shader::AdvancedSkin.into()))
         }),
     ];
     let mut at = exported(&mut m, "picked");

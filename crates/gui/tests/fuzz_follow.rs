@@ -281,7 +281,7 @@ fn picking_the_shader_a_set_already_has_writes_nothing() {
     assert_eq!(subtype(&m, FUZZ), None, "premise: the fuzz map is untyped");
     let text = m.project.as_ref().unwrap().text();
     let steps = m.history.undo.len();
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(m.project.as_ref().unwrap().text(), text);
     assert_eq!(subtype(&m, FUZZ), None);
@@ -320,7 +320,7 @@ fn high_auto_pbr_then_an_explicit_glow_leaves_the_fuzz_map_unused() {
     );
     assert_eq!(job_out(&m, FUZZ), "rock01_f.dds");
     assert_eq!(subtype(&m, FUZZ), None);
-    m.set_shader("m/rock01", Some(Shader::Glow));
+    m.set_shader("m/rock01", Some(Shader::Glow.into()));
     idle(&mut m);
     assert_ne!(job_out_or_none(&m, FUZZ).as_deref(), Some("rock01_f.dds"));
     let it = m.item(FUZZ).unwrap();
@@ -416,7 +416,7 @@ fn an_unused_fuzz_map_is_a_note_under_notes() {
         "",
         AcceptSuggestions::None,
     );
-    m.set_shader("m/rock01", Some(Shader::Glow));
+    m.set_shader("m/rock01", Some(Shader::Glow.into()));
     idle(&mut m);
     assert_eq!(code_text::row_class(Code::PackUnusedInput), RowClass::Note);
     let problems = bottom::problems(&m);
@@ -476,7 +476,7 @@ fn an_explicit_pbr_pick_writes_pbr_fuzz_and_the_cli_matches() {
         Some(json!("diffuse")),
         "High recorded the Glow set's types"
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, FUZZ), Some(json!("pbr_fuzz")));
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
@@ -519,7 +519,7 @@ fn an_explicit_pbr_pick_with_accept_off_matches_the_cli() {
         "",
         AcceptSuggestions::None,
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, FUZZ), Some(json!("pbr_fuzz")));
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
@@ -543,7 +543,7 @@ fn an_explicit_pbr_pick_writes_no_pbr_fuzz_beside_an_f() {
         "",
         AcceptSuggestions::None,
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, FUZZ), None);
     assert_eq!(job_out(&m, "m/rock01_f.png"), "rock01_f.dds");
@@ -559,7 +559,7 @@ fn an_explicit_pbr_pick_writes_no_pbr_fuzz_on_a_hand_role() {
         "[files.\"m/rock01_fuzz.png\"]\nhelper.role = \"fuzz\"\n",
         AcceptSuggestions::None,
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, FUZZ), None);
     assert!(!auto_pbr(&m).contains(FUZZ));
@@ -577,7 +577,7 @@ fn leaving_pbr_keeps_a_fuzz_type_changed_outside_the_gui() {
         "",
         AcceptSuggestions::High,
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
     m.save().unwrap();
@@ -626,10 +626,10 @@ fn advanced_skin_then_pbr_gives_the_diffuse_pbr_albedo() {
         "",
         AcceptSuggestions::High,
     );
-    m.set_shader("m/rock01", Some(Shader::AdvancedSkin));
+    m.set_shader("m/rock01", Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("skin_albedo")));
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
     assert_eq!(
@@ -659,13 +659,13 @@ fn leaving_pbr_after_the_fuzz_map_left_reverts_the_step() {
             "",
             AcceptSuggestions::High,
         );
-        m.set_shader("m/rock01", Some(Shader::Pbr));
+        m.set_shader("m/rock01", Some(Shader::Pbr.into()));
         idle(&mut m);
         assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
         m.remove_member("m/rock01", FUZZ).unwrap();
         idle(&mut m);
         assert!(!set_view(&m).members.iter().any(|k| k == FUZZ));
-        m.set_shader("m/rock01", leave);
+        m.set_shader("m/rock01", leave.map(Into::into));
         idle(&mut m);
         assert_ne!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")), "{leave:?}");
         assert_ne!(
@@ -691,7 +691,7 @@ fn a_fuzz_map_changes_nothing_for_the_normal() {
         let mut m = open_with(d.path(), files, "", AcceptSuggestions::High);
         let picks = [Shader::Glow, Shader::Pbr, Shader::Eye, Shader::Glow];
         picks.map(|s| {
-            m.set_shader("m/rock01", Some(s));
+            m.set_shader("m/rock01", Some(s.into()));
             idle(&mut m);
             subtype(&m, NORMAL)
         })
@@ -713,7 +713,7 @@ fn an_explicit_pbr_pick_leaves_a_pinned_diffuse_alone() {
     );
     m.set_slot_lock("m/rock01", 1, true).unwrap();
     idle(&mut m);
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("diffuse")));
     assert!(!auto_pbr(&m).contains(DIFFUSE));
@@ -739,10 +739,10 @@ fn a_hand_diffuse_survives_advanced_skin_then_pbr_then_auto() {
             "[files.\"m/rock01.png\"]\nsubtype = \"diffuse\"\n",
             accept,
         );
-        m.set_shader("m/rock01", Some(Shader::AdvancedSkin));
+        m.set_shader("m/rock01", Some(Shader::AdvancedSkin.into()));
         idle(&mut m);
         assert_eq!(subtype(&m, DIFFUSE), Some(json!("skin_albedo")), "{row}");
-        m.set_shader("m/rock01", Some(Shader::Pbr));
+        m.set_shader("m/rock01", Some(Shader::Pbr.into()));
         idle(&mut m);
         assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")), "{row}");
         m.set_shader("m/rock01", None);
@@ -764,7 +764,7 @@ fn advanced_skin_then_pbr_then_advanced_skin_keeps_skin_evidence_with_accept_off
         AcceptSuggestions::None,
     );
     for shader in [Shader::AdvancedSkin, Shader::Pbr, Shader::AdvancedSkin] {
-        m.set_shader("m/rock01", Some(shader));
+        m.set_shader("m/rock01", Some(shader.into()));
         idle(&mut m);
     }
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("skin_albedo")));
@@ -790,11 +790,11 @@ fn leaving_pbr_reverts_a_pick_that_wrote_only_emissive() {
         );
         m.set_slot_lock("m/rock01", 1, true).unwrap();
         idle(&mut m);
-        m.set_shader("m/rock01", Some(Shader::Pbr));
+        m.set_shader("m/rock01", Some(Shader::Pbr.into()));
         idle(&mut m);
         assert_eq!(subtype(&m, "m/rock01_g.png"), Some(json!("pbr_emissive")));
         assert_eq!(subtype(&m, DIFFUSE), Some(json!("diffuse")));
-        m.set_shader("m/rock01", leave);
+        m.set_shader("m/rock01", leave.map(Into::into));
         idle(&mut m);
         assert_ne!(
             subtype(&m, "m/rock01_g.png"),
@@ -817,12 +817,15 @@ fn high_auto_pbr_then_pbr_then_glow_drops_the_recorded_pbr_types() {
         "",
         AcceptSuggestions::High,
     );
-    assert_eq!(set_view(&m).shader.map(|p| p.shader), Some(Shader::Pbr));
+    assert_eq!(
+        set_view(&m).shader.map(|p| p.shader),
+        Some(Shader::Pbr.into())
+    );
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
     assert_eq!(subtype(&m, NORMAL), Some(json!("pbr_normal")));
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
-    m.set_shader("m/rock01", Some(Shader::Glow));
+    m.set_shader("m/rock01", Some(Shader::Glow.into()));
     idle(&mut m);
     assert_ne!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
     assert_ne!(subtype(&m, NORMAL), Some(json!("pbr_normal")));
@@ -835,7 +838,10 @@ fn high_auto_pbr_then_pbr_then_glow_drops_the_recorded_pbr_types() {
     // Glow, then Auto: the set is read PBR again and High records its types.
     m.set_shader("m/rock01", None);
     idle(&mut m);
-    assert_eq!(set_view(&m).shader.map(|p| p.shader), Some(Shader::Pbr));
+    assert_eq!(
+        set_view(&m).shader.map(|p| p.shader),
+        Some(Shader::Pbr.into())
+    );
     assert_eq!(gui_subtype(&m, DIFFUSE), Some(Subtype::PbrAlbedo));
     assert_eq!(gui_subtype(&m, NORMAL), Some(Subtype::PbrNormal));
 }
@@ -854,7 +860,7 @@ fn explicit_pbr_rows_with_no_fuzz_map_and_with_an_empty_was() {
     idle(&mut m);
     assert_eq!(subtype(&m, NORMAL), Some(json!("pbr_normal")));
     assert!(auto_pbr(&m).contains(NORMAL));
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     m.set_shader("m/rock01", None);
     idle(&mut m);
@@ -870,14 +876,14 @@ fn explicit_pbr_rows_with_no_fuzz_map_and_with_an_empty_was() {
         AcceptSuggestions::None,
     );
     m.accept = AcceptSuggestions::High;
-    m.set_shader("m/rock01", Some(Shader::AdvancedSkin));
+    m.set_shader("m/rock01", Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("skin_albedo")));
     assert!(
         !m.sets_doc.as_ref().unwrap().auto_skin()[DIFFUSE].written,
         "nothing was written before the skin pick"
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_ne!(subtype(&m, DIFFUSE), Some(json!("skin_albedo")));
     assert_eq!(gui_subtype(&m, DIFFUSE), Some(Subtype::PbrAlbedo));
@@ -897,7 +903,7 @@ fn leaving_pbr_keeps_a_value_whose_slot_was_pinned_after_the_pick() {
         "",
         AcceptSuggestions::High,
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
     let record = |m: &AppModel| m.sets_doc.as_ref().unwrap().auto_skin().remove(DIFFUSE);
@@ -929,7 +935,7 @@ fn an_explicit_pbr_pick_writes_no_pbr_fuzz_in_a_pinned_fuzz_slot() {
     );
     m.set_slot_lock("m/rock01", 7, true).unwrap();
     idle(&mut m);
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, FUZZ), None);
     assert!(!auto_pbr(&m).contains(FUZZ));
@@ -946,7 +952,7 @@ fn removing_the_fuzz_map_clears_the_picks_pbr_fuzz() {
         "",
         AcceptSuggestions::None,
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, FUZZ), Some(json!("pbr_fuzz")));
     assert!(auto_pbr(&m).contains(FUZZ));
@@ -975,10 +981,10 @@ fn pbr_then_explicit_glow_gives_back_the_glow_types() {
         "",
         AcceptSuggestions::High,
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, "m/rock01_g.png"), Some(json!("pbr_emissive")));
-    m.set_shader("m/rock01", Some(Shader::Glow));
+    m.set_shader("m/rock01", Some(Shader::Glow.into()));
     idle(&mut m);
     assert_eq!(gui_subtype(&m, "m/rock01_g.png"), Some(Subtype::Glow));
     assert_eq!(gui_subtype(&m, DIFFUSE), Some(Subtype::Diffuse));
@@ -986,7 +992,10 @@ fn pbr_then_explicit_glow_gives_back_the_glow_types() {
     assert_ne!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
     m.set_shader("m/rock01", None);
     idle(&mut m);
-    assert_eq!(set_view(&m).shader.map(|p| p.shader), Some(Shader::Glow));
+    assert_eq!(
+        set_view(&m).shader.map(|p| p.shader),
+        Some(Shader::Glow.into())
+    );
     assert_eq!(gui_subtype(&m, "m/rock01_g.png"), Some(Subtype::Glow));
 }
 
@@ -1015,17 +1024,17 @@ fn an_explicit_advanced_skin_without_raw_maps_plans_the_same_in_gui_and_cli() {
         let d = tempfile::tempdir().unwrap();
         let mut m = open_with(d.path(), files, "", accept);
         if via_pbr {
-            m.set_shader("m/rock01", Some(Shader::Pbr));
+            m.set_shader("m/rock01", Some(Shader::Pbr.into()));
             idle(&mut m);
         }
-        m.set_shader("m/rock01", Some(Shader::AdvancedSkin));
+        m.set_shader("m/rock01", Some(Shader::AdvancedSkin.into()));
         idle(&mut m);
         m.save().unwrap();
         let p = cli_plan(d.path(), &m.project.as_ref().unwrap().text());
         // Shader.
         assert_eq!(
             set_view(&m).shader.map(|s| s.shader),
-            Some(Shader::AdvancedSkin),
+            Some(Shader::AdvancedSkin.into()),
             "{row}"
         );
         assert!(
@@ -1083,10 +1092,10 @@ fn pbr_then_advanced_skin_then_auto_leaves_no_pbr_albedo() {
         "",
         AcceptSuggestions::High,
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("pbr_albedo")));
-    m.set_shader("m/rock01", Some(Shader::AdvancedSkin));
+    m.set_shader("m/rock01", Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("skin_albedo")));
     assert_eq!(subtype(&m, FUZZ), None);
@@ -1107,7 +1116,7 @@ fn a_hand_picked_pbr_fuzz_survives_leaving_pbr() {
         "",
         AcceptSuggestions::None,
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert!(
         auto_pbr(&m).contains(FUZZ),
@@ -1139,7 +1148,7 @@ fn an_explicit_advanced_skin_that_writes_nothing_splits_gui_and_cli() {
         AcceptSuggestions::None,
     );
     m.edit_docs("t", None, true, |_, s| {
-        s.set_shader("m/rock01", Some(Shader::AdvancedSkin))
+        s.set_shader("m/rock01", Some(Shader::AdvancedSkin.into()))
     });
     idle(&mut m);
     assert_eq!(subtype(&m, DIFFUSE), Some(json!("landscape_diffuse")));
@@ -1179,9 +1188,12 @@ fn an_explicit_pbr_pick_retypes_an_untouched_normal() {
         "",
         AcceptSuggestions::High,
     );
-    assert_eq!(set_view(&m).shader.map(|p| p.shader), Some(Shader::Glow));
+    assert_eq!(
+        set_view(&m).shader.map(|p| p.shader),
+        Some(Shader::Glow.into())
+    );
     assert_eq!(subtype(&m, NORMAL), Some(json!("normal")));
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, NORMAL), Some(json!("pbr_normal")));
     assert_eq!(
@@ -1194,7 +1206,7 @@ fn an_explicit_pbr_pick_retypes_an_untouched_normal() {
         Some("pbr_normal")
     );
     assert!(!auto_pbr(&m).contains(NORMAL));
-    m.set_shader("m/rock01", Some(Shader::Default));
+    m.set_shader("m/rock01", Some(Shader::Default.into()));
     idle(&mut m);
     assert_ne!(subtype(&m, NORMAL), Some(json!("pbr_normal")));
     assert_eq!(subtype(&m, NORMAL), Some(json!("normal")));
@@ -1215,14 +1227,14 @@ fn an_explicit_pbr_pick_writes_no_type_on_a_kept_dds() {
     );
     assert!(m.item(KEPT).unwrap().kept_dds());
     assert!(set_view(&m).members.iter().any(|k| k == KEPT));
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m, KEPT), None);
     assert!(!auto_pbr(&m).contains(KEPT));
     assert!(matches!(
         set_view(&m).shader,
         Some(ShaderPick {
-            shader: Shader::Pbr,
+            shader: engine::shader::SetShader::Builtin(Shader::Pbr),
             provenance: ShaderOrigin::Set,
             ..
         })
@@ -1246,7 +1258,7 @@ fn a_fuzz_recorded_skin_albedo_is_untouched() {
             let d = tempfile::tempdir().unwrap();
             let mut m = old_high(d.path(), &["rock01_roughness.png", fuzz], "", accept);
             assert!(m.fuzz_recorded_skin(DIFFUSE), "{fuzz} {accept:?}");
-            m.set_shader("m/rock01", Some(Shader::Pbr));
+            m.set_shader("m/rock01", Some(Shader::Pbr.into()));
             idle(&mut m);
             assert_ne!(
                 subtype(&m, DIFFUSE),
@@ -1309,7 +1321,7 @@ fn other_skin_evidence_keeps_the_recorded_skin_albedo() {
             assert!(!m.fuzz_recorded_skin(DIFFUSE), "{fuzz} {extra}");
             // The user's value: an explicit PBR pick changes it (Note PW), and Auto brings it back.
             for (pick, want) in [(Some(Shader::Pbr), "pbr_albedo"), (None, "skin_albedo")] {
-                m.set_shader("m/rock01", pick);
+                m.set_shader("m/rock01", pick.map(Into::into));
                 idle(&mut m);
                 assert_eq!(subtype(&m, DIFFUSE), Some(json!(want)), "{fuzz} {extra}");
             }
@@ -1326,7 +1338,7 @@ fn other_skin_evidence_keeps_the_recorded_skin_albedo() {
             "",
             accept,
         );
-        m.set_shader("m/rock01", Some(Shader::AdvancedSkin));
+        m.set_shader("m/rock01", Some(Shader::AdvancedSkin.into()));
         idle(&mut m);
         assert_eq!(
             subtype(&m, DIFFUSE),
@@ -2742,7 +2754,7 @@ fn a_kept_f_beside_the_fuzz_map_is_the_sets_f_in_the_gui_and_the_cli() {
         .unwrap();
     bc1_dds(&t.join("x_f.dds"));
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
-    m.set_shader("test/x", Some(Shader::Pbr));
+    m.set_shader("test/x", Some(Shader::Pbr.into()));
     assert!(m.wait_idle(Duration::from_secs(60)));
     let map = m.item("test/x_fuzz.png").expect("the map's item");
     assert!(map.job.is_none(), "{:?}", map.job);

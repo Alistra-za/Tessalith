@@ -46,7 +46,7 @@ fn a_shader_pick_keeps_the_second_normals_written_alpha() {
         (source.get_pixel(0, 0)[3], source.get_pixel(63, 63)[3]),
         (0, 252)
     );
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     // A plain diffuse again (the pick made it an albedo, Note PW), so the two names below stay in one folder.
     m.decide("test/wall.png", Answer::Subtype(Subtype::Diffuse));
@@ -143,7 +143,7 @@ fn auto_cannot_clear_the_shared_normal_table() {
     let d = tempfile::tempdir().unwrap();
     wall(d.path());
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     let mut m = add_wall_collision(d.path(), &mut m);
     assert_eq!(listed(&m, WALL_N).as_deref(), Some("pbr_normal"));
@@ -264,7 +264,7 @@ fn an_unwritable_listing_records_the_pbr_landscape_normal() {
         sdc_gui::project::ProjectDoc::open(&root).file_value(ROCK_N, "subtype"),
         Some(json!("pbr_normal"))
     );
-    m.set_shader("landscape/rock", Some(Shader::Default));
+    m.set_shader("landscape/rock", Some(Shader::Default.into()));
     settle(&mut m);
     // Note NR3a (Q9): the recorded `pbr_normal` drops alpha under any shader.
     assert_eq!(
@@ -816,7 +816,7 @@ fn export_without_review_waits_beside_an_unsaved_edit() {
     let d = tempfile::tempdir().unwrap();
     wall(d.path());
     let mut m = opened_without_export(d.path());
-    m.set_shader("test/wall", Some(Shader::Default));
+    m.set_shader("test/wall", Some(Shader::Default.into()));
     settle(&mut m);
     assert!(m.unsaved(), "premise: an edit beside the listing");
     m.set_export_without_review(true);
@@ -841,7 +841,7 @@ fn a_save_ends_the_listing_snapshot() {
         "precondition: the snapshot holds the listing's text"
     );
     assert!(m.save().is_ok());
-    m.set_shader("test/wall", Some(Shader::Default));
+    m.set_shader("test/wall", Some(Shader::Default.into()));
     settle(&mut m);
     assert!(m.save().is_ok());
     let file = d.path().join("textures/sdc-project.toml");
@@ -1700,12 +1700,12 @@ fn a_pick_moves_an_untouched_normal_in_and_out_of_pbr() {
     wall(d.path());
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("normal")));
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("pbr_normal")));
     assert_eq!(listed(&m, WALL_N).as_deref(), Some("pbr_normal"));
     assert_eq!(m.undo_label(), Some("Shader"), "the pick's own step");
-    m.set_shader("test/wall", Some(Shader::Default));
+    m.set_shader("test/wall", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("normal")));
     m.undo();
@@ -1720,7 +1720,7 @@ fn auto_after_a_pbr_pick_takes_the_normal_back() {
     let d = tempfile::tempdir().unwrap();
     wall(d.path());
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     m.set_shader("test/wall", None);
     settle(&mut m);
@@ -1737,7 +1737,7 @@ fn an_advanced_skin_pick_types_the_untouched_normal() {
     let d = tempfile::tempdir().unwrap();
     wall(d.path());
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
-    m.set_shader("test/wall", Some(Shader::AdvancedSkin));
+    m.set_shader("test/wall", Some(Shader::AdvancedSkin.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("pbr_normal")));
     assert_eq!(m.undo_label(), Some("Shader"), "the pick's own step");
@@ -1751,13 +1751,13 @@ fn an_eye_pick_then_a_regular_pick_then_pbr_keeps_the_normal_moving() {
     wall(d.path());
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     assert_eq!(listed(&m, WALL_N).as_deref(), Some("normal"));
-    m.set_shader("test/wall", Some(Shader::Eye));
+    m.set_shader("test/wall", Some(Shader::Eye.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("msn")));
-    m.set_shader("test/wall", Some(Shader::Default));
+    m.set_shader("test/wall", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("normal")));
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("pbr_normal")));
     assert_eq!(listed(&m, WALL_N).as_deref(), Some("pbr_normal"));
@@ -1770,7 +1770,7 @@ fn a_regular_pick_takes_a_landscape_n_back_to_landscape_normal() {
     rock(d.path());
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("pbr_normal")));
-    m.set_shader("landscape/rock", Some(Shader::Landscape));
+    m.set_shader("landscape/rock", Some(Shader::Landscape.into()));
     settle(&mut m);
     assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("landscape_normal")));
     let j = m.item(ROCK_N).and_then(|i| i.job.clone()).unwrap();
@@ -1820,7 +1820,7 @@ fn a_normal_added_after_a_pbr_landscape_pick_is_recorded_for_the_cli() {
     )
     .unwrap();
     let mut m = opened_as_the_app(root.clone(), d.path().join("export"));
-    m.set_shader("landscape/rock", Some(Shader::PbrLandscape));
+    m.set_shader("landscape/rock", Some(Shader::PbrLandscape.into()));
     settle(&mut m);
     bumpy_n(&t.join("rock_n.png"));
     m.replan();
@@ -1850,7 +1850,7 @@ fn a_pick_leaves_the_users_normal_alone() {
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     m.decide(WALL_N, Answer::Subtype(Subtype::Normal));
     settle(&mut m);
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("normal")));
 
@@ -1859,7 +1859,7 @@ fn a_pick_leaves_the_users_normal_alone() {
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     m.set_alpha(WALL_N, AlphaPolicy::Data);
     settle(&mut m);
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("normal")));
 
@@ -1868,7 +1868,7 @@ fn a_pick_leaves_the_users_normal_alone() {
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     m.decide(ROCK_N, Answer::Subtype(Subtype::LandscapeNormal));
     settle(&mut m);
-    m.set_shader("landscape/rock", Some(Shader::PbrLandscape));
+    m.set_shader("landscape/rock", Some(Shader::PbrLandscape.into()));
     settle(&mut m);
     assert_eq!(held(&m, ROCK_N, "subtype"), Some(json!("landscape_normal")));
 }
@@ -1885,7 +1885,7 @@ fn an_unlisted_recorded_normal_survives_a_pbr_pick() {
     .unwrap();
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     assert_eq!(listed(&m, WALL_N), None);
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("normal")));
 }
@@ -1905,10 +1905,10 @@ fn a_typed_normal_in_a_fuzz_map_set_stays() {
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     m.decide(WALL_N, Answer::Subtype(Subtype::Normal));
     settle(&mut m);
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("normal")));
-    m.set_shader("test/wall", Some(Shader::Default));
+    m.set_shader("test/wall", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("normal")));
 }
@@ -1924,7 +1924,7 @@ fn the_diffuse_switch_leaves_a_typed_normal() {
         m.decide(WALL_N, Answer::Subtype(Subtype::Normal));
         settle(&mut m);
         if skin {
-            m.set_shader("test/wall", Some(Shader::AdvancedSkin));
+            m.set_shader("test/wall", Some(Shader::AdvancedSkin.into()));
         } else {
             m.decide("test/wall.png", Answer::Subtype(Subtype::PbrAlbedo));
         }
@@ -1979,7 +1979,7 @@ fn a_regular_pick_clears_the_follow_marker() {
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     add_rmaos(&t, &mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("pbr_normal")));
-    m.set_shader("test/wall", Some(Shader::Default));
+    m.set_shader("test/wall", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("normal")));
     m.set_shader("test/wall", None);
@@ -2025,14 +2025,14 @@ fn eye_from_a_followed_normal_is_msn_and_the_way_back_is_listed() {
     ] {
         let d = tempfile::tempdir().unwrap();
         let mut m = followed_wall(d.path());
-        m.set_shader("test/wall", Some(Shader::Eye));
+        m.set_shader("test/wall", Some(Shader::Eye.into()));
         settle(&mut m);
         assert_eq!(
             facts(&m, WALL_N),
             (Some(json!("msn")), Some("pbr_normal".into()), false),
             "Eye"
         );
-        m.set_shader("test/wall", leg);
+        m.set_shader("test/wall", leg.map(Into::into));
         settle(&mut m);
         assert_eq!(facts(&m, WALL_N), want, "{leg:?}");
     }
@@ -2044,7 +2044,7 @@ fn eye_from_a_followed_normal_is_msn_and_the_way_back_is_listed() {
 fn eye_then_auto_leaves_the_lists_agreeing_with_the_key() {
     let d = tempfile::tempdir().unwrap();
     let mut m = followed_wall(d.path());
-    m.set_shader("test/wall", Some(Shader::Eye));
+    m.set_shader("test/wall", Some(Shader::Eye.into()));
     settle(&mut m);
     assert_eq!(
         facts(&m, WALL_N),
@@ -2063,7 +2063,7 @@ fn eye_then_auto_leaves_the_lists_agreeing_with_the_key() {
 fn auto_before_the_eye_plan_lands_clears_msn_and_exports_the_followed_normal() {
     let d = tempfile::tempdir().unwrap();
     let mut m = followed_wall(d.path());
-    m.set_shader("test/wall", Some(Shader::Eye));
+    m.set_shader("test/wall", Some(Shader::Eye.into()));
     assert_plan_pending(&m, "test/wall", Shader::Eye);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("msn")));
     m.set_shader("test/wall", None);
@@ -2102,7 +2102,7 @@ fn auto_before_the_eye_plan_lands_clears_msn_and_exports_the_followed_normal() {
 fn auto_after_eye_keeps_the_users_extensionless_subtype() {
     let d = tempfile::tempdir().unwrap();
     let mut m = followed_wall(d.path());
-    m.set_shader("test/wall", Some(Shader::Eye));
+    m.set_shader("test/wall", Some(Shader::Eye.into()));
     settle(&mut m);
     m.edit_docs("user glow", None, true, |p, _| {
         p.set_file_value("test/wall_n", "subtype", &json!("glow"))
@@ -2129,7 +2129,7 @@ fn assert_plan_pending(m: &AppModel, id: &str, choice: Shader) {
         .into_iter()
         .find(|v| v.id == id)
         .unwrap();
-    assert_eq!(v.shader_choice, Some(choice), "the live choice");
+    assert_eq!(v.shader_choice, Some(choice.into()), "the live choice");
     assert!(
         !v.shader
             .as_ref()
@@ -2149,7 +2149,7 @@ fn auto_right_after_a_pbr_pick_clears_the_normal() {
     assert_eq!(listed(&m, WALL_N).as_deref(), Some("normal"));
     m.set_slot_lock("test/wall", 1, true).unwrap();
     settle(&mut m);
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     assert_plan_pending(&m, "test/wall", Shader::Pbr);
     m.set_shader("test/wall", None);
     assert_eq!(facts(&m, WALL_N), (None, None, false));
@@ -2173,7 +2173,7 @@ fn a_diffuse_revert_before_the_plan_lands_reads_the_live_pick() {
         p.set_file_value("test/wall_g.png", "subtype", &json!("pbr_emissive"));
         s.set_auto_pbr(&["test/wall_g.png".to_string()]);
     });
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     assert_plan_pending(&m, "test/wall", Shader::Pbr);
     assert_eq!(
         held(&m, "test/wall_g.png", "subtype"),
@@ -2201,7 +2201,7 @@ fn a_revert_leaves_a_key_in_both_lists_to_the_normal_rule() {
         m.decide("test/wall.png", Answer::Subtype(Subtype::PbrAlbedo));
         settle(&mut m);
         if explicit {
-            m.set_shader("test/wall", Some(Shader::Pbr));
+            m.set_shader("test/wall", Some(Shader::Pbr.into()));
             settle(&mut m);
         }
         m.edit_docs("both lists", None, true, |_, s| {
@@ -2278,22 +2278,22 @@ fn a_typed_normal_beside_an_msn_survives_picks_and_an_older_listed_one_is_cleare
     let mut m = build(d.path());
     let typed = facts(&m, WALL_N);
     assert_eq!(typed, (Some(json!("normal")), None, false));
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(facts(&m, WALL_N), typed, "explicit PBR pick");
-    m.set_shader("test/wall", Some(Shader::Default));
+    m.set_shader("test/wall", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(facts(&m, WALL_N), typed, "regular pick");
 
     let d = tempfile::tempdir().unwrap();
     let mut m = build(d.path());
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     m.edit_docs("older pick", None, true, |p, s| {
         p.set_file_value(WALL_N, "subtype", &json!("pbr_normal"));
         s.set_auto_pbr(&[WALL_N.to_string()]);
     });
-    m.set_shader("test/wall", Some(Shader::Default));
+    m.set_shader("test/wall", Some(Shader::Default.into()));
     assert_eq!(facts(&m, WALL_N), (None, None, false), "the leave step");
 }
 
@@ -2447,7 +2447,7 @@ fn a_normal_in_both_lists_resolves_to_one_final_value_per_pick() {
         let d = tempfile::tempdir().unwrap();
         fuzz_wall(d.path());
         let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
-        m.set_shader("test/wall", Some(Shader::Pbr));
+        m.set_shader("test/wall", Some(Shader::Pbr.into()));
         settle(&mut m);
         m.edit_docs("both lists", None, true, |p, s| {
             p.set_file_value(WALL_N, "subtype", &json!("pbr_normal"));
@@ -2459,7 +2459,7 @@ fn a_normal_in_both_lists_resolves_to_one_final_value_per_pick() {
         });
         settle(&mut m);
         assert_eq!(m.untouched_normal(WALL_N), Some(Subtype::PbrNormal));
-        m.set_shader("test/wall", shader);
+        m.set_shader("test/wall", shader.map(Into::into));
         // The pick alone, before the next plan records anything.
         assert_eq!(facts(&m, WALL_N), want, "{shader:?}");
     }
@@ -2474,7 +2474,7 @@ fn undoing_a_pick_after_an_undone_follow_does_not_follow_again() {
     m.undo();
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("normal")));
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     m.undo();
     settle(&mut m);
@@ -2489,10 +2489,10 @@ fn undoing_a_pick_after_an_undone_follow_does_not_follow_again() {
 fn advanced_skin_then_pbr_keeps_a_followed_normal_in_one_step() {
     let d = tempfile::tempdir().unwrap();
     let mut m = followed_wall(d.path());
-    m.set_shader("test/wall", Some(Shader::AdvancedSkin));
+    m.set_shader("test/wall", Some(Shader::AdvancedSkin.into()));
     settle(&mut m);
     let before = m.history.undo.len();
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     let after_pick = m.history.undo.len();
     assert_eq!(after_pick, before + 1, "one Shader step");
     settle(&mut m);
@@ -2516,7 +2516,7 @@ fn an_advanced_skin_pick_without_a_diffuse_types_the_normal_in_its_own_step() {
         facts(&m, WALL_N),
         (Some(json!("normal")), Some("normal".into()), false)
     );
-    m.set_shader("test/wall", Some(Shader::AdvancedSkin));
+    m.set_shader("test/wall", Some(Shader::AdvancedSkin.into()));
     assert_eq!(m.undo_label(), Some("Shader"));
     assert_eq!(
         facts(&m, WALL_N),
@@ -2567,7 +2567,7 @@ fn a_revert_clears_a_pbr_normal_whose_alpha_is_the_users_under_another_case() {
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     m.decide("test/wall.png", Answer::Subtype(Subtype::PbrAlbedo));
     settle(&mut m);
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     m.edit_docs("both lists", None, true, |p, s| {
         assert_eq!(p.file_value(WALL_N, "subtype"), Some(json!("pbr_normal")));
@@ -2614,7 +2614,7 @@ fn data_is_offered_on_a_pbr_normal_and_sticks() {
     let d = tempfile::tempdir().unwrap();
     wall(d.path());
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(held(&m, WALL_N, "subtype"), Some(json!("pbr_normal")));
     m.select_item(WALL_N);
@@ -2641,9 +2641,9 @@ fn data_is_offered_on_a_pbr_normal_and_sticks() {
         Some(json!("data")),
         "the user's retypes"
     );
-    m.set_shader("test/wall", Some(Shader::Default));
+    m.set_shader("test/wall", Some(Shader::Default.into()));
     settle(m);
-    m.set_shader("test/wall", Some(Shader::Pbr));
+    m.set_shader("test/wall", Some(Shader::Pbr.into()));
     settle(m);
     assert_eq!(
         held(m, WALL_N, "alpha.policy"),
@@ -2824,9 +2824,9 @@ fn a_share_replacing_an_automatic_normal_writes_nothing_in_its_step() {
         1,
         "the landed Replace offers Keep alpha"
     );
-    m.set_shader("armor/steel", Some(Shader::Pbr));
+    m.set_shader("armor/steel", Some(Shader::Pbr.into()));
     settle(&mut m);
-    m.set_shader("armor/steel", Some(Shader::Default));
+    m.set_shader("armor/steel", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(held(&m, IRON_N, "alpha.policy"), Some(json!("data")));
     assert_eq!(auto_data(&m), vec![IRON_N.to_string()]);
@@ -2893,14 +2893,14 @@ fn a_shared_normal_keeps_its_alpha_while_a_regular_set_uses_it() {
     );
     let j = m.item(IRON_N).and_then(|i| i.job.clone()).unwrap();
     assert_eq!(j.profile.alpha.policy, AlphaPolicy::Data);
-    m.set_shader("armor/steel", Some(Shader::Pbr));
+    m.set_shader("armor/steel", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(
         held(&m, IRON_N, "alpha.policy"),
         None,
         "no regular set uses it now"
     );
-    m.set_shader("armor/steel", Some(Shader::Default));
+    m.set_shader("armor/steel", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(held(&m, IRON_N, "alpha.policy"), Some(json!("data")));
 }
@@ -2930,7 +2930,7 @@ fn the_users_alpha_on_a_shared_normal_is_never_taken_back() {
         m.sets_doc.as_ref().unwrap().auto_data().is_empty(),
         "the user's Data now"
     );
-    m.set_shader("armor/steel", Some(Shader::Pbr));
+    m.set_shader("armor/steel", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(held(&m, IRON_N, "alpha.policy"), Some(json!("data")));
 }
@@ -2951,7 +2951,7 @@ fn picking_data_on_a_listed_key_makes_it_the_users() {
     settle(&mut m);
     assert!(m.sets_doc.as_ref().unwrap().auto_data().is_empty());
     assert_eq!(m.undo_label(), Some("Alpha"));
-    m.set_shader("armor/steel", Some(Shader::Pbr));
+    m.set_shader("armor/steel", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(held(&m, IRON_N, "alpha.policy"), Some(json!("data")));
 }
@@ -2961,7 +2961,7 @@ fn picking_data_on_a_listed_key_makes_it_the_users() {
 fn a_share_between_pbr_sets_writes_nothing() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_sets(d.path());
-    m.set_shader("armor/steel", Some(Shader::Pbr));
+    m.set_shader("armor/steel", Some(Shader::Pbr.into()));
     settle(&mut m);
     share(&mut m, IRON_N, "armor/steel");
     assert_eq!(held(&m, IRON_N, "alpha.policy"), None);
@@ -3028,7 +3028,7 @@ fn the_owner_turning_regular_takes_data_back() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_sets(d.path());
     share(&mut m, IRON_N, "armor/steel");
-    m.set_shader("pbr/iron", Some(Shader::Default));
+    m.set_shader("pbr/iron", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(held(&m, IRON_N, "alpha.policy"), None);
     assert_eq!(held(&m, IRON_N, "subtype"), Some(json!("normal")));
@@ -3041,7 +3041,7 @@ fn the_owner_turning_regular_takes_data_back() {
 fn the_owner_turning_pbr_writes_data() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_sets(d.path());
-    m.set_shader("pbr/iron", Some(Shader::Default));
+    m.set_shader("pbr/iron", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(held(&m, IRON_N, "subtype"), Some(json!("normal")));
     share(&mut m, IRON_N, "armor/steel");
@@ -3050,7 +3050,7 @@ fn the_owner_turning_pbr_writes_data() {
         None,
         "a regular owner's normal is not written"
     );
-    m.set_shader("pbr/iron", Some(Shader::Pbr));
+    m.set_shader("pbr/iron", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(held(&m, IRON_N, "subtype"), Some(json!("pbr_normal")));
     assert_eq!(held(&m, IRON_N, "alpha.policy"), Some(json!("data")));
@@ -3159,7 +3159,7 @@ fn a_set_the_running_plan_does_not_know_is_not_gone() {
             Some(json!("data")),
             "precondition: the rename's own step holds it back"
         );
-        m.set_shader("pbr/iron", Some(Shader::Pbr));
+        m.set_shader("pbr/iron", Some(Shader::Pbr.into()));
         assert_eq!(
             held(&m, IRON_N, "alpha.policy"),
             Some(json!("data")),
@@ -3241,7 +3241,7 @@ fn an_automatic_step_never_clears_a_leftover() {
         m.sets_doc.as_ref().unwrap().auto_data(),
         vec!["m/rock01_n.png".to_string()]
     );
-    m.set_shader("m/rock01", Some(Shader::Pbr));
+    m.set_shader("m/rock01", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(
         held(&m, "m/rock01_n.png", "alpha.policy"),
@@ -3531,7 +3531,7 @@ fn an_automatic_rename_of_the_lender_keeps_the_shared_normals_data() {
             .any(|v| v.id == "pbr/plate"),
         "precondition: no view under the new id until the plan lands"
     );
-    m.set_shader("armor/steel", Some(Shader::Default));
+    m.set_shader("armor/steel", Some(Shader::Default.into()));
     assert_eq!(
         held(&m, IRON_N, "alpha.policy"),
         Some(json!("data")),
@@ -3555,9 +3555,9 @@ fn an_automatic_rename_of_the_lender_keeps_the_shared_normals_data() {
 fn a_normal_retyped_before_its_plan_lands_gets_no_data() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_sets(d.path());
-    m.set_shader("pbr/iron", Some(Shader::Pbr));
+    m.set_shader("pbr/iron", Some(Shader::Pbr.into()));
     settle(&mut m);
-    m.set_shader("armor/steel", Some(Shader::Pbr));
+    m.set_shader("armor/steel", Some(Shader::Pbr.into()));
     settle(&mut m);
     share(&mut m, IRON_N, "armor/steel");
     assert_eq!(
@@ -3578,7 +3578,7 @@ fn a_normal_retyped_before_its_plan_lands_gets_no_data() {
         Some(IRON_N),
         "precondition: the last plan still fills the Normal slot with it"
     );
-    m.set_shader("armor/steel", Some(Shader::Default));
+    m.set_shader("armor/steel", Some(Shader::Default.into()));
     assert_eq!(
         held(&m, IRON_N, "alpha.policy"),
         None,
@@ -3850,7 +3850,7 @@ fn a_users_stem_data_keeps_the_normal_out_of_shader_picks() {
     .unwrap();
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
     let typed = held(&m, IRON_N, "subtype");
-    m.set_shader("pbr/iron", Some(Shader::Default));
+    m.set_shader("pbr/iron", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(
         held(&m, IRON_N, "subtype"),
@@ -4308,7 +4308,7 @@ fn emptied_borrower_with(dir: &Path, twice: bool) -> (AppModel, String) {
     let mut m = opened_as_the_app(dir.join("textures"), dir.join("export"));
     let id = m.drop_new_set("armor/steel.png").expect("a new set");
     settle(&mut m);
-    m.set_shader(&id, Some(Shader::Default));
+    m.set_shader(&id, Some(Shader::Default.into()));
     settle(&mut m);
     share(&mut m, IRON_N, &id);
     assert_eq!(
@@ -4956,7 +4956,7 @@ fn an_advanced_skin_pick_on_the_sharer_takes_data_back() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_sets(d.path());
     share(&mut m, IRON_N, "armor/steel");
-    m.set_shader("armor/steel", Some(Shader::AdvancedSkin));
+    m.set_shader("armor/steel", Some(Shader::AdvancedSkin.into()));
     settle(&mut m);
     assert_eq!(
         held(&m, "armor/steel.png", "subtype"),
@@ -5012,7 +5012,7 @@ fn only_a_users_step_clears_a_leftover() {
         Some(json!("data")),
         "a batch that changed nothing clears nothing"
     );
-    m.set_shader("armor/steel", Some(Shader::Default));
+    m.set_shader("armor/steel", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(
         held(&m, IRON_N, "alpha.policy"),
@@ -5607,7 +5607,7 @@ fn the_lending_slot_lock_prevents_an_automatic_data_write() {
         &format!("{STEEL_BORROWS}shader = 'pbr'\n"),
         "landscape/rock",
     );
-    m.set_shader("armor/steel", Some(Shader::Default));
+    m.set_shader("armor/steel", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(
         held(&m, ROCK_N, "alpha.policy"),
@@ -5618,9 +5618,9 @@ fn the_lending_slot_lock_prevents_an_automatic_data_write() {
     assert!(auto_data(&m).is_empty());
     m.set_slot_lock("landscape/rock", 2, false).unwrap();
     settle(&mut m);
-    m.set_shader("armor/steel", Some(Shader::Pbr));
+    m.set_shader("armor/steel", Some(Shader::Pbr.into()));
     settle(&mut m);
-    m.set_shader("armor/steel", Some(Shader::Default));
+    m.set_shader("armor/steel", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(held(&m, ROCK_N, "alpha.policy"), Some(json!("data")));
     assert_eq!(auto_data(&m), [ROCK_N], "unpinned, the same step writes it");
@@ -5636,7 +5636,7 @@ fn a_lock_on_the_near_lender_leaves_its_file_alone_and_the_far_file_follows_the_
         "pbr/iron",
     );
     let iron = m.sets_doc.as_ref().unwrap().entries().to_vec();
-    m.set_shader("armor/steel", Some(Shader::Default));
+    m.set_shader("armor/steel", Some(Shader::Default.into()));
     settle(&mut m);
     assert_eq!(held(&m, IRON_N, "alpha.policy"), None, "iron's own file");
     assert_eq!(held(&m, ROCK_N, "alpha.policy"), Some(json!("data")));
@@ -5950,7 +5950,7 @@ fn a_diffuse_decision_that_turns_the_sharer_pbr_leaves_data() {
         vec![IRON_N.to_string()]
     );
     assert_eq!(keep_rows(&m, IRON_N), 0);
-    m.set_shader("pbr/iron", Some(Shader::Pbr));
+    m.set_shader("pbr/iron", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(
         held(&m, IRON_N, "alpha.policy"),
@@ -5983,7 +5983,7 @@ fn a_rejoined_borrower_offers_keep_alpha_for_its_shared_normal() {
     share(&mut m, IRON_N, "armor/steel");
     m.remove_member("armor/steel", "armor/steel.png").unwrap();
     settle(&mut m);
-    m.set_shader("pbr/iron", Some(Shader::Pbr));
+    m.set_shader("pbr/iron", Some(Shader::Pbr.into()));
     settle(&mut m);
     assert_eq!(
         held(&m, IRON_N, "alpha.policy"),

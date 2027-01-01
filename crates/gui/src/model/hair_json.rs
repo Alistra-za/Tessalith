@@ -198,7 +198,7 @@ fn set_rows(
     seen: &mut HashSet<PathBuf>,
 ) {
     let job = |k: &str| m.item(k).and_then(|i| i.job.as_ref());
-    for v in views(m).iter() {
+    for v in views(m).iter().filter(|v| !v.is_group()) {
         let flow = is_hair(v)
             .then(|| {
                 let mut jobs = v.members.iter().filter_map(|k| job(k));

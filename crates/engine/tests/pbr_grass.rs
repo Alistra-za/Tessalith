@@ -45,7 +45,10 @@ fn plan(
     req.accept = AcceptSuggestions::High;
     req.gras_all_diffuses = gras.iter().map(|s| s.to_string()).collect();
     req.overrides = sets.iter().map(|s| parse_set(s).unwrap()).collect();
-    req.set_shaders = gui.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+    req.set_shaders = gui
+        .iter()
+        .map(|(k, s)| (k.to_string(), (*s).into()))
+        .collect();
     let sink = Arc::new(VecSink::default());
     let rep = Reporter::new(sink.clone(), "pbr_grass");
     let p = Engine::new()
@@ -58,7 +61,11 @@ fn plan(
 /// The one set's pick.
 fn picked(p: &Plan) -> (Shader, ShaderOrigin, Option<Shader>) {
     let s = p.shaders.values().next().expect("one set");
-    (s.shader, s.provenance.clone(), s.wanted)
+    (
+        s.shader.builtin().unwrap(),
+        s.provenance.clone(),
+        s.wanted.as_ref().and_then(|s| s.builtin()),
+    )
 }
 
 #[test]
@@ -213,7 +220,10 @@ fn a_gras_diffuse_re_resolved_by_an_explicit_pbr_grass_is_noted_once() {
         // A non-PBR GRAS diffuse is on both lists (`gras_diffuses` drives the complex-grass guess).
         req.gras_diffuses = [SET.to_string()].into();
         req.gras_all_diffuses = req.gras_diffuses.clone();
-        req.set_shaders = shader.map(|s| (SET.to_string(), s)).into_iter().collect();
+        req.set_shaders = shader
+            .map(|s| (SET.to_string(), s.into()))
+            .into_iter()
+            .collect();
         let rep = Reporter::new(Arc::new(VecSink::default()), "pbr_grass");
         Engine::new()
             .unwrap()

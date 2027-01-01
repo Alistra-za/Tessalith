@@ -1708,3 +1708,191 @@ fn a_custom_target_accepts_legacy_rgba_in_red_first_order() {
         .unwrap();
     assert_eq!(code(&o), 0, "{}", text(&o.stdout));
 }
+
+#[test]
+fn group_endings_in_validate_have_one_meaning_or_need_a_type() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = custom_validator(d.path());
+    std::fs::write(d.path().join("targets/test.toml"),r#"schema_version=1
+name="Moon"
+based_on="cs"
+newest_format="bc6h"
+[[group]]
+id="stone"
+name="Carved stone"
+slots=[{suffix="",type="gray"},{suffix="_n",type="gray",required=true},{suffix="_detail_n",type="diffuse"}]
+[[group]]
+id="wood"
+name="Painted wood"
+slots=[{suffix="",type="gray"},{suffix="_n",type="normal",required=true}]
+"#).unwrap();
+    let run = |file: &str, args: &[&str]| {
+        std::process::Command::new(&exe)
+            .args(["validate", "--target", "test", "--json"])
+            .args(args)
+            .arg(rgba8_file(d.path(), file, 16))
+            .output()
+            .unwrap()
+    };
+    let o = run("wall_N.dds", &[]);
+    assert_eq!(code(&o), 2, "{}", text(&o.stdout));
+    assert!(text(&o.stderr).contains("--subtype"), "{}", text(&o.stderr));
+    let o = run("wall_DETAIL_n.dds", &[]);
+    assert_eq!(code(&o), 2, "{}", text(&o.stdout));
+    assert!(text(&o.stderr).contains("--subtype"));
+    for (name, args, st) in [
+        ("wall_n.dds", &["--subtype", "gray"][..], "gray"),
+        ("wall.dds", &["--subtype", "gray"][..], "gray"),
+        (
+            "wall_DETAIL_n.dds",
+            &["--subtype", "diffuse"][..],
+            "diffuse",
+        ),
+        ("wall_g.dds", &[][..], "glow"),
+    ] {
+        let o = run(name, args);
+        let row: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert_eq!(row["subtype"], st, "{name}: {row}");
+    }
+}
+
+fn group_validator(root: &Path, slots: &str) -> PathBuf {
+    let exe = custom_validator(root);
+    std::fs::write(root.join("targets/test.toml"),format!("schema_version=1\nname='Test'\nbased_on='cs'\nnewest_format='bc6h'\n[[group]]\nid='stone'\nname='Stone'\nslots={slots}\n")).unwrap();
+    exe
+}
+const STONE_GRAY: &str = "[{suffix='',type='gray'},{suffix='_n',type='gray',required=true}]";
+
+#[test]
+fn round2_cube_header_wins_over_a_group_bare_slot() {
+    use engine::dds::{dds_bytes_cube, DdsDesc, ResolvedHeader};
+    let d = tempfile::tempdir().unwrap();
+    let exe = group_validator(d.path(), STONE_GRAY);
+    let desc = DdsDesc {
+        width: 4,
+        height: 4,
+        format: engine::config::Format::Rgba8,
+        srgb: false,
+        header: ResolvedHeader::Dx10,
+    };
+    let path = d.path().join("sky.dds");
+    let levels = (0..6)
+        .flat_map(|_| [16, 4, 1].map(|n| [80, 90, 100, 255].repeat(n)))
+        .collect::<Vec<_>>();
+    std::fs::write(&path, dds_bytes_cube(&desc, &levels).unwrap()).unwrap();
+    let o = std::process::Command::new(exe)
+        .args(["validate", "--target", "test", "--json"])
+        .arg(path)
+        .output()
+        .unwrap();
+    let row: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(row["subtype"], "cubemap", "{row}");
+    assert_eq!(code(&o), 0, "{row}");
+}
+
+#[test]
+fn round2_builtin_and_group_must_agree() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = group_validator(d.path(), STONE_GRAY);
+    let normal = d.path().join("rock_n.dds");
+    std::fs::copy(converted_normal(d.path()), &normal).unwrap();
+    for path in [normal, rgba8_file(d.path(), "wall.dds", 16)] {
+        let o = std::process::Command::new(&exe)
+            .args(["validate", "--target", "test", "--json"])
+            .arg(path)
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), 2, "{}", text(&o.stdout));
+        assert!(text(&o.stderr).contains("--subtype"));
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&o.stdout).unwrap()["kind"],
+            "error"
+        );
+    }
+}
+
+#[test]
+fn round2_validate_checks_all_names_before_printing() {
+    let d = tempfile::tempdir().unwrap();
+    let exe=group_validator(d.path(),"[{suffix='',type='diffuse'},{suffix='_n',type='gray',required=true}]\n[[group]]\nid='wood'\nname='Wood'\nslots=[{suffix='_n',type='normal',required=true}]");
+    let files = [
+        rgba8_file(d.path(), "wall.dds", 16),
+        rgba8_file(d.path(), "wall_n.dds", 16),
+    ];
+    for json in [false, true] {
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["validate", "--target", "test"]).args(&files);
+        if json {
+            cmd.arg("--json");
+        }
+        let o = cmd.output().unwrap();
+        assert_eq!(code(&o), 2, "{}", text(&o.stderr));
+        assert!(text(&o.stderr).contains("wall_n.dds"));
+        if json {
+            // Note PT: the sole record on a usage error is the error itself.
+            let error: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+            assert_eq!(error["kind"], "error");
+            assert_eq!(error["exit_code"], 2);
+        } else {
+            assert!(o.stdout.is_empty(), "{}", text(&o.stdout));
+        }
+        assert!(!text(&o.stderr).contains("wall.dds"));
+    }
+}
+
+#[test]
+fn round2_unknown_shader_lists_only_the_modes_choices() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = custom_validator(d.path());
+    let file = d.path().join("targets/test.toml");
+    let mut content = std::fs::read_to_string(&file).unwrap();
+    content.push_str(
+        "[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='_x',type='gray',required=true}]\n",
+    );
+    std::fs::write(file, content).unwrap();
+    let input = d.path().join("wall.png");
+    image::RgbImage::new(8, 8).save(&input).unwrap();
+    for target in ["vanilla", "test"] {
+        let o = std::process::Command::new(&exe)
+            .args([
+                "inspect",
+                "--target",
+                target,
+                "--set",
+                "set:wall.shader=missing",
+            ])
+            .arg(&input)
+            .output()
+            .unwrap();
+        let msg = text(&o.stderr);
+        assert_eq!(code(&o), 2, "{msg}");
+        assert!(
+            msg.contains("missing") && msg.contains("default") && msg.contains("hair"),
+            "{msg}"
+        );
+        assert!(
+            !msg.contains("pbr") && !msg.contains("advanced_skin"),
+            "{msg}"
+        );
+        assert_eq!(msg.contains("Stone (stone)"), target == "test", "{msg}");
+    }
+}
+
+#[test]
+fn round2_validate_keeps_a_new_ending_and_an_agreed_builtin() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = group_validator(
+        d.path(),
+        "[{suffix='_n',type='normal',required=true},{suffix='_grain',type='gray'}]",
+    );
+    for (name, st) in [("wall_grain.dds", "gray"), ("wall_n.dds", "normal")] {
+        let o = std::process::Command::new(&exe)
+            .args(["validate", "--target", "test", "--json"])
+            .arg(rgba8_file(d.path(), name, 16))
+            .output()
+            .unwrap();
+        let row: serde_json::Value =
+            serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{}", text(&o.stderr)));
+        assert_eq!(row["subtype"], st);
+    }
+}

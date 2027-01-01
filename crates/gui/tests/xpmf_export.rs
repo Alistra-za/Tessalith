@@ -867,7 +867,7 @@ fn in_a_mod_folder(dir: &Path, other: bool) -> (AppModel, String) {
         .expect("the set of MyMod")
         .id
         .clone();
-    m.set_shader(&id, Some(engine::shader::Shader::Landscape));
+    m.set_shader(&id, Some(engine::shader::Shader::Landscape.into()));
     idle_long(&mut m);
     let block = json!({"editorIds": ["MatoA"]});
     let block = block.as_object().unwrap().clone();
@@ -1365,8 +1365,11 @@ pub(crate) fn without_textures(dir: &Path) -> AppModel {
     m.decide("moss_normal.png", Answer::Subtype(Subtype::PbrNormal));
     m.decide("moss_normal.png", Answer::Green(GreenConvention::Directx));
     idle_long(&mut m);
-    m.set_shader("moss", Some(engine::shader::Shader::Landscape));
-    m.set_shader("data/rock01", Some(engine::shader::Shader::Landscape));
+    m.set_shader("moss", Some(engine::shader::Shader::Landscape.into()));
+    m.set_shader(
+        "data/rock01",
+        Some(engine::shader::Shader::Landscape.into()),
+    );
     idle_long(&mut m);
     m.add_cs_block("data/rock01", Kind::Mato);
     m.set_cs_edids("data/rock01", Kind::Mato, &["SnowMat1P".into()]);

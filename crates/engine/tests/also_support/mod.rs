@@ -82,10 +82,13 @@ pub fn request(m: &Path, out: &Path) -> BatchRequest {
     r.overrides
         .push(parse_set("subtype:diffuse.encoder.perceptual=true").unwrap());
     r.set_shaders = BTreeMap::from([
-        ("textures/landscape/dirt".to_string(), Shader::PbrLandscape),
+        (
+            "textures/landscape/dirt".to_string(),
+            Shader::PbrLandscape.into(),
+        ),
         (
             "textures/clutter/plate".to_string(),
-            Shader::ComplexMaterial,
+            Shader::ComplexMaterial.into(),
         ),
     ]);
     r

@@ -451,7 +451,7 @@ fn the_picker_replaces_a_target_under_the_other_name() {
     let d = tempfile::tempdir().unwrap();
     let toml = "[files.\"x_roughness.png\"]\nhelper.fills = [\"rmaos.r\", \"rmaos.a\"]\n[files.\"x_zmask.png\"]\nhelper.role = \"roughness\"\n";
     let mut m = support::flat_fixture(d.path(), &["x.png", rough, "x_ao.png", mask], toml);
-    m.set_shader("x", Some(engine::shader::Shader::AdvancedSkin));
+    m.set_shader("x", Some(engine::shader::Shader::AdvancedSkin.into()));
     idle(&mut m);
     let from = |m: &AppModel, c: usize| {
         let pk = m.item(RFAOS)?.job.as_ref()?.pack.as_ref()?;

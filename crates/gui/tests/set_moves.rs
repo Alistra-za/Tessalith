@@ -118,7 +118,7 @@ const ROUTES: [Route; 21] = [
         m.delete_set(A);
     }),
     ("the shader", |m| {
-        m.set_shader(A, Some(engine::shader::Shader::ComplexMaterial))
+        m.set_shader(A, Some(engine::shader::Shader::ComplexMaterial.into()))
     }),
     ("a material value", |m| {
         m.set_json_value(A, "roughness_scale", Some(json!(0.3)))
@@ -246,7 +246,7 @@ fn an_ordinary_plan_locks_nothing() {
     let d = tempfile::tempdir().unwrap();
     let mut m = a_and_b(d.path());
     m.hold_plan_results = true;
-    m.set_shader(A, Some(engine::shader::Shader::ComplexMaterial));
+    m.set_shader(A, Some(engine::shader::Shader::ComplexMaterial.into()));
     assert!(m.full_plan_pending(), "premise");
     assert_eq!(wait_reason(&m), None);
 }

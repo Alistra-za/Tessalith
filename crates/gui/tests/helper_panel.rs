@@ -1010,7 +1010,7 @@ fn a_change_to_or_from_hair_flow_drops_the_target_list() {
         let files = ["x.png", "x_n.png", "x_flow.png", "x_ao.png"];
         let mut m = support::flat_fixture(d.path(), &files, &toml);
         let id = sdc_gui::model::sets::views(&m)[0].id.clone();
-        m.set_shader(&id, Some(engine::shader::Shader::Hair));
+        m.set_shader(&id, Some(engine::shader::Shader::Hair.into()));
         idle(&mut m);
         let mut h = app(m, key);
         let text = toml_text(&h);
@@ -1051,7 +1051,7 @@ fn the_role_is_offered_only_where_it_works() {
     let model = |dir: &Path, toml: &str, vanilla: bool, shader: Shader| {
         let mut m = support::flat_fixture(dir, &files, toml);
         let id = sdc_gui::model::sets::views(&m)[0].id.clone();
-        m.set_shader(&id, Some(shader));
+        m.set_shader(&id, Some(shader.into()));
         if vanilla {
             m.set_target(engine::config::Target::Vanilla);
         }
@@ -1345,12 +1345,12 @@ fn the_normals_own_settings_survive() {
             ),
             (
                 "another shader",
-                |m, id| m.set_shader(id, Some(engine::shader::Shader::Default)),
+                |m, id| m.set_shader(id, Some(engine::shader::Shader::Default.into())),
                 false,
             ),
             (
                 "hair again",
-                |m, id| m.set_shader(id, Some(engine::shader::Shader::Hair)),
+                |m, id| m.set_shader(id, Some(engine::shader::Shader::Hair.into())),
                 true,
             ),
             (
@@ -1393,7 +1393,7 @@ fn a_pbr_diffuse_leaves_a_packed_normals_recorded_type_alone() {
     let d = tempfile::tempdir().unwrap();
     let mut m = support::flat_fixture(d.path(), &HAIR, "");
     let id = sdc_gui::model::sets::views(&m)[0].id.clone();
-    m.set_shader(&id, Some(Shader::Hair));
+    m.set_shader(&id, Some(Shader::Hair.into()));
     idle(&mut m);
     set_flow(&mut m);
     idle(&mut m);
@@ -1886,7 +1886,7 @@ fn a_target_under_the_other_name_reads_as_the_packed_output() {
         "[files.\"x_roughness.png\"]\nhelper.fills = [\"rmaos.r\", \"rfaos.r\", \"rmaos.g\"]\n";
     let files = ["x.png", ROUGH, "x_ao.png"];
     let mut m = support::flat_fixture(d.path(), &files, toml);
-    m.set_shader("x", Some(Shader::AdvancedSkin));
+    m.set_shader("x", Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert!(m.item("x_rfaos").is_some(), "premise: it packs _rfaos");
     let mut h = app(m, ROUGH);

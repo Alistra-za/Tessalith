@@ -48,7 +48,7 @@ fn rename_outputs_is_absent_on_a_skin_set() {
     m.decide(LEAF, Answer::Subtype(Subtype::SkinAlbedo));
     idle(&mut m);
     let leaf = set_id_of(&m, LEAF);
-    m.set_shader(&leaf, Some(engine::shader::Shader::AdvancedSkin));
+    m.set_shader(&leaf, Some(engine::shader::Shader::AdvancedSkin.into()));
     idle(&mut m);
     let v = views(&m).iter().find(|v| v.id == leaf).unwrap().clone();
     assert!(!v.pbr, "a skin set is not a PBR set");

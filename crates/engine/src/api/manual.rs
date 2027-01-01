@@ -266,8 +266,7 @@ pub(super) fn resolve(mode: Manual, ctx: &ResolveCtx, f: &FileFacts) -> Resolved
     };
     if job.profile.subtype == Subtype::Cubemap {
         let a = f.analysis;
-        let layout =
-            policy::cube_layout_of(&job.profile, Path::new(""), a.dds_cube, (a.width, a.height));
+        let layout = policy::cube_layout_of(&job.profile, None, a.dds_cube, (a.width, a.height));
         crate::cube::plan::plan_single(&mut job, layout, a.width, a.height);
     }
     if let JobStatus::Unresolved { needs, reasons } = &mut job.status {

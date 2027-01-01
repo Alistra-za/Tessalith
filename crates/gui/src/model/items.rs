@@ -165,6 +165,7 @@ impl TextureItem {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetItem {
+    pub group_slots: Option<std::sync::Arc<std::collections::HashMap<PathBuf, usize>>>,
     pub key: String,
     /// Item keys.
     pub members: Vec<String>,
@@ -663,6 +664,7 @@ impl PlanView {
                     keys.sort();
                     keys.dedup();
                     sets.push(SetItem {
+                        group_slots: plan.group_slots(&key).cloned(),
                         rfaos_inherited: plan.rfaos_inherited.contains(&key),
                         key,
                         members: keys,

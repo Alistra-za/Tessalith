@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[derive(Clone, Copy, Debug)]
 pub enum Row {
     /// `helper::report::reports`: sets visited while indexing who shares a file.
+    GroupIndexes,
+    GroupEndings,
     ReportShares,
     /// `helper::report::reports`: sharer indexes built.
     SharerBuilds,

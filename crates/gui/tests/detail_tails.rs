@@ -100,7 +100,7 @@ fn a_landscape_path_set_with_another_shader_keeps_detail_n() {
         .expect("a set holds x_detail_n")
         .id
         .clone();
-    m.set_shader(&set, Some(Shader::Default));
+    m.set_shader(&set, Some(Shader::Default.into()));
     idle(&mut m);
     assert_eq!(
         out_stem(&m, "x_detail_n.png"),

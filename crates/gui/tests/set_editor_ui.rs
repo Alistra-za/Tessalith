@@ -1411,15 +1411,18 @@ fn leaving_a_match_unchanged_writes_nothing() {
 fn a_filled_slot_the_shader_cannot_use_says_why() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
-    m.set_shader("landscape/rock01", Some(engine::shader::Shader::Default));
+    m.set_shader(
+        "landscape/rock01",
+        Some(engine::shader::Shader::Default.into()),
+    );
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let v = sdc_gui::model::sets::set_views(&m)
         .into_iter()
         .find(|v| v.id == "landscape/rock01")
         .unwrap();
     assert_eq!(
-        v.shader.as_ref().map(|p| p.shader),
-        Some(engine::shader::Shader::Default)
+        v.shader.as_ref().map(|p| p.shader.clone()),
+        Some(engine::shader::Shader::Default.into())
     );
     assert!(
         v.slots.contains_key(&sdc_gui::model::sets::SlotKind::Rmaos),
@@ -1607,7 +1610,10 @@ fn a_slot_the_json_overrides_shows_no_conflict_as_export_has_none() {
 fn a_pbr_grass_panel_shows_only_the_grass_keys() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
-    m.set_shader("landscape/rock01", Some(engine::shader::Shader::PbrGrass));
+    m.set_shader(
+        "landscape/rock01",
+        Some(engine::shader::Shader::PbrGrass.into()),
+    );
     m.set_json_value(
         "landscape/rock01",
         "subsurface",

@@ -294,14 +294,14 @@ fn a_created_set_keeps_its_card() {
 fn a_set_with_a_chosen_shader_keeps_its_card() {
     let d = tempfile::tempdir().unwrap();
     let mut m = folder(d.path());
-    m.set_shader("clutter/rock_bump", Some(Shader::AdvancedSkin));
+    m.set_shader("clutter/rock_bump", Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     let v = views(&m);
     let card = v
         .iter()
         .find(|v| v.key.ends_with("rock_bump"))
         .expect("the card stays");
-    assert_eq!(card.shader_choice, Some(Shader::AdvancedSkin));
+    assert_eq!(card.shader_choice, Some(Shader::AdvancedSkin.into()));
     assert!(
         m.item(ROCK).unwrap().waiting,
         "a set shader assigns no type (GY2)"

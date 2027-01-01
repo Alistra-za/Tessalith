@@ -2062,6 +2062,11 @@
       ],
       "type": "string"
     },
+    "SetShader": {
+      "description": "A set's choice is saved as one plain id. Only the selected target knows which groups exist.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
     "Severity": {
       "enum": [
         "info",
@@ -2071,29 +2076,8 @@
       ],
       "type": "string"
     },
-    "Shader": {
-      "description": "A Skyrim shader a texture set is made for (spec §3).",
-      "enum": [
-        "pbr",
-        "pbr_grass",
-        "pbr_landscape",
-        "advanced_skin",
-        "default",
-        "envmap",
-        "complex_material",
-        "glow",
-        "parallax",
-        "skin",
-        "hair",
-        "eye",
-        "multilayer",
-        "landscape",
-        "complex_grass"
-      ],
-      "type": "string"
-    },
     "ShaderOrigin": {
-      "description": "Why a set has its shader (spec §4.4). Serialises as a string: `set`, `auto:<rule id>`, `fallback`.",
+      "description": "Why a set has its shader (spec §4.4). Serialises as `set`, `auto:<rule id>` (including `auto:group`), `derived` or `fallback`.",
       "type": "string"
     },
     "ShaderPick": {
@@ -2103,12 +2087,12 @@
           "$ref": "#/$defs/ShaderOrigin"
         },
         "shader": {
-          "$ref": "#/$defs/Shader"
+          "$ref": "#/$defs/SetShader"
         },
         "wanted": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Shader"
+              "$ref": "#/$defs/SetShader"
             },
             {
               "type": "null"
@@ -2470,6 +2454,13 @@
             }
           ],
           "description": "M6 (DECISIONS Note S): the set's shader and why it was chosen."
+        },
+        "shader_name": {
+          "description": "Display name of a shader group. The shader id stays in the pick.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "warnings": {
           "description": "SHADER-AUTO / SHADER-UNAVAILABLE, then SHADER-EXTRA-MAP / SHADER-MISSING-MAP for the set.",

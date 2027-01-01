@@ -5386,7 +5386,7 @@ fn a_foreign_copy_destination_is_not_listed_and_its_records_are_marked() {
 fn cs_pbr_project(dir: &std::path::Path) -> (AppModel, std::path::PathBuf) {
     use sdc_gui::model::cs_pbr::Kind;
     let mut m = support::pbr_opened_chosen_decided(dir);
-    m.set_shader("landscape/rock01", Some(engine::shader::Shader::Pbr));
+    m.set_shader("landscape/rock01", Some(engine::shader::Shader::Pbr.into()));
     m.add_cs_block("landscape/rock01", Kind::Txst);
     m.set_cs_edids("landscape/rock01", Kind::Txst, &["LandscapeRock01".into()]);
     m.save().unwrap();
@@ -6384,7 +6384,7 @@ fn a_two_set_json_with_one_manifest_entry_gone_lists_the_json() {
             .expect("the set")
             .id
             .clone();
-        m.set_shader(&id, Some(engine::shader::Shader::Pbr));
+        m.set_shader(&id, Some(engine::shader::Shader::Pbr.into()));
         idle_long(&mut m);
     }
     export_and_compare(&mut m, d.path());
@@ -6625,7 +6625,7 @@ fn chained_copies(d: &std::path::Path) -> (AppModel, std::path::PathBuf, std::pa
         m.decide("landscape/odd.png", Answer::Subtype(Subtype::Diffuse));
         m.decide("landscape/odd.png", Answer::Acknowledge(Code::DimSmall));
     }
-    m.set_shader(&leaf, Some(engine::shader::Shader::Landscape));
+    m.set_shader(&leaf, Some(engine::shader::Shader::Landscape.into()));
     idle_long(&mut m);
     m.set_xpmf_on(&leaf, true);
     m.set_xpmf_value(&leaf, "editorIds", Some(json!(["MatoA"])));

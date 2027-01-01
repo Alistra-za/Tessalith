@@ -155,8 +155,8 @@ fn a_grass_set_shows_one_filled_card_under_the_complex_grass_shader() {
         .find(|v| v.members.iter().any(|k| k == "plants/g.png"))
         .expect("the grass set");
     assert_eq!(
-        v.shader.as_ref().map(|p| p.shader),
-        Some(engine::shader::Shader::ComplexGrass)
+        v.shader.as_ref().map(|p| p.shader.clone()),
+        Some(engine::shader::Shader::ComplexGrass.into())
     );
     let row = slot_row(v.shader.as_ref(), &v.slots);
     assert_eq!(row.len(), 1, "{row:?}");
@@ -192,7 +192,7 @@ fn the_set_shader_makes_the_member_complex_grass_and_locks_it() {
     };
     assert_ne!(row(&m).0, Subtype::ComplexGrass);
     m.edit_docs("t", None, true, |_, s| {
-        s.set_shader(&set, Some(Shader::ComplexGrass))
+        s.set_shader(&set, Some(Shader::ComplexGrass.into()))
     });
     assert!(m.wait_idle(Duration::from_secs(60)));
     let (st, lock) = row(&m);
@@ -201,7 +201,7 @@ fn the_set_shader_makes_the_member_complex_grass_and_locks_it() {
         lock.is_some_and(|l| l.contains("Complex grass")),
         "{lock:?}"
     );
-    m.set_shader(&set, Some(Shader::Landscape));
+    m.set_shader(&set, Some(Shader::Landscape.into()));
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert_eq!(row(&m), (Subtype::LandscapeDiffuse, None));
     m.set_shader(&set, None);
@@ -390,7 +390,10 @@ fn a_pbr_set_whose_albedo_a_truepbr_gras_shape_uses_picks_pbr_grass() {
     let p = v.shader.expect("a shader pick");
     assert_eq!(
         (p.shader, p.provenance),
-        (Shader::PbrGrass, ShaderOrigin::Auto(AutoRule::PbrGrass))
+        (
+            Shader::PbrGrass.into(),
+            ShaderOrigin::Auto(AutoRule::PbrGrass)
+        )
     );
 }
 
@@ -480,8 +483,8 @@ fn a_second_window_reads_the_evidence_again_after_another_windows_full_scan() {
             .find(|v| v.id == id)
             .expect("the set")
     };
-    let pick = |m: &sdc_gui::model::AppModel, id: &str| set(m, id).shader.map(|p| p.shader);
-    m.set_shader(&set(&m, "plants/h").id, Some(Shader::Pbr));
+    let pick = |m: &sdc_gui::model::AppModel, id: &str| set(m, id).shader.map(|p| p.shader.clone());
+    m.set_shader(&set(&m, "plants/h").id, Some(Shader::Pbr.into()));
     assert!(m.wait_idle(Duration::from_secs(60)));
     let warned = |m: &sdc_gui::model::AppModel| {
         problems(m).iter().any(|p| {
@@ -490,7 +493,7 @@ fn a_second_window_reads_the_evidence_again_after_another_windows_full_scan() {
         })
     };
     assert!(warned(&m), "premise");
-    assert_eq!(pick(&m, "plants/g"), Some(Shader::Pbr), "premise");
+    assert_eq!(pick(&m, "plants/g"), Some(Shader::Pbr.into()), "premise");
     let undo = m.history.undo.len();
 
     commit("UPDATE origin SET enabled = 1");
@@ -498,10 +501,10 @@ fn a_second_window_reads_the_evidence_again_after_another_windows_full_scan() {
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.poll();
     assert!(!warned(&m));
-    assert_eq!(pick(&m, "plants/g"), Some(Shader::PbrGrass));
+    assert_eq!(pick(&m, "plants/g"), Some(Shader::PbrGrass.into()));
     assert_eq!(
         pick(&m, "plants/h"),
-        Some(Shader::Pbr),
+        Some(Shader::Pbr.into()),
         "the hand pick stays"
     );
     assert_eq!(m.history.undo.len(), undo, "no undo step lost or added");
@@ -518,7 +521,7 @@ fn a_second_window_reads_the_evidence_again_after_another_windows_full_scan() {
     m.poll();
     assert!(m.wait_idle(Duration::from_secs(60)));
     assert!(m.gras_all_diffuses.is_empty(), "the later winner counts");
-    assert_eq!(pick(&m, "plants/g"), Some(Shader::Pbr));
+    assert_eq!(pick(&m, "plants/g"), Some(Shader::Pbr.into()));
 }
 
 #[test]

@@ -1032,7 +1032,7 @@ struct EngineInputs {
     // file. Today `output_paths` changes with it (a PBR lender names outputs by slot); this key does not rely on that.
     borrowed_normal_input: std::collections::BTreeMap<String, PathBuf>,
     blue_read_normals: std::collections::BTreeMap<PathBuf, Option<String>>,
-    set_shaders: std::collections::BTreeMap<String, engine::shader::Shader>,
+    set_shaders: std::collections::BTreeMap<String, engine::shader::SetShader>,
     pinned_files: std::collections::BTreeSet<String>,
     mesh_votes: std::collections::BTreeMap<String, Vec<engine::shader::Shader>>,
     mesh_alpha: std::collections::BTreeMap<String, Vec<engine::shader::MeshAlpha>>,
@@ -1135,6 +1135,8 @@ pub(crate) struct UndecidedSummary {
 pub(crate) struct ViewCache {
     pub key: Option<ViewKey>,
     pub views: Option<Arc<Vec<sets::SetView>>>,
+    active_sets: Option<((u64, u64, u64, ModeKey), sets::ActiveSets)>,
+    pub edids: Option<Arc<cs_pbr_export::Refusals>>,
     undecided: Option<Arc<UndecidedSummary>>,
     active: Option<Arc<ResolvedSelection>>,
     /// The texture [`AppModel::owner_index`] was last asked for that is not the selection, and its answer.
@@ -1148,7 +1150,12 @@ pub(crate) struct ViewCache {
     /// Only the grass hint needs the pending flag. File counts still use `ProblemsKey` alone.
     pub problems: Option<(ProblemsKey, bool, Arc<Vec<bottom::Problem>>)>,
     /// Note RG7: `AppModel::slot_link_rows` of one set (by id) and game slot, and what else than the view key they read.
-    slot_link_rows: Option<(String, u8, bulk::LinkRowsKey, Arc<bulk::LinkRows>)>,
+    slot_link_rows: Option<(
+        String,
+        sets::SlotKind,
+        bulk::LinkRowsKey,
+        Arc<bulk::LinkRows>,
+    )>,
     /// Note RG6: `slot_paths::path_hints` and what they look for, under the same key.
     path_hints: Option<(ProblemsKey, slot_paths::Built)>,
     /// `txst_map::record_fill_blocked` of one set (by id): the slots.
@@ -1436,6 +1443,8 @@ struct BatchOnce {
     landed: std::cell::OnceCell<Arc<shared_alpha::Landed>>,
     /// The set views as a type change last read them.
     views: std::cell::RefCell<Option<Arc<pbr_follow::ViewIndex>>>,
+    /// A settings batch writes many values, but its shader picks stay the same.
+    group_ids: std::cell::OnceCell<Option<Arc<HashSet<String>>>>,
     /// The recorded PBR members whose file is gone have left `auto_pbr`.
     gone_dropped: bool,
     recipe_writable: std::cell::OnceCell<bool>,
@@ -3182,7 +3191,13 @@ impl AppModel {
         self.items
             .iter()
             .filter_map(|i| i.job.as_ref())
-            .filter(|j| j.pack.is_none())
+            .filter(|j| {
+                j.pack.is_none()
+                    && !j
+                        .shader
+                        .as_ref()
+                        .is_some_and(|p| p.shader.builtin().is_none())
+            })
             .flat_map(|j| {
                 let key = |g: &str, file: &Path| {
                     engine::shader::colour_mesh_key(g, file, Some(j.profile.subtype))
@@ -5600,6 +5615,7 @@ impl AppModel {
             claims: None,
             landed: Default::default(),
             views: Default::default(),
+            group_ids: Default::default(),
             gone_dropped: false,
             recipe_writable: Default::default(),
             type_picks: HashSet::new(),
@@ -11514,7 +11530,10 @@ mod tests {
             .unwrap();
         m.replan();
         assert!(m.wait_idle(Duration::from_secs(60)));
-        m.set_shader("landscape/q", Some(engine::shader::Shader::AdvancedSkin));
+        m.set_shader(
+            "landscape/q",
+            Some(engine::shader::Shader::AdvancedSkin.into()),
+        );
         assert!(m.wait_idle(Duration::from_secs(60)));
         let rec = |slots: &[(u8, &str)]| TxstMap {
             slots: slots.iter().map(|(n, p)| (*n, p.to_string())).collect(),

@@ -196,6 +196,9 @@ pub fn plan_fills(
                 continue;
             }
             let sel = helper_requested(ctx, f);
+            if ctx.files.group(&set.key).is_some() && !sel.assigned() {
+                continue;
+            }
             let role = match sel.role {
                 Some(HelperRole::NotHelper) => continue,
                 Some(HelperRole::Raw(r)) => r,

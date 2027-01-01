@@ -108,7 +108,7 @@ fn run_picked(
     let shaders = std::collections::BTreeMap::from([(
         "k".to_string(),
         engine::shader::ShaderPick {
-            shader,
+            shader: shader.into(),
             provenance: engine::shader::ShaderOrigin::Set,
             wanted: None,
         },
