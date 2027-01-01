@@ -5405,9 +5405,9 @@ The owner asked for SMP physics in the window behind a feature flag, live play f
 
 ## Note QJ - Files that the physics refuses (builder, 2026-12-31)
 
-A mod's file can't close the program, hang it or send the C++ out of its memory. The items are agent rulings within that.
+A broken or unusually large file from a mod gets a line in the panel. The owner's rubric counts a file built on purpose to do harm as interference: a known limit, not a defect. The items are agent rulings.
 
-- **QJ1 Limits stand in one place,** `smp-sim/src/limits.rs`, each with the largest real value beside it (a list of 2,005 mods, loose files). They are several times above it or more. A limit refuses with a line that says why and never cuts a file short. The plugin has its own for patterns (`DEEPEST`, `MOST_ROUNDS`, `MOST_ELEMENTS`) and they stay.
-- **QJ2 Refused before the C++:** XML nested too deep (looked over before a reader that calls itself), a ring of nodes, patterns that repeat or grow without end, too many bones, shapes, joints, points or triangles, and any number for a body, joint or collision mesh that isn't finite. A skinned shape whose bone has a sphere that is no number touches nothing, with a note, like any other broken skin.
+- **QJ1 Limits stand in one place,** `smp-sim/src/limits.rs`. Where a real value was measured it stands beside the limit (a list of 2,005 mods, loose files); the work and the length of a value in patterns weren't. A limit refuses with a line that says why and never cuts a file short. The plugin has its own for patterns (`DEEPEST`, `MOST_ROUNDS`, `MOST_ELEMENTS`) and they stay.
+- **QJ2 What is refused:** a file over its size (asked before it is read), XML nested too deep (looked over before a reader that calls itself), a ring of nodes, patterns that repeat or grow too much, too many bones, shapes, joints, points or triangles, and values that give a body, joint or collision mesh no finite place, turn, force of gravity or size. A skinned shape whose bone has a sphere that is no number touches nothing, with a note, like any other broken skin.
 - **QJ3 A panic on the physics thread** ends that thread's physics with a line in the panel, not the program (`set_preview::spawn` catches it).
-- **QJ4 Not covered:** running out of memory below the limits, and an exception in the C++, which ends the program.
+- **QJ4 Open.** Files made on purpose can still take the memory or the thread: contacts and comparisons of many dense overlapping shapes, long names repeated many times, geometry that many shapes share, the same number read again and again in patterns, notes without end. Neither are covered: forces of the wind and what Bullet works out overflowing, memory running out, an exception in the C++.
