@@ -1,7 +1,8 @@
 //! v2 B8: the PGPatcher JSON an MO2 instance's loose mod folders hold, and pgpsim over it for one shape (01 §1.1-§1.5).
 use super::{MeshesModel, ScanTarget};
 use crate::model::set_preview::canon;
-use modscan::mo2::{loose_origins, Instance};
+use modscan::mo2::Instance;
+use modscan::pbr;
 use modscan::store::Store;
 use nif::extra::ExtraValue;
 use nif::material::MaterialState;
@@ -10,7 +11,6 @@ use nif::path::TexPath;
 use pgpsim::{Badge, MatchIndex, ShapeKeys, SimResult};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 
 /// The line under the toggle in In game (simulated): what pgpsim models, from its one const (Note GD7).
@@ -110,79 +110,31 @@ pub struct PgFile {
     pub crash: Option<String>,
 }
 
-/// Every loose `PBRNifPatcher\**\*.json` of Data, the enabled mods and overwrite (the VFS winning copy of each
-/// path), highest MO2 priority first, then path A→Z. Files PGPatcher would skip (parse error, an object without
-/// `default` and `entries`) are left out.
+/// The winning loose `PBRNifPatcher\**\*.json` of the instance ([`pbr::patcher_files`]), prepared for pgpsim. Files
+/// PGPatcher would skip (parse error, an object without `default` and `entries`) are left out.
 pub fn pg_entries(inst: &Instance) -> Result<Vec<PgFile>, String> {
-    let (origins, _) = loose_origins(inst).map_err(|e| e.to_string())?;
-    let mut found: HashMap<String, (i32, String, PathBuf)> = HashMap::new();
-    for o in &origins {
-        let Ok(rd) = std::fs::read_dir(&o.root) else {
-            continue;
-        };
-        let mut dirs: Vec<(PathBuf, String)> = rd
-            .flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-            .filter(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case("PBRNifPatcher")
-            })
-            .map(|e| (e.path(), e.file_name().to_string_lossy().into_owned()))
-            .collect();
-        while let Some((d, rel)) = dirs.pop() {
-            let Ok(rd) = std::fs::read_dir(&d) else {
-                continue;
-            };
-            // `file_type` does not follow links: a link or junction (a loop, or a path out of the mod) is skipped.
-            for (t, e) in rd.flatten().filter_map(|e| Some((e.file_type().ok()?, e))) {
-                let r = format!("{rel}\\{}", e.file_name().to_string_lossy());
-                if t.is_dir() {
-                    dirs.push((e.path(), r));
-                } else if t.is_file()
-                    && e.path()
-                        .extension()
-                        .is_some_and(|x| x.eq_ignore_ascii_case("json"))
-                {
-                    // origins come lowest priority first: a later one is the winning copy
-                    found.insert(r.to_ascii_lowercase(), (o.priority, r, e.path()));
-                }
-            }
-        }
-    }
-    let mut files: Vec<(String, (i32, String, PathBuf))> = found.into_iter().collect();
-    // shortcut: MO2 priority stands in for PGPatcher's own mod priority (modrules.json, 01 §1.5); read that file if the owner's orders differ.
-    files.sort_by(|(ka, a), (kb, b)| b.0.cmp(&a.0).then_with(|| ka.cmp(kb)));
+    let read = pbr::patcher_files(inst).map_err(|e| e.to_string())?;
     // shortcut: loose files only; JSON packed in a BSA is not read (the UI says so).
-    Ok(files
+    Ok(read
+        .files
         .into_iter()
-        .filter_map(|(_, (_, file, path))| {
-            let text = String::from_utf8(std::fs::read(path).ok()?).ok()?;
-            let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()?;
-            let (entries, default) = match v {
-                Value::Array(a) => (a, Value::Null),
-                Value::Object(mut o) => match (o.remove("entries"), o.remove("default")) {
-                    (Some(Value::Array(a)), Some(d)) => (a, d),
-                    _ => return None,
-                },
-                _ => return None,
-            };
+        .map(|f| {
+            let (entries, default) = f.entries();
             let entries: Vec<Value> = entries
                 .iter()
-                .map(|e| pgpsim::prepare(e, &default))
+                .map(|e| pgpsim::prepare(e, default))
                 .collect();
             let index = MatchIndex::new(&entries);
             let crash = entries.iter().find_map(pgpsim::crash_of);
-            Some(PgFile {
-                file,
+            PgFile {
+                file: f.file,
                 entries,
                 index,
                 crash,
-            })
+            }
         })
         .collect())
 }
-
 /// PGPatcher's PG_IGNORE (01 §1.2 item 3): an `NiBooleanExtraData` "PG_IGNORE" with a true value on the shape or
 /// on its lighting shader.
 pub fn pg_ignore(m: &NifModel, s: &ShapeModel) -> bool {

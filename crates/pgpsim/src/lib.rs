@@ -6,6 +6,7 @@ mod check;
 mod index;
 mod json;
 mod matching;
+mod names;
 mod patch;
 mod prep;
 mod slots;
@@ -13,6 +14,7 @@ mod text;
 
 pub use index::{MatchIndex, ShapeKeys};
 pub use matching::{matched_path, shape_matches};
+pub use names::{named_textures, Named};
 pub use nif::material::MaterialState;
 pub use prep::prepare;
 use serde_json::{Map, Value};

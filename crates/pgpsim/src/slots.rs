@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 
 /// The `slot1`..`slot8` keys, by slot. Eight, not nine: slot 8 (index 8) has no override key (H06: static, so no key
 /// string is built per call).
-const SLOT_KEYS: [&str; 8] = [
+pub(crate) const SLOT_KEYS: [&str; 8] = [
     "slot1", "slot2", "slot3", "slot4", "slot5", "slot6", "slot7", "slot8",
 ];
 
