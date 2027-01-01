@@ -15,11 +15,12 @@ use render3d::places::Rig;
 use render3d::{ParsedNif, Place};
 use smp_sim::build::build_with;
 use smp_sim::drive::{seen, wind, Act, Motion, Player};
+use smp_sim::limits::{self, ACTOR_BYTES, XML_BYTES};
 use smp_sim::pattern::shared;
 use smp_sim::system::Solver;
 use smp_sim::tree::Tree;
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
@@ -214,13 +215,15 @@ impl MeshesModel {
             setup: self.physics_setup.clone(),
         };
         let mesh = job.mesh.clone();
+        let file = on_disk(&job.mesh.nif).map_or_else(|why| why, |p| p.display().to_string());
         let (asks, asked) = channel();
         let (tell, told) = channel();
         let to = tell.clone();
         crate::model::set_preview::spawn(
             tell,
             move || Told::Over(run(&job, &asked, &to)),
-            |why| Told::Over(Err(why)),
+            // A panic ends this thread and its physics, not the program.
+            move |why| Told::Over(Err(format!("{file}: the physics stopped: {why}"))),
         );
         self.physics = Some(Physics {
             mesh,
@@ -312,7 +315,9 @@ impl MeshesModel {
                 Told::Over(end) => {
                     p.waiting = 0;
                     p.playing = false;
-                    p.error = end.err().or(p.error);
+                    // One line, also when a name from a file holds a line's end.
+                    let why = end.err().map(|why| why.replace(['\r', '\n'], " "));
+                    p.error = why.or(p.error);
                 }
             }
         }
@@ -357,29 +362,38 @@ fn sized(m: &Mat3x4, size: f32) -> Mat3x4 {
     m.map(|[x, y, z, at]| [x * by[0], y * by[1], z * by[2], at])
 }
 
+/// The mesh as a path, which tells two archives' files of one name apart.
+fn on_disk(nif: &FileSource) -> Result<PathBuf, String> {
+    match nif {
+        FileSource::Loose(p) => Ok(p.clone()),
+        FileSource::Bsa { archive, norm } => Ok(archive.join(norm.replace('/', "\\"))),
+        other => Err(format!("{other:?} is no file")),
+    }
+}
+
 fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), String> {
     if !smp_sim::runs_here() {
         return Err(OLD_CPU.into());
     }
     let say = |t: Told| tell.send(t).map_err(|_| Gone);
-    let on_disk = match &job.mesh.nif {
-        FileSource::Loose(p) => p.clone(),
-        FileSource::Bsa { archive, norm } => archive.join(norm.replace('/', "\\")),
-        other => return Err(format!("{other:?} is no file")),
-    };
+    let on_disk = on_disk(&job.mesh.nif)?;
     let bytes = read_file(&job.mesh.nif)?;
     let worn = Worn::new(&on_disk, job.order.clone())?;
     let read = |role: Role, game: &str| -> Result<(PathBuf, Vec<u8>), String> {
+        let most = match role {
+            Role::Physics => XML_BYTES,
+            Role::Skeleton | Role::Pose => ACTOR_BYTES,
+        };
         let (path, bytes) = match &job.setup.picks[role as usize] {
             Some(p) => {
-                let read = std::fs::read(p);
+                let read = limits::read(p, most);
                 (
                     p.clone(),
                     read.map_err(|e| format!("{}: {e}", p.display()))?,
                 )
             }
             None => {
-                let hit = worn.find(game)?;
+                let hit = worn.find(game, most)?;
                 let hit = hit.ok_or_else(|| format!("{game} isn't found. Choose the file."))?;
                 (hit.path, hit.bytes)
             }
@@ -394,7 +408,9 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
     let (skeleton, pose) = (actor(Role::Skeleton)?, actor(Role::Pose)?);
     let mut tree = Tree::read(&skeleton.1, Some(&pose.1))
         .map_err(|e| format!("{}, {}: {e}", skeleton.0.display(), pose.0.display()))?;
-    let part = tree.merge(&bytes)?;
+    let part = tree
+        .merge(&bytes)
+        .map_err(|e| format!("{}: {e}", on_disk.display()))?;
     let named = part.physics.as_deref();
     if named.is_none() && job.setup.picks[Role::Physics as usize].is_none() {
         return Err("This mesh names no physics file. Choose one.".into());
@@ -448,7 +464,35 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
         .get(&block)
         .ok_or("a node without a place")?;
     // As the actor has it: the mesh may have it in another size, and `seen` leaves a stretch out.
-    let rest = sized(&world(&rig.graph, block, rest), tree.place(near, 1.0).scale);
+    let own = world(&rig.graph, block, rest);
+    let rest = sized(&own, tree.place(near, 1.0).scale);
+
+    // The view is seen from these two: a size of nothing would leave no picture.
+    let unseen = |file: &Path, node: usize| {
+        format!(
+            "{}: the node {} has no size or no place, so the mesh can't be shown from it",
+            file.display(),
+            tree.nodes[node].name
+        )
+    };
+    let has_size = |k: usize| own.iter().map(|row| row[k] * row[k]).sum::<f32>() > 1e-12;
+    if !(own.iter().flatten().all(|v| v.is_finite()) && (0..3).all(has_size)) {
+        return Err(unseen(&on_disk, near));
+    }
+    for node in [anchor, near] {
+        let at = tree.place(node, 1.0);
+        let numbers = at
+            .at
+            .pos
+            .iter()
+            .chain(&at.rigid().rot)
+            .all(|v| v.is_finite());
+        if !(numbers && at.scale > 1e-6 && at.scale.is_finite()) {
+            // What the mesh brings along isn't in the skeleton.
+            let from_mesh = tree.nodes[node].added;
+            return Err(unseen(if from_mesh { &on_disk } else { &skeleton.0 }, node));
+        }
+    }
 
     let notes = system.notes.iter().chain(&rig.notes).cloned().collect();
     let nif = Arc::new(parsed);
@@ -471,7 +515,8 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
     loop {
         let mut last = None;
         for _ in 0..steps {
-            last = Some(player.step()?);
+            let shot = player.step();
+            last = Some(shot.map_err(|e| format!("{}: {e}", path.display()))?);
         }
         if let Some(shot) = last {
             // From the first one, before anything has moved.

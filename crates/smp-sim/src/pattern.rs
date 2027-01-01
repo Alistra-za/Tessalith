@@ -1,10 +1,12 @@
 //! `<pattern>`: shortcuts in a physics file, written out before anything else reads it. The rules are those of the
 //! plugin's `hdtXmlPatternExpander.cpp`: whatever it refuses is an error here, because the piece gets no physics then.
+use crate::limits::{self, ATTRIBUTES, PATTERN_VALUE, PATTERN_WORK, WRITTEN_BYTES, XML_BYTES};
 use crate::markup::{self, line, Element, Node};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 const DEEPEST: usize = 8;
 const MOST_ROUNDS: i32 = 10_000;
@@ -18,6 +20,50 @@ type Res<T> = Result<T, String>;
 pub struct Shared {
     pub name: String,
     pub text: String,
+}
+
+/// What makes a shared file count.
+const DEFINES: &[u8] = b"<pattern-default";
+
+/// Whether `bytes`, or what follows them in `rest`, defines a pattern. Keeps no more than a piece of it.
+fn defines(mut bytes: Vec<u8>, mut rest: impl Read) -> std::io::Result<bool> {
+    loop {
+        if bytes.windows(DEFINES.len()).any(|w| w == DEFINES) {
+            return Ok(true);
+        }
+        // The word may stand across two pieces.
+        bytes.drain(..bytes.len().saturating_sub(DEFINES.len() - 1));
+        if (&mut rest).take(1 << 16).read_to_end(&mut bytes)? == 0 {
+            return Ok(false);
+        }
+    }
+}
+
+/// A file of the `patterns` folder. Nothing of one that is too large and defines no pattern: it counts for nothing.
+/// `defining`: the bytes so far of those that define one.
+fn bounded(path: &Path, defining: &mut usize) -> Res<Vec<u8>> {
+    let told = |e: std::io::Error| format!("{}: {e}", path.display());
+    let large = |what: &str| {
+        let most = XML_BYTES >> 20;
+        Err(format!("{}: {what} larger than {most} MB", path.display()))
+    };
+    let mut file = std::fs::File::open(path).map_err(told)?;
+    let mut bytes = vec![];
+    let first = (&mut file).take(XML_BYTES as u64 + 1);
+    { first }.read_to_end(&mut bytes).map_err(told)?;
+    if bytes.len() > XML_BYTES {
+        return match defines(bytes, file).map_err(told)? {
+            true => large("it is"),
+            false => Ok(vec![]),
+        };
+    }
+    if bytes.windows(DEFINES.len()).any(|w| w == DEFINES) {
+        *defining += bytes.len();
+        if *defining > XML_BYTES {
+            return large("the shared pattern files are together");
+        }
+    }
+    Ok(bytes)
 }
 
 /// What lies in the game's `patterns` folder, as it takes it: by file name. `folders`: that of each mod, the one that
@@ -46,8 +92,9 @@ pub fn shared(folders: &[PathBuf]) -> Res<Vec<Shared>> {
             }
         }
     }
+    let mut defining = 0;
     let read = files.into_iter().map(|(name, file)| {
-        let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let bytes = bounded(&file, &mut defining)?;
         let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
             .into_owned();
         Ok(Shared {
@@ -68,7 +115,8 @@ struct File<'a> {
 
 impl File<'_> {
     fn read(self) -> Res<(Self, Element)> {
-        markup::read(self.text)
+        limits::xml(self.text, XML_BYTES)
+            .and_then(|()| markup::read(self.text))
             .map(|e| (self, e))
             .map_err(|e| self.told(&e))
     }
@@ -121,6 +169,11 @@ fn escaped(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn too_long() -> String {
+    let most = PATTERN_VALUE >> 10;
+    format!("a value that the patterns fill in grows past {most} KB")
+}
+
 /// `text` with every `${name}`, `${name+1}` and `${name-1}` filled in.
 fn filled(text: &str, env: &Env) -> Res<String> {
     let (mut out, mut rest) = (String::new(), text);
@@ -156,6 +209,13 @@ fn filled(text: &str, env: &Env) -> Res<String> {
                 .to_string();
         }
         rest = after;
+        if out.len() > PATTERN_VALUE {
+            return Err(too_long());
+        }
+    }
+    // The literal rest counts too. A text with nothing to fill in is left as long as it is.
+    if rest.len() < text.len() && out.len() + rest.len() > PATTERN_VALUE {
+        return Err(too_long());
     }
     Ok(out + rest)
 }
@@ -167,10 +227,20 @@ struct Writer<'a> {
     /// Where the physics file's lines end.
     ends: Vec<usize>,
     elements: usize,
+    work: usize,
     out: String,
 }
 
 impl<'a> Writer<'a> {
+    /// `bytes`: of what is looked at once more.
+    fn spend(&mut self, bytes: usize) -> Res<()> {
+        self.work = self.work.saturating_add(bytes + 1);
+        if self.work > PATTERN_WORK || self.out.len() > WRITTEN_BYTES {
+            return Err("the patterns repeat and use each other more than is taken on".into());
+        }
+        Ok(())
+    }
+
     fn collect(&mut self, inside: &'a Element, from: File<'a>) -> Res<()> {
         for e in inside.elements() {
             match &e.name[..] {
@@ -198,6 +268,12 @@ impl<'a> Writer<'a> {
                     return from.wrong(
                         c.at,
                         format!("pattern '{name}' has the <param> '{p}' twice"),
+                    )
+                }
+                ("param", _) if params.len() == ATTRIBUTES => {
+                    return from.wrong(
+                        c.at,
+                        format!("pattern '{name}' has more than {ATTRIBUTES} params"),
                     )
                 }
                 ("param", p) => params.push((p, c.attribute("default"))),
@@ -245,6 +321,14 @@ impl<'a> Writer<'a> {
         let fill =
             |at: usize, text: &str, env: &Env| filled(text, env).or_else(|e| from.wrong(at, e));
         for n in &inside.inside {
+            let bytes = match n {
+                Node::Comment(text) | Node::Text(text, _) => text.len(),
+                Node::Element(c) => {
+                    let values = c.attributes.iter().map(|a| a.0.len() + a.1.len());
+                    c.name.len() + values.sum::<usize>()
+                }
+            };
+            self.spend(bytes).map_err(|e| from.told(&e))?;
             match n {
                 Node::Comment(text) => self.put(format_args!("<!--{}-->", apart(text))),
                 Node::Text(text, at) => self.out += &escaped(&fill(*at, text, env)?),
@@ -277,6 +361,7 @@ impl<'a> Writer<'a> {
                         }
                         let first = whole("from", env)?.unwrap_or(0);
                         for k in 0..count {
+                            self.spend(0).map_err(|e| from.told(&e))?;
                             env.push((var, first.wrapping_add(k).to_string()));
                             self.write(c, env, around)?;
                             env.pop();
@@ -365,6 +450,9 @@ impl<'a> Writer<'a> {
                     return from.wrong(e.at, format!("pattern '{name}' needs '{param}'"))
                 }
             };
+            if value.len() > PATTERN_VALUE {
+                return from.wrong(e.at, too_long());
+            }
             env.push((param, value));
         }
         let known = |a: &str| a == "name" || a == "version" || def.params.iter().any(|p| p.0 == a);
@@ -379,7 +467,10 @@ impl<'a> Writer<'a> {
                 .clone()
                 .or_else(|| Some(format!("{} (pattern {name})", self.line(e)))),
         };
-        self.write(def.body, &mut env, &inner)
+        let body = def.body;
+        let bytes = env.iter().map(|p| p.1.len() + 1).sum();
+        self.spend(bytes).map_err(|e| from.told(&e))?;
+        self.write(body, &mut env, &inner)
     }
 }
 
@@ -392,7 +483,15 @@ pub fn expand(text: &str, shared: &[Shared]) -> Res<(Option<String>, Vec<String>
         .iter()
         .filter(|s| s.text.contains("<pattern-default"));
     let mut all = vec![];
+    let mut bytes = 0;
     for s in shared {
+        bytes += s.text.len();
+        if bytes > XML_BYTES {
+            let most = XML_BYTES >> 20;
+            return Err(format!(
+                "the shared pattern files are together larger than {most} MB"
+            ));
+        }
         all.push(
             File {
                 name: &s.name,
@@ -408,6 +507,7 @@ pub fn expand(text: &str, shared: &[Shared]) -> Res<(Option<String>, Vec<String>
         notes: vec![],
         ends: text.match_indices('\n').map(|(at, _)| at).collect(),
         elements: 0,
+        work: 0,
         out: String::new(),
     };
     for (from, whole) in &all {
