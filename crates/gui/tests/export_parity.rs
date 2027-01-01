@@ -97,8 +97,7 @@ bc4='r8'
                 "--set",
                 "alpha.policy=remove",
             ],
-            &["validate", "none.dds"],
-            &["presets", "show", "vanilla-quality"],
+            &["cubemap-marker", "-o", "marker.dds", "--target", id],
             &["validate", "none.dds", "--target", id],
             &["presets", "show", "vanilla-quality", "--target", id],
         ] {
@@ -132,13 +131,13 @@ bc4='r8'
             "{out}"
         );
     }
-    let (code, out, err) = run(&["validate", "none.dds", "--json"]);
+    let (code, out, err) = run(&["validate", "none.dds", "--json", "--target", "trial"]);
     assert_eq!(code, 1, "{out}{err}");
     assert_eq!(
         serde_json::from_str::<Value>(&out).unwrap()["target"],
         "Trial"
     );
-    let (code, out, err) = run(&["cubemap-marker", "-o", "marker.dds"]);
+    let (code, out, err) = run(&["cubemap-marker", "-o", "marker.dds", "--target", "trial"]);
     assert_eq!(code, 2, "{out}{err}");
     assert!(
         err.to_lowercase().contains("rgba8") && !root.join("marker.dds").exists(),

@@ -18,8 +18,13 @@ pub fn availability_with(base: Target, st: Subtype, rules: Option<&TargetRules>)
 }
 
 impl ResolveCtx<'_> {
+    /// An automatic format must not displace a usable preset with a forbidden choice.
+    pub(super) fn allows_format(&self, format: Format) -> bool {
+        self.rules.is_none_or(|r| r.allow.contains(&format))
+    }
+
     pub(super) fn resolve_storage(&self, p: &mut Profile) -> Option<bool> {
-        if p.format == Format::Bc3 && self.rules.is_some_and(|r| !r.allow.contains(&Format::Bc1)) {
+        if p.format == Format::Bc3 && !self.allows_format(Format::Bc1) {
             return None;
         }
         resolve_bc3_storage(p)

@@ -794,10 +794,55 @@ fn validate_falls_back_when_the_inferred_subtype_is_unavailable_but_not_an_expli
 }
 
 #[test]
+fn standalone_commands_ignore_project_and_user_targets() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let app = root.join("app");
+    std::fs::create_dir_all(app.join("sdc/presets")).unwrap();
+    let dds = converted_normal(root);
+    std::fs::write(
+        app.join("sdc/presets/child.toml"),
+        "schema_version=1\nid='child'\nversion='1'\nbase='vanilla-quality'\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let o = sdc()
+            .current_dir(root)
+            .env("APPDATA", &app)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), 0, "{args:?}: {}", text(&o.stderr));
+        o.stdout
+    };
+    for path in [root.join("sdc.toml"), app.join("sdc/config.toml")] {
+        std::fs::write(&path, "target='Missing'\n").unwrap();
+        let report = run(&["validate", dds.to_str().unwrap(), "--json"]);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&report).unwrap()["target"],
+            "cs"
+        );
+        for (id, target) in [("vanilla-quality", "vanilla"), ("child", "cs")] {
+            let show = run(&["presets", "show", id, "--subtype", "diffuse"]);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&show).unwrap()["target"],
+                target
+            );
+        }
+        run(&["cubemap-marker", "-o", "marker.dds", "--overwrite"]);
+        assert_eq!(
+            std::fs::metadata(root.join("marker.dds")).unwrap().len(),
+            152
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn validate_target_help_states_the_default() {
     let o = sdc().args(["validate", "--help"]).output().unwrap();
     assert!(
-        text(&o.stdout).contains("default from the configs or cs"),
+        text(&o.stdout).contains("default cs"),
         "{}",
         text(&o.stdout)
     );

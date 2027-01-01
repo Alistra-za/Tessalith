@@ -822,7 +822,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
             p.display()
         )));
     }
-    let chosen = standalone_target(a.target)?.unwrap_or(Chosen::Builtin(Target::Cs));
+    let chosen = standalone_target(a.target.as_ref())?.unwrap_or(Chosen::Builtin(Target::Cs));
     let (target, rules) = (chosen.base(), chosen.rules());
     let json = a.json;
     if let Some(r) = rules {
@@ -1054,16 +1054,20 @@ fn shown_types(subtype: Option<&str>) -> Result<Vec<Subtype>, EngineError> {
     }
 }
 
-/// Commands without an input folder use the working directory as the project.
-fn standalone_target(id: Option<TargetId>) -> Result<Option<Chosen>, EngineError> {
-    let mut req = BatchRequest::with_target(vec![".".into()], PathBuf::new(), id);
-    req.user_config = engine::presets::user_config_path();
-    req.targets_dir = Some(crate::targets_dir().map_err(EngineError::Config)?);
-    req.named_target()
+/// Standalone commands have no project. Only an explicit flag selects a target file.
+fn standalone_target(id: Option<&TargetId>) -> Result<Option<Chosen>, EngineError> {
+    let Some(id) = id else { return Ok(None) };
+    let dir = crate::targets_dir().map_err(EngineError::Config)?;
+    id.resolve(Some(&dir))
+        .map(Some)
+        .map_err(|e| EngineError::Config(e.to_string()))
 }
 
 fn shown_target(given: Option<&Chosen>, chain: &[&PresetFile]) -> Target {
-    given.map_or_else(|| engine::presets::preset_target(chain).0, Chosen::base)
+    given
+        .map(Chosen::base)
+        .or_else(|| chain.last().and_then(|p| p.target))
+        .unwrap_or(Target::Cs)
 }
 
 /// `sdc presets …`. Result verb: the report goes to stdout (DECISIONS Note J); skipped user presets go to stderr.
@@ -1083,7 +1087,7 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
         target,
     } = &args.cmd
     {
-        chosen = standalone_target(target.clone())?;
+        chosen = standalone_target(target.as_ref())?;
         if let Some(lost) = reg.missing_from(id) {
             warnings = reg.warnings_without(&reg.said_of(lost));
         } else if let (Ok(chain), Ok(types)) = (reg.chain(id), shown_types(subtype.as_deref())) {
@@ -1250,7 +1254,7 @@ fn alias_list(aliases: &BTreeMap<String, String>) -> Option<String> {
 /// `sdc cubemap-marker`: 0 written, 1 kept (a file Tessalith did not write), 2 usage, 3 write failed.
 pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
     use engine::cube::marker::{alpha_of, write_marker, MarkerOverwrite};
-    if let Some(Chosen::Custom(r)) = standalone_target(a.target)? {
+    if let Some(Chosen::Custom(r)) = standalone_target(a.target.as_ref())? {
         if !r.allow.contains(&Format::Rgba8) {
             return Err(EngineError::Config(format!("The cubemap marker needs rgba8. Choose a target that allows rgba8 or omit the marker for {}.",r.name)));
         }

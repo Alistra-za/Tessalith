@@ -99,13 +99,6 @@ fn named_target(
     Ok(Some((chosen, from)))
 }
 
-impl BatchRequest {
-    /// Standalone commands need only the named target, without building preset chains.
-    pub fn named_target(&self) -> Result<Option<Chosen>, EngineError> {
-        Ok(named_target(self, &config_sources(self)?)?.map(|(target, _)| target))
-    }
-}
-
 pub struct Engine {
     registry: PresetRegistry,
 }

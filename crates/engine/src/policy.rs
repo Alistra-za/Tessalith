@@ -1585,7 +1585,9 @@ fn cube_style_layer(
             CubeStyle::Hd => (512, Format::Bc7, 0.1, None),
         };
         fill("cubemap.face_size", json!(size));
-        fill("format", json!(format));
+        if ctx.allows_format(format) {
+            fill("format", json!(format));
+        }
         fill("cubemap.blur", json!(blur));
         if let Some(s) = saturation {
             fill("cubemap.saturation", json!(s));
@@ -1843,6 +1845,12 @@ fn shader_layer(
     sources: &mut FormatSources,
 ) {
     for (field, value) in crate::shader::member_defaults(shader, st) {
+        if field == "format"
+            && ctx.rules.is_some()
+            && !ctx.allows_format(Format::deserialize(&value).expect("shader format"))
+        {
+            continue;
+        }
         if !field_explicit(ctx, prov, field) {
             apply(
                 doc,
@@ -1856,8 +1864,7 @@ fn shader_layer(
     }
 }
 
-/// A `skin_detail` map is BC7 (the Normal default) unless its alpha is strictly opaque (every texel 255, or no alpha
-/// at all): then it is BC5, as an analysis fact below every explicit layer (a layer naming `format` keeps it).
+/// BC5 can stand in for the preset only when the target allows it and every texel is opaque.
 fn skin_detail_form(
     ctx: &ResolveCtx,
     f: &FileFacts,
@@ -1868,7 +1875,7 @@ fn skin_detail_form(
     let opaque = !f.info.has_alpha
         || f.analysis.alpha_hist.eq255
             == u64::from(f.analysis.width) * u64::from(f.analysis.height);
-    if opaque && !field_explicit(ctx, prov, "format") {
+    if opaque && ctx.allows_format(Format::Bc5) && !field_explicit(ctx, prov, "format") {
         apply(
             doc,
             prov,
@@ -1922,8 +1929,8 @@ fn hdr_name(f: Format) -> String {
 }
 
 /// DECISIONS O2/S3, the fact `analysis:hdr-source`: a `pbr_emissive` whose BC6H format no layer chose explicitly
-/// becomes BC7 unless the values its conversion reads go above 1 ([`converts_above_one`], so a straight-alpha EXR by its
-/// stored values, Note NC16); then, on every `pbr_emissive`, `color.tag` follows the final format
+/// takes BC7 when allowed and the values its conversion reads stay at or below 1 ([`converts_above_one`],
+/// using stored values for a straight-alpha EXR, Note NC16). On every `pbr_emissive`, `color.tag` follows the final format
 /// (`n/a` for BC6H, else `srgb`) unless a layer set it. Runs after every layer, so an explicit `format` or tag from
 /// a user/project preset, config, rule, `[files]` or `--set` is kept.
 fn emissive_hdr_choice(
@@ -1937,6 +1944,7 @@ fn emissive_hdr_choice(
     }
     let fact = || Provenance::AnalysisFact("hdr-source".into());
     if p.format == Format::Bc6hUf16
+        && ctx.allows_format(Format::Bc7)
         && !field_explicit(ctx, prov, "format")
         && !converts_above_one(p, f)
     {
@@ -4006,7 +4014,7 @@ fn default_bc5_normal(
     if p.subtype != Subtype::PbrNormal
         || p.target != Target::Cs
         || p.format != Format::Bc7
-        || ctx.rules.is_some_and(|r| !r.allow.contains(&Format::Bc5))
+        || !ctx.allows_format(Format::Bc5)
         || field_explicit(ctx, prov, "format")
         || p.mips.normal_base == NormalBase::Keep
         || (p.alpha.policy != AlphaPolicy::Remove && written_alpha(p, f.analysis).varying)

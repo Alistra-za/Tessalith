@@ -826,7 +826,7 @@ Runs the post-encode checks that need no source on DDS files that already exist,
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--target <id>` | config, then `cs` | Whose rules apply. Like `presets show` and `cubemap-marker`, `validate` reads `sdc.toml` in the current folder and the user config. |
+| `--target <id>` | `cs` | Whose rules apply. `validate`, `presets show` and `cubemap-marker` ignore `sdc.toml` and the user config. <!-- D:XE15 --> |
 | `--subtype <id>` | inferred from the file's suffix, its game path and, for formats with alpha, its mip-0 alpha | What the files are meant to be. A type the target doesn't have is an error. |
 | `--alpha-policy remove\|cutout\|blend\|cutout_blend\|data` | inferred | The alpha meaning to check against. Inferred as `remove` when every mip-0 alpha value is at least 254. Otherwise the type's default, except that a type whose default is `remove` is inferred as `data`. |
 | `--exact-opaque` | off | Hold BC7 files under `remove` to Tessalith's own guarantee with channel guard A on: opaque alpha decodes as exactly 255. Off by default because other encoders don't promise it. |
@@ -856,7 +856,7 @@ sdc presets [--preset-file <file>]... <COMMAND>
 | Command | What it does |
 |---|---|
 | `list [--json]` | Lists selectable presets: id, version, target, description, suffix aliases, and the source file for user presets. |
-| `show <id> [--subtype <id>] [--target <t>]` | Prints the preset's resolved profile for each type (or one) as JSON, with the provenance of each field. |
+| `show <id> [--subtype <id>] [--target <t>]` | Prints the resolved profile and the source of each field as JSON. Without `--target`, uses the preset's own target or `cs` if it names none. |
 | `schema <which> [--out <dir>] [--overwrite]` | Prints a JSON Schema: `profile`, `preset`, `config`, `event`, `manifest`, `dds-info`, `dds-validation`, `project` (`sdc-project.toml`). `all` writes every schema into `--out`, which it requires. A file there that differs is kept and listed under [Not written](#not-written) (exit 1); `--overwrite` replaces it. An identical file is left as it is. After a write error the list still prints, then the error (exit 3). <!-- D:LY10 --> |
 
 ```powershell
@@ -1480,7 +1480,7 @@ Cube sources, layouts and `cubemap.*` keys are on [Cubemaps](Cubemaps.md). On th
 
 ### sdc cubemap-marker
 
-The marker needs `rgba8`. Choose a target that allows it. <!-- D:XE8 -->
+The marker needs `rgba8`. Pass `--target` to check that your target allows it. Without the flag the marker has no target. <!-- D:XE8 -->
 
 ```text
 sdc cubemap-marker [--target <id>] [--color <R,G,B>] [--roughness <0..1>] -o <file.dds>

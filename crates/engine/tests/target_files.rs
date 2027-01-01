@@ -267,7 +267,7 @@ fn wrong_types_give_examples_in_file_terms() {
 
 /// Apply the edit printed in the error and check the whole file, including the other
 /// types that take this replacement.
-fn repair(text: &str, old: &str, expected: &str, add: Option<&str>) {
+fn repair(text: &str, old: &str, expected: &str, add: Option<&str>) -> String {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("trial.toml");
     fs::write(&file, text).unwrap();
@@ -288,6 +288,64 @@ fn repair(text: &str, old: &str, expected: &str, add: Option<&str>) {
     assert!(
         targets.choose(&id("trial")).is_ok(),
         "{reason}\n{fixed}\n{targets:?}"
+    );
+    reason.clone()
+}
+
+#[test]
+fn advice_preserves_colour_two_channel_data_and_hdr_where_possible() {
+    for (base, allow, expected) in [
+        ("vanilla", "'bc4','bc5','bc7','rgba8'", r#"bc1 = "bc7""#),
+        ("vanilla", "'bc1','bc4','bc7','rgba8'", r#"bc5 = "bc7""#),
+        (
+            "vanilla",
+            "'bc1','bc4','bc7','rgba8','rg8'",
+            r#"bc5 = "rg8""#,
+        ),
+        (
+            "cs",
+            "'bc1','bc3','bc4','bc5','bc7','rgba8','rgba16f'",
+            r#"bc6h_uf16 = "bc7""#,
+        ),
+    ] {
+        let text = format!("schema_version=1\nname='Trial'\nbased_on='{base}'\ndx10_header=true\n[formats]\nallow = [{allow}]\n[formats.replace]\n# fix");
+        repair(&text, "# fix", expected, None);
+    }
+}
+
+#[test]
+fn advice_for_gray_replaces_the_pair_even_if_its_alpha_is_wrong() {
+    let pair = r#"bc4 = { opaque = "r8", alpha = "bc1" }"#;
+    let single = r#"bc4 = "r8""#;
+    let why = repair(&CLASSIC.replace(single, pair), pair, single, None);
+    assert!(!why.contains("Keep the full alpha"), "{why}");
+    broken(
+        &format!("{CLASSIC}bc1 = {{ opaque='bc1', alpha='bc1' }}"),
+        13,
+        &["alpha", "bc1"],
+    );
+}
+
+#[test]
+fn advice_for_vanilla_hdr_needs_the_right_base_and_header() {
+    for format in ["bc6h_uf16", "rgba16f"] {
+        let text = format!("schema_version=1\nname='Trial'\nbased_on='vanilla'\ndx10_header=false\n[formats]\nallow=['{format}']");
+        broken(&text, 6, &[format, "based_on", "cs", "dx10_header = true"]);
+    }
+}
+
+#[test]
+fn advice_for_disallowed_full_alpha_format_only_explains_the_type_limit() {
+    let text = "schema_version=1\nname='Trial'\nbased_on='cs'\ndx10_header=true\n[formats]\nallow=['bc1','bc3','bc4','bc5','bc6h_uf16','rgba8']\n[formats.replace]\nbc7={opaque='rgba8', alpha='bc3'}";
+    let why = repair(
+        text,
+        "bc7={opaque='rgba8', alpha='bc3'}",
+        r#"bc7 = "rgba8""#,
+        None,
+    );
+    assert!(
+        why.contains("hair_normal_flow") && !why.contains("Keep the full alpha"),
+        "{why}"
     );
 }
 

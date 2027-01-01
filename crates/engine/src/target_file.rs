@@ -458,6 +458,11 @@ fn parse(id: TargetId, text: &str) -> Result<TargetRules, Problem> {
     let mut allow = BTreeSet::new();
     for item in formats.allow.get_ref() {
         let format = format_name(item.get_ref()).map_err(|e| at(item.span(), e))?;
+        if legacy_only && format.is_hdr() {
+            return Err(at(item.span(), format!(
+                "Remove {} from allow and keep a vanilla format such as rgba8. HDR needs both based_on = \"cs\" and dx10_header = true.", format.id()
+            )));
+        }
         if legacy_only && !has_legacy_header(format) {
             return Err(at(item.span(), format!("Remove {} from allow or set dx10_header = true. This format needs a DX10 header.", format.id())));
         }
@@ -467,6 +472,7 @@ fn parse(id: TargetId, text: &str) -> Result<TargetRules, Problem> {
         return Err(at(allow_span, "Add at least one format to allow.".into()));
     }
     let mut replace = BTreeMap::new();
+    let mut bad_alpha = None;
     for (key, value) in &formats.replace {
         let from = format_name(key.get_ref()).map_err(|e| at(key.span(), e))?;
         let destination = |name: &str, span: std::ops::Range<usize>| {
@@ -488,13 +494,7 @@ fn parse(id: TargetId, text: &str) -> Result<TargetRules, Problem> {
                 let opaque = destination(pair.opaque.get_ref(), pair.opaque.span())?;
                 let alpha = destination(pair.alpha.get_ref(), pair.alpha.span())?;
                 if !full_alpha(alpha) {
-                    return Err(at(
-                        pair.alpha.span(),
-                        format!(
-                            "Replace {} in alpha with a format that stores full alpha.",
-                            alpha.id()
-                        ),
-                    ));
+                    bad_alpha.get_or_insert(&pair.alpha);
                 }
                 Swap::ByAlpha { opaque, alpha }
             }
@@ -509,7 +509,17 @@ fn parse(id: TargetId, text: &str) -> Result<TargetRules, Problem> {
         allow,
         replace,
     };
+    // A used pair can require a single replacement instead (gray). Check unused pairs last.
     check_presets(&rules, &formats).map_err(|(span, reason)| at(span, reason))?;
+    if let Some(alpha) = bad_alpha {
+        return Err(at(
+            alpha.span(),
+            format!(
+                "Replace {} in alpha with a format that stores full alpha.",
+                alpha.get_ref()
+            ),
+        ));
+    }
     Ok(rules)
 }
 
@@ -595,13 +605,25 @@ fn check_presets(
                 })
         };
         let source = from.id();
-        let choice = rules
-            .allow
+        // A legal encoding may still discard colour or a second data channel.
+        use Format::*;
+        let order: &[Format] = match from {
+            Bc1 => &[Bc1, Bc7, Rgba8, Rgb8, Bc3],
+            Bc4 => &[Bc4, R8, L16, Bc7, Rgba8, Bc5, Bc3, Rgb8, Bc1],
+            Bc5 => &[Bc5, Rg8, Bc7, Rgba8, Rgb8, Bc3, Bc1],
+            Bc6hUf16 => &[Bc6hUf16, Rgba16f, Bc7, Rgba8, Bc3, Rgb8, Bc1],
+            Bc7 => &[Bc7, Bc3, Rgba8],
+            _ => std::slice::from_ref(&from),
+        };
+        let Some(choice) = order
             .iter()
-            .chain(&Format::ALL)
             .copied()
-            .find(fits)
-            .unwrap_or(from);
+            .filter(|&f| !rules.legacy_only || has_legacy_header(f))
+            .filter(fits)
+            .min_by_key(|f| !rules.allow.contains(f))
+        else {
+            return format!("Check which types use {source} and change allow to support them.");
+        };
         if choice == from {
             return format!("Add {source} to allow instead of replacing it.");
         }
@@ -622,11 +644,12 @@ fn check_presets(
             }
             let name = st.id();
             let source = from.id();
+            let needs_alpha = full_alpha(from) && legal.contains(&from);
             let check = |f: Format, alpha: bool| {
                 if legal.contains(&f) && (!alpha || full_alpha(f)) {
                     return Ok(());
                 }
-                let need = if alpha && legal.iter().copied().any(full_alpha) {
+                let need = if alpha && needs_alpha && !full_alpha(f) {
                     " Keep the full alpha channel."
                 } else {
                     ""
@@ -653,7 +676,7 @@ fn check_presets(
                         ),
                     ))
                 }
-                Some(&Swap::One(f)) => check(f, full_alpha(from) && legal.contains(&from))?,
+                Some(&Swap::One(f)) => check(f, needs_alpha)?,
                 Some(&Swap::ByAlpha { opaque, alpha }) => {
                     check(opaque, false)?;
                     check(alpha, true)?;

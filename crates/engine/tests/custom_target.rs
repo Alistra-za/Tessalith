@@ -365,6 +365,85 @@ bc5="bc1"
 "#;
 
 #[test]
+fn automatic_shader_format_does_not_claim_a_forbidden_bc4() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    for name in ["wall.png", "wall_n.png", "wall_p.png"] {
+        png(d, name);
+    }
+    let (p, _) = plan(request(d, LIMIT, &["set:wall.shader=parallax"]));
+    let height = job(&p, "wall_p.dds");
+    check(height, Format::R8, HeaderForm::Legacy);
+    assert!(
+        !matches!(
+            height.provenance["format"],
+            engine::presets::Provenance::Shader(_)
+        ),
+        "{:?}",
+        height.provenance["format"]
+    );
+}
+
+#[test]
+fn automatic_skin_detail_keeps_bc7_when_bc5_is_forbidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "detail.png");
+    let rg = CS
+        .replace("\"rgba8\"", "\"rgba8\",\"rg8\"")
+        .replace("bc5=\"bc1\"", "bc5=\"rg8\"");
+    for rules in [&rg[..], CS] {
+        let (p, events) = plan(request(d, rules, &["subtype=skin_detail"]));
+        check(job(&p, "detail.dds"), Format::Bc7, HeaderForm::Auto);
+        assert!(replacements(&events).is_empty());
+    }
+}
+
+#[test]
+fn automatic_emissive_keeps_bc6h_when_bc7_is_forbidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    png(d, "pbr/dim_g.png");
+    ImageBuffer::from_pixel(64, 64, image::Rgb([15000u16, 23893, 55123]))
+        .save(d.join("in/textures/pbr/lamp_g.png"))
+        .unwrap();
+    let rules = CS.replace("\"bc7\",", "") + "bc7=\"rgba8\"\n";
+    let (p, events) = plan(request(d, &rules, &["subtype=pbr_emissive"]));
+    let lamp = job(&p, "lamp_g.dds");
+    check(lamp, Format::Bc6hUf16, HeaderForm::Auto);
+    assert_eq!(lamp.profile.color.tag, ColorTag::NotApplicable);
+    let dim = job(&p, "dim_g.dds");
+    assert_eq!(dim.profile.format, Format::Bc6hUf16);
+    assert!(
+        matches!(&dim.status, JobStatus::Blocked { codes } if codes.contains(&engine::codes::Code::FmtBc6hSource))
+    );
+    assert!(replacements(&events).is_empty());
+}
+
+#[test]
+fn automatic_cube_style_keeps_bc7_and_fills_the_other_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path();
+    let path = d.join("in/textures/cubemaps/room.png");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    ImageBuffer::from_pixel(256, 192, image::Rgb([109u8, 143, 99]))
+        .save(path)
+        .unwrap();
+    let rules = CS
+        .replace("\"bc1\",", "")
+        .replace("bc5=\"bc1\"", "bc5=\"bc7\"\nbc1=\"bc3\"");
+    let (p, events) = plan(request(
+        d,
+        &rules,
+        &["file:**/room.png.cubemap.style=vanilla_metal"],
+    ));
+    let cube = job(&p, "room.dds");
+    check(cube, Format::Bc7, HeaderForm::Auto);
+    assert_eq!(cube.profile.cubemap.face_size, Some(32));
+    assert!(replacements(&events).is_empty());
+}
+
+#[test]
 fn shader_recheck_skips_forbidden_auto_bc5_and_bake_uses_the_resolved_normal() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
