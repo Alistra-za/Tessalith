@@ -5,12 +5,17 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-279
+- Next number: bug-284
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-283 | 2027-01-01 | NB-28 | review 2 I | Meshes offers a swap whose TXST is deleted; choosing it finds no textures. Fix: carry the target's deleted state and label or disable the choice. | Important | modscan/src/plugin_store.rs, gui/src/model/meshes/txst_preview.rs, ui/meshes.rs | open |
+| bug-282 | 2027-01-01 | NB-28 | review 2 F | The public `plugins::scan_plugins`, `set_winners` and `set_textures` change a finished database without touching its outcome, and direct plugin scans add gaps nothing clears. Fix: make them crate-private or mark the scan unfinished first. | Important | modscan/src/plugins.rs, store.rs | open |
+| bug-281 | 2027-01-01 | NB-28 | review 2 E | PGPatcher starting after the meshes were parsed is not seen, and a failed process snapshot reads as "not running". Fix: check again before the outcome is written, and tell the two apart. | Important | modscan/src/scan.rs, win.rs | open |
+| bug-280 | 2027-01-01 | NB-28 | review 2 C | Finding archives, plugins, `skin_detail_n.dds` and `ParallaxGen_Diff.json` drops read errors, so a lower copy wins without a word (older than NB-28). Fix: return the failures beside the candidates and store them as gaps. | Important | modscan/src/archives.rs, scan.rs, pgp.rs | open |
+| bug-279 | 2027-01-01 | NB-28 | review 2 B, K | `scan_outcome` can read `Finished` after a mod folder vanished or could not be looked at; a mod or overwrite folder that is a junction is followed by the JSON readers without a problem, and a broken one lets lower copies win. Fix: keep the first lookup's reason, never probe a rejected name again, look at origin roots with `symlink_metadata`. | Important | modscan/src/mo2.rs `loose_origins`, scan.rs, pbr.rs `read`, vfs/src/loose.rs | open |
 | bug-278 | 2027-01-01 | NB-28 | part A3 | A weapon's first-person model is a `STAT` that the `WEAP` names by `WNAM`; `mesh_records` lists it as the `STAT` only, so a reader can't tell it is a weapon's. Fix: store `WEAP` `WNAM` in `rec_ref` and add the rows as for armour. | Minor | esp/src/records.rs `link`, modscan/src/facts.rs `MESH_RECORDS` | open |
 | bug-277 | 2027-01-01 | NB-28 | part B4 | In game drops a PGPatcher JSON it can't read or whose shape is wrong without a line; `modscan::pbr` now reports them (`PbrRead::problems`). Fix: carry them through `PgJson` and list them with the In game notes. | Minor | gui/src/model/meshes/pg_entries.rs `pg_entries`, `read_pg` | open |
 | bug-276 | 2026-12-31 | custom-targets | review5 4 | A float cubemap can clip without `LOSS-CLAMP-HDR`. Peak luminance misses individual channels above 1 (blue at 5, for example) and negative values. Check the channel ranges too. | Minor, edge case | engine/src/policy.rs, engine/src/cube/run.rs | open |

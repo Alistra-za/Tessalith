@@ -360,6 +360,19 @@ fn read_record(b: &[u8], p: usize, rend: usize, f: &mut Out) {
     }
     let sig = sig_at(b, p);
     let formid = u32_at(b, p + 12);
+    let mut rec = Rec {
+        local_formid: formid,
+        sig,
+        edid: None,
+        payload: Default::default(),
+    };
+    // The header alone says so: a deleted record keeps its place, so that the copy before it does not come back, even
+    // when its body cannot be read.
+    if u32_at(b, p + 8) & FLAG_DELETED != 0 {
+        rec.payload.deleted = true;
+        f.facts.records.push(rec);
+        return;
+    }
     let data = match record_data(b, p, rend) {
         Ok(d) => d,
         Err(e) => {
@@ -367,21 +380,8 @@ fn read_record(b: &[u8], p: usize, rend: usize, f: &mut Out) {
             return;
         }
     };
-    let mut rec = Rec {
-        local_formid: formid,
-        sig,
-        edid: None,
-        payload: Default::default(),
-    };
     let (was_cut, bytes_were_cut) = (f.room.refused, f.room.bytes_refused);
-    // A deleted record keeps its place, so that the copy before it does not come back, and nothing else.
-    let read = match u32_at(b, p + 8) & FLAG_DELETED {
-        0 => records::read(&mut rec, &data, &mut f.room),
-        _ => {
-            rec.payload.deleted = true;
-            Ok(())
-        }
-    };
+    let read = records::read(&mut rec, &data, &mut f.room);
     for (sub, n) in std::mem::take(&mut f.room.widths) {
         f.fault(format!(
             "offset {p:#x}: {} {formid:08X}: {} is {n} bytes, not 4",

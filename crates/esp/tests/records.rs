@@ -583,3 +583,51 @@ fn a_fixed_width_field_of_another_width_is_an_error() {
         }
     }
 }
+
+/// NB-28 review 2 G: the header alone says a record is deleted.
+#[test]
+fn a_deleted_record_with_a_damaged_body_is_still_deleted() {
+    let p = plugin(
+        0,
+        &[],
+        &[top(
+            b"TXST",
+            &[rec_raw(b"TXST", 7, 0x0004_0020, b"\x10\0\0\0junk")],
+        )],
+    );
+    let f = parse("a.esp", &p);
+    assert_eq!(f.errors, Vec::<String>::new());
+    assert_eq!(f.records.len(), 1);
+    assert!(f.records[0].payload.deleted);
+}
+
+/// NB-28 review 2 J: swaps of a model that is left out belong to no model.
+#[test]
+fn swaps_after_a_lod_model_do_not_go_to_the_model_before() {
+    let dmdl = |p: &str| sub(b"DMDL", &zstr(p));
+    let dmds = |n: &str| sub(b"DMDS", &alt(&[(n, 9, 0)]));
+    let r = one(
+        b"ACTI",
+        rec(
+            b"ACTI",
+            1,
+            &[
+                dmdl("a.nif"),
+                dmdl("lod\\b.nif"),
+                dmds("Lod"),
+                dmdl("c.nif"),
+                dmds("C"),
+            ],
+        ),
+    );
+    let got: Vec<_> = r
+        .payload
+        .models
+        .iter()
+        .map(|m| {
+            let swaps: Vec<_> = m.alt.iter().map(|a| a.shape_name.as_str()).collect();
+            (m.path.as_str(), swaps)
+        })
+        .collect();
+    assert_eq!(got, [("meshes/a.nif", vec![]), ("meshes/c.nif", vec!["C"])]);
+}

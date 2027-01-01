@@ -1,7 +1,9 @@
 //! Whole-list reads of a scan: every winning texture, everything that names one, and what could not be read. Facts as
 //! the files state them; what a texture or a mesh is, the caller judges (Note QK). Ask [`Store::scan_outcome`] first:
-//! after anything but a finished scan, an absent row says nothing.
+//! after anything but a finished scan, an absent row says nothing, and `Finished` is not a proof that none is missing
+//! ([`ScanOutcome::Finished`]).
 use crate::plugin_store::{swap_row, ShapeSwap, SWAP_JOINS};
+use crate::plugins::NOT_FOUND;
 use crate::store::{Store, KIND_BSA, PARSE_OK, PARSE_PARTIAL};
 use crate::ScanError;
 use rusqlite::{params, OptionalExtension};
@@ -10,7 +12,7 @@ use std::collections::HashMap;
 /// A `.dds` the game loads, and where its winning copy lies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WinningTexture {
-    /// Canonical: `textures/…`, lower case, `/`.
+    /// Canonical: lower case, `/`; under `textures/` but for the one file [`Store::winning_textures`] names.
     pub path: String,
     /// The mod's name, `Data`, `overwrite`, or an archive's file name.
     pub origin: String,
@@ -124,7 +126,10 @@ pub enum ScanOutcome {
     Never,
     /// A scan started and did not finish: still running, cancelled, failed, or PGPatcher ran during it.
     Unfinished,
-    /// Finished, every input read.
+    /// Finished, and the scan saw no gap. Not a proof that nothing is missing: it does not see a mod folder that
+    /// vanishes or cannot be looked at, or is itself a link whose target is gone; read errors while it looks for
+    /// archives, plugins, the skin detail file and PGPatcher's Diff (a lower copy then wins without a word); or
+    /// PGPatcher starting after the meshes were parsed.
     Finished,
     /// Finished without these inputs: what they hold is missing, and a lower copy may show as the winner.
     Incomplete(Vec<Missing>),
@@ -243,8 +248,28 @@ fn number(r: &rusqlite::Row, i: usize) -> rusqlite::Result<Option<u32>> {
 }
 
 impl Store {
+    /// A read transaction for the reads that follow, until dropped; `None` inside one that is already held.
+    fn hold(&self) -> Result<Option<rusqlite::Transaction<'_>>, ScanError> {
+        Ok(match self.conn.is_autocommit() {
+            true => Some(self.conn.unchecked_transaction()?),
+            false => None,
+        })
+    }
+
+    /// Runs `read` so that all it reads is the database as its first read found it, whatever a scan in another
+    /// program writes meanwhile. Ask [`Store::scan_outcome`] and read the facts inside one call: two calls apart may
+    /// answer for two scans. Anything written inside is rolled back.
+    pub fn snapshot<T>(
+        &self,
+        read: impl FnOnce(&Store) -> Result<T, ScanError>,
+    ) -> Result<T, ScanError> {
+        let _held = self.hold()?;
+        read(self)
+    }
+
     /// How the last scan ended. Ask this before taking an absent row for an absent fact.
     pub fn scan_outcome(&self) -> Result<ScanOutcome, ScanError> {
+        let _held = self.hold()?;
         let state: Option<i64> = self
             .conn
             .query_row("SELECT state FROM scan_state", [], |r| r.get(0))
@@ -286,11 +311,12 @@ impl Store {
         Ok(())
     }
 
-    /// Takes back the "not found" of a plugin that was left out on purpose.
+    /// Takes back the "not found" of a plugin that was left out on purpose. Any other gap of that name is another
+    /// folder's copy failing, and stays.
     pub(crate) fn forget_missing_plugin(&self, name: &str) -> Result<(), ScanError> {
         self.conn.execute(
-            "DELETE FROM scan_gap WHERE kind = ?1 AND name = ?2",
-            params![MissingKind::Plugin as i64, name],
+            "DELETE FROM scan_gap WHERE kind = ?1 AND name = ?2 COLLATE NOCASE AND detail = ?3",
+            params![MissingKind::Plugin as i64, name, NOT_FOUND],
         )?;
         Ok(())
     }
@@ -304,7 +330,7 @@ impl Store {
     }
 
     /// Every winning `.dds` of the latest scan, by path: under `textures/`, and Community Shaders' one file outside it,
-    /// `shaders/skin/skin_detail_n.dds`. FaceGen textures are not listed.
+    /// `shaders/skin/skin_detail_n.dds`. FaceGen textures are not listed, though a record may name one.
     pub fn winning_textures(&self) -> Result<Vec<WinningTexture>, ScanError> {
         let mut st = self.conn.prepare(
             "SELECT p.p, o.name, o.kind, o.root, w.n_copies FROM path p
@@ -375,6 +401,7 @@ impl Store {
     /// (`ARMO`) also has a row for each model of each armature it names (`via_arma`). Ask [`Store::scan_outcome`]
     /// first: empty while the plugins are unread ([`Store::plugins_unread`]), and after a folder scan.
     pub fn mesh_records(&self) -> Result<Vec<MeshRecord>, ScanError> {
+        let _held = self.hold()?;
         if self.plugins_unread()? {
             return Ok(vec![]);
         }
@@ -411,6 +438,7 @@ impl Store {
     /// `dyndolod` folders and `_lod` files are left out, and `interface` icons: LOD is judged by the folder, by the
     /// caller. Ask [`Store::scan_outcome`] first: empty while the plugins are unread.
     pub fn record_textures(&self) -> Result<Vec<RecordTexture>, ScanError> {
+        let _held = self.hold()?;
         if self.plugins_unread()? {
             return Ok(vec![]);
         }
@@ -433,6 +461,7 @@ impl Store {
     /// Which winning record names which TXST, and through what, by TXST. Alternate textures of models are
     /// [`MeshRecord::swaps`]. Ask [`Store::scan_outcome`] first: empty while the plugins are unread.
     pub fn txst_links(&self) -> Result<Vec<TxstLink>, ScanError> {
+        let _held = self.hold()?;
         if self.plugins_unread()? {
             return Ok(vec![]);
         }
@@ -454,7 +483,8 @@ impl Store {
 
     /// The winning meshes that could not be read, or only in part, by path. After a finished scan
     /// ([`Store::scan_outcome`]), a mesh not listed here that gives no [`Store::texture_uses`] and no
-    /// [`Store::mesh_textures`] row names no texture.
+    /// [`Store::mesh_textures`] row names no texture the scan takes. That is about the meshes it scans (LOD and FaceGen
+    /// ones are not) and the references it reads (a `.tga` outside a texture set or effect shader is dropped).
     pub fn unread_meshes(&self) -> Result<Vec<UnreadMesh>, ScanError> {
         let mut st = self.conn.prepare(
             "SELECT p.p, o.name, c.parse_status = ?1, ifnull(c.problem, '') FROM nif_winner w
@@ -479,6 +509,7 @@ impl Store {
     /// (plugin, errors one per line) of the loaded plugins that were read with errors: their records may be
     /// incomplete. A plugin the scan didn't find is in [`Store::scan_outcome`]. Empty while the plugins are unread.
     pub fn plugin_errors(&self) -> Result<Vec<(String, String)>, ScanError> {
+        let _held = self.hold()?;
         if self.plugins_unread()? {
             return Ok(vec![]);
         }

@@ -13,7 +13,8 @@ use std::sync::Arc;
 /// cache, and whatever is at its path is taken as Tessalith's (Note KA).
 /// 8: shape.index3d (PGPatcher 3D index, GUI suggestions item 6). 9: 2.0 debloat (Note GJ7), the dead tables and
 /// columns dropped. 10: ARMA skin textures as `alt_tex` rows (Note GO4), so every plugin is read again. 11: record
-/// textures, record links, head-part types and the textures meshes name outside slots (Note QK).
+/// textures, record links, head-part types and the textures meshes name outside slots (Note QK). A version-11
+/// database that an unreleased build made before `scan_state` is not rebuilt: delete it by hand.
 pub const SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA: &str = r#"
@@ -1386,7 +1387,9 @@ impl Store {
     /// Start of a scan: staging tables created and emptied; every origin disabled until this run commits.
     /// `origin.enabled = 1` therefore means "part of the latest completed run" and is the filter of every read query.
     /// `scan::run` stages its origins with `upsert_origin_staged` and enables them with `enable_origins` at the end,
-    /// so a cancelled or failed run leaves the read lists empty instead of mixing in the previous run's winners.
+    /// so a run that stops before then leaves the read lists empty instead of mixing in the previous run's winners. One
+    /// that stops later, in the plugin pass, has published its mesh and texture winners, and may have resolved records;
+    /// [`Store::scan_outcome`] says unfinished for all of them.
     /// Rows of disabled origins stay cached (a disabled mod or a Folder scan in between costs no re-parse).
     pub fn begin_scan(&mut self) -> Result<(), ScanError> {
         self.conn.execute_batch(TEMP)?;

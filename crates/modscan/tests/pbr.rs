@@ -176,12 +176,22 @@ fn unusable_entries_and_defaults_are_said_and_the_file_stays() {
         "mods/A/PBRNifPatcher/b.json",
         br#"{"default":42,"entries":[{}]}"#,
     );
+    put(
+        r,
+        "mods/A/PBRNifPatcher/c.json",
+        br#"{"default":null,"entries":[{}]}"#,
+    );
+    put(r, "mods/A/PBRNifPatcher/d.json", b"[{}]");
     let got = patcher_files(&instance(&d, false)).unwrap();
-    assert_eq!(files(&got).len(), 2);
+    assert_eq!(files(&got).len(), 4);
     let reasons: Vec<_> = got.problems.iter().map(|p| &*p.reason).collect();
     assert_eq!(
         reasons,
-        ["entries 1, 2 are not objects", "`default` is not an object",]
+        [
+            "entries 1, 2 are not objects",
+            "`default` is not an object",
+            "`default` is not an object",
+        ]
     );
 }
 

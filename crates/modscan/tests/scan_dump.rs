@@ -1,8 +1,10 @@
-//! Spec §2 "Results must not change": a fixture modlist scanned cold, then warm, dumps every schema-4 table (ids
+//! Spec §2 "Results must not change": a fixture modlist scanned cold, then warm, dumps every scan table (ids
 //! replaced by natural keys, mtimes by presence) identical to `fixtures/scan_dump.txt`, written once on the baseline
 //! code (nif/main 9cb9954) with `SDC_BLESS=1`.
 #[path = "../../esp/tests/common/mod.rs"]
 mod b;
+#[path = "../../nif/tests/builder/mod.rs"]
+mod builder;
 mod common;
 use b::{alt, edid, form, plugin, rec, sub, top, zstr};
 use common::{bsa, instance_fixture, put};
@@ -20,6 +22,20 @@ fn nif() -> Vec<u8> {
         "/../nif/tests/fixtures/TestNifFile_Skinned_SE.nif"
     ))
     .unwrap()
+}
+
+/// A sky shader alone: a texture the mesh names outside every texture set.
+fn sky_nif() -> Vec<u8> {
+    let mut n = builder::Nif::new(100);
+    let body = builder::scenes::net(-1)
+        .u32(0)
+        .u32(0)
+        .fs(&[0.0, 0.0, 1.0, 1.0]);
+    n.block(
+        "BSSkyShaderProperty",
+        body.sized("textures\\sky\\s.dds").u32(0).0,
+    );
+    n.bytes()
 }
 
 fn fixture_nif(name: &str) -> Vec<u8> {
@@ -78,6 +94,7 @@ fn fixture() -> tempfile::TempDir {
         "mods/B/meshes/le.nif",
         &fixture_nif("TestNifFile_Animated_LE.nif"),
     );
+    put(r, "mods/B/meshes/sky.nif", &sky_nif());
     put(r, "mods/PGP/meshes/x.nif", &n);
     put(r, "mods/PGP/PGPatcher.esp", b"e");
     put(
@@ -123,13 +140,21 @@ fn fixture() -> tempfile::TempDir {
                     )],
                 ),
                 top(
+                    b"HDPT",
+                    &[rec(
+                        b"HDPT",
+                        0x803,
+                        &[edid("AHair"), sub(b"PNAM", &3u32.to_le_bytes())],
+                    )],
+                ),
+                top(
                     b"LTEX",
                     &[rec(b"LTEX", 0x802, &[edid("ALtex"), form(b"TNAM", 0x800)])],
                 ),
             ],
         ),
     );
-    // Bar overrides Foo's TXST (master index 0); its EFSH (and Baz's, a light plugin) is a type the parser skips (Note GJ7).
+    // Bar overrides Foo's TXST (master index 0); its EFSH (and Baz's, a light plugin) has no model and is read for its textures (Note QK).
     put(
         r,
         "mods/B/Bar.esp",

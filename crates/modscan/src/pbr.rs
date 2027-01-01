@@ -1,6 +1,6 @@
 //! The PBR JSON of an MO2 instance: PGPatcher's `PBRNifPatcher` and Community Shaders' `PBRTextureSets` and
 //! `PBRMaterialObjects`. The winning loose copy of each file, its content as it stands, and what could not be read.
-//! JSON packed in an archive is not read. A link, to a file or a folder, is not followed: it takes its place among the
+//! JSON packed in an archive is not read. A link below a mod folder, to a file or a folder, is not followed (a mod folder that is itself a link is): it takes its place among the
 //! copies and is a problem, so no copy below it is given out in its place.
 use crate::mo2::{loose_origins, Instance};
 use crate::ScanError;
@@ -142,7 +142,8 @@ fn unusable(f: &PbrJson) -> Vec<String> {
         [one] => out.push(format!("entry {one} is not an object")),
         more => out.push(format!("entries {} are not objects", more.join(", "))),
     }
-    if !default.is_object() && !default.is_null() {
+    // Only a PGPatcher wrapper has a `default` to be wrong: a bare array has none.
+    if f.kind == PbrKind::Patcher && !f.content.is_array() && !default.is_object() {
         out.push("`default` is not an object".into());
     }
     out

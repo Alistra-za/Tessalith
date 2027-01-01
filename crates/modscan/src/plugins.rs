@@ -117,6 +117,9 @@ fn read_plugin(a: &Found, cancel: &AtomicBool) -> Result<PluginFacts, String> {
         .map_err(|_| "plugin parser panic".to_string())
 }
 
+/// What is said of an active plugin that no folder provides.
+pub(crate) const NOT_FOUND: &str = "not found in the game Data folder or any enabled mod";
+
 /// The plugin pass (spec §2.2): find the active plugins through the MO2 origins, parse the changed ones in parallel
 /// (one plugin per rayon task), drop the ones that left, then resolve load-order FormIDs and winners (ruling R1).
 pub fn scan_plugins(
@@ -136,9 +139,8 @@ pub fn scan_plugins(
     for p in order {
         let Some((path, name)) = files.get(&p.name) else {
             if !p.optional {
-                let why = "not found in the game Data folder or any enabled mod";
-                store.add_missing(MissingKind::Plugin, &p.name, why)?;
-                st.problems.push((p.name.clone(), why.into()));
+                store.add_missing(MissingKind::Plugin, &p.name, NOT_FOUND)?;
+                st.problems.push((p.name.clone(), NOT_FOUND.into()));
             }
             continue;
         };
