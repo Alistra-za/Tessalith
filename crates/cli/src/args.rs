@@ -782,6 +782,7 @@ pub fn check_selected_preset(
 pub fn build_request(b: &BatchArgs, output: PathBuf) -> Result<BatchRequest, String> {
     let mut r = BatchRequest::with_target(b.inputs.clone(), output, b.target.clone());
     r.targets_dir = Some(crate::targets_dir()?);
+    r.command_targets = Some(Default::default());
     match &b.preset {
         Some(p) if p.to_ascii_lowercase().ends_with(".toml") => {
             // `--preset <file.toml>` loads the file and selects the id it declares.

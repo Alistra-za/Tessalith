@@ -1109,6 +1109,27 @@ fn validate_judges_an_rgba16f_output_with_tag_na() {
         (Some(true), Some(true)),
         "{v}"
     );
+    let exe = custom_validator(d.path());
+    let path = d.path().join("targets/test.toml");
+    let cs = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("vanilla", "cs");
+    for (level, expected) in [("bc7", 4), ("bc5", 4), ("bc6h", 0)] {
+        std::fs::write(&path, cs.replace("bc3", level)).unwrap();
+        let o = std::process::Command::new(&exe)
+            .args([
+                "validate",
+                "--target",
+                "test",
+                "--subtype",
+                "pbr_emissive",
+                "--json",
+            ])
+            .arg(out.join("lamp_g.dds"))
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), expected, "{level}: {}", text(&o.stdout));
+    }
 }
 
 /// DECISIONS S5: sdc's own uncompressed output is judged fully by `validate`, not header-only.
@@ -1581,6 +1602,40 @@ newest_format="bc3"
     )
     .unwrap();
     exe
+}
+
+#[test]
+fn named_target_show_prints_nothing_when_a_later_type_fails() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = custom_validator(d.path());
+    let preset = d.path().join("check.toml");
+    std::fs::write(
+        &preset,
+        r#"schema_version=1
+id="check"
+version="1.0.0"
+base="vanilla-quality"
+[suffix_aliases]
+wallultra="n"
+[subtypes.gray]
+format="l16"
+alpha={policy="data"}
+"#,
+    )
+    .unwrap();
+    let o = std::process::Command::new(exe)
+        .args(["presets", "--preset-file"])
+        .arg(preset)
+        .args(["show", "check", "--target", "test"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 2, "{}", text(&o.stderr));
+    assert!(text(&o.stderr).contains("gray"), "{}", text(&o.stderr));
+    assert!(
+        o.stdout.is_empty(),
+        "{}",
+        text(&o.stdout).lines().next().unwrap()
+    );
 }
 
 #[test]

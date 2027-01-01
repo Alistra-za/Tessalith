@@ -571,8 +571,8 @@ impl Session {
         let (mut skel, hit) =
             Skeleton::patch_sig(skeleton, sig, changed).map_err(|e| Partial::NeedsFull(e.0))?;
         if let Some(old) = &skel.prepared.rules {
-            let targets = crate::target_file::Targets::load(req.targets_dir.as_deref());
-            if targets.rules.get(&old.id) != Some(old) {
+            if !matches!(req.resolve_target(&old.id), Ok(crate::target_file::Chosen::Custom(now)) if now == *old)
+            {
                 return Err(Partial::NeedsFull("the target file changed"));
             }
         }

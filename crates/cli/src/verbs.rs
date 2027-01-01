@@ -828,8 +828,12 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
     if let Some(r) = rules {
         say(json, format!("Target {} ({})", r.name, r.id.as_str()));
     }
-    // At bc7 the base also decides which third-party formats it can judge.
-    let rules = rules.filter(|r| r.newest_format != NewestFormat::Bc7);
+    // When the limit adds no restriction, the base decides which third-party files it can judge.
+    let rules = rules.filter(|r| match r.newest_format {
+        NewestFormat::Bc6h => false,
+        NewestFormat::Bc7 => target == Target::Cs,
+        NewestFormat::Bc5 | NewestFormat::Bc3 => true,
+    });
     // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
     let reg = Engine::new()?.registry().clone();
@@ -1062,7 +1066,7 @@ fn standalone_target(id: Option<&TargetId>) -> Result<Option<Chosen>, EngineErro
     let dir = crate::targets_dir().map_err(EngineError::Config)?;
     id.resolve(Some(&dir))
         .map(Some)
-        .map_err(|e| EngineError::Config(e.to_string()))
+        .map_err(|e| EngineError::Config(format!("--target {}: {e}", id.as_str())))
 }
 
 fn shown_target(given: Option<&Chosen>, chain: &[&PresetFile]) -> Target {
@@ -1161,9 +1165,7 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
                 r.check_preset(&id, &chain).map_err(EngineError::Config)?;
             }
             let subtypes = shown_types(subtype.as_deref())?;
-            if let Some(a) = alias_list(&preset.suffix_aliases) {
-                out!("suffix aliases: {a}");
-            }
+            let mut profiles = Vec::with_capacity(subtypes.len());
             for st in subtypes {
                 let mut profile = reg.profile(&id, target, st).map_err(usage)?;
                 if let Some(r) = rules {
@@ -1194,6 +1196,12 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
                 if let Some(r) = rules {
                     shown["target_name"] = json!(r.name);
                 }
+                profiles.push(shown);
+            }
+            if let Some(a) = alias_list(&preset.suffix_aliases) {
+                out!("suffix aliases: {a}");
+            }
+            for shown in profiles {
                 out!(
                     "{}",
                     serde_json::to_string_pretty(&shown).unwrap_or_default()
@@ -1280,6 +1288,44 @@ pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_target_inspect_keeps_the_preflight_rules_through_discovery() {
+        use clap::Parser;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let file = root.join("Trial.toml");
+        std::fs::write(&file, include_str!("../../../targets/classic-skyrim.toml")).unwrap();
+        std::fs::write(root.join("x.dds"), b"not a dds").unwrap();
+        let cli = Cli::try_parse_from([
+            "sdc",
+            "inspect",
+            root.to_str().unwrap(),
+            "--target",
+            "trial",
+        ])
+        .unwrap();
+        let Command::Inspect(a) = cli.cmd else {
+            unreachable!()
+        };
+        let mut req = build_request(&a.batch, root.join("out")).unwrap();
+        req.targets_dir = Some(root.into());
+        let engine = Engine::new().unwrap();
+        let checked = engine.preflight(&req).unwrap();
+        let found = engine.find_inputs(&req).unwrap();
+        std::fs::write(file, "broken").unwrap();
+        let rep = Reporter::new(std::sync::Arc::new(NullSink), "inspect");
+        let plan = engine
+            .plan_found(req, found, &rep, &CancelToken::default())
+            .unwrap();
+        let Chosen::Custom(before) = checked.target else {
+            unreachable!()
+        };
+        assert!(std::sync::Arc::ptr_eq(
+            &before,
+            plan.rules.as_ref().unwrap()
+        ));
+    }
 
     /// A plan of a DDS-only folder costs as much as the report, so it runs only when it can have a notice. Counted by the
     /// override lists a plan ranks for each file, on this thread.

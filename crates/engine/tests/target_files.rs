@@ -75,7 +75,11 @@ fn windows_bom_preserves_the_first_key_and_error_lines() {
     let targets = Targets::load(Some(dir.path()));
     assert!(targets.choose(&id("trial")).is_ok(), "{targets:?}");
     broken(&text.replace("name =", "title ="), 2, &["title"]);
-    broken(&text.replace("bc3", "bc6h"), 4, &["bc3", "bc5", "bc7"]);
+    broken(
+        &text.replace("bc3", "bc6h_uf16"),
+        4,
+        &["bc3", "bc5", "bc7", "bc6h"],
+    );
 }
 
 #[test]
@@ -168,9 +172,14 @@ fn strict_keys_and_values_name_the_edit() {
         ("version = 1", "version = '1'", 1, &["schema_version", "1"]),
         ("Classic Skyrim", " ", 2, &["name"]),
         ("vanilla", "custom", 3, &["based_on", "cs", "vanilla"]),
-        ("vanilla", "cs", 4, &["bc5", "bc7", "PBR", "sRGB", "DX10"]),
-        ("bc3", "bc4", 4, &["bc3", "bc5", "bc7"]),
-        ("bc3", "BC5", 4, &["bc3", "bc5", "bc7"]),
+        (
+            "vanilla",
+            "cs",
+            4,
+            &["bc5", "bc7", "bc6h", "PBR", "sRGB", "DX10"],
+        ),
+        ("bc3", "bc4", 4, &["bc3", "bc5", "bc7", "bc6h"]),
+        ("bc3", "BC5", 4, &["bc3", "bc5", "bc7", "bc6h"]),
         ("\"bc3\"", "5", 4, &["newest_format"]),
     ] {
         broken(&CLASSIC.replace(old, new), line, words);
@@ -204,11 +213,9 @@ fn each_level_includes_exactly_the_older_formats() {
     let dir = tempfile::tempdir().unwrap();
     for (level, formats) in [
         ("bc3", &[Bc1, Bc3, Rgba8, Rgb8, R8][..]),
-        (
-            "bc5",
-            &[Bc1, Bc3, Bc4, Bc5, Rgba8, Rgb8, R8, L16, Rg8, Rgba16f],
-        ),
-        ("bc7", &Format::ALL),
+        ("bc5", &[Bc1, Bc3, Bc4, Bc5, Rgba8, Rgb8, R8, L16, Rg8]),
+        ("bc7", &[Bc1, Bc3, Bc4, Bc5, Bc7, Rgba8, Rgb8, R8, L16, Rg8]),
+        ("bc6h", &Format::ALL),
     ] {
         fs::write(dir.path().join("game.toml"), CLASSIC.replace("bc3", level)).unwrap();
         let targets = Targets::load(Some(dir.path()));

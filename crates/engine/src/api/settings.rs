@@ -76,7 +76,7 @@ fn named_target(
     let Some((id, from)) = named_id(req, project, user) else {
         return Ok(None);
     };
-    let chosen = match id.resolve(req.targets_dir.as_deref()) {
+    let chosen = match req.resolve_target(id) {
         Ok(target) => target,
         Err(problem) => {
             let context = match from {
@@ -92,6 +92,8 @@ fn named_target(
             if let Some(source) = context {
                 let at = source.target_location(req);
                 message = format!("{at}: target = \"{}\". {message}", id.as_str());
+            } else if from == Provenance::User {
+                message = format!("--target {}: {message}", id.as_str());
             }
             return Err(EngineError::Config(message));
         }
@@ -628,7 +630,6 @@ impl Engine {
     }
 
     pub(super) fn setup(&self, req: &BatchRequest) -> Result<Setup, EngineError> {
-        refuse_project_files(req, req.export_root.as_ref().unwrap_or(&req.output_root))?;
         let mut registry = self.registry.clone();
         // What the presets need the user to choose. The checks go on, to ask for everything at once.
         let mut asked = vec![];
@@ -639,6 +640,7 @@ impl Engine {
         }
         let mut sources = config_sources(req)?;
         let named = named_target(req, &sources)?;
+        refuse_project_files(req, req.export_root.as_ref().unwrap_or(&req.output_root))?;
         let selected = named.as_ref();
         let mut checked = check_sources(req, selected, &registry, &sources);
         if matches!(checked, Err(EngineError::Config(_))) {

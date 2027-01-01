@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `sdc export` and `sdc status` now identify `--target` in errors, including for `cs` and `vanilla`. In `file_planned` events, `job.provenance.target` now reads `user` when you pass the flag.
+
 - Fixed: A scan and `sdc nif` stop with the reason when `plugins.txt`, `Skyrim.ccc`, a game INI or the profile's `settings.ini` can't be read, for example while another program has it locked. Before, archives were left out without a word, so another file could win.
 - New: `sdc mip` can resize a DDS using its existing levels, add missing mips or rebuild the smaller levels in a copy that keeps the original format.
 - New: Try `mips.coverage_target = "sampled"` in `sdc.toml` if hair thins out at a distance. It accounts for the way the game blends alpha between texels. In our test it helped distant hair but not leaves, so the default is still `"texels"`.

@@ -651,6 +651,9 @@ fn take_flags(mode: &mut ExportMode) -> ExportSettings {
     let flags = std::mem::take(&mut mode.settings);
     mode.settings.saved = true;
     mode.settings.targets_dir.clone_from(&flags.targets_dir);
+    mode.settings
+        .command_targets
+        .clone_from(&flags.command_targets);
     mode.settings.files.clone_from(&flags.files);
     mode.settings.shader_sets.clone_from(&flags.shader_sets);
     flags
@@ -716,6 +719,8 @@ impl Export<'_> {
         }
         let mode = self.m.export_mode.as_mut().unwrap();
         let flags = take_flags(mode);
+        // Keep the flag's provenance even when the saved document now agrees.
+        mode.settings.target.clone_from(&flags.target);
         let mut edits = Saved { flags, previous };
         let skipped = project.skip_paths();
         project.hold();
@@ -1154,6 +1159,69 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutco
         why,
     };
     (rows.into_iter().map(row).collect(), unread)
+}
+
+#[cfg(test)]
+#[test]
+fn named_target_is_pinned_from_review_through_inventory_and_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("mod");
+    std::fs::create_dir_all(root.join("textures")).unwrap();
+    image::RgbImage::from_pixel(32, 32, image::Rgb([128, 128, 255]))
+        .save(root.join("textures/wall_n.png"))
+        .unwrap();
+    let file = dir.path().join("Trial.toml");
+    std::fs::write(
+        &file,
+        include_str!("../../../../../targets/classic-skyrim.toml"),
+    )
+    .unwrap();
+    std::fs::write(root.join("sdc.toml"), "target='trial'").unwrap();
+    let mut m = AppModel::new(
+        Default::default(),
+        None,
+        std::sync::Arc::new(engine::session::Session::new().unwrap()),
+    );
+    let req = ExportRequest {
+        folder: root,
+        out: Some(dir.path().join("out")),
+        ..Default::default()
+    };
+    let cancel = CancelToken::default();
+    let (to, events) = channel();
+    configure(&mut m, &req, &cancel, Some(to)).unwrap();
+    m.export_mode.as_mut().unwrap().settings.targets_dir = Some(dir.path().into());
+    let mut edited = false;
+    let mut send = |e| {
+        if matches!(
+            e,
+            FromProgram::Progress {
+                phase: RunPhase::Checking,
+                ..
+            }
+        ) {
+            std::fs::write(&file, "broken").unwrap();
+            edited = true;
+        }
+    };
+    let mut c = Export {
+        m: &mut m,
+        req: &req,
+        cancel: &cancel,
+        events,
+        send: &mut send,
+        said: None,
+    };
+    let mut r = nothing_yet(&req);
+    if let Err(stop) = c.attempt(&mut r, &|| Ok(true), None) {
+        if let Stop::Refused(code, why) = stop {
+            panic!("{code} {why}")
+        }
+        panic!("interrupted");
+    }
+    assert!(edited);
+    assert_eq!(r.target_name.as_deref(), Some("Classic Skyrim"));
+    assert!(dir.path().join("out/textures/wall_n.dds").exists());
 }
 
 #[cfg(test)]

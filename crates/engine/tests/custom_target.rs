@@ -76,7 +76,7 @@ fn every_preset_job_has_a_legal_encoding_or_an_unavailable_type() {
     use Format::*;
     let reg = engine::presets::PresetRegistry::builtin().unwrap();
     for base in [Target::Cs, Target::Vanilla] {
-        for level in ["bc3", "bc5", "bc7"] {
+        for level in ["bc3", "bc5", "bc7", "bc6h"] {
             if base == Target::Cs && level == "bc3" {
                 continue;
             }
@@ -134,7 +134,7 @@ fn every_preset_job_has_a_legal_encoding_or_an_unavailable_type() {
                         let expected = match from {
                             Bc4 => R8,
                             Bc5 => Bc1,
-                            Bc6hUf16 if valid.iter().any(|(f, _)| *f == Rgba16f) => Rgba16f,
+                            Bc6hUf16 if level == "bc7" => Bc7,
                             Bc7 if st == Subtype::HairNormalFlow => Rgba8,
                             Bc7 | Bc6hUf16 if j.profile.alpha.policy == AlphaPolicy::Remove => Bc1,
                             Bc7 | Bc6hUf16 => Bc3,
@@ -150,13 +150,13 @@ fn every_preset_job_has_a_legal_encoding_or_an_unavailable_type() {
 }
 
 #[test]
-fn bc7_exports_the_same_profiles_and_bytes_as_the_base() {
+fn bc6h_exports_the_same_profiles_and_bytes_as_the_base() {
     use engine::events::{NullSink, Reporter};
-    let rep = Reporter::new(std::sync::Arc::new(NullSink), "bc7");
+    let rep = Reporter::new(std::sync::Arc::new(NullSink), "bc6h");
     let engine = Engine::new().unwrap();
     for base in [Target::Cs, Target::Vanilla] {
         let dir = tempfile::tempdir().unwrap();
-        let mut r = type_project(dir.path(), base, "bc7");
+        let mut r = type_project(dir.path(), base, "bc6h");
         let (p, events) = plan(r.clone());
         assert!(replacements(&events).is_empty());
         r.target = Some(base.into());
@@ -503,7 +503,83 @@ fn automatic_shader_format_does_not_claim_a_forbidden_bc4() {
 }
 
 #[test]
-fn bc5_keeps_emissive_hdr_even_when_the_automatic_bc7_is_forbidden() {
+fn hdr_replacements_clip_highlights_and_keep_the_sdr_transfer_curve() {
+    use engine::decode::{decode_level, Decoded};
+    use engine::events::{NullSink, Reporter};
+    let rep = Reporter::new(std::sync::Arc::new(NullSink), "hdr");
+    for (level, format) in [("bc5", Format::Bc1), ("bc7", Format::Bc7)] {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let root = d.join("in/textures");
+        fs::create_dir_all(&root).unwrap();
+        for file in ["sky.hdr", "lamp.hdr"] {
+            ImageBuffer::from_pixel(64, 64, image::Rgb([3.0f32, 0.25, 0.5]))
+                .save(root.join(file))
+                .unwrap();
+        }
+        let mut r = request(
+            d,
+            &CS.replace("bc5", level),
+            &[
+                "file:**/sky.hdr.subtype=hdr_sky",
+                "file:**/lamp.hdr.subtype=pbr_emissive",
+            ],
+        );
+        r.preset = Some("cs-max".into());
+        let (p, _) = plan(r);
+        let mut outputs = vec![];
+        for (name, srgb) in [("sky.dds", false), ("lamp.dds", true)] {
+            let j = job(&p, name);
+            assert_eq!(j.status, JobStatus::Ready, "{name} {:?}", j.warnings);
+            assert_eq!(
+                j.target_replacement,
+                Some((Format::Bc6hUf16, format)),
+                "{name} {:?}",
+                j.warnings
+            );
+            assert!(
+                j.warnings
+                    .iter()
+                    .any(|w| w.code.as_str() == "LOSS-CLAMP-HDR"),
+                "{name} {:?}",
+                j.warnings
+            );
+            outputs.push((j.output.clone(), srgb));
+        }
+        let summary = Engine::new()
+            .unwrap()
+            .run(p, &rep, &CancelToken::default())
+            .unwrap();
+        assert_eq!(summary.converted, 2, "{summary:?}");
+        for (file, srgb) in outputs {
+            let dds = engine::dds::read_dds(&fs::read(&file).unwrap()).unwrap();
+            assert_eq!(dds.format.as_format(), Some((format, srgb)), "{file:?}");
+            let (w, h, range) = &dds.levels[0];
+            let Decoded::Ldr(pixels) =
+                decode_level(dds.format, *w, *h, &dds.data[range.clone()]).unwrap()
+            else {
+                panic!("{file:?}")
+            };
+            let expected = if srgb {
+                [255, 137, 188, 255]
+            } else {
+                [255, 64, 128, 255]
+            };
+            for pixel in pixels {
+                assert!(
+                    pixel
+                        .into_iter()
+                        .zip(expected)
+                        .all(|(a, b)| a.abs_diff(b) <= 5),
+                    "{file:?} {pixel:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn bc5_uses_sdr_for_emissive_when_the_automatic_bc7_is_forbidden() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     png(d, "pbr/dim_g.png");
@@ -512,9 +588,9 @@ fn bc5_keeps_emissive_hdr_even_when_the_automatic_bc7_is_forbidden() {
         .unwrap();
     let (p, events) = plan(request(d, CS, &["subtype=pbr_emissive"]));
     let lamp = job(&p, "lamp_g.dds");
-    check(lamp, Format::Rgba16f, HeaderForm::Auto);
-    assert_eq!(lamp.profile.color.tag, ColorTag::NotApplicable);
-    check(job(&p, "dim_g.dds"), Format::Rgba16f, HeaderForm::Auto);
+    check(lamp, Format::Bc1, HeaderForm::Auto);
+    assert_eq!(lamp.profile.color.tag, ColorTag::Srgb);
+    check(job(&p, "dim_g.dds"), Format::Bc1, HeaderForm::Auto);
     assert_eq!(replacements(&events).len(), 1);
 }
 

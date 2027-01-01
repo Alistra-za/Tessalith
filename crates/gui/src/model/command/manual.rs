@@ -35,6 +35,7 @@ fn request(req: &ExportRequest, mode: Manual) -> Result<(BatchRequest, Option<Pa
     batch.user_config = engine::presets::user_config_path();
     batch.user_presets = engine::presets::user_presets_dir();
     batch.targets_dir = s.targets_dir;
+    batch.command_targets = Some(s.command_targets);
     batch.preset = s.preset;
     batch.preset_files.extend(s.preset_file.iter().cloned());
     batch

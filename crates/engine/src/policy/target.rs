@@ -41,18 +41,17 @@ fn by_hand(from: Option<&Provenance>, preset_rule: bool) -> bool {
     }
 }
 
-// Preserve HDR where the base can write it. Only one-channel requests may
+// Prefer BC7 for HDR below the float level. Only one-channel requests may
 // shrink to L8. BC1 has room for RGB but cannot carry a full alpha channel.
 fn replacement(rules: &TargetRules, p: &Profile) -> Option<(Format, ColorTag)> {
     use Format::*;
     let legal = encoding_pairs(p.subtype, p.target);
-    [Rgba16f, R8, Bc1, Bc3, Rgba8]
+    [Bc7, R8, Bc1, Bc3, Rgba8]
         .into_iter()
         .filter(|&f| {
             rules.allows(f)
-                && (f != Rgba16f || p.format.is_hdr())
                 && (f != R8 || matches!(p.format, Bc4 | L16))
-                && (p.alpha.policy == AlphaPolicy::Remove || matches!(f, Bc3 | Rgba8 | Rgba16f))
+                && (p.alpha.policy == AlphaPolicy::Remove || matches!(f, Bc7 | Bc3 | Rgba8))
         })
         .find_map(|f| legal.iter().copied().find(|&(fmt, _)| fmt == f))
 }

@@ -37,12 +37,15 @@ Keep all four keys. Give `name` a display name and set `based_on` to `vanilla` o
 | `newest_format` | What the game can read |
 |---|---|
 | `"bc3"` | BC1, BC3, RGBA8, RGB8 and R8 as L8. Legacy headers only. |
-| `"bc5"` | All of those plus BC4, BC5, L16, RG8 and RGBA16F. DX10 headers are allowed. |
-| `"bc7"` | Every format the base supports, including BC7 and, for `cs`, BC6H. |
+| `"bc5"` | All of those plus BC4, BC5, L16 and RG8. DX10 headers are allowed. |
+| `"bc7"` | Adds BC7. Choose this if the game reads BC7 but can't read HDR textures. |
+| `"bc6h"` | Adds BC6H and RGBA16F, for `cs` only. |
 
-Community Shaders needs `"bc5"` or `"bc7"` because PBR colour needs an sRGB tag in a DX10 header. Complex grass needs BC7. <!-- D:XE4 -->
+Community Shaders needs at least `"bc5"` because PBR colour needs an sRGB tag in a DX10 header. Complex grass needs BC7. <!-- D:XE4 -->
 
 If a preset asks for a newer format, Tessalith chooses one the type can use. For example, Classic Skyrim gets BC1 in place of BC7 when the export drops alpha and BC3 when it keeps alpha. If a smooth normal looks blocky, try `format = "rgba8"` for that file. <!-- D:XE6 -->
+
+Below `"bc6h"`, an HDR preset uses BC7 where available, otherwise BC1, BC3 or RGBA8. Highlights above 1 clip to 1. Tessalith warns you with `LOSS-CLAMP-HDR` and writes the file. <!-- D:XE10 -->
 
 A format or header you set by hand above the limit blocks that texture. Remove the setting or pick an allowed value. `--allow` can't lift this block. <!-- D:XE7 -->
 

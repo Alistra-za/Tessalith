@@ -5,7 +5,8 @@ use crate::presets;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::{fs, io, str::FromStr};
 use toml::Spanned;
 
@@ -107,6 +108,7 @@ pub enum NewestFormat {
     Bc3,
     Bc5,
     Bc7,
+    Bc6h,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -126,8 +128,9 @@ impl TargetRules {
         use Format::*;
         match format {
             Bc1 | Bc3 | Rgba8 | Rgb8 | R8 => true,
-            Bc4 | Bc5 | L16 | Rg8 | Rgba16f => !self.legacy_only(),
-            Bc6hUf16 | Bc7 => self.newest_format == NewestFormat::Bc7,
+            Bc4 | Bc5 | L16 | Rg8 => !self.legacy_only(),
+            Bc7 => matches!(self.newest_format, NewestFormat::Bc7 | NewestFormat::Bc6h),
+            Bc6hUf16 | Rgba16f => self.newest_format == NewestFormat::Bc6h,
         }
     }
 }
@@ -140,6 +143,35 @@ pub struct BrokenTarget {
     /// One-based for errors in the text. File names and I/O have no line.
     pub line: Option<usize>,
     pub reason: String,
+}
+
+/// One directory snapshot for all the plans of a command, including the comparison
+/// with the old project on --save. The window's long-lived session has no such snapshot.
+#[derive(Debug, Default)]
+pub struct CommandTargets {
+    files: OnceLock<Targets>,
+    refused: AtomicBool,
+}
+
+impl CommandTargets {
+    pub(crate) fn choose(
+        &self,
+        id: &TargetId,
+        dir: Option<&Path>,
+    ) -> Result<Chosen, TargetProblem> {
+        let choice = match id.builtin() {
+            Some(base) => Ok(Chosen::Builtin(base)),
+            None => self.files.get_or_init(|| Targets::load(dir)).choose(id),
+        };
+        self.refused.store(choice.is_err(), Ordering::Relaxed);
+        choice
+    }
+
+    /// The command must report a failed lookup before checking the destination
+    /// against a mode the plan never selected.
+    pub fn refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -378,16 +410,17 @@ fn parse(id: TargetId, text: &str) -> Result<TargetRules, Problem> {
     let newest_format = match raw.newest_format.get_ref().as_str() {
         "bc3" if base == Target::Cs => return Err(at(
             raw.newest_format.span(),
-            "Use bc5 or bc7 for cs. PBR colour needs an sRGB tag, which requires a DX10 header."
+            "Use bc5, bc7 or bc6h for cs. PBR colour needs an sRGB tag, which requires a DX10 header."
                 .into(),
         )),
         "bc3" => NewestFormat::Bc3,
         "bc5" => NewestFormat::Bc5,
         "bc7" => NewestFormat::Bc7,
+        "bc6h" => NewestFormat::Bc6h,
         _ => {
             return Err(at(
                 raw.newest_format.span(),
-                "Set newest_format to \"bc3\", \"bc5\" or \"bc7\".".into(),
+                "Set newest_format to \"bc3\", \"bc5\", \"bc7\" or \"bc6h\".".into(),
             ))
         }
     };

@@ -856,7 +856,7 @@ sdc presets [--preset-file <file>]... <COMMAND>
 | Command | What it does |
 |---|---|
 | `list [--json]` | Lists selectable presets: id, version, target, description, suffix aliases, and the source file for user presets. |
-| `show <id> [--subtype <id>] [--target <t>]` | Prints the resolved profile and the source of each field as JSON. Without `--target`, uses the preset's own target or `cs` if it names none. |
+| `show <id> [--subtype <id>] [--target <t>]` | Prints the resolved profile and the source of each field as JSON. Each object includes `target` (id) and, for a custom target, `target_name` (display name). Without `--target`, uses the preset's own target or `cs` if it names none. |
 | `schema <which> [--out <dir>] [--overwrite]` | Prints a JSON Schema: `profile`, `preset`, `config`, `event`, `manifest`, `dds-info`, `dds-validation`, `project` (`sdc-project.toml`). `all` writes every schema into `--out`, which it requires. A file there that differs is kept and listed under [Not written](#not-written) (exit 1); `--overwrite` replaces it. An identical file is left as it is. After a write error the list still prints, then the error (exit 3). <!-- D:LY10 --> |
 
 ```powershell
@@ -1694,7 +1694,7 @@ These don't stop the run and don't change the exit code. `sdc` prints them befor
 
 | `kind` | Extra fields |
 |---|---|
-| `batch_started` | `target`, `preset`, `inputs` (count). |
+| `batch_started` | `target` (id), `target_name` (custom targets only), `preset`, `inputs` (count). |
 | `file_discovered` | `output`. |
 | `set_resolved` | `members`, `pbr`, `bake`, `recipes`, `shader` (`shader`, `provenance`, `wanted`), `warnings`. |
 | `file_planned` | `job`: the resolved job with its profile, the provenance of every field, suggestions, warnings and status. |
@@ -1717,13 +1717,13 @@ After an error that stops the command, the last line of stdout is [an error obje
 
 **`export --json`** writes the same events, then one last line with `"kind": "result"`: everything its text says, as data. <!-- D:PX45 --> Read that line first. `exit_code` and `message` say how it ended, `blocks` and `questions` what to fix, `files` what became of each file, and in a dry run `planned` and `entries` what would. Without a result the last line is the error object. If there is neither, the command was [ended hard](#stopping-an-export): go by the exit code.
 
-The last `export` result uses schema 1. The optional `settings` list gives the flags and values for that run. `choices` lists automatic decisions. With `--manual`, `project` is the working directory. Read the file paths for the actual inputs. <!-- D:VZ1 -->
+The last `export` result uses schema 1. When planning succeeds, `target` gives the id. Custom targets also have `target_name` (display name). The optional `settings` list gives the flags and values for that run. `choices` lists automatic decisions. With `--manual`, `project` is the working directory. Read the file paths for the actual inputs. <!-- D:VZ1 -->
 
-**`status --json`** writes one schema 1 object with `"kind":"status"`. Read `command` (`status`), `exit_code` and `message` first. The project fields are `project`, `target` and `preset`. Each of the `sets` has an `id`, `shader`, `excluded` and `textures`. Each texture here and in `loose` has `key`, `subtype`, `format`, `waits`, `suggestion`, `color_tag`, `alpha_policy`, `output` and `warnings`. The `kept_dds` field appears only for a DDS kept as it is and is always `true`. Check `blocks`, `questions` and `problems`. The `outputs` array uses the same rows as `planned` in a dry run. It is `null` when you have no export folder or Tessalith could not compare the outputs. Look in `blocks` for a read error. Also check `choices`, `skipped_settings`, `recovery`, `nif_drafts`, `scan` and `notes`. A cancelled check can return an error object instead. <!-- D:VZ7 -->
+**`status --json`** writes one schema 1 object with `"kind":"status"`. Read `command` (`status`), `exit_code` and `message` first. The project fields are `project`, `target` and `preset`. `target` is the id, or `null` if planning failed or you asked only about DDS files. Custom targets also have `target_name` (display name). Each of the `sets` has an `id`, `shader`, `excluded` and `textures`. Each texture here and in `loose` has `key`, `subtype`, `format`, `waits`, `suggestion`, `color_tag`, `alpha_policy`, `output` and `warnings`. The `kept_dds` field appears only for a DDS kept as it is and is always `true`. Check `blocks`, `questions` and `problems`. The `outputs` array uses the same rows as `planned` in a dry run. It is `null` when you have no export folder or Tessalith could not compare the outputs. Look in `blocks` for a read error. Also check `choices`, `skipped_settings`, `recovery`, `nif_drafts`, `scan` and `notes`. A cancelled check can return an error object instead. <!-- D:VZ7 -->
 
 For named DDS files, read `dds`, an array of `dds-info` reports. For a folder, `dds_in_folders` gives `count`, `unreadable`, `issues` and one line per problem file in `rows`. <!-- D:XA9 -->
 
 - `skip` values: `up_to_date`, `on_existing_skip`, `unresolved`, `blocked`, `duplicate`, `dds_input`, `packing_input`, `unknown_existing`, `pack_conflict`, `packed_source`, `generated_replaced`.
 - `stage` values: `discover`, `group`, `load`, `analyse`, `resolve`, `preprocess`, `mipmaps`, `compress`, `write`, `validate`.
-- `validate --json` writes one `dds_validation` record per file (`schema` 1; `path`, `readable`, `subtype`, `alpha_policy`, `judged`, `note`, `passed`, `summary`, `warnings`). An unreadable file gets a shorter record: `kind`, `schema`, `path`, `readable` (false), `passed` (false), `error`.
-- `inspect --json` writes `dds-info` objects for DDS inputs and the event stream for images. Without an image it has no `CFG-FILE-UNMATCHED` event: only the text, without `--json`, names a `[files]` key that matches no file. The warning about a pattern still goes to stderr.
+- `validate --json` writes one `dds_validation` record per file (`schema` 1; `target` (id), `path`, `readable`, `subtype`, `alpha_policy`, `judged`, `note`, `passed`, `summary`, `warnings`). An unreadable file gets a shorter record: `kind`, `schema`, `target`, `path`, `readable` (false), `passed` (false), `error`.
+- `inspect --json` writes `dds_info` objects with `target` (id) for DDS inputs and the event stream for images. The `dds` array in `status --json` omits `target` on these objects. Without an image it has no `CFG-FILE-UNMATCHED` event: only the text, without `--json`, names a `[files]` key that matches no file. The warning about a pattern still goes to stderr.

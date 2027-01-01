@@ -2150,6 +2150,8 @@ pub struct AppModel {
     /// Note PX: that failure's exit code, until the next plan starts. An `sdc.toml` that can't be used starts no plan, so
     /// its code is the project's load error (`ProjectDoc::read_only`), not this.
     pub plan_exit_code: Option<i32>,
+    /// The reason still applies after another action changes the status line.
+    plan_failure: Option<String>,
     /// Fast re-plan (R2 §5): bumped by every `replan`; its partial and its full plan carry this value.
     pub edit_seq: u64,
     /// The `edit_seq` of the newest partial or full plan that landed: an older partial is dropped.
@@ -2576,6 +2578,7 @@ impl AppModel {
             hand_edit_waiting: false,
             plan_failed: false,
             plan_exit_code: None,
+            plan_failure: None,
             edit_seq: 0,
             applied_seq: 0,
             dirty_keys: Default::default(),
@@ -2719,6 +2722,7 @@ impl AppModel {
             && !root.join("sdc.toml").exists()
             && !root.join("sdc-project.toml").exists();
         let on_disk = self.disk_hashes();
+        self.plan_failure = None;
         let (mut project, mut sets) = documents.unwrap_or_else(|| {
             (
                 ProjectDoc::open(&root),
@@ -2726,9 +2730,6 @@ impl AppModel {
             )
         });
         if let Some(mode) = &self.export_mode {
-            if let Some(target) = &mode.settings.target {
-                project.set_target_id(target);
-            }
             if let Some(id) = &mode.settings.preset {
                 project.set_preset(Some(id));
             }
@@ -2985,7 +2986,9 @@ impl AppModel {
         req.inputs = vec![root];
         req.own_exports = self.own_exports();
         if let Some(mode) = &self.export_mode {
+            req.target.clone_from(&mode.settings.target);
             req.targets_dir.clone_from(&mode.settings.targets_dir);
+            req.command_targets = Some(mode.settings.command_targets.clone());
             req.jobs = mode.flags.jobs;
             req.allow.clone_from(&mode.flags.allow);
             req.project_config.clone_from(&mode.flags.config);
@@ -3400,6 +3403,7 @@ impl AppModel {
         }
         self.plan_failed = false;
         self.plan_exit_code = None;
+        self.plan_failure = None;
         self.pending_slot_paths = slot_paths;
         self.generation += 1;
         self.invalidate_currency();
@@ -4075,6 +4079,7 @@ impl AppModel {
         self.no_plan_lands();
         self.plan_exit_code = Some(f.exit_code);
         self.status_line = format!("Planning failed: {}", f.message);
+        self.plan_failure = Some(self.status_line.clone());
         self.raise_error(f.message);
     }
 
@@ -4897,9 +4902,13 @@ impl AppModel {
     /// A failed replan leaves the previous jobs on screen. Both Export buttons need a successful plan.
     fn refuse_failed_export_plan(&mut self) -> bool {
         if self.root.is_some() && self.plan_failed {
-            let why = self.toml_read_only_reason().unwrap_or_else(|| {
-                "The last plan failed. Reopen the folder to plan it again before exporting.".into()
-            });
+            let why = self
+                .toml_read_only_reason()
+                .or_else(|| self.refused_plan().map(str::to_owned))
+                .unwrap_or_else(|| {
+                    "The last plan failed. Reopen the folder to plan it again before exporting."
+                        .into()
+                });
             self.dialog = Some(Dialog::Error(why));
             return true;
         }
@@ -9258,7 +9267,18 @@ impl AppModel {
                 return all.clone();
             }
         }
-        let all: Arc<[Skipped]> = (own.iter().chain(&*self.plan_skipped)).cloned().collect();
+        let mut all: Arc<[Skipped]> = (own.iter().chain(&*self.plan_skipped)).cloned().collect();
+        if self
+            .export_mode
+            .as_ref()
+            .is_some_and(|mode| mode.settings.target.is_some())
+        {
+            for s in Arc::make_mut(&mut all) {
+                if s.choice == Some(ChoiceId::Target) {
+                    s.settled = true;
+                }
+            }
+        }
         *joined = Some([self.plan_skipped.clone(), own, all.clone()]);
         all
     }
@@ -9272,8 +9292,9 @@ impl AppModel {
 
     // In the window a failed target lookup holds the whole export, even with a previous plan.
     fn refused_plan(&self) -> Option<&str> {
-        (self.plan_failed && self.plan_exit_code == Some(2) && self.export_mode.is_none())
-            .then_some(self.status_line.as_str())
+        self.plan_failure.as_deref().filter(|_| {
+            self.plan_failed && self.plan_exit_code == Some(2) && self.export_mode.is_none()
+        })
     }
 
     /// Note PV: why no route may write an output now: the first setting that needs a choice, then a folder name of
