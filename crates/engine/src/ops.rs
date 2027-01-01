@@ -88,7 +88,7 @@ pub fn domain_for(p: &Profile) -> Domain {
         Domain::Msn
     } else if let Some(dv) = p.subtype.dual_vector() {
         Domain::DualVector(dv)
-    } else if p.category == Category::Normal {
+    } else if p.category == Category::Normal && !p.subtype.info().normal_ag() {
         Domain::Normal
     } else if p.subtype.info().signed_rg() {
         Domain::SignedRg
@@ -314,16 +314,26 @@ fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool
                 }
             }
             // The codes stay stored; a float source's values outside [0, 1] are no vector.
-            Domain::DualVector(_) => {
+            Domain::DualVector(pair) => {
                 *px = px.map(|c| c.clamp(0.0, 1.0));
                 if p.channels.flip_green {
-                    px[1] = 1.0 - px[1];
+                    if pair.first == Renorm::RebuiltZ {
+                        px[1] = 1.0 - px[1];
+                    }
+                    if pair.second == Renorm::RebuiltZ {
+                        px[3] = 1.0 - px[3];
+                    }
                 }
             }
             Domain::LinearLight | Domain::Stored if clip_sdr => {
                 *px = px.map(|c| c.clamp(0.0, 1.0));
             }
             _ => {}
+        }
+    }
+    if p.subtype.info().normal_ag() && p.channels.flip_green {
+        for px in &mut img.px {
+            px[1] = 1. - px[1];
         }
     }
     if let Some(def) = p

@@ -123,7 +123,8 @@ pub fn texture_checks(
     let mut out = vec![];
     if on.green && green_checked(job) {
         // Review E10: Rebuild Z (`reconstruct_z`) writes a blue that points out of the surface, so the check is done.
-        if st.normal_family() != Some(NormalFamily::ModelSpace)
+        if !st.info().normal_ag()
+            && st.normal_family() != Some(NormalFamily::ModelSpace)
             && !s.two_channel
             && s.texels > 0
             && a.channels[2].mean < 0.5

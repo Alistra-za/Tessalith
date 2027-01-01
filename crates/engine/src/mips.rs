@@ -580,14 +580,14 @@ fn finalize(
     work: &Work,
     index: usize,
     bake: Option<&NormalVariance>,
-    own: Option<f64>,
+    own: Option<(&Rgba32F, f64)>,
 ) -> Rgba32F {
     let mut img = acc.clone();
     let Some(rules) = work.squared_roughness else {
         finalize_in_place(&mut img, work.domain, None);
         return img;
     };
-    if rules == RED_ROUGHNESS && bake.is_none() {
+    if rules == RED_ROUGHNESS && bake.is_none() && own.is_none() {
         finalize_in_place(&mut img, work.domain, Some(0));
         return img;
     }
@@ -595,8 +595,8 @@ fn finalize(
     let width = img.width;
     rows(&mut img.px, width, |y, row| {
         for (x, px) in row.iter_mut().enumerate() {
-            let add = if let Some(t) = own {
-                variance_add(vector_length(px), t)
+            let add = if let Some((normals, t)) = own {
+                variance_add(vector_length(&normals.px[y * width as usize + x]), t)
             } else {
                 bake.map_or(0., |b| b.add_at(index, x as u32, y as u32))
             };
@@ -787,7 +787,7 @@ pub(crate) fn build_chain_for_output(
     if let Domain::DualVector(dv) = work.domain {
         return crate::dual_vector::chain(&work.img, n, dv);
     }
-    let coat = coat_self_bake(p, work.domain, work.alpha_present);
+    let coat = self_bake(p, work.domain, work.alpha_present);
     let coat_roughness = averages_coat_roughness(p, work.alpha_present);
     if keeps_normal_lengths(p, output, work.domain, n) {
         return kept_normal_chain(&work.img, n, coat, coat_roughness);
@@ -800,6 +800,14 @@ pub(crate) fn build_chain_for_output(
     let mut out = Vec::with_capacity(n as usize);
     // Mip 0 stays as authored (Note HD1).
     out.push(base_level(work, p, output));
+    let mut ag = p
+        .subtype
+        .info()
+        .normal_ag()
+        .then(|| crate::dual_vector::ag_normals(&work.img));
+    if let Some(n) = &ag {
+        crate::dual_vector::write_ag(&mut out[0], n);
+    }
     // The polyphase edges, resolved once per output from mip 0 (Note LX5); box reads none.
     let edges = (filt != MipFilter::Box).then(|| resolve_edges(&out[0], p));
     let square = coat_roughness.then_some(3);
@@ -825,7 +833,14 @@ pub(crate) fn build_chain_for_output(
                 }
             }
         };
-        let mut fin = finalize(&next, work, level, bake, coat);
+        if let Some(prev) = &mut ag {
+            *prev = box_down(prev);
+        }
+        let own = coat.map(|t| (ag.as_ref().unwrap_or(&next), t));
+        let mut fin = finalize(&next, work, level, bake, own);
+        if let Some(n) = &ag {
+            crate::dual_vector::write_ag(&mut fin, n);
+        }
         if let Some(edges) = edges {
             // S-mips-3: RGB straight from mip 0 at this level's size; alpha keeps the box value above.
             let size = (next.width, next.height);
@@ -906,11 +921,10 @@ pub(crate) fn bake_smallest_gloss(
     }
 }
 
-/// `_cnr` self-bake (owner 2026-10-11, DECISIONS R2): the clamp `t` when a tangent normal whose alpha is declared
-/// Roughness (`coat_normal`) has its switch on ([`Profile::bakes_variance`]) and keeps that data alpha, else `None`.
-pub(crate) fn coat_self_bake(p: &Profile, domain: Domain, alpha_present: bool) -> Option<f64> {
+/// Clamp for roughness or gloss widened from the texture's own tangent normal (R2, XI9).
+pub(crate) fn self_bake(p: &Profile, domain: Domain, alpha_present: bool) -> Option<f64> {
     (p.subtype.info().self_bakes()
-        && domain == Domain::Normal
+        && (domain == Domain::Normal || p.subtype.info().normal_ag())
         && p.bakes_variance()
         && alpha_present
         && p.alpha.policy == AlphaPolicy::Data)

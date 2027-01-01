@@ -151,8 +151,8 @@ pub enum NormalFamily {
 /// [`Profile::stored_layout`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TangentGroup {
-    /// Z never stored.
-    Xy,
+    /// X in alpha, Y in green. Z is rebuilt.
+    Ag,
     /// Alpha carries nothing.
     Xyz,
     /// Alpha holds a scalar of this kind.
@@ -165,7 +165,6 @@ pub enum ChannelKind {
     /// A tangent-space normal's X, Y or Z, DirectX convention, stored code = v * 0.5 + 0.5. A vector's channels are
     /// filtered together by the normal family's domain, never one by one, so these have no mip or bake rule of their
     /// own.
-    // shortcut: components are only read where the family already puts them (RGB); a mixed pack that places them elsewhere (issue #14's G and A) needs a renormalise-by-layout path; build it with the first such type.
     TangentX,
     TangentY,
     TangentZ,
@@ -269,6 +268,7 @@ impl ChannelKind {
 /// What a tangent normal's output stores, from its format and alpha policy (Note PR2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoredLayout {
+    Ag,
     Xy,
     Xyz,
     XyzA,
@@ -939,14 +939,6 @@ impl Subtype {
         self.info().mip_rules()
     }
 
-    #[cfg(test)]
-    pub(crate) fn squared_roughness_channel(self) -> Option<usize> {
-        self.info()
-            .scalar_rules()?
-            .iter()
-            .position(|r| *r == MipRule::SquaredRoughness)
-    }
-
     pub const fn packs_roughness(self) -> bool {
         self.info().packs_roughness()
     }
@@ -1186,23 +1178,60 @@ impl TypeInfo {
         None
     }
 
-    pub fn takes_green(self) -> bool {
-        if let Some(dual) = self.dual_vector() {
-            return dual.first == Renorm::RebuiltZ || dual.second == Renorm::RebuiltZ;
+    pub fn normal_ag(self) -> bool {
+        matches!(
+            self.normal_family(),
+            Some(NormalFamily::Tangent(TangentGroup::Ag))
+        )
+    }
+
+    /// RGB spans independent data, so RGB normal checks cannot read it.
+    pub(crate) fn packed_vectors(self) -> bool {
+        self.normal_ag() || self.dual_vector().is_some()
+    }
+
+    /// The two stored components of a unique normal with implicit Z.
+    pub(crate) fn normal_pair(self) -> Option<[usize; 2]> {
+        use Renorm::{Flat, RebuiltZ};
+        if self.normal_ag() {
+            return Some([3, 1]);
         }
-        matches!(self.normal_family(), Some(NormalFamily::Tangent(_)))
+        let pair = self.dual_vector()?;
+        match (pair.first, pair.second) {
+            (RebuiltZ, Flat) => Some([0, 1]),
+            (Flat, RebuiltZ) => Some([2, 3]),
+            _ => None,
+        }
+    }
+
+    /// The inspector can read RGB as one normal, including the usual RG export with rebuilt blue.
+    pub fn rgb_normal(self) -> bool {
+        matches!(
+            self.normal_family(),
+            Some(
+                NormalFamily::Tangent(TangentGroup::Xyz | TangentGroup::XyzA(_))
+                    | NormalFamily::ModelSpace
+            )
+        )
+    }
+
+    pub(crate) fn normal_count(self) -> usize {
+        match self.normal_family() {
+            Some(NormalFamily::Dual(pair)) => {
+                usize::from(pair.first == Renorm::RebuiltZ)
+                    + usize::from(pair.second == Renorm::RebuiltZ)
+            }
+            Some(_) => 1,
+            None => 0,
+        }
+    }
+
+    pub fn takes_green(self) -> bool {
+        self.normal_count() != 0 && self.normal_family() != Some(NormalFamily::ModelSpace)
     }
 
     pub fn self_bakes(self) -> bool {
-        if let Some(d) = self.subtype.definition() {
-            return d.normal_family.is_some() && self.receives_variance();
-        }
-        matches!(
-            self.normal_family(),
-            Some(NormalFamily::Tangent(TangentGroup::XyzA(
-                ChannelKind::Roughness
-            )))
-        )
+        self.normal_count() == 1 && self.receives_variance()
     }
 
     pub(crate) fn variance_default(self) -> bool {
@@ -1268,9 +1297,7 @@ impl TypeInfo {
     }
 
     pub(crate) fn checks_detail(self) -> bool {
-        self.dual_vector().is_none()
-            && !self.subtype.is_complex_grass()
-            && !self.subtype.is_cubemap()
+        !self.packed_vectors() && !self.subtype.is_complex_grass() && !self.subtype.is_cubemap()
     }
 
     pub(crate) fn checked_height(self) -> Option<usize> {
@@ -1707,6 +1734,8 @@ impl Profile {
             || matches!(self.format, Format::Bc4 | Format::R8 | Format::L16)
         {
             None
+        } else if self.subtype.info().normal_ag() {
+            Some(StoredLayout::Ag)
         } else if stores_two_channels(self.format) {
             Some(StoredLayout::Xy)
         } else if self.alpha.policy == AlphaPolicy::Data && crate::policy::stores_alpha(self) {
@@ -2036,7 +2065,6 @@ mod tests {
                 vector_channels += 1;
                 assert!(tangent && c < 3, "{st:?} channel {c} holds {k:?}");
                 assert_eq!(st.mip_rules()[c], MipRule::Plain, "{st:?} {c}");
-                assert_ne!(st.squared_roughness_channel(), Some(c), "{st:?}");
                 assert_eq!(
                     (k.bake(), k.inverse(), k.keeps_extremes()),
                     (None, None, false),
@@ -2115,8 +2143,8 @@ mod tests {
             let baked = packed || matches!(st, Subtype::CoatNormal | Subtype::ComplexMaterial);
             assert_eq!(st.receives_variance(), baked, "{st:?}");
             assert_eq!(
-                st.squared_roughness_channel(),
-                packed.then_some(0),
+                st.info().scalar_rules(),
+                packed.then_some(crate::mips::RED_ROUGHNESS),
                 "{st:?}"
             );
             let want = std::array::from_fn(|c| match (st, c) {

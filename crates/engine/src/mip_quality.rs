@@ -598,7 +598,7 @@ fn level_rules(job: &ResolvedJob, prep: &Prepared) -> ScoreResult<LevelRules> {
             _ => None,
         },
         smallest_gloss_add,
-        coat_baked: crate::mips::coat_self_bake(p, prep.domain, prep.alpha_present).is_some(),
+        coat_baked: crate::mips::self_bake(p, prep.domain, prep.alpha_present).is_some(),
         coat_roughness: crate::mips::averages_coat_roughness(p, prep.alpha_present),
     })
 }
@@ -2482,7 +2482,7 @@ fn roughness_channels_follow_the_alpha_reference() {
         let source = format!("t4/{}.png", case.name);
         let job = jobs.iter().find(|j| j.input.ends_with(&source)).unwrap();
         let self_bake =
-            crate::mips::coat_self_bake(&job.profile, crate::ops::domain_for(&job.profile), true);
+            crate::mips::self_bake(&job.profile, crate::ops::domain_for(&job.profile), true);
         // Each case reaches the path it names.
         match case.variance {
             RoughVariance::Off => {

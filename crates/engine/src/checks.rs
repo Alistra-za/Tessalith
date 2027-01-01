@@ -115,7 +115,8 @@ pub fn hints_for_subtype(subtype: Subtype, checks: bool) -> AnalyseHints {
     let info = subtype.info();
     AnalyseHints {
         bands: checks,
-        curl: checks && subtype.is_base_normal(),
+        curl: checks && (subtype.is_base_normal() || info.normal_ag()),
+        normal_ag: checks && info.normal_ag(),
         steps: if checks { info.checked_height() } else { None },
         exr_straight: info.requires_straight_exr(),
     }
@@ -125,12 +126,20 @@ pub fn hints_for_subtype(subtype: Subtype, checks: bool) -> AnalyseHints {
 /// gets no seam term), as stored and with green flipped. Texels whose differences are not finite are skipped; 0 when
 /// none remain (also for images under 3x3).
 pub fn curl(img: &Rgba32F) -> Curl {
+    curl_xy(img, 0)
+}
+
+pub(crate) fn curl_xy(img: &Rgba32F, x_lane: usize) -> Curl {
     let (w, h) = (img.width as usize, img.height as usize);
     let (mut a, mut f, mut n) = (0.0f64, 0.0f64, 0u64);
     if w >= 3 && h >= 3 {
         let fill = |y: usize, out: &mut Vec<(f64, f64)>| {
             out.clear();
-            out.extend(img.px[y * w..(y + 1) * w].iter().map(|&p| texel_slope(p)));
+            out.extend(
+                img.px[y * w..(y + 1) * w]
+                    .iter()
+                    .map(|&p| texel_slope([p[x_lane], p[1], 0., 0.])),
+            );
         };
         // Rolling rows y - 1, y, y + 1: each texel's slopes are decoded once, into three buffers that rotate.
         let (mut up, mut mid, mut down) = (

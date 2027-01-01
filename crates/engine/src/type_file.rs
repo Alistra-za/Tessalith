@@ -20,6 +20,13 @@ pub enum Layout {
 }
 
 impl Layout {
+    const SUPPORTED: [Self; 4] = [
+        Self::Values,
+        Self::NormalRgb,
+        Self::NormalAg,
+        Self::TwoVectors,
+    ];
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Values => "values",
@@ -287,7 +294,6 @@ pub fn check_references<E>(
 
 /// Single gate for layouts whose pixel path is ready.
 pub fn export_error(st: Subtype) -> Option<String> {
-    const SUPPORTED: &[Layout] = &[Layout::Values, Layout::NormalRgb];
     if !st.is_custom() {
         return None;
     }
@@ -297,10 +303,10 @@ pub fn export_error(st: Subtype) -> Option<String> {
             st.id()
         ));
     };
-    if SUPPORTED.contains(&d.layout) {
+    if Layout::SUPPORTED.contains(&d.layout) {
         return None;
     }
-    let names = SUPPORTED
+    let names = Layout::SUPPORTED
         .iter()
         .map(|l| l.id())
         .collect::<Vec<_>>()
@@ -309,7 +315,7 @@ pub fn export_error(st: Subtype) -> Option<String> {
         "Type '{}' uses layout '{}', which can't be exported yet. Supported custom layouts: {}.",
         d.id,
         d.layout.id(),
-        if names.is_empty() { "none" } else { &names }
+        names
     ))
 }
 
@@ -375,18 +381,15 @@ fn parse(id: &str, source: &str) -> Result<TypeDef, Problem> {
         .as_str()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| bad(doc.name.span(), "Give name some quoted text."))?;
-    let layout = match doc.layout.get_ref().as_str() {
-        Some("values") => Layout::Values,
-        Some("normal_rgb") => Layout::NormalRgb,
-        Some("normal_ag") => Layout::NormalAg,
-        Some("two_vectors") => Layout::TwoVectors,
-        _ => {
-            return Err(bad(
+    let layout = Layout::SUPPORTED
+        .into_iter()
+        .find(|layout| Some(layout.id()) == doc.layout.get_ref().as_str())
+        .ok_or_else(|| {
+            bad(
                 doc.layout.span(),
                 "Use layout = \"values\", \"normal_rgb\", \"normal_ag\" or \"two_vectors\".",
-            ))
-        }
-    };
+            )
+        })?;
     let weights = doc
         .weights
         .map(|v| {
@@ -524,7 +527,7 @@ fn parse(id: &str, source: &str) -> Result<TypeDef, Problem> {
         Layout::NormalRgb => Some(NormalFamily::Tangent(
             channels[3].map_or(TangentGroup::Xyz, TangentGroup::XyzA),
         )),
-        Layout::NormalAg => Some(NormalFamily::Tangent(TangentGroup::Xy)),
+        Layout::NormalAg => Some(NormalFamily::Tangent(TangentGroup::Ag)),
         Layout::TwoVectors => Some(NormalFamily::Dual(DualVector {
             first: vectors[0],
             second: vectors[1],

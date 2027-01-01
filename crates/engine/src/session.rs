@@ -8,7 +8,7 @@ use crate::api::{
     Stopped,
 };
 use crate::codes::Warning;
-use crate::config::{Category, Format, NormalFamily, Profile, RawMap};
+use crate::config::{Category, Format, Profile, RawMap};
 use crate::dds::{dds_bytes, read_dds};
 use crate::decode::{decode_level, Decoded};
 use crate::events::{NullSink, Reporter, Stage};
@@ -392,9 +392,19 @@ impl AnalysisCache {
                     .get(&key)
                     .map(|e| read(&e.analysis, &e.info))
             }
-            None => lock(&self.files)
-                .get(&job.input)
-                .map(|e| read(&e.analysis, &e.info)),
+            None => lock(&self.files).get(&job.input).map(|e| {
+                // A rule can decide the type after analysis. Never show another
+                // layout's curl for the same file (for example an _n now in AG).
+                if e.hints.curl && e.hints.normal_ag != job.profile.subtype.info().normal_ag() {
+                    let mut a = e.analysis.clone();
+                    if let Some(checks) = &mut a.checks {
+                        checks.curl = None;
+                    }
+                    read(&a, &e.info)
+                } else {
+                    read(&e.analysis, &e.info)
+                }
+            }),
         }
     }
 }
@@ -816,10 +826,7 @@ impl Session {
             prep.coverage_edges,
         );
         // A dual-vector normal's blue is its second vector, not Z (Note PQ3).
-        let normal_len = if matches!(
-            p.subtype.normal_family(),
-            Some(NormalFamily::Tangent(_) | NormalFamily::ModelSpace)
-        ) {
+        let normal_len = if p.subtype.info().rgb_normal() {
             normal_lengths(&bytes, levels.len())
         } else {
             vec![]

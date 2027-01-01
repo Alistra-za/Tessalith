@@ -2,7 +2,7 @@
 use crate::model::preview::{PreviewOut, SourceState};
 use crate::model::view::{channel_error, stored_error, stored_in, Channel};
 use crate::model::AppModel;
-use engine::config::{Format, NormalFamily};
+use engine::config::Format;
 use engine::ops::HdrDisplay;
 
 /// One side's image at the shown mip.
@@ -298,14 +298,10 @@ impl AppModel {
             .and_then(|i| i.job.as_ref());
         // Note PQ5: a dual-vector normal's blue is not Z; what is on show decides, as a stale result can be of another
         // type than the landed job.
-        let single = self.preview.shows_single_normal().unwrap_or_else(|| {
-            job.is_some_and(|j| {
-                matches!(
-                    j.profile.subtype.normal_family(),
-                    Some(NormalFamily::Tangent(_) | NormalFamily::ModelSpace)
-                )
-            })
-        });
+        let single = self
+            .preview
+            .shows_single_normal()
+            .unwrap_or_else(|| job.is_some_and(|j| j.profile.subtype.info().rgb_normal()));
         let normal = single.then_some(shown.is_some_and(|o| o.channels().rebuilt_blue));
         // The mode of the response read: the result on show (its source side included), else the source read.
         let display = match (shown, &self.preview.source) {

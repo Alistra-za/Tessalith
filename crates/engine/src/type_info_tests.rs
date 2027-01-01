@@ -75,7 +75,9 @@ fn built_in_answers() {
             " domain={:?} steps={:?} resize={:?} gloss={:?}",
             ops::domain_for(&p),
             hints.steps,
-            st.squared_roughness_channel(),
+            st.info()
+                .scalar_rules()
+                .and_then(|rules| rules.iter().position(|&r| r == MipRule::SquaredRoughness)),
             mips::complex_gloss_channel(&work, &p)
         )
         .unwrap();
@@ -95,7 +97,7 @@ fn built_in_answers() {
             ("defaultBake", p.bakes_variance()),
             (
                 "selfBake",
-                mips::coat_self_bake(&p, Domain::Normal, true).is_some(),
+                mips::self_bake(&p, Domain::Normal, true).is_some(),
             ),
             ("packDefault", st.info().uses_roughness_default()),
             ("bc1Weights", p.bc1_channel_subtype()),

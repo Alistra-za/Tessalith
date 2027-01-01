@@ -114,10 +114,7 @@ pub(crate) fn plan_references(
     // A cube is sized by `cubemap.face_size`, as `target_dims` says (ruling FR-c).
     let slot_of = |p: &Profile| {
         p.resize_relative_to.slot().filter(|&n| {
-            crate::type_file::export_error(p.subtype).is_none()
-                && !p.resize.is_none()
-                && !p.subtype.is_cubemap()
-                && p.subtype.txst_slot() != Some(n)
+            !p.resize.is_none() && !p.subtype.is_cubemap() && p.subtype.txst_slot() != Some(n)
         })
     };
     let mut in_slot: HashMap<(&str, u8), Vec<&crate::policy::ResolvedJob>> = HashMap::new();
@@ -283,6 +280,17 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         work.img = crate::dual_vector::resize(&work.img, to, edges, dv);
         return;
     }
+    // Resolve auto edges separately. The scalar pair must not see the normal's
+    // seam, and the normal must see XYZ, including its reconstructed Z.
+    let normal = p.subtype.info().normal_ag().then(|| {
+        let normals = crate::dual_vector::ag_normals(&work.img);
+        for px in &mut work.img.px {
+            px[1] = 0.;
+            px[3] = 1.;
+        }
+        let edges = mips::resolve_edges(&normals, p);
+        crate::dual_vector::resize_vector(&normals, to, edges)
+    });
     let weighted = mips::weighted_rgb(work, p);
     let filt = mips::effective_filter(work, p);
     match work.squared_roughness {
@@ -346,6 +354,9 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         for px in &mut work.img.px {
             mips::clamp_rgb_filtered(px, work.domain, filt);
         }
+    }
+    if let Some(n) = normal {
+        crate::dual_vector::write_ag(&mut work.img, &n);
     }
 }
 

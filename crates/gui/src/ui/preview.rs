@@ -84,6 +84,8 @@ struct Info {
     /// The result on show, and the source chain (None for a DDS input).
     shown: Option<Arc<PreviewOut>>,
     has_source: bool,
+    /// On either side of a pending edit the fourth channel can be vector or scalar data.
+    raw_alpha: bool,
     /// The result on show is a cube: the encoded pane draws its cross (4×3 faces), and `size_of` is the cross's size.
     cross: bool,
     /// `AppModel::shows_cube`.
@@ -108,6 +110,11 @@ impl Info {
             six_files: job
                 .and_then(|j| j.cube.as_ref())
                 .is_some_and(|c| c.sources.len() == 6),
+            raw_alpha: job.is_some_and(|j| j.profile.subtype.is_custom())
+                || shown
+                    .as_ref()
+                    .and_then(|o| o.subtype)
+                    .is_some_and(|st| st.is_custom()),
             shown,
             has_source,
         }
@@ -162,6 +169,9 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu:
         return;
     };
     let info = Info::new(model, &key);
+    if info.raw_alpha && model.view.channel == Channel::AlphaMask {
+        model.view.channel = Channel::A;
+    }
     if info.known() {
         model.view.clamp_mip(info.first, info.end);
     }
@@ -331,6 +341,9 @@ fn toolbar_row(
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     caption_label(ui, "Channels");
     for (channel, name) in CHANNELS {
+        if info.raw_alpha && channel == Channel::AlphaMask {
+            continue;
+        }
         if ui
             .selectable_label(model.view.channel == channel, name)
             .on_hover_text(channel_help(channel))

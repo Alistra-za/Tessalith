@@ -475,10 +475,13 @@ fn file_bakes(jobs: &mut [ResolvedJob], idx: &[usize]) -> bool {
             continue;
         }
         let source = *source.get_or_insert_with(|| {
-            let mut normals = idx.iter().copied().filter(|&i| {
-                let j = &jobs[i];
-                j.profile.subtype.normal_family().is_some() && matches!(j.status, JobStatus::Ready)
-            });
+            let mut normals = idx
+                .iter()
+                .copied()
+                .filter(|&i| matches!(jobs[i].status, JobStatus::Ready))
+                .flat_map(|i| {
+                    std::iter::repeat_n(i, jobs[i].profile.subtype.info().normal_count())
+                });
             match (normals.next(), normals.next()) {
                 (Some(n), None) => Ok(n),
                 (None, _) => Err("no normal map"),

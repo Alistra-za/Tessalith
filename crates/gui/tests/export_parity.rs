@@ -125,7 +125,15 @@ fn installed_maps_export_the_same_chain_and_validate_by_lane() {
         "{}[normal]\n[a]\nkind='roughness'",
         def.replace("values", "normal_rgb")
     );
-    for (i, txt) in [data, normal].into_iter().enumerate() {
+    let ag = format!(
+        "{}[normal]\n[r]\nkind='roughness'\n[b]\nkind='gloss'",
+        def.replace("values", "normal_ag")
+    );
+    let pair = format!(
+        "{}[rg]\nkind='direction'\n[ba]\nkind='normal'",
+        def.replace("values", "two_vectors")
+    );
+    for (i, txt) in [data, normal, ag, pair].into_iter().enumerate() {
         std::fs::write(&path, txt).unwrap();
         let mut req = engine::api::BatchRequest::new(
             vec![root.clone()],
@@ -204,7 +212,7 @@ fn installed_maps_export_the_same_chain_and_validate_by_lane() {
 }
 
 #[test]
-fn unfinished_layout_stops_even_save_before_any_project_or_output_write() {
+fn missing_or_broken_type_stops_even_save_before_any_write() {
     let d = tempfile::tempdir().unwrap();
     let at = long(d.path());
     let root = crate::command_check::small(&at, "# kept\n", "");
@@ -215,12 +223,7 @@ fn unfinished_layout_stops_even_save_before_any_project_or_output_write() {
         std::fs::copy(support::exes::stage_exes().join(exe), bin.join(exe)).unwrap();
     }
     let file = bin.join("types/trial.toml");
-    let definition = "schema_version=1\nlayout='normal_ag'\nname='Trial'\nformat='bc7'\n[normal]\n";
-    for (text, expected) in [
-        (None, "trial.toml"),
-        (Some("oops=1"), "oops"),
-        (Some(definition), "normal_ag"),
-    ] {
+    for (text, expected) in [(None, "trial.toml"), (Some("oops=1"), "oops")] {
         if let Some(text) = text {
             std::fs::write(&file, text).unwrap();
         }
@@ -238,12 +241,6 @@ fn unfinished_layout_stops_even_save_before_any_project_or_output_write() {
             let msg = format!("{out}{err}");
             assert_eq!(code, 2, "{args:?} {msg}");
             assert!(msg.contains(expected), "{args:?} {msg}");
-            if text == Some(definition) {
-                assert!(
-                    msg.contains("values, normal_rgb") && msg.contains("exported yet"),
-                    "{msg}"
-                );
-            }
             assert_eq!(disk(&root), before, "{args:?} {msg}");
         }
     }

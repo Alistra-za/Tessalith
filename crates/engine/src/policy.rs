@@ -152,7 +152,7 @@ pub fn vocab_for(f: &FileFacts) -> Option<&'static Vocab> {
 }
 
 /// Sub-types that read `channels.green_convention` (spec §3.2): the tangent and dual families, not model space. A
-/// dual-vector normal flips its first vector's G alone (Note PP).
+/// dual-vector map flips Y on each normal half (Note XI11).
 pub fn takes_green(st: Subtype) -> bool {
     st.info().takes_green()
 }
@@ -1495,6 +1495,13 @@ fn layered_profile_with(
             dropped_inherited.push((FIELD.into(), json!(false), from));
         }
     }
+    if st.info().normal_ag() && profile.alpha.exact_opaque {
+        profile.alpha.exact_opaque = false;
+        let field = "alpha.exact_opaque";
+        if let Some(from) = prov.insert(field.into(), Provenance::Builtin) {
+            dropped_inherited.push((field.into(), json!(true), from));
+        }
+    }
     if own.is_some() {
         take_headers(&mut profile, &mut prov, &mut dropped_inherited);
     }
@@ -2491,7 +2498,7 @@ fn contradictions(p: &Profile, f: &FileFacts) -> Vec<String> {
     let mut v = vec![];
     // Not-unit normals are CHAN-NORMAL-LENGTH's alone (Note DP4). A dual-vector normal's blue is its second vector, so
     // a flat normal with a +Y flow reads grey (Note PQ3).
-    if p.category == Category::Normal && st.dual_vector().is_none() && a.grayscale {
+    if p.category == Category::Normal && !st.info().packed_vectors() && a.grayscale {
         v.push(format!("{} source is grayscale (R = G = B)", st.id()));
     }
     // DECISIONS AH1/AH2: only a written solid 255 reads as a plain envmask; a 0 fill keeps complex material on.
@@ -2703,7 +2710,7 @@ pub fn alpha_surely_opaque(p: &Profile, a: &Analysis) -> bool {
     }
     // Note PP: mip 0 writes the flow at unit length, which moves an alpha of 1.0.
     if crate::ops::complex_alpha_zero(p, a.alpha != AlphaContent::None)
-        || p.subtype.info().dual_vector().is_some()
+        || p.subtype.info().packed_vectors()
     {
         return false;
     }
@@ -3295,25 +3302,32 @@ fn check_profile_with(
             );
         }
         if def.channels.contains(&None) {
-            let mut message = String::from("Fill undeclared lanes:");
-            let mut varying = false;
+            let mut message = String::new();
             for (i, name) in ["R", "G", "B", "A"].into_iter().enumerate() {
-                if def.channels[i].is_none() {
+                if def.channels[i].is_some() {
+                    continue;
+                }
+                let (lo, hi) = if i == 3 {
+                    (a.channels[i].min, a.channels[i].max)
+                } else {
+                    let (lo, hi, _) = colour_lane(p, a, i);
+                    (lo, hi)
+                };
+                let fill: u8 = if i == 3 { 255 } else { 0 };
+                if lo != hi || lo != f32::from(fill) / 255. {
                     use std::fmt::Write;
-                    let _ = write!(message, " {name}={}", if i == 3 { 255 } else { 0 });
-                    let (lo, hi) = if i == 3 {
-                        (a.channels[i].min, a.channels[i].max)
-                    } else {
-                        let (lo, hi, _) = colour_lane(p, a, i);
-                        (lo, hi)
-                    };
-                    varying |= lo != hi;
+                    if message.is_empty() {
+                        message.push_str("Fill undeclared lanes:");
+                    }
+                    let _ = write!(message, " {name}={fill}");
+                    if lo != hi {
+                        message.push_str(" (replaces varying data)");
+                    }
                 }
             }
-            if varying {
-                message.push_str(". This replaces varying source data.");
+            if !message.is_empty() {
+                add(CfgKeyIgnored, message);
             }
-            add(CfgKeyIgnored, message);
         }
         if def.weights.is_some() && matches!(p.format, Format::Bc1 | Format::Bc3) {
             add(
@@ -3581,10 +3595,8 @@ fn check_profile_with(
     // A dual-vector normal's blue is its second vector, and both vectors are renormalised at export, the reason
     // `reconstruct_z` skips it too (Note PQ3).
     if p.category == Category::Normal
-        && !matches!(
-            st.normal_family(),
-            Some(NormalFamily::ModelSpace | NormalFamily::Dual(_))
-        )
+        && !st.info().packed_vectors()
+        && st.normal_family() != Some(NormalFamily::ModelSpace)
         && a.normal_len_err > NORMAL_LEN_TOL
         && !p.channels.reconstruct_z
     {
