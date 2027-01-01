@@ -960,7 +960,8 @@ pub fn layered_profile(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, false, Inherit::Own).map(|(p, prov, ..)| (p, prov))
+    layered_profile_with(ctx, f, st, LayerMode::Profile, Inherit::Own)
+        .map(|(p, prov, ..)| (p, prov))
 }
 
 /// `layered_profile` for a packed output whose image does not exist yet (DECISIONS Note M6): `f.analysis` is a
@@ -972,7 +973,8 @@ pub fn layered_profile_placeholder(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<(Profile, BTreeMap<String, Provenance>), PresetError> {
-    layered_profile_with(ctx, f, st, true, Inherit::Own).map(|(p, prov, ..)| (p, prov))
+    layered_profile_with(ctx, f, st, LayerMode::Placeholder, Inherit::Own)
+        .map(|(p, prov, ..)| (p, prov))
 }
 
 /// [`layered_profile_placeholder`] as it reads once no `[files]` entry says `packing.recipe`.
@@ -981,7 +983,7 @@ pub(crate) fn placeholder_without_file_recipe(
     f: &FileFacts,
     st: Subtype,
 ) -> Result<Profile, PresetError> {
-    layered_profile_with(ctx, f, st, true, Inherit::NoFileRecipe).map(|(p, ..)| p)
+    layered_profile_with(ctx, f, st, LayerMode::Placeholder, Inherit::NoFileRecipe).map(|(p, ..)| p)
 }
 
 /// The profile, its provenance, the filter dropped by `unscoped_filter_falls_back` (with why), if any, the peak
@@ -1112,11 +1114,17 @@ fn take_headers(
     });
 }
 
+enum LayerMode {
+    Placeholder,
+    Profile,
+    Job { read_by_non_pbr: bool },
+}
+
 fn layered_profile_with(
     ctx: &ResolveCtx,
     f: &FileFacts,
     st: Subtype,
-    ignore_alpha_rules: bool,
+    mode: LayerMode,
     inherit: Inherit,
 ) -> Result<Layered, PresetError> {
     // Note PT: every packed or derived output meets the overrides here, under its own name, before `packing.*` can
@@ -1208,7 +1216,8 @@ fn layered_profile_with(
     // alpha `none` (Compact's BC1 rules). Known before the rules: the mesh layer itself is applied below. A rule that
     // sets the policy, matched on the source's real alpha, is explicit and keeps the mesh out (fix round 1).
     // Note HR1: a winning `[files]` or `--set` `remove` on such a file is opaque colour to the rules too.
-    let real_alpha = (!ignore_alpha_rules).then_some(f.analysis.alpha);
+    let placeholder = matches!(mode, LayerMode::Placeholder);
+    let real_alpha = (!placeholder).then_some(f.analysis.alpha);
     let ranked = ranked_overrides(ctx, f.input, &forms);
     let override_remove = st.alpha_from_mesh()
         && f.analysis.alpha == AlphaContent::Varying
@@ -1467,10 +1476,20 @@ fn layered_profile_with(
     if matches!(prov.get("format"), Some(Provenance::AnalysisFact(_))) {
         sources.preset.format = false;
     }
+    // Give the shader its BC5 default before a target can replace the preset's BC7.
+    if matches!(
+        mode,
+        LayerMode::Job {
+            read_by_non_pbr: false
+        }
+    ) && default_bc5_normal(ctx, f, &mut profile, &mut prov)
+    {
+        sources.preset.format = false;
+    }
     let replacement = ctx
         .rules
         .and_then(|rules| target::apply_rules(rules, &mut profile, &prov, sources.preset));
-    let bc1_alpha_before_storage = ctx.resolve_storage(&mut profile);
+    let bc1_alpha_before_storage = resolve_bc3_storage(&mut profile);
     if replacement.is_some() {
         target::reset_unused_encoder_fields(&mut profile, &prov, &config_encoder_rules);
     }
@@ -1533,7 +1552,7 @@ fn layered_profile_with(
     let dropped = unscoped_filter_falls_back(&mut profile, &mut prov, filter_from);
     // Note LZ2: then the image, so an unscoped Kaiser the profile may use is judged too. A packed output's placeholder
     // facts are no image yet; its job is judged on the assembled image when `resolve_decided` runs again.
-    let range = if ignore_alpha_rules {
+    let range = if placeholder {
         None
     } else {
         kaiser_range_falls_back(&mut profile, &mut prov, f.analysis)
@@ -1864,7 +1883,7 @@ fn shader_layer(
     }
 }
 
-/// BC5 can stand in for the preset only when the target allows it and every texel is opaque.
+/// Every target that offers skin detail supports BC5 for an opaque map.
 fn skin_detail_form(
     ctx: &ResolveCtx,
     f: &FileFacts,
@@ -1875,7 +1894,7 @@ fn skin_detail_form(
     let opaque = !f.info.has_alpha
         || f.analysis.alpha_hist.eq255
             == u64::from(f.analysis.width) * u64::from(f.analysis.height);
-    if opaque && ctx.allows_format(Format::Bc5) && !field_explicit(ctx, prov, "format") {
+    if opaque && !field_explicit(ctx, prov, "format") {
         apply(
             doc,
             prov,
@@ -4014,7 +4033,6 @@ fn default_bc5_normal(
     if p.subtype != Subtype::PbrNormal
         || p.target != Target::Cs
         || p.format != Format::Bc7
-        || !ctx.allows_format(Format::Bc5)
         || field_explicit(ctx, prov, "format")
         || p.mips.normal_base == NormalBase::Keep
         || (p.alpha.policy != AlphaPolicy::Remove && written_alpha(p, f.analysis).varying)
@@ -4098,13 +4116,13 @@ fn resolve_unhinted(
         mut provenance,
         dropped_filter,
         range_peak,
-        mut preset_fields,
+        preset_fields,
         mut flip_green_forced,
         bc1_alpha_before_storage,
         filter_key,
         dropped_inherited,
         target_replacement,
-    ) = match layered_profile_with(ctx, f, subtype, false, inherit) {
+    ) = match layered_profile_with(ctx, f, subtype, LayerMode::Job { read_by_non_pbr }, inherit) {
         Ok(v) => v,
         Err(e) => {
             // Engine::plan (Task 37) validates presets, configs and rules up front, so this path is rare. The
@@ -4130,9 +4148,6 @@ fn resolve_unhinted(
     if let Inherit::Filled(normal) = inherit {
         take_source_normal(&mut profile, &mut provenance, normal);
         flip_green_forced = normal.flip_green_forced;
-    }
-    if !read_by_non_pbr && default_bc5_normal(ctx, f, &mut profile, &mut provenance) {
-        preset_fields.format = false;
     }
     // The category follows the sub-type.
     provenance.insert("subtype".into(), subtype_prov.clone());
@@ -4368,7 +4383,7 @@ pub fn judge_retype(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob) {
         return;
     }
     job.offer.unit_as_pbr_normal =
-        layered_profile_with(ctx, f, Subtype::PbrNormal, false, Inherit::Own)
+        layered_profile_with(ctx, f, Subtype::PbrNormal, LayerMode::Profile, Inherit::Own)
             .is_ok_and(|l| l.0.mips.normal_base != NormalBase::Keep);
 }
 

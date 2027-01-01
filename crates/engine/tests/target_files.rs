@@ -1,19 +1,11 @@
-use engine::config::{Format, Target};
-use engine::target_file::{Chosen, Swap, TargetId, TargetProblem, Targets};
+use engine::config::Target;
+use engine::target_file::{Chosen, TargetId, TargetProblem, Targets};
 use std::{fs, sync::Arc};
 
 const CLASSIC: &str = r#"schema_version = 1
 name = "Classic Skyrim"
 based_on = "vanilla"
-dx10_header = false
-
-[formats]
-allow = ["bc1", "bc3", "rgba8", "rgb8", "r8"]
-
-[formats.replace]
-bc7 = { opaque = "bc1", alpha = "bc3" }
-bc5 = "bc1"
-bc4 = "r8"
+newest_format = "bc3"
 "#;
 
 fn id(name: &str) -> TargetId {
@@ -83,11 +75,7 @@ fn windows_bom_preserves_the_first_key_and_error_lines() {
     let targets = Targets::load(Some(dir.path()));
     assert!(targets.choose(&id("trial")).is_ok(), "{targets:?}");
     broken(&text.replace("name =", "title ="), 2, &["title"]);
-    broken(
-        &text.replace("bc4 = \"r8\"", "bc4 = \"bc1\""),
-        12,
-        &["gray"],
-    );
+    broken(&text.replace("bc3", "bc6h"), 4, &["bc3", "bc5", "bc7"]);
 }
 
 #[test]
@@ -116,18 +104,6 @@ fn a_dangling_targets_folder_is_broken() {
     assert_eq!(e.file, path);
     assert_eq!(e.line, None);
     assert!(e.reason.contains("folder"));
-}
-
-#[test]
-fn no_usable_type_names_the_format_and_base() {
-    for list in [r#""bc6h_uf16""#, r#""rgba16f", "bc6h_uf16""#] {
-        let text = format!("schema_version=1\nname='Test'\nbased_on='vanilla'\ndx10_header=true\n[formats]\nallow=[\n{list}]");
-        broken(
-            &text,
-            7,
-            &[list.split('"').nth(1).unwrap(), "vanilla", "allow"],
-        );
-    }
 }
 
 fn broken(text: &str, line: usize, words: &[&str]) {
@@ -173,24 +149,6 @@ fn chooses_by_file_stem_and_reloads_the_whole_file() {
     assert_eq!(rules.id, key);
     assert_eq!(rules.name, "Classic Skyrim");
     assert_eq!(rules.base, Target::Vanilla);
-    assert!(rules.legacy_only);
-    use Format::*;
-    assert_eq!(rules.allow, [Bc1, Bc3, Rgba8, Rgb8, R8].into());
-    assert_eq!(
-        rules.replace,
-        [
-            (
-                Bc7,
-                Swap::ByAlpha {
-                    opaque: Bc1,
-                    alpha: Bc3
-                }
-            ),
-            (Bc5, Swap::One(Bc1)),
-            (Bc4, Swap::One(R8))
-        ]
-        .into()
-    );
     fs::write(file, "name = 42").unwrap();
     assert!(matches!(
         Targets::load(Some(dir.path())).choose(&key),
@@ -199,254 +157,67 @@ fn chooses_by_file_stem_and_reloads_the_whole_file() {
 }
 
 #[test]
-fn keys_and_values_point_to_the_edit() {
+fn strict_keys_and_values_name_the_edit() {
     for (old, new, line, words) in [
-        ("name =", "nickname =", 2, ["Remove", "nickname"]),
-        ("allow =", "allows =", 7, ["Remove", "allows"]),
-        ("opaque =", "solid =", 10, ["Remove", "solid"]),
-        ("[formats]", "[[group]]\n[formats]", 6, ["Remove", "group"]),
         (
-            "schema_version = 1",
-            "schema_version = 2",
+            "version = 1",
+            "version = 2",
             1,
-            ["schema_version", "1"],
+            &["schema_version", "1"][..],
         ),
-        ("\"Classic Skyrim\"", "7", 2, ["name", "text"]),
-        ("\"Classic Skyrim\"", "\"  \"", 2, ["name", "text"]),
-        ("\"vanilla\"", "\"pc\"", 3, ["cs", "vanilla"]),
-        ("false", "\"false\"", 4, ["true", "false"]),
-        ("\"r8\"]", "\r\n\"l8\"]", 8, ["l8", "r8"]),
-        ("bc4 =", "dxt1 =", 12, ["dxt1", "bc1"]),
-        ("\"r8\"\n", "\"l8\"\n", 12, ["l8", "r8"]),
-        (
-            "\"bc1\", \"bc3\", \"rgba8\", \"rgb8\", \"r8\"",
-            "",
-            7,
-            ["allow", "at least one"],
-        ),
-        ("alpha = \"bc3\"", "alpha = \"rgb8\"", 10, ["alpha", "rgb8"]),
-        ("alpha = \"bc3\"", "alpha = \"bc1\"", 10, ["alpha", "bc1"]),
-        ("bc5 = \"bc1\"", "bc5 = \"bc4\"", 11, ["allow", "bc4"]),
-        ("bc5 = \"bc1\"", "bc5 = 3", 11, ["format", "alpha"]),
-        (
-            "bc7 = { opaque = \"bc1\", alpha = \"bc3\" }",
-            "bc7 = \"bc1\"",
-            10,
-            ["diffuse", "alpha"],
-        ),
-        ("bc4 = \"r8\"", "bc4 = \"bc1\"", 12, ["gray", "bc4"]),
-        ("bc5 = \"bc1\"", "", 7, ["generic_two_channel", "bc5"]),
-        ("\"vanilla\"", "\"cs\"", 4, ["dx10_header", "vanilla"]),
+        ("version = 1", "version = '1'", 1, &["schema_version", "1"]),
+        ("Classic Skyrim", " ", 2, &["name"]),
+        ("vanilla", "custom", 3, &["based_on", "cs", "vanilla"]),
+        ("vanilla", "cs", 4, &["bc5", "bc7", "PBR", "sRGB", "DX10"]),
+        ("bc3", "bc4", 4, &["bc3", "bc5", "bc7"]),
+        ("bc3", "BC5", 4, &["bc3", "bc5", "bc7"]),
+        ("\"bc3\"", "5", 4, &["newest_format"]),
     ] {
-        assert!(CLASSIC.contains(old));
-        broken(&CLASSIC.replace(old, new), line, &words);
+        broken(&CLASSIC.replace(old, new), line, words);
     }
-}
-
-#[test]
-fn wrong_types_give_examples_in_file_terms() {
-    broken(
-        &CLASSIC.replace("version = 1", "version = '1'"),
-        1,
-        &["schema_version", "1"],
-    );
-    broken(
-        &CLASSIC.replace("allow = [", "allow = true #"),
-        7,
-        &["allow", "list"],
-    );
-    let (start, _) = CLASSIC.split_once("[formats.replace]").unwrap();
-    broken(&format!("{start}replace = 1"), 9, &["formats.replace"]);
-    let top = CLASSIC.split_once("[formats]").unwrap().0;
-    broken(
-        &format!("{top}formats = [['bc1','bc4','bc5','bc7']]"),
-        6,
-        &["formats", "allow"],
-    );
-}
-
-/// Apply the edit printed in the error and check the whole file, including the other
-/// types that take this replacement.
-fn repair(text: &str, old: &str, expected: &str, add: Option<&str>) -> String {
-    let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("trial.toml");
-    fs::write(&file, text).unwrap();
-    let targets = Targets::load(Some(dir.path()));
-    let reason = &targets.broken[0].reason;
-    assert!(reason.contains(expected), "{reason}");
-    assert!(!reason.contains("dx10_header"), "{reason}");
-    let mut fixed = text.replace(old, expected);
-    if let Some(format) = add {
-        assert!(
-            reason.contains(&format!("Add {format} to allow")),
-            "{reason}"
-        );
-        fixed = fixed.replace("allow = [", &format!("allow = [\"{format}\", "));
-    }
-    fs::write(&file, &fixed).unwrap();
-    let targets = Targets::load(Some(dir.path()));
-    assert!(
-        targets.choose(&id("trial")).is_ok(),
-        "{reason}\n{fixed}\n{targets:?}"
-    );
-    reason.clone()
-}
-
-#[test]
-fn advice_preserves_colour_two_channel_data_and_hdr_where_possible() {
-    for (base, allow, expected) in [
-        ("vanilla", "'bc4','bc5','bc7','rgba8'", r#"bc1 = "bc7""#),
-        ("vanilla", "'bc1','bc4','bc7','rgba8'", r#"bc5 = "bc7""#),
-        (
-            "vanilla",
-            "'bc1','bc4','bc7','rgba8','rg8'",
-            r#"bc5 = "rg8""#,
-        ),
-        (
-            "cs",
-            "'bc1','bc3','bc4','bc5','bc7','rgba8','rgba16f'",
-            r#"bc6h_uf16 = "bc7""#,
-        ),
+    for (key, value) in [
+        ("allow", "[]"),
+        ("replace", "{}"),
+        ("dx10_header", "false"),
+        ("other", "1"),
     ] {
-        let text = format!("schema_version=1\nname='Trial'\nbased_on='{base}'\ndx10_header=true\n[formats]\nallow = [{allow}]\n[formats.replace]\n# fix");
-        repair(&text, "# fix", expected, None);
+        broken(&format!("{CLASSIC}{key} = {value}"), 5, &[key]);
     }
-}
-
-#[test]
-fn advice_for_gray_replaces_the_pair_even_if_its_alpha_is_wrong() {
-    let pair = r#"bc4 = { opaque = "r8", alpha = "bc1" }"#;
-    let single = r#"bc4 = "r8""#;
-    let why = repair(&CLASSIC.replace(single, pair), pair, single, None);
-    assert!(!why.contains("Keep the full alpha"), "{why}");
     broken(
-        &format!("{CLASSIC}bc1 = {{ opaque='bc1', alpha='bc1' }}"),
-        13,
-        &["alpha", "bc1"],
+        &format!("{CLASSIC}[formats.replace]\nbc7 = 'bc1'"),
+        5,
+        &["formats"],
     );
-}
-
-#[test]
-fn advice_for_vanilla_hdr_needs_the_right_base_and_header() {
-    for format in ["bc6h_uf16", "rgba16f"] {
-        let text = format!("schema_version=1\nname='Trial'\nbased_on='vanilla'\ndx10_header=false\n[formats]\nallow=['{format}']");
-        broken(&text, 6, &[format, "based_on", "cs", "dx10_header = true"]);
-    }
-}
-
-#[test]
-fn advice_for_disallowed_full_alpha_format_only_explains_the_type_limit() {
-    let text = "schema_version=1\nname='Trial'\nbased_on='cs'\ndx10_header=true\n[formats]\nallow=['bc1','bc3','bc4','bc5','bc6h_uf16','rgba8']\n[formats.replace]\nbc7={opaque='rgba8', alpha='bc3'}";
-    let why = repair(
-        text,
-        "bc7={opaque='rgba8', alpha='bc3'}",
-        r#"bc7 = "rgba8""#,
-        None,
-    );
-    assert!(
-        why.contains("hair_normal_flow") && !why.contains("Keep the full alpha"),
-        "{why}"
-    );
-}
-
-#[test]
-fn gray_needs_one_format_instead_of_an_alpha_arm() {
-    let pair = r#"bc4 = { opaque = "r8", alpha = "bc3" }"#;
-    let single = r#"bc4 = "r8""#;
-    let text = CLASSIC.replace(single, pair);
-    repair(&text, pair, single, None);
-    repair(&text.replace("false", "true"), pair, single, None);
-    let cs = text
-        .replace("false", "true")
-        .replace("vanilla", "cs")
-        .replace("allow = [", "allow = [\"bc6h_uf16\", ")
-        .replace(
-            "bc7 = { opaque = \"bc1\", alpha = \"bc3\" }",
-            "bc7 = \"rgba8\"",
-        );
-    repair(&cs, pair, single, None);
-}
-
-#[test]
-fn a_single_repair_must_fit_both_diffuse_and_hair_flow() {
-    let text = CLASSIC
-        .replace("false", "true")
-        .replace("vanilla", "cs")
-        .replace("allow = [", "allow = [\"bc6h_uf16\", ")
-        .replace(
-            "bc7 = { opaque = \"bc1\", alpha = \"bc3\" }",
-            "bc7 = \"bc1\"",
-        );
-    repair(&text, "bc7 = \"bc1\"", "bc7 = \"rgba8\"", None);
-}
-
-#[test]
-fn a_legacy_target_without_an_alpha_format_can_use_the_recommended_edit() {
-    let text = "schema_version = 1\nname = 'Test'\nbased_on = 'vanilla'\ndx10_header = false\n[formats]\nallow = ['bc1','bc4','bc5']\n[formats.replace]\nbc7 = 'bc1'";
-    broken(text, 8, &["diffuse", "alpha", "bc3", "allow"]);
-    repair(text, "bc7 = 'bc1'", "bc7 = \"bc3\"", Some("bc3"));
-}
-
-#[test]
-fn multi_line_swap_points_to_the_bad_arm() {
-    let text = CLASSIC.replace("opaque = \"bc1\"", "\n opaque = \"r8\"");
-    broken(&text, 11, &["normal", "bc7", "r8"]);
-    let text = CLASSIC.replace("alpha = \"bc3\"", "\n alpha = \"rgb8\"");
-    broken(&text, 11, &["alpha", "rgb8"]);
-}
-
-#[test]
-fn missing_keys_point_to_the_containing_table() {
-    for (key, line) in [
-        ("schema_version", 1),
-        ("name", 1),
-        ("based_on", 1),
-        ("dx10_header", 1),
-        ("allow", 6),
-    ] {
-        let text = CLASSIC
+    for key in ["schema_version", "name", "based_on", "newest_format"] {
+        let missing = CLASSIC
             .lines()
-            .filter(|l| !l.starts_with(key))
+            .filter(|line| !line.starts_with(key))
             .collect::<Vec<_>>()
             .join("\n");
-        broken(&text, line, &["Add", key]);
-    }
-    broken(
-        &CLASSIC.replace(", alpha = \"bc3\"", ""),
-        10,
-        &["Add", "alpha"],
-    );
-}
-
-#[test]
-fn every_allowed_format_needs_a_legacy_header() {
-    for fmt in ["bc7", "bc6h_uf16", "rgba16f", "rg8"] {
-        broken(
-            &CLASSIC.replace("\"r8\"]", &format!("\"r8\",\n\"{fmt}\"]")),
-            8,
-            &[fmt, "dx10_header"],
-        );
+        broken(&missing, 1, &[key]);
     }
 }
 
 #[test]
-fn checks_compact_rules_and_the_base_of_each_chain() {
-    let text = "schema_version = 1\nname = 'Test'\nbased_on = 'vanilla'\ndx10_header = true\n[formats]\nallow = ['bc4','bc5','bc7']";
-    broken(text, 6, &["diffuse", "bc1"]);
-    let all = text.replace("['bc4'", "['bc1','bc4'");
+fn each_level_includes_exactly_the_older_formats() {
+    use engine::config::Format::{self, *};
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("test.toml"), &all).unwrap();
-    let targets = Targets::load(Some(dir.path()));
-    assert!(targets.broken.is_empty(), "{targets:?}");
-    assert!(!targets.rules[&id("test")].legacy_only);
-    let cs = all.replace("vanilla", "cs");
-    broken(&cs, 6, &["diffuse", "bc6h_uf16"]);
-    fs::write(
-        dir.path().join("test.toml"),
-        cs.replace("['bc1'", "['bc6h_uf16','bc1'"),
-    )
-    .unwrap();
-    assert!(Targets::load(Some(dir.path())).choose(&id("test")).is_ok());
+    for (level, formats) in [
+        ("bc3", &[Bc1, Bc3, Rgba8, Rgb8, R8][..]),
+        (
+            "bc5",
+            &[Bc1, Bc3, Bc4, Bc5, Rgba8, Rgb8, R8, L16, Rg8, Rgba16f],
+        ),
+        ("bc7", &Format::ALL),
+    ] {
+        fs::write(dir.path().join("game.toml"), CLASSIC.replace("bc3", level)).unwrap();
+        let targets = Targets::load(Some(dir.path()));
+        let r = &targets.rules[&id("game")];
+        assert_eq!(r.legacy_only(), level == "bc3");
+        for f in Format::ALL {
+            assert_eq!(r.allows(f), formats.contains(&f), "{level} {f:?}");
+        }
+    }
 }
 
 #[test]

@@ -1,11 +1,9 @@
 //! Strict, independent target files (Note XE). Only the caller knows the installation folder.
 
-use crate::config::{Format, HeaderForm, Subtype, Target};
-use crate::dds::{resolve_header, ResolvedHeader};
-use crate::policy::allowed_encodings;
-use crate::presets::{self, PresetRegistry};
+use crate::config::{Format, Target};
+use crate::presets;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::{fs, io, str::FromStr};
@@ -105,9 +103,10 @@ impl TargetId {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Swap {
-    One(Format),
-    ByAlpha { opaque: Format, alpha: Format },
+pub enum NewestFormat {
+    Bc3,
+    Bc5,
+    Bc7,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -115,9 +114,22 @@ pub struct TargetRules {
     pub id: TargetId,
     pub name: String,
     pub base: Target,
-    pub legacy_only: bool,
-    pub allow: BTreeSet<Format>,
-    pub replace: BTreeMap<Format, Swap>,
+    pub newest_format: NewestFormat,
+}
+
+impl TargetRules {
+    pub fn legacy_only(&self) -> bool {
+        self.newest_format == NewestFormat::Bc3
+    }
+
+    pub fn allows(&self, format: Format) -> bool {
+        use Format::*;
+        match format {
+            Bc1 | Bc3 | Rgba8 | Rgb8 | R8 => true,
+            Bc4 | Bc5 | L16 | Rg8 | Rgba16f => !self.legacy_only(),
+            Bc6hUf16 | Bc7 => self.newest_format == NewestFormat::Bc7,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -311,68 +323,7 @@ struct Document {
     schema_version: Spanned<i64>,
     name: Spanned<String>,
     based_on: Spanned<String>,
-    dx10_header: Spanned<bool>,
-    #[serde(deserialize_with = "formats_table")]
-    formats: Formats,
-}
-
-// Serde's derived struct visitor also accepts positional arrays, bypassing the required keys.
-fn formats_table<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Formats, D::Error> {
-    struct Table;
-    impl<'de> serde::de::Visitor<'de> for Table {
-        type Value = Formats;
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a [formats] table with an allow list")
-        }
-        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<Formats, M::Error> {
-            Formats::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-        }
-    }
-    d.deserialize_map(Table)
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Formats {
-    allow: Spanned<Vec<Spanned<String>>>,
-    #[serde(default)]
-    replace: BTreeMap<Spanned<String>, Spanned<Replacement>>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Split {
-    opaque: Spanned<String>,
-    alpha: Spanned<String>,
-}
-
-enum Replacement {
-    One(String),
-    Pair(Split),
-}
-
-// An untagged enum discards the error and the span of a bad key inside a pair.
-impl<'de> Deserialize<'de> for Replacement {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct Choice;
-        impl<'de> serde::de::Visitor<'de> for Choice {
-            type Value = Replacement;
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("a quoted format or a table with opaque and alpha formats")
-            }
-            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E> {
-                Ok(Replacement::One(value.into()))
-            }
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                map: M,
-            ) -> Result<Self::Value, M::Error> {
-                Split::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-                    .map(Replacement::Pair)
-            }
-        }
-        d.deserialize_any(Choice)
-    }
+    newest_format: Spanned<String>,
 }
 
 fn line(text: &str, start: usize) -> usize {
@@ -387,39 +338,14 @@ fn syntax(e: &toml::de::Error) -> String {
     if let Some(field) = message.strip_prefix("unknown field ") {
         format!("Remove or correct {field}.")
     } else if let Some(field) = message.strip_prefix("missing field ") {
-        format!("Add {field} to this table.")
+        format!("Add {field} to this file.")
     } else if message.contains("expected a string") {
-        "Use quoted text for name, based_on and format names.".into()
-    } else if message.contains("expected a boolean") {
-        "Set dx10_header to true or false without quotes.".into()
+        "Use quoted text for name, based_on and newest_format.".into()
     } else if message.contains("expected i64") {
         "Set schema_version = 1 without quotes.".into()
-    } else if message.contains("expected a sequence") {
-        "Write allow as a list of quoted formats, for example allow = [\"bc7\"].".into()
-    } else if message.contains("expected a map") {
-        "Put replacements under [formats.replace], one per format.".into()
     } else {
         format!("Fix the TOML here. {message}")
     }
-}
-
-fn format_name(value: &str) -> Result<Format, String> {
-    Format::ALL
-        .into_iter()
-        .find(|f| f.id() == value)
-        .ok_or_else(|| {
-            let options = Format::ALL.map(Format::id).join(", ");
-            format!("Replace '{value}' with one of {options}.")
-        })
-}
-
-fn full_alpha(f: Format) -> bool {
-    // BC1's optional one-bit alpha cannot preserve a data or blend channel.
-    f.has_alpha() && f != Format::Bc1
-}
-
-fn has_legacy_header(f: Format) -> bool {
-    resolve_header(f, false, HeaderForm::Legacy) == ResolvedHeader::Legacy
 }
 
 fn parse(id: TargetId, text: &str) -> Result<TargetRules, Problem> {
@@ -440,7 +366,7 @@ fn parse(id: TargetId, text: &str) -> Result<TargetRules, Problem> {
     if raw.name.get_ref().trim().is_empty() {
         return Err(at(
             raw.name.span(),
-            "Give name some text to show in the target menu.".into(),
+            "Give name some text to show in reports.".into(),
         ));
     }
     let base = builtin(&fold(raw.based_on.get_ref())).ok_or_else(|| {
@@ -449,242 +375,28 @@ fn parse(id: TargetId, text: &str) -> Result<TargetRules, Problem> {
             "Set based_on to \"cs\" or \"vanilla\".".into(),
         )
     })?;
-    let legacy_only = !raw.dx10_header.get_ref();
-    if legacy_only && base == Target::Cs {
-        return Err(at(raw.dx10_header.span(), "Set dx10_header = true for cs because PBR colour needs an sRGB tag, or set based_on = \"vanilla\".".into()));
-    }
-    let formats = raw.formats;
-    let allow_span = formats.allow.span();
-    let mut allow = BTreeSet::new();
-    for item in formats.allow.get_ref() {
-        let format = format_name(item.get_ref()).map_err(|e| at(item.span(), e))?;
-        if legacy_only && format.is_hdr() {
-            return Err(at(item.span(), format!(
-                "Remove {} from allow and keep a vanilla format such as rgba8. HDR needs both based_on = \"cs\" and dx10_header = true.", format.id()
-            )));
+    let newest_format = match raw.newest_format.get_ref().as_str() {
+        "bc3" if base == Target::Cs => return Err(at(
+            raw.newest_format.span(),
+            "Use bc5 or bc7 for cs. PBR colour needs an sRGB tag, which requires a DX10 header."
+                .into(),
+        )),
+        "bc3" => NewestFormat::Bc3,
+        "bc5" => NewestFormat::Bc5,
+        "bc7" => NewestFormat::Bc7,
+        _ => {
+            return Err(at(
+                raw.newest_format.span(),
+                "Set newest_format to \"bc3\", \"bc5\" or \"bc7\".".into(),
+            ))
         }
-        if legacy_only && !has_legacy_header(format) {
-            return Err(at(item.span(), format!("Remove {} from allow or set dx10_header = true. This format needs a DX10 header.", format.id())));
-        }
-        allow.insert(format);
-    }
-    if allow.is_empty() {
-        return Err(at(allow_span, "Add at least one format to allow.".into()));
-    }
-    let mut replace = BTreeMap::new();
-    let mut bad_alpha = None;
-    for (key, value) in &formats.replace {
-        let from = format_name(key.get_ref()).map_err(|e| at(key.span(), e))?;
-        let destination = |name: &str, span: std::ops::Range<usize>| {
-            let f = format_name(name).map_err(|e| at(span.clone(), e))?;
-            if !allow.contains(&f) {
-                return Err(at(
-                    span,
-                    format!(
-                        "Replace {} with a format from allow. It does not include {name}.",
-                        from.id()
-                    ),
-                ));
-            }
-            Ok(f)
-        };
-        let swap = match value.get_ref() {
-            Replacement::One(name) => Swap::One(destination(name, value.span())?),
-            Replacement::Pair(pair) => {
-                let opaque = destination(pair.opaque.get_ref(), pair.opaque.span())?;
-                let alpha = destination(pair.alpha.get_ref(), pair.alpha.span())?;
-                if !full_alpha(alpha) {
-                    bad_alpha.get_or_insert(&pair.alpha);
-                }
-                Swap::ByAlpha { opaque, alpha }
-            }
-        };
-        replace.insert(from, swap);
-    }
-    let rules = TargetRules {
+    };
+    Ok(TargetRules {
         id,
         name: raw.name.into_inner(),
         base,
-        legacy_only,
-        allow,
-        replace,
-    };
-    // A used pair can require a single replacement instead (gray). Check unused pairs last.
-    check_presets(&rules, &formats).map_err(|(span, reason)| at(span, reason))?;
-    if let Some(alpha) = bad_alpha {
-        return Err(at(
-            alpha.span(),
-            format!(
-                "Replace {} in alpha with a format that stores full alpha.",
-                alpha.get_ref()
-            ),
-        ));
-    }
-    Ok(rules)
-}
-
-// No embedded preset sets cubemap.style. Analysis, shader defaults and storage
-// changes depend on a particular texture and are outside the preset chain.
-fn preset_formats<'a>(
-    chain: &'a [&'a presets::PresetFile],
-    st: Subtype,
-) -> impl Iterator<Item = Format> + 'a {
-    let table = PresetRegistry::tables_of(chain, st)
-        .filter_map(|t| t.patch.get("format"))
-        .last();
-    // A rule restricted by path, depth or source alpha can still match some texture.
-    let overrides = chain
-        .iter()
-        .flat_map(|p| &p.rules)
-        .filter(move |r| {
-            r.subtype.is_none_or(|s| s == st)
-                && (r.matcher.subtypes.is_empty() || r.matcher.subtypes.contains(&st))
-        })
-        .filter_map(|r| r.overrides.get("format"));
-    table
-        .into_iter()
-        .chain(overrides)
-        .map(|v| Format::deserialize(v).expect("checked built-in format"))
-}
-
-fn check_presets(
-    rules: &TargetRules,
-    formats: &Formats,
-) -> Result<(), (std::ops::Range<usize>, String)> {
-    let registry = presets::embedded();
-    let chains: Vec<_> = registry
-        .selectable()
-        .iter()
-        .map(|p| registry.chain(&p.id).expect("embedded preset chain"))
-        .filter(|chain| {
-            chain
-                .iter()
-                .rev()
-                .find_map(|p| p.target)
-                .is_none_or(|t| t == rules.base)
-        })
-        .collect();
-
-    // One replacement applies to every preset and type that asks for the source.
-    // A repair for the first failure must work for the others too.
-    let mut types = Vec::new();
-    for st in Subtype::ALL {
-        let legal: BTreeSet<_> = allowed_encodings(st, rules.base)
-            .into_iter()
-            .map(|(f, _)| f)
-            .collect();
-        if rules.allow.is_disjoint(&legal) {
-            continue; // No legal output makes this type unavailable (e.g. complex_grass).
-        }
-        let sources: Vec<_> = chains
-            .iter()
-            .flat_map(|chain| preset_formats(chain, st))
-            .collect();
-        types.push((st, legal, sources));
-    }
-    if types.is_empty() {
-        let first = &formats.allow.get_ref()[0]; // Empty lists are refused before the preset check.
-        let base = match rules.base {
-            Target::Cs => "cs",
-            Target::Vanilla => "vanilla",
-        };
-        return Err((first.span(), format!(
-            "No texture type can use {} or any other format listed in allow under {base}. Change allow to include formats supported by {base}.",
-            first.get_ref()
-        )));
-    }
-
-    let repair = |from: Format| {
-        let fits = |f: &Format| {
-            types
-                .iter()
-                .filter(|(_, _, sources)| sources.contains(&from))
-                .all(|(_, legal, _)| {
-                    legal.contains(f)
-                        && (!full_alpha(from) || !legal.contains(&from) || full_alpha(*f))
-                })
-        };
-        let source = from.id();
-        // A legal encoding may still discard colour or a second data channel.
-        use Format::*;
-        let order: &[Format] = match from {
-            Bc1 => &[Bc1, Bc7, Rgba8, Rgb8, Bc3],
-            Bc4 => &[Bc4, R8, L16, Bc7, Rgba8, Bc5, Bc3, Rgb8, Bc1],
-            Bc5 => &[Bc5, Rg8, Bc7, Rgba8, Rgb8, Bc3, Bc1],
-            Bc6hUf16 => &[Bc6hUf16, Rgba16f, Bc7, Rgba8, Bc3, Rgb8, Bc1],
-            Bc7 => &[Bc7, Bc3, Rgba8],
-            _ => std::slice::from_ref(&from),
-        };
-        let Some(choice) = order
-            .iter()
-            .copied()
-            .filter(|&f| !rules.legacy_only || has_legacy_header(f))
-            .filter(fits)
-            .min_by_key(|f| !rules.allow.contains(f))
-        else {
-            return format!("Check which types use {source} and change allow to support them.");
-        };
-        if choice == from {
-            return format!("Add {source} to allow instead of replacing it.");
-        }
-        let edit = format!("{source} = \"{}\"", choice.id());
-        if rules.allow.contains(&choice) {
-            format!("Use {edit} under [formats.replace].")
-        } else {
-            format!(
-                "Add {} to allow and use {edit} under [formats.replace].",
-                choice.id()
-            )
-        }
-    };
-    for (st, legal, sources) in &types {
-        for &from in sources {
-            if rules.allow.contains(&from) {
-                continue;
-            }
-            let name = st.id();
-            let source = from.id();
-            let needs_alpha = full_alpha(from) && legal.contains(&from);
-            let check = |f: Format, alpha: bool| {
-                if legal.contains(&f) && (!alpha || full_alpha(f)) {
-                    return Ok(());
-                }
-                let need = if alpha && needs_alpha && !full_alpha(f) {
-                    " Keep the full alpha channel."
-                } else {
-                    ""
-                };
-                let fix = repair(from);
-                let value = &formats.replace[source];
-                let span = match value.get_ref() {
-                    Replacement::One(_) => value.span(),
-                    Replacement::Pair(pair) if alpha => pair.alpha.span(),
-                    Replacement::Pair(pair) => pair.opaque.span(),
-                };
-                Err((
-                    span,
-                    format!("{} cannot replace {source} for {name}.{need} {fix}", f.id()),
-                ))
-            };
-            match rules.replace.get(&from) {
-                None => {
-                    return Err((
-                        formats.allow.span(),
-                        format!(
-                            "A built-in preset uses {source} for {name}. {}",
-                            repair(from)
-                        ),
-                    ))
-                }
-                Some(&Swap::One(f)) => check(f, needs_alpha)?,
-                Some(&Swap::ByAlpha { opaque, alpha }) => {
-                    check(opaque, false)?;
-                    check(alpha, true)?;
-                }
-            }
-        }
-    }
-    Ok(())
+        newest_format,
+    })
 }
 
 #[cfg(test)]

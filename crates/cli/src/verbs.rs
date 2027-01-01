@@ -29,7 +29,7 @@ use engine::reports::{
 };
 use engine::schemas::SchemaKind;
 use engine::suggest::{suggest, SuggestContext};
-use engine::target_file::{Chosen, TargetId, TargetRules};
+use engine::target_file::{Chosen, NewestFormat, TargetId, TargetRules};
 use engine::validate::alpha::alpha_stats;
 use engine::validate::{validate, ValidationReport, ValidationSummary};
 use serde_json::{json, Value};
@@ -828,6 +828,8 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
     if let Some(r) = rules {
         say(json, format!("Target {} ({})", r.name, r.id.as_str()));
     }
+    // At bc7 the base also decides which third-party formats it can judge.
+    let rules = rules.filter(|r| r.newest_format != NewestFormat::Bc7);
     // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
     let reg = Engine::new()?.registry().clone();
@@ -931,34 +933,34 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                 DdsPixelFormat::Rgba8 { .. } if file.dx10.is_none() => Some(Format::Rgba8),
                 other => other.as_format().map(|(f, _)| f),
             };
-            let problem =
-                if availability_with(target, st, rules) != Availability::Available {
-                    Some(Warning::new(
-                        Code::CfgUnavailable,
-                        format!(
-                            "{} is unavailable under {}. Choose another type or target.",
-                            st.id(),
-                            r.name
-                        ),
-                    ))
-                } else if format.is_none_or(|f| !r.allow.contains(&f))
-                    || r.legacy_only && file.dx10.is_some()
-                {
-                    let header = if r.legacy_only {
-                        " with a legacy header"
-                    } else {
-                        ""
-                    };
-                    Some(Warning::new(
-                        Code::FmtTargetForbids,
-                        format!(
-                    "{} needs one of these formats{header}: {}. Export this file again for {}.",
-                    r.name, r.formats_for(st), r.name
-                ),
-                    ))
+            let problem = if availability_with(target, st, rules) != Availability::Available {
+                Some(Warning::new(
+                    Code::CfgUnavailable,
+                    format!(
+                        "{} is unavailable under {}. Choose another type or target.",
+                        st.id(),
+                        r.name
+                    ),
+                ))
+            } else if format.is_none_or(|f| !r.allows(f)) || r.legacy_only() && file.dx10.is_some()
+            {
+                let header = if r.legacy_only() {
+                    " with a legacy header"
                 } else {
-                    None
+                    ""
                 };
+                Some(Warning::new(
+                    Code::FmtTargetForbids,
+                    format!(
+                        "{} needs one of these formats{header}: {}. Export this file again for {}.",
+                        r.name,
+                        r.formats_for(st),
+                        r.name
+                    ),
+                ))
+            } else {
+                None
+            };
             if let Some(w) = problem {
                 if !judged {
                     judged = true;
@@ -1176,7 +1178,7 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
                         )));
                     }
                     r.apply_preset(&mut profile);
-                    if !r.allow.contains(&profile.format) {
+                    if !r.allows(profile.format) {
                         return Err(EngineError::Config(format!("Choose a preset with a format that {} supports for {}. Allowed formats: {}",r.name,st.id(),r.formats_for(st))));
                     }
                 }
@@ -1255,9 +1257,6 @@ fn alias_list(aliases: &BTreeMap<String, String>) -> Option<String> {
 pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
     use engine::cube::marker::{alpha_of, write_marker, MarkerOverwrite};
     if let Some(Chosen::Custom(r)) = standalone_target(a.target.as_ref())? {
-        if !r.allow.contains(&Format::Rgba8) {
-            return Err(EngineError::Config(format!("The cubemap marker needs rgba8. Choose a target that allows rgba8 or omit the marker for {}.",r.name)));
-        }
         out!("Target {} ({})", r.name, r.id.as_str());
     }
     let alpha = alpha_of(a.roughness).map_err(EngineError::Usage)?;

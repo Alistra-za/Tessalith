@@ -1,12 +1,4 @@
 schema_version = 1
 name = "Classic Skyrim"
 based_on = "vanilla"
-dx10_header = false
-
-[formats]
-allow = ["bc1", "bc3", "rgba8", "rgb8", "r8"]
-
-[formats.replace]
-bc7 = { opaque = "bc1", alpha = "bc3" }
-bc5 = "bc1"
-bc4 = "r8"
+newest_format = "bc3"

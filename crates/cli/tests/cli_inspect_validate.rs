@@ -1576,13 +1576,7 @@ fn custom_validator(root: &Path) -> PathBuf {
         r#"schema_version=1
 name="Test"
 based_on="vanilla"
-dx10_header=false
-[formats]
-allow=["bc1","bc3","rgba8","r8"]
-[formats.replace]
-bc7={opaque="bc1",alpha="bc3"}
-bc4="r8"
-bc5="bc1"
+newest_format="bc3"
 "#,
     )
     .unwrap();
@@ -1613,6 +1607,31 @@ fn a_target_refusal_is_a_judgement_even_for_third_party_formats() {
             assert_eq!(v["passed"], false);
         }
     }
+}
+
+#[test]
+fn bc7_leaves_third_party_formats_to_the_base_validator() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = custom_validator(d.path());
+    let path = d.path().join("targets/test.toml");
+    let file = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path, file.replace("bc3", "bc7")).unwrap();
+    let bc2 = bc2_file(d.path(), "stone.dds", false);
+    let o = std::process::Command::new(&exe)
+        .args([
+            "validate",
+            "--target",
+            "test",
+            "--subtype",
+            "diffuse",
+            "--json",
+        ])
+        .arg(bc2)
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0, "{}", text(&o.stdout));
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(report["judged"], false);
 }
 
 #[test]

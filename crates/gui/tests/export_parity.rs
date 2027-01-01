@@ -56,13 +56,7 @@ fn named_target_commands_use_the_installation_and_never_fall_back() {
     let rules = r#"schema_version=1
 name='Old Game'
 based_on='vanilla'
-dx10_header=false
-[formats]
-allow=['bc1','bc3','r8']
-[formats.replace]
-bc7={opaque='bc1',alpha='bc3'}
-bc5='bc1'
-bc4='r8'
+newest_format='bc3'
 "#;
     std::fs::write(&path, rules).unwrap();
     let run = |args: &[&str]| {
@@ -138,10 +132,10 @@ bc4='r8'
         "Trial"
     );
     let (code, out, err) = run(&["cubemap-marker", "-o", "marker.dds", "--target", "trial"]);
-    assert_eq!(code, 2, "{out}{err}");
-    assert!(
-        err.to_lowercase().contains("rgba8") && !root.join("marker.dds").exists(),
-        "{err}"
+    assert_eq!(code, 0, "{out}{err}");
+    assert_eq!(
+        std::fs::metadata(root.join("marker.dds")).unwrap().len(),
+        152
     );
     let (code, out, err) = run(&["status", ".", "--json"]);
     assert_eq!(code, 0, "{out}{err}");

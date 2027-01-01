@@ -29,34 +29,26 @@ Open the `targets` folder beside `sdc.exe`. Copy `classic-skyrim.toml` to `my-ga
 schema_version = 1
 name = "Classic Skyrim"
 based_on = "vanilla"
-dx10_header = false
-
-[formats]
-allow = ["bc1", "bc3", "rgba8", "rgb8", "r8"]
-
-[formats.replace]
-bc7 = { opaque = "bc1", alpha = "bc3" }
-bc5 = "bc1"
-bc4 = "r8"
+newest_format = "bc3"
 ```
 
-- Keep `schema_version = 1`. Give `name` some text to show in reports. The file name without `.toml` is the id. Use a plain Windows name. Case doesn't count, so `My-Game` clashes with `my-game`. Both `cs` and `vanilla` are reserved.
-- `based_on` picks the types, shaders and presets of `vanilla` or `cs`. A preset that names a target must name that base.
-- `dx10_header = false` asks for legacy headers only. Use `vanilla` and leave out `bc7`, `bc6h_uf16`, `rgba16f` and `rg8`. With `true`, DX10 headers are allowed. Community Shaders needs them for sRGB.
+Keep all four keys. Give `name` a display name and set `based_on` to `vanilla` or `cs`. Use a preset for that base. Choose the newest block format your game reads. <!-- D:XE3 -->
 
-### Choose formats and replacements
+| `newest_format` | What the game can read |
+|---|---|
+| `"bc3"` | BC1, BC3, RGBA8, RGB8 and R8 as L8. Legacy headers only. |
+| `"bc5"` | All of those plus BC4, BC5, L16, RG8 and RGBA16F. DX10 headers are allowed. |
+| `"bc7"` | Every format the base supports, including BC7 and, for `cs`, BC6H. |
 
-- Under `[formats]`, list the [formats](Project-Config-Fields.md#format-and-size) the game can read in `allow`. At least one type must have a usable format left. A type with none left is unavailable. Classic Skyrim rules out complex grass because it needs BC7.
-- Under `[formats.replace]`, give each excluded format that a built-in preset can pick for an available type a replacement from `allow`. It must work for every such type. Here BC4 becomes L8, which keeps all eight bits of a grey map. BC5 becomes BC1.
-- To split the choice by alpha, give both `opaque` and `alpha`. Here BC7 becomes BC1 when the export drops alpha and BC3 when it keeps it, even for data like gloss. The `alpha` choice must keep full alpha. A single replacement must do that too if the type can use the original format with full alpha. One bit in BC1 won't do. <!-- D:XE3,XE4 -->
+Community Shaders needs `"bc5"` or `"bc7"` because PBR colour needs an sRGB tag in a DX10 header. Complex grass needs BC7. <!-- D:XE4 -->
 
-If you see blocks on a smooth normal map, try `format = "rgba8"` just for that file.
+If a preset asks for a newer format, Tessalith chooses one the type can use. For example, Classic Skyrim gets BC1 in place of BC7 when the export drops alpha and BC3 when it keeps alpha. If a smooth normal looks blocky, try `format = "rgba8"` for that file. <!-- D:XE6 -->
 
-Leave out `[formats.replace]` if nothing needs replacing. A missing required key, an unknown key or a bad value makes the whole file unusable. If you select a missing or broken target, `sdc` stops before writing anything.
+A format or header you set by hand above the limit blocks that texture. Remove the setting or pick an allowed value. `--allow` can't lift this block. <!-- D:XE7 -->
 
-Replacements also apply to your own presets. If one asks for a forbidden format with no replacement, that texture fails. A forbidden format or DX10 header you picked by hand in either config, on a texture or with `--set` also stops that texture. Remove the setting to use the preset or pick an allowed value. `--allow` can't lift the restriction. <!-- D:XE6,XE7 -->
+Use a unique Windows file name. Case doesn't count and `cs` and `vanilla` are reserved. A missing, extra or invalid setting breaks the whole file. If you select a missing or broken target, `sdc` stops before writing anything.
 
-Use `sdc` for custom targets. The window can't plan or export them. You can't use **Also export** or define groups or texture types in a target file. A cubemap marker needs `rgba8`. <!-- D:XE8,XE14 -->
+Use `sdc` for custom targets. The window can't plan or export them. You can't use **Also export** or define groups or texture types. <!-- D:XE8,XE14 -->
 
 ## Built-in presets
 

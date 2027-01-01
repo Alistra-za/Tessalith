@@ -1480,7 +1480,7 @@ Cube sources, layouts and `cubemap.*` keys are on [Cubemaps](Cubemaps.md). On th
 
 ### sdc cubemap-marker
 
-The marker needs `rgba8`. Pass `--target` to check that your target allows it. Without the flag the marker has no target. <!-- D:XE8 -->
+Every target accepts the marker's legacy RGBA8 format. With `--target`, `sdc` checks that the target loads. Without it the marker has no target. <!-- D:XE8 -->
 
 ```text
 sdc cubemap-marker [--target <id>] [--color <R,G,B>] [--roughness <0..1>] -o <file.dds>

@@ -3428,9 +3428,6 @@ ARCHIVED (wording before the edit; superseded in part by Note NP, 2026-12-08)
 ARCHIVED (wording before the edit; superseded in part by Note NR, 2026-12-13)
 - **NH2 Restrictions.** A direct landscape diffuse BC1 request is still refused (T2/T3), while a BC3 request with `remove` can store BC1. Complex grass stays subject to BC7 UNORM and Gray to BC4/R8. Tag, header and independent validation rules still apply. Empty `data` alpha (FM39), RGBA8 and BC7 keep their rules.
 
-ARCHIVED (wording before the edit; superseded in part by Note XE11, 2026-12-31)
-- **NH1 Storage and request.** The owner said "even with force it should resolve to bc1" and "Its not really a change in format, bc1 is literally the bc3 rgb portion, its just saving 50% vram." Once per resolved profile, after the format and alpha layers, BC3 with `alpha.policy = "remove"` stores as BC1 with `encoder.bc1_alpha = false`, including virtual resolutions. The planner records `format_requested = "bc3"` in the resolved profile and its hash, keeping the authored request and its provenance.
-
 ## Note IP — BC5 for pbr_normal under cs (owner, 2026-12-07)
 
 ARCHIVED (wording before the edit; superseded in part by Note TU, 2026-12-29)

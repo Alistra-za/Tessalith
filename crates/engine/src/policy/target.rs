@@ -1,15 +1,12 @@
 //! File limits over the base target (Note XE).
 use super::*;
-use crate::target_file::Swap;
 
 /// Keep the base's fallbacks. A supported type with no legal output left has no fallback.
 pub fn availability_with(base: Target, st: Subtype, rules: Option<&TargetRules>) -> Availability {
     let available = availability(base, st);
     if let Some(r) = rules {
         if available == Availability::Available
-            && !encoding_pairs(st, base)
-                .iter()
-                .any(|(f, _)| r.allow.contains(f))
+            && !encoding_pairs(st, base).iter().any(|(f, _)| r.allows(*f))
         {
             return Availability::Unavailable { fallback: None };
         }
@@ -20,14 +17,7 @@ pub fn availability_with(base: Target, st: Subtype, rules: Option<&TargetRules>)
 impl ResolveCtx<'_> {
     /// An automatic format must not displace a usable preset with a forbidden choice.
     pub(super) fn allows_format(&self, format: Format) -> bool {
-        self.rules.is_none_or(|r| r.allow.contains(&format))
-    }
-
-    pub(super) fn resolve_storage(&self, p: &mut Profile) -> Option<bool> {
-        if p.format == Format::Bc3 && !self.allows_format(Format::Bc1) {
-            return None;
-        }
-        resolve_bc3_storage(p)
+        self.rules.is_none_or(|r| r.allows(format))
     }
 
     /// Even a failed recipe or a packing input can be displayed in the plan.
@@ -51,6 +41,22 @@ fn by_hand(from: Option<&Provenance>, preset_rule: bool) -> bool {
     }
 }
 
+// Preserve HDR where the base can write it. Only one-channel requests may
+// shrink to L8. BC1 has room for RGB but cannot carry a full alpha channel.
+fn replacement(rules: &TargetRules, p: &Profile) -> Option<(Format, ColorTag)> {
+    use Format::*;
+    let legal = encoding_pairs(p.subtype, p.target);
+    [Rgba16f, R8, Bc1, Bc3, Rgba8]
+        .into_iter()
+        .filter(|&f| {
+            rules.allows(f)
+                && (f != Rgba16f || p.format.is_hdr())
+                && (f != R8 || matches!(p.format, Bc4 | L16))
+                && (p.alpha.policy == AlphaPolicy::Remove || matches!(f, Bc3 | Rgba8 | Rgba16f))
+        })
+        .find_map(|f| legal.iter().copied().find(|&(fmt, _)| fmt == f))
+}
+
 pub(super) fn apply_rules(
     rules: &TargetRules,
     p: &mut Profile,
@@ -58,31 +64,17 @@ pub(super) fn apply_rules(
     preset: PresetFields,
 ) -> Option<(Format, Format)> {
     let asked = p.format;
-    let mut replacement = None;
-    if !rules.allow.contains(&asked) && !by_hand(prov.get("format"), preset.format) {
-        if let Some(swap) = rules.replace.get(&asked) {
-            p.format = match *swap {
-                Swap::One(f) => f,
-                Swap::ByAlpha { opaque, alpha } => {
-                    if p.alpha.policy == AlphaPolicy::Remove {
-                        opaque
-                    } else {
-                        alpha
-                    }
-                }
-            };
-            replacement = Some((asked, p.format));
+    let mut changed = None;
+    if !rules.allows(asked) && !by_hand(prov.get("format"), preset.format) {
+        if let Some((format, tag)) = replacement(rules, p) {
+            p.format = format;
+            changed = Some((asked, format));
             if asked.is_hdr() != p.format.is_hdr() && !by_hand(prov.get(TAG_KEY), preset.tag) {
-                if let Some((_, tag)) = encoding_pairs(p.subtype, p.target)
-                    .iter()
-                    .find(|(f, _)| *f == p.format)
-                {
-                    p.color.tag = *tag;
-                }
+                p.color.tag = tag;
             }
         }
     }
-    if rules.legacy_only {
+    if rules.legacy_only() {
         if p.header == HeaderForm::Dx10 && !by_hand(prov.get("header"), preset.header) {
             p.header = HeaderForm::Auto;
         }
@@ -93,7 +85,7 @@ pub(super) fn apply_rules(
             p.header = HeaderForm::Legacy;
         }
     }
-    replacement
+    changed
 }
 
 fn has_field(value: &Value, field: &str) -> bool {
@@ -217,11 +209,8 @@ pub(super) fn judge(
     preset: PresetFields,
     warnings: &mut Vec<Warning>,
 ) {
-    // A forbidden BC3 request cannot be hidden by BC1 storage. Conversely an
-    // allowed BC3 request must not write BC1 if the target excludes it.
-    let asked = p.format_requested.unwrap_or(p.format);
-    let bad_format = !rules.allow.contains(&asked) || !rules.allow.contains(&p.format);
-    let bad_header = rules.legacy_only
+    let bad_format = !rules.allows(p.format);
+    let bad_header = rules.legacy_only()
         && (p.header == HeaderForm::Dx10
             || resolve_header(p.format, p.srgb_tag(), p.header) != ResolvedHeader::Legacy);
     if !bad_format && !bad_header {
@@ -240,15 +229,10 @@ pub(super) fn judge(
         ));
     };
     if bad_format {
-        let storage = if asked != p.format {
-            " (stored as bc1 with alpha removed)"
-        } else {
-            ""
-        };
         reject(
             "format",
             preset.format,
-            format!("format = {}{storage}. Choose another format", asked.id()),
+            format!("format = {}. Choose another format", p.format.id()),
         );
     }
     if bad_header && p.header == HeaderForm::Dx10 {
@@ -271,9 +255,7 @@ impl TargetRules {
     pub fn apply_preset(&self, p: &mut Profile) {
         let prov = BTreeMap::new();
         let replacement = apply_rules(self, p, &prov, PresetFields::default());
-        if self.allow.contains(&p.format) && self.allow.contains(&Format::Bc1) {
-            resolve_bc3_storage(p);
-        }
+        resolve_bc3_storage(p);
         if replacement.is_some() {
             reset_unused_encoder_fields(p, &prov, &[]);
         }
@@ -303,47 +285,11 @@ impl TargetRules {
     /// Format names for an error on an available type.
     pub fn formats_for(&self, st: Subtype) -> String {
         let pairs = encoding_pairs(st, self.base);
-        self.allow
-            .iter()
-            .filter(|f| pairs.iter().any(|(fmt, _)| fmt == *f))
+        Format::ALL
+            .into_iter()
+            .filter(|f| self.allows(*f) && pairs.iter().any(|(fmt, _)| fmt == f))
             .map(|f| f.id())
             .collect::<Vec<_>>()
             .join(", ")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn opaque_placeholder_respects_the_bc1_limit() {
-        let rules = TargetRules {
-            id: "test".parse().unwrap(),
-            name: "Test".into(),
-            base: Target::Vanilla,
-            legacy_only: true,
-            allow: [Format::Bc3].into(),
-            replace: [(Format::Bc7, Swap::One(Format::Bc3))].into(),
-        };
-        let ctx = ResolveCtx {
-            rules: Some(&rules),
-            target: rules.base,
-            registry: &PresetRegistry::builtin().unwrap(),
-            preset: "vanilla-quality",
-            user_config: None,
-            project_config: None,
-            overrides: &[],
-            accept: AcceptSuggestions::High,
-            allow: &BTreeSet::new(),
-            files: &crate::overrides::NO_FILE_SCOPES,
-            shaders: &NO_SHADERS,
-            mesh_alpha: &NO_MESH_ALPHA,
-            edge_evidence: &NO_EDGE_EVIDENCE,
-            export: std::path::Path::new(""),
-        };
-        let p = ctx.placeholder(Subtype::Diffuse);
-        assert_eq!(p.format, Format::Bc3);
-        assert_eq!(p.format_requested, None);
     }
 }

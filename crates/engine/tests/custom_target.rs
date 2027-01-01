@@ -16,13 +16,7 @@ use plan_events::plan_events as plan;
 const LIMIT: &str = r#"schema_version = 1
 name = "Test"
 based_on = "vanilla"
-dx10_header = false
-[formats]
-allow = ["bc1", "bc3", "rgba8", "rgb8", "r8"]
-[formats.replace]
-bc7 = { opaque = "bc1", alpha = "bc3" }
-bc5 = "bc1"
-bc4 = "r8"
+newest_format = "bc3"
 "#;
 
 fn request(d: &Path, rules: &str, sets: &[&str]) -> BatchRequest {
@@ -43,6 +37,152 @@ fn png(d: &Path, name: &str) {
     ImageBuffer::from_pixel(64, 64, Rgba([128u8, 128, 255, 255]))
         .save(p)
         .unwrap();
+}
+
+// Exercise the real resolver, including the high-depth rules of cs-max.
+fn type_project(d: &Path, base: Target, level: &str) -> BatchRequest {
+    use engine::policy::{availability, Availability};
+    let file = match base {
+        Target::Vanilla => LIMIT.replace("bc3", level),
+        Target::Cs => CS.replace("bc5", level),
+    };
+    let mut r = request(d, &file, &[]);
+    for st in Subtype::ALL {
+        if availability(base, st) != Availability::Available {
+            continue;
+        }
+        let name = format!("sample{}.png", st.id().replace('_', ""));
+        let path = d.join("in/textures").join(&name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let (w, h) = match st {
+            Subtype::ComplexGrass => (64, 128),
+            Subtype::Cubemap => (384, 64),
+            _ => (64, 64),
+        };
+        ImageBuffer::from_fn(w, h, |x, y| {
+            Rgba([32000u16 + (x * 4) as u16, 33000 + y as u16, 63400, 65535])
+        })
+        .save(path)
+        .unwrap();
+        r.overrides
+            .push(parse_set(&format!("file:**/{name}.subtype={}", st.id())).unwrap());
+    }
+    r
+}
+
+#[test]
+fn every_preset_job_has_a_legal_encoding_or_an_unavailable_type() {
+    use engine::policy::{allowed_encodings, availability_with, Availability};
+    use Format::*;
+    let reg = engine::presets::PresetRegistry::builtin().unwrap();
+    for base in [Target::Cs, Target::Vanilla] {
+        for level in ["bc3", "bc5", "bc7"] {
+            if base == Target::Cs && level == "bc3" {
+                continue;
+            }
+            let dir = tempfile::tempdir().unwrap();
+            let mut r = type_project(dir.path(), base, level);
+            for preset in reg
+                .selectable()
+                .into_iter()
+                .filter(|p| p.target.is_none_or(|t| t == base))
+            {
+                r.preset = Some(preset.id.clone());
+                let (p, _) = plan(r.clone());
+                assert_eq!(p.jobs.len(), r.overrides.len(), "{:?}", p.failed);
+                let rules = p.rules.as_deref().unwrap();
+                for st in Subtype::ALL {
+                    let legal = allowed_encodings(st, base);
+                    let valid: Vec<_> = legal
+                        .iter()
+                        .copied()
+                        .filter(|(f, _)| rules.allows(*f))
+                        .collect();
+                    assert_eq!(
+                        availability_with(base, st, Some(rules)) == Availability::Available,
+                        !valid.is_empty()
+                    );
+                    if legal.is_empty() {
+                        continue;
+                    }
+                    let j = job(&p, &format!("sample{}.dds", st.id().replace('_', "")));
+                    let info = || {
+                        format!(
+                            "{base:?} {level} {} {st:?}: {:?} {:?}",
+                            preset.id, j.status, j.warnings
+                        )
+                    };
+                    if valid.is_empty() {
+                        assert!(
+                            matches!(j.status, JobStatus::Blocked { .. })
+                                && j.warnings
+                                    .iter()
+                                    .any(|w| w.code.as_str() == "CFG-UNAVAILABLE"),
+                            "{}",
+                            info()
+                        );
+                        continue;
+                    }
+                    assert_eq!(j.profile.subtype, st);
+                    assert_eq!(j.status, JobStatus::Ready, "{}", info());
+                    assert!(
+                        valid.contains(&(j.profile.format, j.profile.color.tag)),
+                        "{}",
+                        info()
+                    );
+                    if let Some((from, to)) = j.target_replacement {
+                        let expected = match from {
+                            Bc4 => R8,
+                            Bc5 => Bc1,
+                            Bc6hUf16 if valid.iter().any(|(f, _)| *f == Rgba16f) => Rgba16f,
+                            Bc7 if st == Subtype::HairNormalFlow => Rgba8,
+                            Bc7 | Bc6hUf16 if j.profile.alpha.policy == AlphaPolicy::Remove => Bc1,
+                            Bc7 | Bc6hUf16 => Bc3,
+                            _ => panic!("{}", info()),
+                        };
+                        assert_eq!(to, expected, "{}", info());
+                        eprintln!("{level} {} {} {from:?} -> {to:?}", preset.id, st.id());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn bc7_exports_the_same_profiles_and_bytes_as_the_base() {
+    use engine::events::{NullSink, Reporter};
+    let rep = Reporter::new(std::sync::Arc::new(NullSink), "bc7");
+    let engine = Engine::new().unwrap();
+    for base in [Target::Cs, Target::Vanilla] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut r = type_project(dir.path(), base, "bc7");
+        let (p, events) = plan(r.clone());
+        assert!(replacements(&events).is_empty());
+        r.target = Some(base.into());
+        r.set_export(dir.path().join("base"));
+        let (plain, _) = plan(r);
+        assert_eq!(p.jobs.len(), plain.jobs.len());
+        let mut paths = vec![];
+        for j in &p.jobs {
+            let other = plain.jobs.iter().find(|b| b.input == j.input).unwrap();
+            assert_eq!(
+                serde_json::to_value(&j.profile).unwrap(),
+                serde_json::to_value(&other.profile).unwrap()
+            );
+            paths.push((j.output.clone(), other.output.clone()));
+        }
+        for run in [p, plain] {
+            let summary = engine.run(run, &rep, &CancelToken::default()).unwrap();
+            assert_eq!(summary.converted as usize, paths.len(), "{summary:?}");
+        }
+        for (file, other) in paths {
+            assert!(
+                fs::read(&file).unwrap() == fs::read(other).unwrap(),
+                "{file:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -168,7 +308,7 @@ fn check(j: &ResolvedJob, format: Format, header: HeaderForm) {
 }
 
 #[test]
-fn final_alpha_selects_a_swap_and_only_one_notice_per_pair() {
+fn final_alpha_selects_a_replacement_and_only_one_notice_per_pair() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     for name in ["one.png", "two.png", "three.png"] {
@@ -183,11 +323,10 @@ fn final_alpha_selects_a_swap_and_only_one_notice_per_pair() {
     check(job(&p, "two.dds"), Format::Bc1, HeaderForm::Auto);
     check(job(&p, "three.dds"), Format::Bc3, HeaderForm::Auto);
     assert_eq!(events.iter().filter(|e| matches!(&e.kind, EventKind::Warning(w) if w.code.as_str()=="FMT-TARGET-REPLACED")).count(),2);
-    let rules = LIMIT.replace("opaque = \"bc1\"", "opaque = \"bc3\"");
     let (p, _) = plan(request(
         d,
-        &rules,
-        &["subtype=diffuse", "alpha.policy=remove"],
+        LIMIT,
+        &["subtype=diffuse", "format=bc3", "alpha.policy=remove"],
     ));
     let j = job(&p, "one.dds");
     check(j, Format::Bc1, HeaderForm::Auto);
@@ -258,27 +397,14 @@ fn legacy_only_for_formats_that_need_it() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     png(d, "stone.png");
-    let rules = LIMIT
-        .replace("\"r8\"]", "\"r8\", \"bc4\", \"bc5\"]")
-        .replace("bc5 = \"bc1\"\nbc4 = \"r8\"", "");
-    for (st, f, fmt) in [
-        ("gray", "bc4", Format::Bc4),
-        ("gray", "r8", Format::R8),
-        ("normal", "bc5", Format::Bc5),
-    ] {
-        let mut r = request(
-            d,
-            &rules,
-            &[
-                &format!("subtype={st}"),
-                &format!("format={f}"),
-                "alpha.policy=remove",
-            ],
-        );
-        r.allow.insert(engine::codes::Code::FmtBc5Normal);
-        let (p, _) = plan(r);
-        check(&p.jobs[0], fmt, HeaderForm::Legacy);
-    }
+    let (p, _) = plan(request(d, LIMIT, &["subtype=gray", "format=r8"]));
+    check(&p.jobs[0], Format::R8, HeaderForm::Legacy);
+    let (p, _) = plan(request(
+        d,
+        &LIMIT.replace("bc3", "bc5"),
+        &["subtype=gray", "format=r8"],
+    ));
+    check(&p.jobs[0], Format::R8, HeaderForm::Auto);
 }
 
 #[test]
@@ -306,14 +432,10 @@ fn hashes_follow_only_changed_profiles() {
     )
     .unwrap();
     assert_eq!(before, hashes(r.clone()));
-    fs::write(
-        d.join("targets/test.toml"),
-        LIMIT.replace("opaque = \"bc1\"", "opaque = \"rgba8\""),
-    )
-    .unwrap();
+    fs::write(d.join("targets/test.toml"), LIMIT.replace("bc3", "bc5")).unwrap();
     let after = hashes(r);
-    assert_ne!(before[0], after[0]);
-    assert_eq!(before[1], after[1]);
+    assert_eq!(before[0], after[0]);
+    assert_ne!(before[1], after[1]);
 }
 
 #[test]
@@ -357,11 +479,7 @@ fn packs_and_derived_heights_use_the_same_rules() {
 const CS: &str = r#"schema_version=1
 name="Test"
 based_on="cs"
-dx10_header=true
-[formats]
-allow=["bc1","bc3","bc4","bc6h_uf16","bc7","rgba8"]
-[formats.replace]
-bc5="bc1"
+newest_format="bc5"
 "#;
 
 #[test]
@@ -385,43 +503,23 @@ fn automatic_shader_format_does_not_claim_a_forbidden_bc4() {
 }
 
 #[test]
-fn automatic_skin_detail_keeps_bc7_when_bc5_is_forbidden() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    png(d, "detail.png");
-    let rg = CS
-        .replace("\"rgba8\"", "\"rgba8\",\"rg8\"")
-        .replace("bc5=\"bc1\"", "bc5=\"rg8\"");
-    for rules in [&rg[..], CS] {
-        let (p, events) = plan(request(d, rules, &["subtype=skin_detail"]));
-        check(job(&p, "detail.dds"), Format::Bc7, HeaderForm::Auto);
-        assert!(replacements(&events).is_empty());
-    }
-}
-
-#[test]
-fn automatic_emissive_keeps_bc6h_when_bc7_is_forbidden() {
+fn bc5_keeps_emissive_hdr_even_when_the_automatic_bc7_is_forbidden() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     png(d, "pbr/dim_g.png");
     ImageBuffer::from_pixel(64, 64, image::Rgb([15000u16, 23893, 55123]))
         .save(d.join("in/textures/pbr/lamp_g.png"))
         .unwrap();
-    let rules = CS.replace("\"bc7\",", "") + "bc7=\"rgba8\"\n";
-    let (p, events) = plan(request(d, &rules, &["subtype=pbr_emissive"]));
+    let (p, events) = plan(request(d, CS, &["subtype=pbr_emissive"]));
     let lamp = job(&p, "lamp_g.dds");
-    check(lamp, Format::Bc6hUf16, HeaderForm::Auto);
+    check(lamp, Format::Rgba16f, HeaderForm::Auto);
     assert_eq!(lamp.profile.color.tag, ColorTag::NotApplicable);
-    let dim = job(&p, "dim_g.dds");
-    assert_eq!(dim.profile.format, Format::Bc6hUf16);
-    assert!(
-        matches!(&dim.status, JobStatus::Blocked { codes } if codes.contains(&engine::codes::Code::FmtBc6hSource))
-    );
-    assert!(replacements(&events).is_empty());
+    check(job(&p, "dim_g.dds"), Format::Rgba16f, HeaderForm::Auto);
+    assert_eq!(replacements(&events).len(), 1);
 }
 
 #[test]
-fn automatic_cube_style_keeps_bc7_and_fills_the_other_fields() {
+fn automatic_cube_style_skips_forbidden_bc7_and_fills_the_other_fields() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let path = d.join("in/textures/cubemaps/room.png");
@@ -429,44 +527,33 @@ fn automatic_cube_style_keeps_bc7_and_fills_the_other_fields() {
     ImageBuffer::from_pixel(256, 192, image::Rgb([109u8, 143, 99]))
         .save(path)
         .unwrap();
-    let rules = CS
-        .replace("\"bc1\",", "")
-        .replace("bc5=\"bc1\"", "bc5=\"bc7\"\nbc1=\"bc3\"");
-    let (p, events) = plan(request(
-        d,
-        &rules,
-        &["file:**/room.png.cubemap.style=vanilla_metal"],
-    ));
+    let (p, events) = plan(request(d, LIMIT, &["file:**/room.png.cubemap.style=eye"]));
     let cube = job(&p, "room.dds");
-    check(cube, Format::Bc7, HeaderForm::Auto);
-    assert_eq!(cube.profile.cubemap.face_size, Some(32));
-    assert!(replacements(&events).is_empty());
+    check(cube, Format::Bc1, HeaderForm::Auto);
+    assert_eq!(cube.profile.cubemap.face_size, Some(256));
+    assert_eq!(replacements(&events).len(), 1);
 }
 
 #[test]
-fn shader_recheck_skips_forbidden_auto_bc5_and_bake_uses_the_resolved_normal() {
+fn shader_recheck_and_bake_use_the_resolved_normal() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     png(d, "pbr/iron_n.png");
     png(d, "pbr/iron_rmaos.png");
-    let rules = CS;
-    for (rules, f) in [
-        (rules.to_owned(), Format::Bc7),
-        (
-            rules.replace("\"bc7\",", "") + "bc7=\"rgba8\"\n",
-            Format::Rgba8,
-        ),
-    ] {
-        let (p, _) = plan(request(d, &rules, &[]));
-        check(job(&p, "iron_n.dds"), f, HeaderForm::Auto);
-        let baked = job(&p, "iron_rmaos.dds");
-        check(baked, f, HeaderForm::Auto);
-        assert_eq!(baked.bake.as_ref().unwrap().normal_profile.format, f);
-    }
+    let (p, _) = plan(request(d, CS, &[]));
+    let normal = job(&p, "iron_n.dds");
+    let baked = job(&p, "iron_rmaos.dds");
+    check(baked, Format::Bc1, HeaderForm::Auto);
+    check(normal, Format::Bc5, HeaderForm::Auto);
+    assert_eq!(normal.target_replacement, None);
+    assert_eq!(
+        baked.bake.as_ref().unwrap().normal_profile.format,
+        normal.profile.format
+    );
 }
 
 #[test]
-fn filled_alpha_changes_the_selected_arm() {
+fn filled_alpha_changes_the_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let textures = d.join("in/textures");
@@ -499,7 +586,7 @@ fn preview_and_incremental_export_follow_the_resolved_settings() {
     let mut r = request(
         d,
         LIMIT,
-        &["subtype=diffuse", "file:**/two.png.alpha.policy=data"],
+        &["subtype=diffuse", "file:**/two.png.subtype=gray"],
     );
     let rep = Reporter::new(std::sync::Arc::new(NullSink), "trial");
     let cancel = CancelToken::default();
@@ -528,11 +615,7 @@ fn preview_and_incremental_export_follow_the_resolved_settings() {
     fs::rename(d.join("targets/test.toml"), d.join("targets/other.toml")).unwrap();
     r.target = Some("other".parse().unwrap());
     assert_eq!(run(r.clone()), (0, 2));
-    fs::write(
-        d.join("targets/other.toml"),
-        LIMIT.replace("opaque = \"bc1\"", "opaque = \"rgba8\""),
-    )
-    .unwrap();
+    fs::write(d.join("targets/other.toml"), LIMIT.replace("bc3", "bc5")).unwrap();
     assert_eq!(run(r), (1, 1));
 }
 
@@ -581,7 +664,7 @@ fn also_cannot_copy_around_the_target() {
 }
 
 #[test]
-fn a_user_presets_unmapped_format_and_a_user_config_choice_both_block() {
+fn a_user_preset_yields_but_a_user_config_choice_blocks() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     png(d, "stone.png");
@@ -598,17 +681,16 @@ fn a_user_presets_unmapped_format_and_a_user_config_choice_both_block() {
         }
         let (p, _) = plan(r);
         let j = &p.jobs[0];
+        if preset {
+            check(j, Format::Bc1, HeaderForm::Auto);
+            continue;
+        }
         let w = j
             .warnings
             .iter()
             .find(|w| w.code.as_str() == "FMT-TARGET-FORBIDS")
             .unwrap();
-        assert!(
-            w.message
-                .contains(if preset { "trial" } else { "user config" }),
-            "{}",
-            w.message
-        );
+        assert!(w.message.contains("user config"), "{}", w.message);
         assert!(!engine::policy::allow_lifts(j, w.code));
     }
 }
@@ -634,57 +716,6 @@ fn a_stale_session_requires_a_full_plan_and_missing_rules_stop_it() {
 }
 
 #[test]
-fn bc3_storage_respects_the_requested_and_allowed_formats() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    png(d, "stone.png");
-    let no_bc1 = LIMIT
-        .replacen("\"bc1\", ", "", 1)
-        .replace("\"bc1\"", "\"bc3\"")
-        + "bc1 = \"bc3\"\n";
-    for sets in [
-        &["subtype=diffuse", "alpha.policy=remove"][..],
-        &["subtype=diffuse", "format=bc3", "alpha.policy=remove"],
-    ] {
-        let (p, _) = plan(request(d, &no_bc1, sets));
-        check(&p.jobs[0], Format::Bc3, HeaderForm::Auto);
-        assert_eq!(p.jobs[0].profile.format_requested, None);
-        let path = p.jobs[0].output.clone();
-        let rep =
-            engine::events::Reporter::new(std::sync::Arc::new(engine::events::NullSink), "test");
-        Engine::new()
-            .unwrap()
-            .run(p, &rep, &CancelToken::default())
-            .unwrap();
-        let dds = engine::dds::read_dds(&fs::read(path).unwrap()).unwrap();
-        assert_eq!(dds.format.as_format(), Some((Format::Bc3, false)));
-    }
-    let no_bc3 = LIMIT
-        .replace("\"bc3\", ", "")
-        .replace("alpha = \"bc3\"", "alpha = \"rgba8\"")
-        + "bc3 = \"rgba8\"\n";
-    let mut r = request(
-        d,
-        &no_bc3,
-        &["subtype=diffuse", "format=bc3", "alpha.policy=remove"],
-    );
-    r.allow.insert(engine::codes::Code::FmtTargetForbids);
-    let (p, _) = plan(r);
-    let j = &p.jobs[0];
-    assert_eq!(j.profile.format, Format::Bc1);
-    assert_eq!(j.profile.format_requested, Some(Format::Bc3));
-    assert!(j
-        .warnings
-        .iter()
-        .any(|w| w.code == engine::codes::Code::FmtTargetForbids
-            && w.message.contains("--set sets format = bc3")));
-    assert_ne!(j.status, JobStatus::Ready);
-    let mut r = request(d, &no_bc3, &["subtype=diffuse", "alpha.policy=remove"]);
-    preset_rule(d, &mut r, "trial", "format='bc3'");
-    check(&plan(r).0.jobs[0], Format::Rgba8, HeaderForm::Auto);
-}
-
-#[test]
 fn a_failed_recipe_keeps_the_targets_format_on_its_error_job() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
@@ -692,8 +723,7 @@ fn a_failed_recipe_keeps_the_targets_format_on_its_error_job() {
     ImageBuffer::from_pixel(64, 32, Rgba([200u8, 200, 200, 255]))
         .save(d.join("in/textures/iron_ao.png"))
         .unwrap();
-    let rules = CS.replace("\"bc7\",", "") + "bc7=\"rgba8\"\n";
-    let (p, _) = plan(request(d, &rules, &[]));
+    let (p, _) = plan(request(d, CS, &[]));
     let error = p
         .jobs
         .iter()
@@ -703,16 +733,16 @@ fn a_failed_recipe_keeps_the_targets_format_on_its_error_job() {
         error.warnings[0].code,
         engine::codes::Code::PackSizeMismatch
     );
-    assert_eq!(error.profile.format, Format::Rgba8);
+    assert_eq!(error.profile.format, Format::Bc3);
 }
 
-fn preset_rule(d: &Path, r: &mut BatchRequest, id: &str, fields: &str) {
+fn preset_rule(d: &Path, r: &mut BatchRequest, id: &str, base: &str, fields: &str) {
     let file = d.join(format!("{id}.toml"));
     let text = format!(
         "schema_version=1
 id='{id}'
 version='1.0.0'
-base='vanilla-quality'
+base='{base}'
 [[rules]]
 match={{glob='**/stone.png'}}
 overrides={{{fields}}}"
@@ -779,15 +809,9 @@ fn preset_rules_named_like_configs_are_still_presets() {
     png(d, "stone.png");
     for id in ["user", "project"] {
         let mut r = request(d, LIMIT, &["subtype=diffuse"]);
-        preset_rule(d, &mut r, id, "format='rg8'");
+        preset_rule(d, &mut r, id, "vanilla-quality", "format='rg8'");
         let (p, _) = plan(r);
-        let warnings = &p.jobs[0].warnings;
-        assert!(
-            warnings.iter().any(|w| w
-                .message
-                .contains(&format!("preset {id} rule 1 sets format = rg8"))),
-            "{warnings:?}"
-        );
+        check(&p.jobs[0], Format::Bc1, HeaderForm::Auto);
     }
 }
 
@@ -818,50 +842,13 @@ fn nested_tag_reports_the_subtype_table() {
 }
 
 #[test]
-fn standard_channel_weights_follow_the_colour_encoder() {
-    let dir = tempfile::tempdir().unwrap();
-    let d = dir.path();
-    png(d, "pbr/iron_rmaos.png");
-    for fmt in ["bc7", "bc3", "rgba8"] {
-        let rules = CS
-            .replacen("\"bc1\",", "", 1)
-            .replace("bc5=\"bc1\"", "bc5=\"bc7\"")
-            + &format!("bc1=\"{fmt}\"\n");
-        let mut r = request(d, &rules, &["subtype=rmaos"]);
-        r.preset = Some("cs-standard".into());
-        let (p, _) = plan(r.clone());
-        let j = job(&p, "iron_rmaos.dds");
-        assert_eq!(j.profile.format.id(), fmt);
-        assert_eq!(
-            j.profile.encoder.bc1_weights,
-            (fmt == "bc3").then_some(Bc1Weights::Channel)
-        );
-        assert!(!j
-            .warnings
-            .iter()
-            .any(|w| w.code == engine::codes::Code::EncBc1WeightsIgnored));
-        if fmt == "bc7" {
-            r.overrides
-                .push(parse_set("encoder.bc1_weights=channel").unwrap());
-            let (p, _) = plan(r);
-            let j = job(&p, "iron_rmaos.dds");
-            assert_eq!(j.profile.encoder.bc1_weights, Some(Bc1Weights::Channel));
-            assert!(j
-                .warnings
-                .iter()
-                .any(|w| w.code == engine::codes::Code::EncBc1WeightsIgnored));
-        }
-    }
-}
-
-#[test]
 fn replacement_drops_obsolete_preset_settings_but_keeps_hand_picks() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     png(d, "stone.png");
     let mut r = request(d, LIMIT, &["subtype=diffuse"]);
     let fields = "format='bc7',encoder={bc7_weights='alpha2',bc7_flat_tolerance='data',channel_guard={g=true},effort='max'}";
-    preset_rule(d, &mut r, "project", fields);
+    preset_rule(d, &mut r, "project", "vanilla-quality", fields);
     let (p, _) = plan(r.clone());
     let j = &p.jobs[0];
     check(j, Format::Bc1, HeaderForm::Auto);
@@ -926,10 +913,9 @@ fn uncompressed_replacement_drops_preset_search_and_perceptual_only() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     png(d, "stone.png");
-    let rules = LIMIT.replace("opaque = \"bc1\"", "opaque = \"rgba8\"");
-    let mut r = request(d, &rules, &["subtype=diffuse"]);
+    let mut r = request(d, CS, &["subtype=hair_normal_flow"]);
     let fields = "format='bc7',encoder={bc1_search='fast',bc45_search_radius='max',bc1_alpha=true,perceptual=true,rdo='light'}";
-    preset_rule(d, &mut r, "trial", fields);
+    preset_rule(d, &mut r, "trial", "cs-quality", fields);
     let (p, _) = plan(r.clone());
     let j = &p.jobs[0];
     check(j, Format::Rgba8, HeaderForm::Auto);
@@ -941,8 +927,8 @@ fn uncompressed_replacement_drops_preset_search_and_perceptual_only() {
     r.overrides
         .push(parse_set("encoder.perceptual=true").unwrap());
     assert!(plan(r.clone()).0.jobs[0].profile.encoder.perceptual);
-    fs::write(d.join("targets/test.toml"), LIMIT).unwrap();
-    r.overrides.pop();
+    let mut r = request(d, LIMIT, &["subtype=diffuse"]);
+    preset_rule(d, &mut r, "trial", "vanilla-quality", fields);
     let (p, _) = plan(r);
     let e = &p.jobs[0].profile.encoder;
     assert!(e.perceptual && e.bc1_alpha);

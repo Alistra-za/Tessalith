@@ -686,7 +686,9 @@ impl Engine {
                     } else {
                         rebuilds
                             && !read_as_stored
-                            && old.profile.format == Format::Bc7
+                            // Pass one may already have replaced the preset's BC7.
+                            && (old.profile.format == Format::Bc7
+                                || ctx.rules.is_some_and(|r| !r.allows(Format::Bc7)))
                             && old.profile.mips.normal_base != crate::config::NormalBase::Keep
                             && !crate::policy::field_explicit(&ctx, &old.provenance, "format")
                     }
