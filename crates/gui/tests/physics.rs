@@ -878,3 +878,43 @@ fn a_failed_scan_takes_the_picked_texture_set_off_the_moving_mesh() {
     };
     assert!(spec.txst.is_empty());
 }
+
+/// bug-261: a failed shape read takes the texture set off the mesh in motion too.
+#[test]
+fn a_failed_shape_read_takes_the_texture_set_off_the_moving_mesh() {
+    const DIRT: u32 = 0xABC;
+    let slots = esps::sub(b"TX00", &esps::zstr("dirt.dds"));
+    let set = esps::rec(b"TXST", DIRT, &[esps::edid("Dirt"), slots]);
+    let esm = esps::plugin(esp::FLAG_ESM, &[], &[esps::top(b"TXST", &[set])]);
+    let mut s = Stand::new(|put| {
+        put("..", "Game/Data/Skyrim.esm", Some(&esm));
+        put("..", "profiles/Default/plugins.txt", Some(b""));
+    });
+    let shape = s.m.shapes[0].block;
+    s.m.set_txst(shape, Some(DIRT)).unwrap();
+    s.frame(0.0);
+    s.m.open_physics();
+    s.settle();
+    rusqlite::Connection::open(s.d.path().join("scan.db"))
+        .unwrap()
+        .execute_batch("DROP TABLE shape")
+        .unwrap();
+    s.m.set_view_source(true);
+    s.frame(0.0);
+    assert!(s.m.error.is_some() && s.m.shapes.is_empty(), "premise");
+    let Some(Content::Mesh(spec)) = s.m.v3.content() else {
+        panic!("not the mesh at rest");
+    };
+    assert!(spec.txst.is_empty());
+}
+
+/// bug-261: with no texture set picked, a failed scan leaves the mesh in motion.
+#[test]
+fn a_failed_scan_leaves_an_unpicked_mesh_in_motion() {
+    let (mut s, _) = Stand::open(|_| {});
+    let e = std::io::Error::other("disk");
+    s.m.finish_scan_for_test(Err(modscan::ScanError::Io(e)));
+    s.frame(0.0);
+    assert!(s.m.physics.as_ref().is_some_and(|p| p.ready()));
+    assert!(matches!(s.m.v3.content(), Some(Content::Parsed { .. })));
+}

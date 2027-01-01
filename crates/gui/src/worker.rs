@@ -129,6 +129,8 @@ pub enum WorkerMsg {
         phase: &'static str,
     },
     /// Meshes view: the scan ended. The error keeps its kind (`PgpRunning`, `Cancelled`, a database error).
+    /// Before `Scanned`: the scan's open replaced the scan database that was there.
+    StoreReplaced,
     Scanned(Result<modscan::scan::Report, modscan::ScanError>),
     /// Meshes view 3D panel (plan B Task B8): a reply of the render thread.
     Viewport3d(crate::model::viewport3d::V3Reply),
@@ -793,7 +795,14 @@ pub fn start_scan(
             });
         };
         let result = modscan::store::Store::open_to_scan(&db).and_then(|mut store| {
-            modscan::scan::run(&source, &mut store, &cancel, &progress, &procs)
+            if store.replaced() {
+                let _ = tx.send(WorkerMsg::StoreReplaced);
+            }
+            match modscan::scan::run(&source, &mut store, &cancel, &progress, &procs) {
+                // The store is not as it was before this scan, whatever stopped it.
+                Err(modscan::ScanError::NotStarted(e)) if store.replaced() => Err(*e),
+                r => r,
+            }
         });
         let _ = tx.send(WorkerMsg::Scanned(result));
     });

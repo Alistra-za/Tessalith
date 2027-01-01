@@ -1,7 +1,7 @@
 //! The shape card's Texture set row (Note GO): the TXSTs plugins assign to the shape's 3D index, previewed in the
 //! 3D view, to check that a record's alternate textures land on the shape they were made for.
 use crate::look::Combo036 as _;
-use crate::model::meshes::txst_preview::TxstChoice;
+use crate::model::meshes::txst_preview::{TxstChoice, PICK_UNSETTLED};
 use crate::model::meshes::MeshesModel;
 use eframe::egui;
 use modscan::plugin_store::record_label;
@@ -44,7 +44,10 @@ pub fn row(ui: &mut egui::Ui, m: &MeshesModel, s: &ShapeView) -> Option<Option<u
                         }
                         for c in &choices {
                             let on = picked.is_some_and(|(f, _)| f == c.formid);
-                            let r = ui.selectable_label(on, choice_text(c));
+                            let can = m.store_settled();
+                            let choice = egui::Button::selectable(on, choice_text(c));
+                            let r = ui.add_enabled(can, choice);
+                            let r = r.on_disabled_hover_text(PICK_UNSETTLED);
                             let r = r.on_hover_ui(|ui| users(ui, m, s, c));
                             if r.clicked() {
                                 out = Some(Some(c.formid));

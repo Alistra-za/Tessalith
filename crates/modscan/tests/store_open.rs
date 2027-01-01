@@ -474,3 +474,22 @@ fn an_open_to_scan_says_whether_the_store_is_as_it_was() {
     let r = Store::open_to_scan(&db).err();
     assert!(matches!(r, Some(ScanError::Io(_))), "{r:?}");
 }
+
+/// bug-261: a scan's open says when the store that was there is gone.
+#[test]
+fn an_open_to_scan_says_when_it_replaced_a_store() {
+    use modscan::store::Store;
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("scan.db");
+    let replaced = || Store::open_to_scan(&db).unwrap().replaced();
+    assert!(!replaced(), "no file was there");
+    assert!(!replaced(), "this version's");
+    Store::open(&db)
+        .unwrap()
+        .conn()
+        .execute_batch("PRAGMA user_version = 1")
+        .unwrap();
+    assert!(replaced(), "another version's");
+    std::fs::write(&db, [7u8; 4096]).unwrap();
+    assert!(replaced(), "unreadable");
+}
