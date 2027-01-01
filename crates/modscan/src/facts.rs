@@ -2,6 +2,7 @@
 //! the files state them; what a texture or a mesh is, the caller judges (Note QK). Ask [`Store::scan_outcome`] first:
 //! after anything but a finished scan, an absent row says nothing.
 use crate::plugin_store::{swap_row, ShapeSwap, SWAP_JOINS};
+use crate::plugins::NOT_FOUND;
 use crate::store::{Store, KIND_BSA, PARSE_OK, PARSE_PARTIAL};
 use crate::ScanError;
 use rusqlite::{params, OptionalExtension};
@@ -243,8 +244,28 @@ fn number(r: &rusqlite::Row, i: usize) -> rusqlite::Result<Option<u32>> {
 }
 
 impl Store {
+    /// A read transaction for the reads that follow, until dropped; `None` inside one that is already held.
+    fn hold(&self) -> Result<Option<rusqlite::Transaction<'_>>, ScanError> {
+        Ok(match self.conn.is_autocommit() {
+            true => Some(self.conn.unchecked_transaction()?),
+            false => None,
+        })
+    }
+
+    /// Runs `read` so that all it reads is the database as its first read found it, whatever a scan in another
+    /// program writes meanwhile. Ask [`Store::scan_outcome`] and read the facts inside one call: two calls apart may
+    /// answer for two scans. Anything written inside is rolled back.
+    pub fn snapshot<T>(
+        &self,
+        read: impl FnOnce(&Store) -> Result<T, ScanError>,
+    ) -> Result<T, ScanError> {
+        let _held = self.hold()?;
+        read(self)
+    }
+
     /// How the last scan ended. Ask this before taking an absent row for an absent fact.
     pub fn scan_outcome(&self) -> Result<ScanOutcome, ScanError> {
+        let _held = self.hold()?;
         let state: Option<i64> = self
             .conn
             .query_row("SELECT state FROM scan_state", [], |r| r.get(0))
@@ -286,11 +307,12 @@ impl Store {
         Ok(())
     }
 
-    /// Takes back the "not found" of a plugin that was left out on purpose.
+    /// Takes back the "not found" of a plugin that was left out on purpose. Any other gap of that name is another
+    /// folder's copy failing, and stays.
     pub(crate) fn forget_missing_plugin(&self, name: &str) -> Result<(), ScanError> {
         self.conn.execute(
-            "DELETE FROM scan_gap WHERE kind = ?1 AND name = ?2",
-            params![MissingKind::Plugin as i64, name],
+            "DELETE FROM scan_gap WHERE kind = ?1 AND name = ?2 COLLATE NOCASE AND detail = ?3",
+            params![MissingKind::Plugin as i64, name, NOT_FOUND],
         )?;
         Ok(())
     }
@@ -375,6 +397,7 @@ impl Store {
     /// (`ARMO`) also has a row for each model of each armature it names (`via_arma`). Ask [`Store::scan_outcome`]
     /// first: empty while the plugins are unread ([`Store::plugins_unread`]), and after a folder scan.
     pub fn mesh_records(&self) -> Result<Vec<MeshRecord>, ScanError> {
+        let _held = self.hold()?;
         if self.plugins_unread()? {
             return Ok(vec![]);
         }
@@ -411,6 +434,7 @@ impl Store {
     /// `dyndolod` folders and `_lod` files are left out, and `interface` icons: LOD is judged by the folder, by the
     /// caller. Ask [`Store::scan_outcome`] first: empty while the plugins are unread.
     pub fn record_textures(&self) -> Result<Vec<RecordTexture>, ScanError> {
+        let _held = self.hold()?;
         if self.plugins_unread()? {
             return Ok(vec![]);
         }
@@ -433,6 +457,7 @@ impl Store {
     /// Which winning record names which TXST, and through what, by TXST. Alternate textures of models are
     /// [`MeshRecord::swaps`]. Ask [`Store::scan_outcome`] first: empty while the plugins are unread.
     pub fn txst_links(&self) -> Result<Vec<TxstLink>, ScanError> {
+        let _held = self.hold()?;
         if self.plugins_unread()? {
             return Ok(vec![]);
         }
@@ -479,6 +504,7 @@ impl Store {
     /// (plugin, errors one per line) of the loaded plugins that were read with errors: their records may be
     /// incomplete. A plugin the scan didn't find is in [`Store::scan_outcome`]. Empty while the plugins are unread.
     pub fn plugin_errors(&self) -> Result<Vec<(String, String)>, ScanError> {
+        let _held = self.hold()?;
         if self.plugins_unread()? {
             return Ok(vec![]);
         }

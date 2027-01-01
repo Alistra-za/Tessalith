@@ -142,7 +142,8 @@ fn unusable(f: &PbrJson) -> Vec<String> {
         [one] => out.push(format!("entry {one} is not an object")),
         more => out.push(format!("entries {} are not objects", more.join(", "))),
     }
-    if !default.is_object() && !default.is_null() {
+    // Only a PGPatcher wrapper has a `default` to be wrong: a bare array has none.
+    if f.kind == PbrKind::Patcher && !f.content.is_array() && !default.is_object() {
         out.push("`default` is not an object".into());
     }
     out

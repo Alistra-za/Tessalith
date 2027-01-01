@@ -49,6 +49,8 @@ pub(crate) fn read(rec: &mut Rec, data: &[u8], room: &mut Room) -> Result<(), us
     let kind = rec.sig;
     let edid = &mut rec.edid;
     let p = &mut rec.payload;
+    // The model each slot's alternate textures belong to; `None` after a model that is left out.
+    let mut current = [None; 7];
     each_sub(data, |sig, d| {
         if &sig == b"EDID" {
             *edid = room.keep(zstring(d));
@@ -75,7 +77,7 @@ pub(crate) fn read(rec: &mut Rec, data: &[u8], room: &mut Room) -> Result<(), us
         // Skyrim ARMO MODL is an ARMA FormID (one per armature), not a path; world models are MOD2/MOD4 (ruling F-2).
         // ARMA MODL is an additional race FormID (Note GO5).
         if &kind != b"RACE" && !(matches!(&kind, b"ARMO" | b"ARMA") && &sig == b"MODL") {
-            model(p, &sig, d, room);
+            model(p, &mut current, &sig, d, room);
         }
     })
 }
@@ -181,10 +183,19 @@ fn dds(s: &[u8]) -> bool {
     s.len() > 4 && s[s.len() - 4..].eq_ignore_ascii_case(b".dds")
 }
 
-fn model(p: &mut Payload, sig: &[u8; 4], d: &[u8], room: &mut Room) {
+fn model(
+    p: &mut Payload,
+    current: &mut [Option<usize>; 7],
+    sig: &[u8; 4],
+    d: &[u8],
+    room: &mut Room,
+) {
     for (m, s, slot) in MODELS {
+        let current = &mut current[usize::from(slot)];
         if sig == &m {
+            *current = None;
             if let Some(path) = room.keep(model_path(d)).filter(|_| room.take()) {
+                *current = Some(p.models.len());
                 p.models.push(ModelRef {
                     slot,
                     path,
@@ -194,8 +205,8 @@ fn model(p: &mut Payload, sig: &[u8; 4], d: &[u8], room: &mut Room) {
             return;
         }
         if sig == &s {
-            if let Some(r) = p.models.iter_mut().rev().find(|r| r.slot == slot) {
-                r.alt.extend(alt_textures(d, room));
+            if let Some(i) = *current {
+                p.models[i].alt.extend(alt_textures(d, room));
             }
             return;
         }

@@ -904,3 +904,49 @@ fn leaving_out_covers_the_overwrite_and_archives_and_undoes_itself() {
     assert_eq!(paths(Some("mods/Out")), (true, false, false));
     assert_eq!(paths(None), (true, true, true));
 }
+
+/// NB-28 review 2 A: the outcome and the facts read inside one snapshot belong to one scan.
+#[test]
+fn a_snapshot_holds_one_scan_across_reads() {
+    let d = fixture();
+    base_masters(&d);
+    let (s, _) = scan(&d, None);
+    let mut other = open(&d);
+    s.snapshot(|s| {
+        assert_eq!(s.scan_outcome()?, ScanOutcome::Finished);
+        other.begin_scan()?;
+        assert_eq!(s.scan_outcome()?, ScanOutcome::Finished);
+        assert!(!s.mesh_records()?.is_empty());
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.scan_outcome().unwrap(), ScanOutcome::Unfinished);
+    assert_eq!(s.mesh_records().unwrap(), []);
+}
+
+/// NB-28 review 2 D: only a plugin that no other folder provides is excused.
+#[cfg(windows)]
+#[test]
+fn a_left_out_plugin_that_another_folder_cannot_give_stays_a_gap() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = fixture();
+    base_masters(&d);
+    let (s, _) = scan(&d, Some("Out"));
+    assert_eq!(s.scan_outcome().unwrap(), ScanOutcome::Finished);
+    drop(s);
+    put(d.path(), "mods/A/OUT.esp", &plugin(0, &[], &[]));
+    let _locked = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(d.path().join("mods/A/OUT.esp"))
+        .unwrap();
+    let (s, _) = scan(&d, Some("Out"));
+    let ScanOutcome::Incomplete(gaps) = s.scan_outcome().unwrap() else {
+        panic!("finished");
+    };
+    assert!(
+        gaps.iter()
+            .any(|m| m.kind == MissingKind::Plugin && m.name.eq_ignore_ascii_case("out.esp")),
+        "{gaps:?}"
+    );
+}
