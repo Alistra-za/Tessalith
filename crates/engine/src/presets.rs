@@ -956,7 +956,43 @@ pub struct PresetTable<'a> {
     pub patch: &'a Value,
 }
 
+/// A general quality choice reaches a file-defined map. Its storage comes from the
+/// definition and the tables, rules or overrides that address the map itself.
+pub(crate) fn general_settings(st: Subtype, patch: &Value) -> std::borrow::Cow<'_, Value> {
+    let mut kept = std::borrow::Cow::Borrowed(patch);
+    if st.is_custom() {
+        for (section, keys) in [
+            ("", &["format", "color", "alpha"][..]),
+            (
+                "/encoder",
+                &["bc1_weights", "bc7_weights", "perceptual", "channel_guard"][..],
+            ),
+            ("/mips", &["variance_bake"][..]),
+        ] {
+            if let Some(table) = patch.pointer(section).and_then(Value::as_object) {
+                if keys.iter().any(|k| table.contains_key(*k)) {
+                    kept.to_mut()
+                        .pointer_mut(section)
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .retain(|key, _| !keys.contains(&key.as_str()));
+                }
+            }
+        }
+    }
+    kept
+}
+
 impl PresetTable<'_> {
+    pub(crate) fn settings(&self, st: Subtype) -> std::borrow::Cow<'_, Value> {
+        if self.preset == BASE_ID || matches!(self.place, TablePlace::Subtype(_)) {
+            std::borrow::Cow::Borrowed(self.patch)
+        } else {
+            general_settings(st, self.patch)
+        }
+    }
+
     /// The hidden base is `Builtin`.
     pub fn provenance(&self) -> Provenance {
         match self.place {
@@ -1838,7 +1874,7 @@ impl PresetRegistry {
     /// `layers` over an explicit chain (root base first), e.g. one from `alias_chain`.
     pub fn layers_of(chain: &[&PresetFile], subtype: Subtype) -> Vec<(Provenance, Value)> {
         Self::tables_of(chain, subtype)
-            .map(|t| (t.provenance(), t.patch.clone()))
+            .map(|t| (t.provenance(), t.settings(subtype).into_owned()))
             .collect()
     }
 
@@ -1916,7 +1952,7 @@ impl PresetRegistry {
     ) -> Result<Profile, PresetError> {
         let mut doc = Value::Object(Map::new());
         for t in Self::tables_of(&self.chain(id)?, subtype) {
-            merge_json(&mut doc, t.patch);
+            merge_json(&mut doc, &t.settings(subtype));
         }
         finish_profile(doc, target, subtype)
     }
@@ -1927,10 +1963,10 @@ impl PresetRegistry {
 pub fn chain_doc(chain: &[&PresetFile], configs: &[&ConfigFile], st: Subtype) -> Value {
     let mut doc = Value::Object(Map::new());
     for t in PresetRegistry::tables_of(chain, st) {
-        merge_json(&mut doc, t.patch);
+        merge_json(&mut doc, &t.settings(st));
     }
     for c in configs {
-        merge_json(&mut doc, &c.defaults);
+        merge_json(&mut doc, &general_settings(st, &c.defaults));
         if let Some(s) = c.subtypes.get(&st.text_key()) {
             merge_json(&mut doc, s);
         }

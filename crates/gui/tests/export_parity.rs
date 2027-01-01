@@ -89,6 +89,121 @@ fn unknown_shader_commands_name_the_target_and_its_choices() {
 }
 
 #[test]
+fn installed_maps_export_the_same_chain_and_validate_by_lane() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = crate::command_check::small(
+        &at,
+        "[files.'textures/a/wall_n.png']\nsubtype='trial'\n",
+        "",
+    );
+    let bin = at.join("bin");
+    std::fs::create_dir_all(bin.join("types")).unwrap();
+    for exe in ["sdc.exe", "tessalith.exe"] {
+        std::fs::copy(support::exes::stage_exes().join(exe), bin.join(exe)).unwrap();
+    }
+    let run = |args: &[&str], expected| {
+        let (code, out, err) = ended(
+            command(&bin.join("sdc.exe"), &root, &at.join("app"), args)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(code, expected, "{args:?} {out} {err}");
+        format!("{out}{err}")
+    };
+    let path = bin.join("types/trial.toml");
+    image::ImageBuffer::from_fn(32, 32, |x, y| {
+        image::Rgba([x * 17 + y * 9, 255 - y * 5, 160 + x * 3, x * 11 + y * 19].map(|v| v as u8))
+    })
+    .save(root.join("textures/a/wall_n.png"))
+    .unwrap();
+    let def = "schema_version=1\nname='Trial'\nlayout='values'\nformat='rgba8'\n";
+    let data = format!(
+        "{def}[r]\nkind='height'\n[g]\nkind='roughness'\n[b]\nkind='gloss'\n[a]\nkind='opacity'"
+    );
+    let normal = format!(
+        "{}[normal]\n[a]\nkind='roughness'",
+        def.replace("values", "normal_rgb")
+    );
+    for (i, txt) in [data, normal].into_iter().enumerate() {
+        std::fs::write(&path, txt).unwrap();
+        let mut req = engine::api::BatchRequest::new(
+            vec![root.clone()],
+            at.join("engine"),
+            engine::config::Target::Cs,
+        );
+        req.targets_dir = Some(bin.join("targets"));
+        req.recursive = true;
+        let eng = engine::api::Engine::new().unwrap();
+        let rep = engine::events::Reporter::new(
+            std::sync::Arc::new(engine::events::VecSink::default()),
+            "map",
+        );
+        let cancel = engine::api::CancelToken::default();
+        let p = eng.plan(req, &rep, &cancel).unwrap();
+        assert_eq!(eng.run(p, &rep, &cancel).unwrap().converted, 1);
+        run(&["convert", ".", "--recursive", "-o", "../../cli"], 0);
+        run(&["export", ".", "-o", "../../window"], 0);
+        let bytes =
+            |where_: &str| std::fs::read(at.join(where_).join("textures/a/wall_n.dds")).unwrap();
+        let expected = bytes("engine");
+        let project = at.join(format!("model{i}"));
+        copy_tree(&root, &project);
+        let mut window = crate::settings_tab::target_window(&project, &bin.join("targets"));
+        support::choose_export(&mut window, at.join(format!("output{i}")));
+        assert_eq!(press(&mut window), 0);
+        let written = std::fs::read(window.output_root().join("textures/a/wall_n.dds")).unwrap();
+        assert!(written == expected, "model layout {i}");
+        for folder in ["cli", "window"] {
+            assert!(bytes(folder) == expected, "{folder} layout {i}");
+        }
+        run(
+            &[
+                "validate",
+                "../../window/textures/a/wall_n.dds",
+                "--subtype",
+                "trial",
+            ],
+            0,
+        );
+    }
+    run(
+        &[
+            "convert",
+            ".",
+            "--recursive",
+            "--set",
+            "subtype=generic_two_channel",
+            "--set",
+            "format=bc5",
+            "--allow",
+            "LOSS-ALPHA-DATA",
+            "-o",
+            "../../two",
+        ],
+        0,
+    );
+    let two = "../../two/textures/a/wall_n.dds";
+    let fail = run(&["validate", two, "--subtype", "trial"], 4);
+    assert!(fail.contains("cannot store all channels"), "{fail}");
+    std::fs::create_dir(bin.join("targets")).unwrap();
+    std::fs::write(bin.join("targets/game.toml"),
+        "schema_version=1\nname='Game'\nbased_on='cs'\nnewest_format='bc7'\n[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='_detailp',type='trial',required=true}]").unwrap();
+    for (file, code) in [("window", 0), ("two", 4)] {
+        std::fs::copy(
+            at.join(file).join("textures/a/wall_n.dds"),
+            root.join("sample_detailp.dds"),
+        )
+        .unwrap();
+        let report = run(
+            &["validate", "sample_detailp.dds", "--target", "game"],
+            code,
+        );
+        assert!(report.contains("(trial"), "{report}");
+    }
+}
+
+#[test]
 fn unfinished_layout_stops_even_save_before_any_project_or_output_write() {
     let d = tempfile::tempdir().unwrap();
     let at = long(d.path());
@@ -125,7 +240,7 @@ fn unfinished_layout_stops_even_save_before_any_project_or_output_write() {
             assert!(msg.contains(expected), "{args:?} {msg}");
             if text == Some(definition) {
                 assert!(
-                    msg.contains("none") && msg.contains("exported yet"),
+                    msg.contains("values, normal_rgb") && msg.contains("exported yet"),
                     "{msg}"
                 );
             }

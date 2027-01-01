@@ -272,12 +272,27 @@ fn encode_bc7_band(
         exact_opaque: p.alpha.exact_opaque || alpha_zero || crate::ops::complex_alpha_zero(p, true),
     };
     // Resolved once per band, before the 64-block calls.
+    // Custom tuples are already the final error metric. Adaptive direction
+    // weights and signed partitions would change or constrain that metric.
+    let route = if p.subtype.is_custom() {
+        Bc7Route::Std
+    } else {
+        route
+    };
     let tune = match route {
         Bc7Route::PdmSigned => Some(Bc7Tune {
             signed_partitions: true,
             ..bc7_tune(e).unwrap_or_default()
         }),
         Bc7Route::Nm | Bc7Route::Pdm | Bc7Route::Std => bc7_tune(e),
+    };
+    let tune = if let Some(def) = p.subtype.definition() {
+        Some(Bc7Tune {
+            weights: Some(def.weights.unwrap_or([1; 4]).map(u32::from)),
+            ..tune.unwrap_or_default()
+        })
+    } else {
+        tune
     };
     let chunks = o
         .chunks_mut(BC7_BLOCKS_PER_CALL * BC7_BLOCK_BYTES)

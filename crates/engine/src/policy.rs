@@ -1191,10 +1191,11 @@ fn layered_profile_with(
             let id = source.preset_id();
             id.is_some_and(|id| !ctx.registry.is_builtin(id))
         });
+        let settings = table.settings(st);
         let patch = without_refused(
             foreign,
             (ctx.target, st),
-            table.patch,
+            &settings,
             &source,
             &mut dropped_inherited,
         );
@@ -1207,10 +1208,15 @@ fn layered_profile_with(
     ] {
         if let Some(c) = cfg {
             for (reach, patch) in config_patches(c, st) {
+                let settings = if reach.level == 0 {
+                    crate::presets::general_settings(st, patch)
+                } else {
+                    std::borrow::Cow::Borrowed(patch)
+                };
                 let patch = without_refused(
                     own,
                     (ctx.target, st),
-                    patch,
+                    &settings,
                     &source,
                     &mut dropped_inherited,
                 );
@@ -2739,6 +2745,12 @@ fn encoding_warnings(
     use Code::*;
     let mut w = vec![];
     let mut add = |c: Code, m: String| w.push(Warning::new(c, m));
+    if st.is_custom() {
+        if !st.info().encoding_pairs(target).contains(&(format, tag)) {
+            add(CfgInvalid, format!("{} cannot hold every declared lane of {} as linear data. Choose a compatible UNORM format.",format.id(),st.id()));
+        }
+        return w;
+    }
     // An HDR format (BC6H, RGBA16F) has no _SRGB or UNORM form, and every other format needs one (spec §3.2, §4.2).
     let hdr = format.is_hdr();
     if hdr != (tag == ColorTag::NotApplicable) {
@@ -3269,7 +3281,52 @@ fn check_profile_with(
             );
         }
     }
-    if st.info().requires_data_alpha() {
+    if let Some(def) = st.definition() {
+        if p.alpha.policy != AlphaPolicy::Data
+            || p.color.content != ColorContent::Linear
+            || p.encoder.perceptual
+        {
+            add(
+                CfgInvalid,
+                format!(
+                    "{} needs linear data, alpha.policy = data and encoder.perceptual = false.",
+                    def.id
+                ),
+            );
+        }
+        if def.channels.contains(&None) {
+            let mut message = String::from("Fill undeclared lanes:");
+            let mut varying = false;
+            for (i, name) in ["R", "G", "B", "A"].into_iter().enumerate() {
+                if def.channels[i].is_none() {
+                    use std::fmt::Write;
+                    let _ = write!(message, " {name}={}", if i == 3 { 255 } else { 0 });
+                    let (lo, hi) = if i == 3 {
+                        (a.channels[i].min, a.channels[i].max)
+                    } else {
+                        let (lo, hi, _) = colour_lane(p, a, i);
+                        (lo, hi)
+                    };
+                    varying |= lo != hi;
+                }
+            }
+            if varying {
+                message.push_str(". This replaces varying source data.");
+            }
+            add(CfgKeyIgnored, message);
+        }
+        if def.weights.is_some() && matches!(p.format, Format::Bc1 | Format::Bc3) {
+            add(
+                EncWeightsIgnored,
+                format!(
+                    "{} cannot use the four BC7 weights of {}.",
+                    p.format.id(),
+                    def.id
+                ),
+            );
+        }
+    }
+    if !st.is_custom() && st.info().requires_data_alpha() {
         if p.channels.swizzle.is_some() {
             add(
                 CfgInvalid,
@@ -3301,7 +3358,11 @@ fn check_profile_with(
     let hdr = p.format.is_hdr();
     // Note FM39: the profile stays `data`; only the refusal is skipped, and the encode ignores the alpha as `remove` does.
     let written = written_alpha(p, a);
-    let alpha_gone = written_alpha_gone(p, &written);
+    let alpha_gone = if st.is_custom() {
+        !st.info().requires_data_alpha()
+    } else {
+        written_alpha_gone(p, &written)
+    };
     // Note NR5: a landscape diffuse's alpha is its snow mask, so BC1 needs it gone (or none to begin with).
     let encoding = encoding_warnings(st, p.category, p.target, p.format, p.color.tag, alpha_gone);
     w.extend(encoding);
@@ -3457,6 +3518,7 @@ fn check_profile_with(
     // Note NC2 (P6): FMT-BC6H-SOURCE names a source alpha too, so one cause raises one code; it does not speak for an
     // alpha a swizzle makes (Note PB1).
     if written.varying
+        && !st.is_custom()
         && !explicit_remove
         && !alpha_is_data
         && !bc6h_fault.as_ref().is_some_and(|f| f.alpha)
@@ -4072,6 +4134,7 @@ pub fn resolve_decided_inheriting(
 /// `resolve_edges` and the plan-time fill all read it.
 fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
     if !ctx.edge_evidence.is_empty()
+        && !job.profile.subtype.is_custom()
         && ctx.files.group(&job.set_key).is_none()
         && crate::edge_evidence::qualifies(job)
     {
@@ -4124,10 +4187,13 @@ fn default_bc5_normal(
 fn resolve_unhinted(
     ctx: &ResolveCtx,
     f: &FileFacts,
-    d: SubtypeDecision,
+    mut d: SubtypeDecision,
     inherit: Inherit,
     read_by_non_pbr: bool,
 ) -> ResolvedJob {
+    if d.subtype.is_custom() {
+        d.suggestions.clear();
+    }
     let suffix_alias = alias_use(ctx, f);
     let mut reasons = vec![];
     let mut needs = vec![];
@@ -4286,6 +4352,18 @@ fn resolve_unhinted(
         }
     }
     let mut warnings: Vec<Warning> = fallback_note.into_iter().collect();
+    if subtype.is_custom()
+        && profile.encoder.rdo != RdoLevel::Off
+        && field_explicit(ctx, &provenance, "encoder.rdo")
+    {
+        warnings.push(Warning::new(
+            Code::RdoNoLevel,
+            format!(
+                "{} has no RDO level. encoder.rdo has no effect.",
+                subtype.id()
+            ),
+        ));
+    }
     warnings.extend(dropped_filter.map(|d| filter_ignored_notice(&profile, f, d, filter_key)));
     warnings.extend(dropped_inherited.into_iter().map(inherit_dropped_notice));
     if profile.stores_bc3_colour_as_bc1() {

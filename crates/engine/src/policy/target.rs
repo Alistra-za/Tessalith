@@ -70,7 +70,15 @@ pub(super) fn apply_rules(
 ) -> Option<(Format, Format)> {
     let asked = p.format;
     let mut changed = None;
-    if !rules.allows(asked) && !by_hand(prov.get("format"), preset.format) {
+    // A target ceiling can replace a usable default, never repair a bad subtype override.
+    if !rules.allows(asked)
+        && !by_hand(prov.get("format"), preset.format)
+        && (!p.subtype.is_custom()
+            || p.subtype
+                .info()
+                .encoding_pairs(p.target)
+                .contains(&(asked, ColorTag::Unorm)))
+    {
         if let Some((format, tag)) = replacement(rules, p) {
             p.format = format;
             changed = Some((asked, format));

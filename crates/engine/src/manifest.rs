@@ -45,9 +45,10 @@ pub const fn encode_version(st: Subtype) -> &'static str {
 impl crate::config::TypeInfo {
     const fn encode_version(self) -> &'static str {
         match self.subtype {
+            // Set with the XE18 arms at the 4.0.0 version change (XI6).
+            Subtype::Custom(_) => "3.8.0",
             // 3.5: `cubemap.blur` is a GGX lobe (Note NU6), and a cube mirror or quarter-turn yaw is an exact texel
             // permutation (Note NU7). The cube chain never reaches `enlarge` (its faces are sized by `face_size`).
-            Subtype::Custom(_) => env!("CARGO_PKG_VERSION"),
             Subtype::Cubemap => "3.5.0",
             // 3.5: a non-power-of-two source rounded up to the next power of two is enlarged with the resolved edge, wrap
             // by default (Note NS17). Also 3.5: `encoder.bc1_weights = channel` applies only to `rmaos`, `skin_rfaos`,

@@ -114,7 +114,7 @@ pub(crate) fn plan_references(
     // A cube is sized by `cubemap.face_size`, as `target_dims` says (ruling FR-c).
     let slot_of = |p: &Profile| {
         p.resize_relative_to.slot().filter(|&n| {
-            !p.subtype.is_custom()
+            crate::type_file::export_error(p.subtype).is_none()
                 && !p.resize.is_none()
                 && !p.subtype.is_cubemap()
                 && p.subtype.txst_slot() != Some(n)
@@ -285,10 +285,18 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
     }
     let weighted = mips::weighted_rgb(work, p);
     let filt = mips::effective_filter(work, p);
-    if let Some(c) = work.squared_roughness {
-        for px in &mut work.img.px {
-            px[c] *= px[c];
+    match work.squared_roughness {
+        Some(mips::RED_ROUGHNESS) => {
+            for px in &mut work.img.px {
+                px[0] *= px[0];
+            }
         }
+        Some(rules) => {
+            for px in &mut work.img.px {
+                *px = mips::square_lanes(*px, rules);
+            }
+        }
+        None => {}
     }
     let grown = (to.0.max(w), to.1.max(h));
     if grown != (w, h) {
@@ -320,12 +328,22 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         }
         work.img = out;
     }
-    for px in &mut work.img.px {
-        if let Some(c) = work.squared_roughness {
-            px[c] = px[c].max(0.0).sqrt();
+    match work.squared_roughness {
+        Some(mips::RED_ROUGHNESS) => {
+            for px in &mut work.img.px {
+                px[0] = px[0].max(0.).sqrt();
+            }
         }
-        // Only the polyphase pass overshoots (M8). Box and linear interpolation stay within the input range.
-        if down && filt != MipFilter::Box {
+        Some(rules) => {
+            for px in &mut work.img.px {
+                mips::restore_lanes(px, rules, 0.);
+            }
+        }
+        None => {}
+    }
+    // Only the polyphase pass overshoots (M8).
+    if down && filt != MipFilter::Box {
+        for px in &mut work.img.px {
             mips::clamp_rgb_filtered(px, work.domain, filt);
         }
     }
@@ -1203,7 +1221,7 @@ mod tests {
         let mut img = Rgba32F::new(3, 1, [0.0, 0.0, 0.0, 1.0]);
         img.px[1][0] = 1.0;
         let w = preprocess(img, &profile(Subtype::Rmaos));
-        assert_eq!(w.squared_roughness, Some(0));
+        assert_eq!(w.squared_roughness, Some(Subtype::Rmaos.mip_rules()));
         assert_eq!((w.img.width, w.img.height), (2, 1));
         // mean r² = (1 * 0 + 0.5 * 1) / 1.5 = 1/3, R = √(1/3); the area mean of r would be 1/3.
         let want = (1.0f64 / 3.0).sqrt();

@@ -76,7 +76,7 @@ fn built_in_answers() {
             ops::domain_for(&p),
             hints.steps,
             st.squared_roughness_channel(),
-            mips::gloss_alpha_channel(&work, &p)
+            mips::complex_gloss_channel(&work, &p)
         )
         .unwrap();
         for (name, yes) in [

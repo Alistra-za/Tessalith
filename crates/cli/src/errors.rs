@@ -3,7 +3,6 @@
 //! The hints on errors are added here and not where the engine words them, because such a text can also become an event
 //! (`CFG-PRESET-SKIPPED`), and the event stream must not change. Only a skipped setting (`engine::config_clean`) carries
 //! its hint from the engine.
-use engine::api::EngineError;
 use engine::codes::Code;
 use engine::nearest::{allowed, did_you_mean, fields, types};
 
@@ -17,14 +16,6 @@ fn field_tail(key: &str) -> &str {
         .unwrap_or(longest);
     let start = key.char_indices().rev().nth(most).map_or(0, |(at, _)| at);
     &key[start..]
-}
-
-/// The error for an unknown `--subtype` of `validate` and `presets show`, the one hint those commands give.
-pub fn unknown_subtype(id: &str) -> EngineError {
-    EngineError::Usage(format!(
-        "--subtype {id}: unknown type{}",
-        did_you_mean(id, types())
-    ))
 }
 
 /// `message` with [`did_you_mean`]'s hint at the end of each line that names an unknown word.

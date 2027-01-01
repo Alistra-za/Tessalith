@@ -939,8 +939,12 @@ impl Subtype {
         self.info().mip_rules()
     }
 
-    pub const fn squared_roughness_channel(self) -> Option<usize> {
-        self.info().squared_roughness_channel()
+    #[cfg(test)]
+    pub(crate) fn squared_roughness_channel(self) -> Option<usize> {
+        self.info()
+            .scalar_rules()?
+            .iter()
+            .position(|r| *r == MipRule::SquaredRoughness)
     }
 
     pub const fn packs_roughness(self) -> bool {
@@ -967,7 +971,7 @@ impl TypeInfo {
     pub fn always_unit_base(self, format: Format) -> bool {
         self.subtype.is_skin_detail()
             || (matches!(self.normal_family(), Some(NormalFamily::Tangent(_)))
-                && !stores_xyz(format))
+                && (self.subtype.is_custom() || !stores_xyz(format)))
     }
 
     /// Only these base profiles reject Keep at Resolve (LA1); the GUI's format pick reads it (Note IP3). An explicit
@@ -1118,7 +1122,7 @@ impl TypeInfo {
     }
 
     /// The mip rule each channel of this output takes: its kind's [`ChannelKind::mip_rule`]. `complex_material` G takes
-    /// it in every level but the smallest written one, in the stored domain (`mips::gloss_alpha_channel`, Note PS3).
+    /// it in every level but the smallest written one, in the stored domain (`mips::complex_gloss_channel`, Note PS3).
     pub const fn mip_rules(self) -> [MipRule; 4] {
         let layout = self.channel_layout();
         let mut rules = [MipRule::Plain; 4];
@@ -1132,21 +1136,23 @@ impl TypeInfo {
         rules
     }
 
-    /// The channel mips and resize both filter in r² space: R of `rmaos` and `skin_rfaos`. A `coat_normal`'s mips
-    /// average r² too (`mips::averages_coat_roughness`), as do a complex `_m`'s for G (`mips::gloss_alpha_channel`), but
-    /// their resize averages the stored value (Notes PR7, PS3).
-    pub const fn squared_roughness_channel(self) -> Option<usize> {
-        if self.packs_roughness() {
-            Some(0)
-        } else {
-            None
+    /// Lanes accumulated in squared space in both resize and mips. Skyrim coat
+    /// alpha and complex gloss have mip-only rules (PR7, PS3).
+    pub fn scalar_rules(self) -> Option<[MipRule; 4]> {
+        if self.subtype.is_custom() || self.packs_roughness() {
+            let rules = self.mip_rules();
+            if rules != [MipRule::Plain; 4] {
+                return Some(rules);
+            }
         }
+        None
     }
 
     /// R holds packed roughness (`rmaos`, `skin_rfaos`): the `_n`'s bake companion, constant-255 alpha removal and
     /// R10 read this (Note PR4).
     pub const fn packs_roughness(self) -> bool {
-        matches!(self.channel_layout()[0], Some(ChannelKind::Roughness))
+        !self.subtype.is_custom()
+            && matches!(self.channel_layout()[0], Some(ChannelKind::Roughness))
     }
 
     /// A normal's variance bake can write into one of its channels ([`ChannelKind::bake`]): `rmaos`, `skin_rfaos`,
@@ -1188,6 +1194,9 @@ impl TypeInfo {
     }
 
     pub fn self_bakes(self) -> bool {
+        if let Some(d) = self.subtype.definition() {
+            return d.normal_family.is_some() && self.receives_variance();
+        }
         matches!(
             self.normal_family(),
             Some(NormalFamily::Tangent(TangentGroup::XyzA(
@@ -1205,7 +1214,7 @@ impl TypeInfo {
 
     /// Detail and wet normals renormalise every level even under Keep (Note PR3).
     pub(crate) fn retains_lengths(self) -> bool {
-        self.subtype.is_base_normal() || self.self_bakes()
+        self.subtype.is_base_normal() || (!self.subtype.is_custom() && self.self_bakes())
     }
 
     pub(crate) fn uses_roughness_default(self) -> bool {

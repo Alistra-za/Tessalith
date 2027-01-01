@@ -70,9 +70,8 @@ pub struct Work {
     /// False when the alpha channel was dropped (`remove`); A is 1.0 in `img` and 255 is synthesised at quantise.
     pub alpha_present: bool,
     pub domain: Domain,
-    /// The channel mips and resize filter in r² space, from the output's kinds
-    /// ([`crate::config::Subtype::squared_roughness_channel`]): R of `_rmaos`/`_rfaos`.
-    pub squared_roughness: Option<usize>,
+    /// Per-lane accumulation rules shared by resize and the mip chain.
+    pub squared_roughness: Option<[MipRule; 4]>,
     /// Source samples (any channel) that were NaN or infinite and were replaced before processing.
     /// Task 37 surfaces a non-zero count as a warning.
     pub nonfinite_samples: u64,
@@ -327,6 +326,20 @@ fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool
             _ => {}
         }
     }
+    if let Some(def) = p
+        .subtype
+        .definition()
+        .filter(|d| d.channels.contains(&None))
+    {
+        let missing = def.channels.map(|lane| lane.is_none());
+        for px in &mut img.px {
+            for c in 0..4 {
+                if missing[c] {
+                    px[c] = if c == 3 { 1.0 } else { 0.0 };
+                }
+            }
+        }
+    }
     if !unorm8 && p.dilates_under_zero_alpha() && !dilate_skipped_for_test() {
         let _span = profile::span(Timing::Dilate);
         dilate_under_zero_alpha(&mut img);
@@ -377,7 +390,7 @@ fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool
         img,
         alpha_present,
         domain,
-        squared_roughness: p.subtype.info().squared_roughness_channel(),
+        squared_roughness: p.subtype.info().scalar_rules(),
         nonfinite_samples,
         source_coverage,
     };
@@ -581,7 +594,7 @@ pub(crate) mod tests {
         assert_eq!(
             preprocess(Rgba32F::new(1, 1, [0.5; 4]), &profile(Subtype::SkinRfaos))
                 .squared_roughness,
-            Some(0)
+            Some(Subtype::SkinRfaos.mip_rules())
         );
     }
 

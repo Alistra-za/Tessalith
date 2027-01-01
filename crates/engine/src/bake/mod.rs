@@ -237,6 +237,14 @@ impl BakeJob {
     pub(crate) fn identity_and_fill(&self) -> Result<(String, Option<&FillJob>), String> {
         let np = &self.normal_profile;
         let mut shaping = serde_json::Map::new();
+        // Tangent RGB is the original input. Switching the same source to model
+        // space or a packed normal changes how the directions are decoded.
+        if matches!(
+            np.subtype.normal_family(),
+            Some(crate::config::NormalFamily::ModelSpace | crate::config::NormalFamily::Dual(_))
+        ) {
+            shaping.insert("normal_layout".into(), serde_json::json!(np.subtype));
+        }
         if np.mips.filter != crate::config::MipFilter::Box {
             shaping.insert("filter".into(), serde_json::json!(np.mips.filter));
         }
@@ -389,6 +397,17 @@ pub fn lengths_from(
     fit: Option<(u32, u32)>,
 ) -> LengthPyramid {
     let mut work = crate::ops::preprocess_with(img, normal_profile, transfer);
+    if let crate::ops::Domain::DualVector(pair) = work.domain {
+        let at = if pair.first == crate::config::Renorm::RebuiltZ {
+            0
+        } else {
+            2
+        };
+        for px in &mut work.img.px {
+            *px = crate::dual_vector::normal(px[at] * 2. - 1., px[at + 1] * 2. - 1.);
+        }
+        work.domain = crate::ops::Domain::Normal;
+    }
     for px in &mut work.img.px {
         crate::mips::normalize_base_direction(px, work.domain, normal_profile.mips.normal_base);
     }

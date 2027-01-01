@@ -4,7 +4,6 @@
 //! JSON (`inspect`: the plan's events and one `dds_info` object per DDS; `validate`: one `dds_validation`
 //! object per file) and `validate`'s human report moves to stderr.
 use crate::args::*;
-use crate::errors::unknown_subtype;
 use crate::human::{skip_line, warning_line, TeeSink};
 use crate::summary::{dds_files_text, Outcome, Progress, Summary, LIST_MAX};
 use engine::api::{unmatched_key_line, BatchRequest, CancelToken, Engine, EngineError, Plan};
@@ -654,7 +653,7 @@ fn inferred_alpha(
     subtype: Option<Subtype>,
     policy: Option<AlphaPolicy>,
 ) -> Option<Mip0Alpha> {
-    if subtype.is_some() && policy.is_some() {
+    if subtype.is_some_and(|st| st.is_custom() || policy.is_some()) {
         return None;
     }
     mip0_alpha(file)
@@ -925,7 +924,20 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
         };
         let mut policy = None;
         let mut judged = true;
-        let mut report = match file.format.as_format() {
+        let mut report = match engine::validate::validation_format(file.format, st) {
+            None if st.is_custom() => {
+                let mut report = header_only_report(&file);
+                report.summary.passed = false;
+                report.warnings.push(Warning::new(
+                    Code::ValHeader,
+                    format!(
+                        "{} cannot be used for {}. Choose a compatible UNORM format.",
+                        format_name(file.format).0,
+                        st.id()
+                    ),
+                ));
+                report
+            }
             None => {
                 judged = false;
                 let (name, _) = format_name(file.format);
@@ -1097,7 +1109,7 @@ fn installation() -> Result<Targets, EngineError> {
 fn explicit_type(id: &str, types: &Types) -> Result<Subtype, EngineError> {
     types
         .resolve(id)
-        .map_err(|why| EngineError::Usage(format!("{}. {why}", unknown_subtype(id))))
+        .map_err(|why| EngineError::Usage(format!("--subtype {id}: {why}")))
 }
 
 fn shown_types(subtype: Option<&str>, types: &Types) -> Result<Vec<Subtype>, EngineError> {

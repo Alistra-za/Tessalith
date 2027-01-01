@@ -221,10 +221,13 @@ impl Types {
             .or_else(|| self.installed.get(id).copied())
             .ok_or_else(|| {
                 let choices = self.all().map(Subtype::id).collect::<Vec<_>>().join(", ");
-                format!(
-                    "Unknown type '{id}'. {} Installed types: {choices}.",
-                    self.problem(id)
-                )
+                let why = match self.problem(id) {
+                    TargetProblem::Missing(m) => {
+                        format!("unknown type; {} ({})", m.reason, m.file.display())
+                    }
+                    broken => format!("Unknown type '{id}'. {broken}"),
+                };
+                format!("{why} Installed types: {choices}.")
             })
     }
 
@@ -240,7 +243,14 @@ impl Types {
             file: self.folder.join(format!("{id}.toml")),
             id: id.into(),
             line: None,
-            reason: format!("Install {id}.toml in the types folder or choose an installed type."),
+            reason: match crate::nearest::nearest(id, self.all().map(Subtype::id)) {
+                Some(name) => format!(
+                    "did you mean '{name}'? Choose it or install {id}.toml in the types folder."
+                ),
+                None => {
+                    format!("install {id}.toml in the types folder or choose an installed type.")
+                }
+            },
         })
     }
 
@@ -277,7 +287,7 @@ pub fn check_references<E>(
 
 /// Single gate for layouts whose pixel path is ready.
 pub fn export_error(st: Subtype) -> Option<String> {
-    const SUPPORTED: &[Layout] = &[];
+    const SUPPORTED: &[Layout] = &[Layout::Values, Layout::NormalRgb];
     if !st.is_custom() {
         return None;
     }
@@ -557,6 +567,7 @@ fn parse(id: &str, source: &str) -> Result<TypeDef, Problem> {
             )
         })?;
     let text = CustomType::unresolved(id);
+    let guard = channels.map(|lane| lane.is_some_and(ChannelKind::keeps_extremes));
     Ok(TypeDef {
         id: text.id(),
         name: name.into(),
@@ -574,7 +585,10 @@ fn parse(id: &str, source: &str) -> Result<TypeDef, Problem> {
         defaults: serde_json::json!({
             "format": format,
             "color": {"content": "linear", "tag": "unorm"},
-            "alpha": {"policy": "data", "exr_straight": true},
+            "alpha": {"policy": "data", "exr_straight": true, "exact_opaque": guard[3]},
+            "encoder": {"channel_guard": {
+                "r": guard[0], "g": guard[1], "b": guard[2]
+            }},
         }),
     })
 }

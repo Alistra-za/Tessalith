@@ -15,6 +15,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+/// Standalone validation of file-defined maps cares about the stored lanes.
+/// RGBA and BGRA both carry four, although export always writes BGRA.
+pub fn validation_format(
+    format: crate::dds::DdsPixelFormat,
+    st: Subtype,
+) -> Option<(Format, bool)> {
+    match format {
+        crate::dds::DdsPixelFormat::Rgba8 { srgb } if st.is_custom() => Some((Format::Rgba8, srgb)),
+        other => other.as_format(),
+    }
+}
+
 /// Levels with fewer texels than this are not coverage-checked: a 1x1 level is 0 % or 100 %, and at 8x8 one
 /// texel flipped by a one-code BC7 alpha error is already 1.6 points (the solver puts the boundary texel exactly
 /// on the lowest passing code). At 16x16 one flip is 0.4 points.
@@ -211,7 +223,7 @@ pub(crate) fn validate_with_edges(
         w.push(Warning::new(Code::ValHeader, msg));
     }
     s.levels = file.mip_count;
-    if file.format.as_format() != Some((p.format, p.srgb_tag())) {
+    if validation_format(file.format, p.subtype) != Some((p.format, p.srgb_tag())) {
         w.push(Warning::new(
             Code::ValHeader,
             format!(
@@ -222,6 +234,16 @@ pub(crate) fn validate_with_edges(
             ),
         ));
         // Every later check reads the decoded data as the profile's format.
+        return finish(s, w);
+    }
+    if p.subtype.is_custom() && (file.is_cubemap || p.alpha.policy != AlphaPolicy::Data) {
+        w.push(Warning::new(
+            Code::ValHeader,
+            format!(
+                "{} needs a 2D texture with alpha policy data.",
+                p.subtype.id()
+            ),
+        ));
         return finish(s, w);
     }
     if p.subtype.is_custom()
@@ -296,6 +318,13 @@ pub(crate) fn validate_with_edges(
             w.push(Warning::new(Code::ValHeader, msg));
         }
         let ch: Vec<usize> = match p.format {
+            _ if p.subtype.is_custom() => p
+                .subtype
+                .channel_layout()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, lane)| lane.is_some().then_some(i))
+                .collect(),
             Format::Bc4 | Format::R8 | Format::L16 => vec![0],
             Format::Bc5 | Format::Rg8 => vec![0, 1],
             Format::Bc1 | Format::Rgb8 => vec![0, 1, 2],

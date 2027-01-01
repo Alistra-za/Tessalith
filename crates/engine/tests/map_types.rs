@@ -143,8 +143,16 @@ fn all_layouts_obey_occupied_positions() {
                 assert_eq!(def.neutral[3], Some(0));
                 assert_eq!(def.from[3].as_deref(), Some("_d"));
             }
-            let why = engine::type_file::export_error(st).unwrap();
-            assert!(why.contains(layout) && why.contains("none"), "{why}");
+            let why = engine::type_file::export_error(st);
+            if matches!(layout, "normal_ag" | "two_vectors") {
+                let why = why.unwrap();
+                assert!(
+                    why.contains(layout) && why.contains("values") && why.contains("normal_rgb"),
+                    "{why}"
+                );
+            } else {
+                assert_eq!(why, None);
+            }
         }
     }
 }
@@ -323,14 +331,14 @@ fn each_reference_resolves_or_says_where_to_fix_it() {
                 .iter()
                 .filter(|w| w.message.contains("can't be exported yet"))
                 .count(),
-            1,
+            0,
             "{source}"
         );
     }
 }
 
 #[test]
-fn only_this_types_jobs_change_and_nothing_is_written() {
+fn only_this_types_jobs_change_and_are_rewritten() {
     let d = tempfile::tempdir().unwrap();
     let root = d.path();
     let mut r = request(root);
@@ -383,12 +391,14 @@ fn only_this_types_jobs_change_and_nothing_is_written() {
         );
         if custom {
             assert_eq!(p.format, Format::Bc3);
-            assert!(matches!(j.status, JobStatus::Blocked { .. }));
+            assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
         }
     }
-    let why = eng.run(after, &rep(), &cancel).err().unwrap().to_string();
-    assert!(why.contains("values") && why.contains("none"), "{why}");
-    assert!(!root.join("out").exists());
+    let run = |text| eng.run(plan(text), &rep(), &cancel).unwrap();
+    assert_eq!(run("").converted, 2);
+    assert_eq!(run("").up_to_date, 2);
+    let sum = run("# edit\n");
+    assert_eq!((sum.converted, sum.up_to_date), (1, 1));
 }
 
 #[test]
@@ -496,4 +506,700 @@ fn file_bytes_and_spelling_both_belong_to_a_handle() {
             .changed(&snapshot(root).types, std::iter::once(other)),
         Some(to)
     );
+}
+
+fn fixture(root: &Path, w: u32, h: u32, definition: &str) -> BatchRequest {
+    let mut r = request(root);
+    if w < 4 || h < 4 {
+        r.allow.insert(engine::codes::Code::DimSmall);
+    }
+    install(root, definition);
+    image::ImageBuffer::from_fn(w, h, |x, y| image::Rgba(sample(x, y)))
+        .save(root.join("in/textures/wall.png"))
+        .unwrap();
+    r.overrides.push(parse_set("subtype=detail-pack").unwrap());
+    r
+}
+fn sample(x: u32, y: u32) -> [u8; 4] {
+    [
+        x * 37 + y * 17,
+        79 + x * 21 + y * 13,
+        227 + x * 41 + y * 23,
+        125 + x * 7 + y * 53,
+    ]
+    .map(|v| v as u8)
+}
+fn plan(r: BatchRequest) -> Plan {
+    Engine::new()
+        .unwrap()
+        .plan(r, &rep(), &CancelToken::default())
+        .unwrap()
+}
+fn export(r: BatchRequest) -> Vec<u8> {
+    let p = plan(r);
+    let j = &p.jobs[0];
+    assert_eq!(
+        j.status,
+        JobStatus::Ready,
+        "{} {:?}",
+        j.profile.subtype.id(),
+        j.warnings
+    );
+    let path = j.output.clone();
+    let s = Engine::new()
+        .unwrap()
+        .run(p, &rep(), &CancelToken::default())
+        .unwrap();
+    assert_eq!(
+        (s.converted, s.failed, s.validation_failed),
+        (1, 0, 0),
+        "{s:?}"
+    );
+    fs::read(path).unwrap()
+}
+fn levels(bytes: &[u8]) -> Vec<(u32, u32, Vec<[u8; 4]>)> {
+    let d = engine::dds::read_dds(bytes).unwrap();
+    d.levels
+        .into_iter()
+        .map(|(w, h, r)| {
+            let engine::decode::Decoded::Ldr(p) =
+                engine::decode::decode_level(d.format, w, h, &d.data[r]).unwrap()
+            else {
+                panic!()
+            };
+            (w, h, p)
+        })
+        .collect()
+}
+fn values(k: [&str; 4]) -> String {
+    let mut text = HEADER.replace("bc7", "rgba8");
+    for (lane, kind) in ["r", "g", "b", "a"].into_iter().zip(k) {
+        if !kind.is_empty() {
+            use std::fmt::Write;
+            writeln!(text, "[{lane}]\nkind='{kind}'").unwrap();
+        }
+    }
+    text
+}
+
+#[test]
+fn hints_and_category_boundaries() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let mut r = request(root);
+    r.overrides.push(parse_set("subtype=difuse").unwrap());
+    let why = Engine::new()
+        .unwrap()
+        .preflight(&r)
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        why.to_lowercase().contains("did you mean") && why.contains("diffuse"),
+        "{why}"
+    );
+    let preset = root.join("trial.toml");
+    let settings="format='bc5'\nalpha.policy='remove'\ncolor.content='srgb'\nencoder.effort='fast'\nmips.variance_bake=true\nencoder.channel_guard.g=true\nencoder.bc7_weights='alpha2'\n";
+    fs::write(&preset,format!("schema_version=1\nid='trial'\nversion='1'\nbase='cs-quality'\n[categories.data]\n{settings}[categories.normal]\n{settings}")).unwrap();
+    for def in [
+        values(["metallic", "data", "data", "metallic"]),
+        format!(
+            "{}[normal]\n[a]\nkind='metallic'",
+            HEADER
+                .replace("values", "normal_rgb")
+                .replace("bc7", "rgba8")
+        ),
+    ] {
+        let mut r = fixture(root, 32, 32, &def);
+        r.preset_files.push(preset.clone());
+        r.preset = Some("trial".into());
+        let p = plan(r.clone());
+        let j = &p.jobs[0];
+        let a = &j.profile;
+        assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+        assert_eq!(
+            (a.format, a.color.content, a.alpha.policy, a.encoder.effort),
+            (
+                Format::Rgba8,
+                ColorContent::Linear,
+                AlphaPolicy::Data,
+                Effort::Fast
+            )
+        );
+        assert_eq!(
+            a.encoder.channel_guard.mask(),
+            u8::from(def.contains("[r]"))
+        );
+        assert!(a.alpha.exact_opaque);
+        assert!(j.suggestions.is_empty());
+        assert_eq!(a.encoder.bc7_weights, None);
+        r.overrides.push(parse_set("format=bc5").unwrap());
+        let p = plan(r);
+        assert!(
+            matches!(p.jobs[0].status, JobStatus::Error { .. }),
+            "{:?}",
+            p.jobs[0].warnings
+        );
+    }
+}
+
+#[test]
+fn files_and_presets_keep_the_near_name() {
+    for preset in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let mut r = request(root);
+        if preset {
+            let path = root.join("trial.toml");
+            fs::write(&path,"schema_version=1\nid='trial'\nversion='1'\nbase='cs-quality'\n[subtypes.difuse]\nformat='bc7'").unwrap();
+            r.preset_files.push(path);
+            r.preset = Some("trial".into());
+        } else {
+            let path = root.join("in/sdc.toml");
+            fs::write(&path, "[files.'textures/wall.png']\nsubtype='difuse'").unwrap();
+            r.project_config = Some(path);
+        }
+        let why = Engine::new()
+            .unwrap()
+            .preflight(&r)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(why.contains("did you mean 'diffuse'"), "{why}");
+    }
+}
+
+#[test]
+fn texture_specific_variance_and_no_rdo() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = fixture(
+        d.path(),
+        32,
+        32,
+        &values(["roughness", "data", "gloss", "data"]).replace("rgba8", "bc7"),
+    );
+    let preset = d.path().join("trial.toml");
+    fs::write(&preset, "schema_version=1\nid='trial'\nversion='1'\nbase='cs-quality'\n[categories.data]\nmips.variance_bake=true\n").unwrap();
+    r.preset_files.push(preset);
+    r.preset = Some("trial".into());
+    let p = plan(r.clone());
+    assert!(!p.jobs[0].profile.bakes_variance());
+    let plain = export(r.clone());
+    r.overrides.push(parse_set("encoder.rdo=strong").unwrap());
+    let p = plan(r.clone());
+    let j = &p.jobs[0];
+    assert!(
+        j.warnings.iter().any(|w| w.message.contains("RDO")),
+        "{:?}",
+        j.warnings
+    );
+    assert_eq!(plain, export(r));
+}
+
+#[test]
+fn unused_positions_and_pending_layouts() {
+    for def in [
+        format!("{}[normal]", HEADER.replace("values", "normal_ag")),
+        format!(
+            "{}[rg]\nkind='normal'\n[ba]\nkind='direction'",
+            HEADER.replace("values", "two_vectors")
+        ),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let p = plan(fixture(d.path(), 16, 16, &def));
+        let why = Engine::new()
+            .unwrap()
+            .run(p, &rep(), &CancelToken::default())
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            why.contains("normal_rgb") && why.contains("values"),
+            "{why}"
+        );
+        assert!(!d.path().join("out").exists());
+    }
+    let d = tempfile::tempdir().unwrap();
+    let r = fixture(d.path(), 16, 16, &values(["", "opacity", "", ""]));
+    let p = plan(r.clone());
+    let notes = &p.jobs[0].warnings;
+    assert_eq!(
+        notes
+            .iter()
+            .filter(|w| w.message.contains("undeclared")
+                && w.message.contains("255")
+                && w.message.contains("var"))
+            .count(),
+        1,
+        "{notes:?}"
+    );
+    for (_, _, pixels) in levels(&export(r)) {
+        for [r, _, b, a] in pixels {
+            assert_eq!((r, b, a), (0, 0, 255));
+        }
+    }
+}
+
+// Reference in f64. Pixel centres for enlargement and exact interval overlap for reduction.
+// Never quantise the input of a later level. Rounding an f32 tie may move the nearest code by one.
+fn taps(i: u32, n: u32, m: u32) -> Vec<(u32, f64)> {
+    let scale = n as f64 / m as f64;
+    if n < m {
+        let x = ((i as f64 + 0.5) * scale - 0.5).clamp(0., (n - 1) as f64);
+        vec![
+            (x.floor() as u32, 1. - x.fract()),
+            (x.ceil() as u32, x.fract()),
+        ]
+    } else {
+        let (a, b) = (i as f64 * scale, (i + 1) as f64 * scale);
+        (a.floor() as u32..b.ceil() as u32)
+            .map(|j| (j, ((j as f64 + 1.).min(b) - (j as f64).max(a)) / scale))
+            .collect()
+    }
+}
+#[test]
+fn scalar_reference_all_lanes_and_levels() {
+    let kinds = [
+        "data",
+        "metallic",
+        "roughness",
+        "height",
+        "gloss",
+        "opacity",
+    ];
+    for k in (0..6)
+        .map(|i| std::array::from_fn(|c| kinds[(c + i) % 6]))
+        .chain([["gloss", "roughness", "roughness", "gloss"]])
+    {
+        for (w, h) in [(37, 21), (31, 31), (1, 8)] {
+            let d = tempfile::tempdir().unwrap();
+            let mut r = fixture(d.path(), w, h, &values(k));
+            r.overrides.push(parse_set("mips.edge=clamp").unwrap());
+            let chain = levels(&export(r));
+            assert_eq!(chain.last().map(|(a, b, _)| (*a, *b)), Some((1, 1)));
+            if w == 31 {
+                assert_eq!(chain[0].0, 32);
+            }
+            for (c, kind) in k.into_iter().enumerate() {
+                let mut prev = Vec::new();
+                for y in 0..h {
+                    for x in 0..w {
+                        let a = sample(x, y)[c] as f64 / 255.;
+                        prev.push(match kind {
+                            "roughness" => a * a,
+                            "gloss" => (1. - a) * (1. - a),
+                            _ => a,
+                        });
+                    }
+                }
+                let (mut sw, mut sh) = (w, h);
+                for &(tw, th, ref pixels) in &chain {
+                    let mut next = Vec::new();
+                    for y in 0..th {
+                        for x in 0..tw {
+                            let mut a = 0.;
+                            for (j, v) in taps(y, sh, th) {
+                                for (i, u) in taps(x, sw, tw) {
+                                    a += prev[(j * sw + i) as usize] * u * v;
+                                }
+                            }
+                            let out = match kind {
+                                "roughness" => a.sqrt(),
+                                "gloss" => 1. - a.sqrt(),
+                                _ => a,
+                            };
+                            let expected = (out * 255.).round() as u8;
+                            let got = pixels[next.len()][c];
+                            assert!(
+                                got.abs_diff(expected) <= 1,
+                                "{w}x{h} {tw}x{th} {x},{y} lane {c} {kind}: {got} vs {expected}"
+                            );
+                            next.push(a);
+                        }
+                    }
+                    prev = next;
+                    (sw, sh) = (tw, th);
+                }
+            }
+        }
+    }
+}
+
+// Same storage, same switches. Reading the ladders through encode_level also exercises
+// thin and odd-size sources without a game's dimension/slot checks at assignment.
+#[test]
+fn built_in_file_copies() {
+    use engine::{encode, image::Rgba32F, mips, ops, quantize};
+    let d = tempfile::tempdir().unwrap();
+    let reg = engine::presets::PresetRegistry::builtin().unwrap();
+    let one = values(["data", "", "", ""]).replace("rgba8", "r8");
+    let normal = HEADER
+        .replace("bc7", "rgba8")
+        .replace("values", "normal_rgb")
+        + "[normal]\n[a]\nkind='data'\n";
+    for (id, file) in [
+        ("generic_data", values(["data"; 4])),
+        (
+            "generic_two_channel",
+            values(["data", "data", "", ""]).replace("rgba8", "rg8"),
+        ),
+        (
+            "complex_material",
+            values(["data", "gloss", "metallic", "height"]),
+        ),
+        ("rmaos", values(["roughness", "metallic", "data", "data"])),
+        ("skin_rfaos", values(["roughness", "data", "data", "data"])),
+        ("height", one.replace("data", "height")),
+        ("gray", one.clone()),
+        ("envmask", one.clone()),
+        ("msn_specular", one.clone()),
+        ("projected_noise", one.clone()),
+        ("skin_sk", one),
+        ("normal", normal.clone()),
+        ("pbr_normal", normal.clone()),
+        ("landscape_normal", normal.clone()),
+        ("detail_normal", normal.clone()),
+        ("skin_wet", normal.clone()),
+        ("skin_detail", normal.clone()),
+        ("coat_normal", normal.replace("data", "roughness")),
+    ] {
+        install(d.path(), &file);
+        let copy = snapshot(d.path()).types.resolve("detail-pack").unwrap();
+        let builtin = Subtype::from_id(id).unwrap();
+        let mut base = reg.profile("cs-quality", Target::Cs, copy).unwrap();
+        base.mips.variance_bake = Some(id == "coat_normal");
+        if id == "complex_material" {
+            base.alpha.parallax = Some(true);
+        }
+        let mut original = base.clone();
+        original.subtype = builtin;
+        original.category = builtin.category();
+        original.type_sha256 = None;
+        for (w, h) in [(64, 64), (37, 21), (1, 8)] {
+            let mut src = Rgba32F::new(w, h, [0.; 4]);
+            for y in 0..h {
+                for x in 0..w {
+                    *src.at_mut(x, y) = sample(x, y).map(|v| v as f32 / 255.);
+                }
+            }
+            let chain = |p: &Profile| {
+                let work = ops::preprocess(src.clone(), p);
+                mips::build_chain(&work, p)
+                    .iter()
+                    .map(|level| {
+                        let input = quantize::to_encoder_input(level, &work, p);
+                        encode::encode_level(
+                            &input,
+                            level.width,
+                            level.height,
+                            p,
+                            &Default::default(),
+                        )
+                        .unwrap()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let a = chain(&original);
+            let b = chain(&base);
+            assert_eq!(a.len(), b.len());
+            // PS3 preserves the plain last gloss for the shader's classification.
+            // Like coat A, it also resizes as stored.
+            if id == "complex_material" {
+                assert_ne!(a.last(), b.last());
+                for (i, (l, r)) in a.iter().zip(&b).enumerate() {
+                    if w != 37 && i + 1 < a.len() {
+                        assert_eq!(l, r);
+                    }
+                    for (x, y) in l.as_chunks::<4>().0.iter().zip(r.as_chunks::<4>().0.iter()) {
+                        assert_eq!((x[0], &x[2..]), (y[0], &y[2..]));
+                    }
+                }
+                continue;
+            }
+            // PR7 deliberately resizes coat A as stored. All other sizes and all
+            // other types must agree all the way down to the last level.
+            if id == "coat_normal" && w == 37 {
+                assert_ne!(a[0], b[0]);
+                assert!(a.iter().zip(&b).all(|(l, r)| l
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(r.as_chunks::<4>().0.iter())
+                    .all(|(x, y)| x[..3] == y[..3])));
+                continue;
+            }
+            for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+                assert!(x == y, "{id} {w}x{h} mip {i}");
+            }
+        }
+    }
+}
+
+#[test]
+fn normal_green_and_variance_affect_only_the_right_channels() {
+    let d = tempfile::tempdir().unwrap();
+    for kind in ["gloss", "roughness"] {
+        let def = format!(
+            "{}[normal]\n[a]\nkind='{kind}'",
+            HEADER
+                .replace("bc7", "rgba8")
+                .replace("values", "normal_rgb")
+        );
+        let mut r = fixture(d.path(), 32, 32, &def);
+        r.overrides
+            .push(parse_set("mips.normal_base=keep").unwrap());
+        let raw = levels(&export(r.clone()));
+        r.overrides
+            .push(parse_set("channels.flip_green=true").unwrap());
+        let flip = levels(&export(r.clone()));
+        r.overrides
+            .push(parse_set("mips.variance_bake=true").unwrap());
+        let baked = levels(&export(r));
+        let mut changed = false;
+        for (i, (_, _, px)) in raw.iter().enumerate() {
+            for (j, a) in px.iter().enumerate() {
+                let b = flip[i].2[j];
+                let c = baked[i].2[j];
+                let len = a[..3]
+                    .iter()
+                    .map(|v| (*v as f64 / 127.5 - 1.).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                assert!((len - 1.).abs() < 0.008, "{a:?}");
+                assert!(a[1].abs_diff(255 - b[1]) <= 1);
+                assert_eq!(a[3], b[3]);
+                assert_eq!(b[..3], c[..3]);
+                if i == 0 {
+                    assert_eq!(b, c);
+                } else if b[3] != c[3] {
+                    changed = true;
+                    assert_eq!(c[3] > b[3], kind == "roughness");
+                }
+            }
+        }
+        assert!(changed, "{kind}");
+    }
+}
+
+#[test]
+fn unique_normal_bakes_all_declared_receivers() {
+    let d = tempfile::tempdir().unwrap();
+    let def = values(["roughness", "gloss", "opacity", "roughness"])
+        .replace("[r]", "variance_bake=true\n[r]");
+    let mut r = fixture(d.path(), 32, 32, &def);
+    let missing = plan(r.clone());
+    assert!(
+        missing.jobs[0]
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("normal")),
+        "{:?}",
+        missing.jobs[0].warnings
+    );
+    r.overrides = vec![
+        parse_set("file:**/wall.png.subtype=detail-pack").unwrap(),
+        parse_set("file:**/wall_n.png.subtype=normal").unwrap(),
+    ];
+    let dir = d.path().join("in/textures");
+    fs::copy(dir.join("wall.png"), dir.join("wall_n.png")).unwrap();
+    let run = |r| {
+        let p = plan(r);
+        let j = p
+            .jobs
+            .iter()
+            .find(|j| j.profile.subtype.is_custom())
+            .unwrap();
+        let path = j.output.clone();
+        assert_eq!(
+            j.bake.is_some(),
+            j.profile.bakes_variance(),
+            "{:?}",
+            j.warnings
+        );
+        let s = Engine::new()
+            .unwrap()
+            .run(p, &rep(), &CancelToken::default())
+            .unwrap();
+        assert_eq!(s.failed, 0);
+        levels(&fs::read(path).unwrap())
+    };
+    let on = run(r.clone());
+    for normal in ["msn", "hair_normal_flow"] {
+        let mut alt = r.clone();
+        alt.overrides[1] = parse_set(&format!("file:**/wall_n.png.subtype={normal}")).unwrap();
+        alt.allow.insert(engine::codes::Code::LossAlphaData);
+        let p = plan(alt);
+        let job = p
+            .jobs
+            .iter()
+            .find(|j| j.profile.subtype.is_custom())
+            .unwrap();
+        assert!(
+            job.bake.is_some(),
+            "{normal}: {:?}",
+            p.jobs.iter().map(|j| &j.warnings).collect::<Vec<_>>()
+        );
+        let lengths = job.bake.as_ref().unwrap().load_lengths().unwrap();
+        assert!(lengths.levels.last().unwrap().len[0] < 1.);
+    }
+    let mut off = r.clone();
+    off.overrides
+        .push(parse_set("file:**/wall.png.mips.variance_bake=false").unwrap());
+    let plain = run(off);
+    let (a, b) = (on.last().unwrap().2[0], plain.last().unwrap().2[0]);
+    assert!(
+        a[0] > b[0] && a[1] < b[1] && a[2] == b[2] && a[3] > b[3],
+        "{a:?} {b:?}"
+    );
+    fs::copy(dir.join("wall.png"), dir.join("wall_s.png")).unwrap();
+    r.overrides
+        .push(parse_set("file:**/wall_s.png.subtype=detail_normal").unwrap());
+    let p = plan(r);
+    let j = p
+        .jobs
+        .iter()
+        .find(|j| j.profile.subtype.is_custom())
+        .unwrap();
+    assert!(
+        j.bake.is_none() && j.warnings.iter().any(|w| w.message.contains("normal")),
+        "{:?}",
+        j.warnings
+    );
+}
+
+#[test]
+fn group_uses_the_slots_for_storage_and_baking_even_on_vanilla() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let mut r = fixture(
+        root,
+        32,
+        32,
+        &values(["roughness", "gloss", "", "opacity"]).replace("[r]", "variance_bake=true\n[r]"),
+    );
+    r.overrides.clear();
+    let dir = root.join("in/textures");
+    fs::rename(dir.join("wall.png"), dir.join("wall_detailp.png")).unwrap();
+    fs::copy(dir.join("wall_detailp.png"), dir.join("wall_ripple.png")).unwrap();
+    fs::write(
+        root.join("types/slope.toml"),
+        format!("{}[normal]\n", HEADER.replace("values", "normal_rgb")),
+    )
+    .unwrap();
+    fs::create_dir(root.join("targets")).unwrap();
+    fs::write(
+        root.join("targets/game.toml"),
+        TARGET.replace(
+            "true}]",
+            "true},{suffix='_ripple',type='slope',required=true}]",
+        ),
+    )
+    .unwrap();
+    r.target = Some("game".parse().unwrap());
+    let p = plan(r);
+    assert_eq!(p.jobs.len(), 2);
+    for j in &p.jobs {
+        assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+        if j.profile.subtype.id() == "slope" {
+            assert_eq!(j.profile.format, Format::Bc1);
+        } else {
+            assert_eq!(
+                j.bake.as_ref().unwrap().normal_profile.subtype.id(),
+                "slope"
+            );
+        }
+    }
+    let s = Engine::new()
+        .unwrap()
+        .run(p, &rep(), &CancelToken::default())
+        .unwrap();
+    assert_eq!(s.converted, 2);
+}
+
+#[test]
+fn constant_alpha_survives_each_ceiling_and_weights_reach_bc7() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir(root.join("targets")).unwrap();
+    let definition = values(["roughness", "metallic", "data", "metallic"])
+        .replace("rgba8", "bc7")
+        .replace("[r]", "weights=[4000,3,600,5]\n[r]");
+    let mut r = fixture(root, 32, 32, &definition);
+    image::ImageBuffer::from_fn(32, 32, |x, y| {
+        let [r, _, b, _] = sample(x, y);
+        image::Rgba([r, if x < 16 { 0 } else { 255 }, b, 255])
+    })
+    .save(root.join("in/textures/wall.png"))
+    .unwrap();
+    r.target = Some("game".parse().unwrap());
+    for ceiling in ["bc3", "bc5", "bc7", "bc6h"] {
+        install(root, &definition);
+        r.output_root = root.join(ceiling);
+        fs::write(
+            root.join("targets/game.toml"),
+            TARGET
+                .split("[[group]]")
+                .next()
+                .unwrap()
+                .replace("bc3", ceiling),
+        )
+        .unwrap();
+        let p = plan(r.clone());
+        let j = &p.jobs[0];
+        assert!(j.profile.format.has_alpha(), "{:?}", j.profile.format);
+        let bytes = export(r.clone());
+        for [_, g, _, a] in &levels(&bytes)[0].2 {
+            assert_eq!(*a, 255);
+            if matches!(ceiling, "bc7" | "bc6h") {
+                assert!([0, 255].contains(g), "{g}");
+            }
+        }
+        if matches!(ceiling, "bc7" | "bc6h") {
+            install(root, &definition.replace("4000,3,600,5", "1,1,1,1"));
+            assert_ne!(bytes, export(r.clone()));
+        } else {
+            assert!(
+                j.warnings.iter().any(|w| w.message.contains("weights")),
+                "{:?}",
+                j.warnings
+            );
+        }
+    }
+}
+
+#[test]
+fn every_bc7_route_uses_the_same_tuple() {
+    use engine::{
+        encode::{encode_level, Bc7Route, EncodeCtx},
+        quantize::EncoderInput,
+    };
+    let d = tempfile::tempdir().unwrap();
+    let input = EncoderInput::Ldr((0..256).map(|i| sample(i % 16, i / 16)).collect());
+    let text = HEADER.replace("values", "normal_rgb");
+    let encode = |weights: &str| {
+        let def = format!("{text}{weights}\n[normal]\n[a]\nkind='data'");
+        let p = plan(fixture(d.path(), 16, 16, &def));
+        let profile = &p.jobs[0].profile;
+        let call = |route| {
+            encode_level(
+                &input,
+                16,
+                16,
+                profile,
+                &EncodeCtx {
+                    route,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let bytes = call(Bc7Route::Std);
+        for route in [Bc7Route::Nm, Bc7Route::Pdm, Bc7Route::PdmSigned] {
+            assert!(bytes == call(route), "{route:?}");
+        }
+        bytes
+    };
+    let equal = encode("");
+    assert!(equal == encode("weights=[1,1,1,1]"));
+    assert!(equal != encode("weights=[600,1,11,1550]"));
 }

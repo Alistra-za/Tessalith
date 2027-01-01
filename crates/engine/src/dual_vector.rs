@@ -27,6 +27,11 @@ pub(crate) fn working_flow(x: f32, y: f32) -> [f32; 2] {
     unit_flow(x * 2.0 - 1.0, y * 2.0 - 1.0).map_or(WORKING_NO_DIRECTION, |_| [x, y])
 }
 
+/// Decode the normal half for filtering or as a variance source.
+pub(crate) fn normal(x: f32, y: f32) -> [f32; 4] {
+    [x, y, (1.0 - x * x - y * y).max(0.0).sqrt(), 1.0]
+}
+
 /// The two vectors of an image as unnormalised accumulators: (X, Y, Z, 1) for a `RebuiltZ` half, (X, Y, 0, 1) for a
 /// `Flat` one.
 struct Vectors {
@@ -44,7 +49,7 @@ impl Vectors {
                 .map(|px| {
                     let [x, y] = [px[at], px[at + 1]].map(|c| c * 2.0 - 1.0);
                     match renorm {
-                        Renorm::RebuiltZ => [x, y, (1.0 - x * x - y * y).max(0.0).sqrt(), 1.0],
+                        Renorm::RebuiltZ => normal(x, y),
                         Renorm::Flat if unit_flow(x, y).is_some() => [x, y, 0.0, 1.0],
                         Renorm::Flat => [0.0, 0.0, 0.0, 1.0],
                     }

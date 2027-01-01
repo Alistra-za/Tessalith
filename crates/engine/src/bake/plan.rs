@@ -2,7 +2,7 @@
 //! so packed and pre-packed roughness jobs participate, and reports the decision on both the set and its files.
 use super::{bake_shift, BakeJob};
 use crate::codes::{Code, Warning};
-use crate::config::{ChannelKind, ColorContent, Profile, RawMap, Subtype, Target};
+use crate::config::{ColorContent, Profile, RawMap, Subtype, Target};
 use crate::discover::{InputFile, InputKind, IMAGE_EXTS};
 use crate::group::{split_suffix_with, TextureSet};
 use crate::policy::{JobStatus, ResolvedJob};
@@ -436,14 +436,6 @@ pub(crate) fn jobs_by_set(jobs: &[ResolvedJob]) -> BTreeMap<String, Vec<usize>> 
     JOB_INDEX_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut by_set: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, j) in jobs.iter().enumerate() {
-        // The built-in shaders alone define bake partners and companion maps.
-        if j.profile.subtype.is_custom()
-            || j.shader
-                .as_ref()
-                .is_some_and(|p| p.shader.builtin().is_none())
-        {
-            continue;
-        }
         by_set.entry(j.set_key.clone()).or_default().push(i);
     }
     by_set
@@ -457,6 +449,57 @@ static JOB_INDEX_BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomi
 #[doc(hidden)]
 pub fn job_index_builds() -> u64 {
     JOB_INDEX_BUILDS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+// Only the built-in shaders define Skyrim companions. A file-defined group
+// can still supply a normal to a file-defined map.
+fn group(jobs: &[ResolvedJob], idx: &[usize]) -> bool {
+    idx.first()
+        .and_then(|&i| jobs[i].shader.as_ref())
+        .is_some_and(|p| p.shader.builtin().is_none())
+}
+
+fn file_bakes(jobs: &mut [ResolvedJob], idx: &[usize]) -> bool {
+    let mut source = None;
+    let mut any = false;
+    for &m in idx {
+        let p = &jobs[m].profile;
+        if !p.subtype.is_custom()
+            || !p.bakes_variance()
+            || !matches!(jobs[m].status, JobStatus::Ready)
+        {
+            continue;
+        }
+        if p.subtype.info().self_bakes() {
+            any = true;
+            continue;
+        }
+        let source = *source.get_or_insert_with(|| {
+            let mut normals = idx.iter().copied().filter(|&i| {
+                let j = &jobs[i];
+                j.profile.subtype.normal_family().is_some() && matches!(j.status, JobStatus::Ready)
+            });
+            match (normals.next(), normals.next()) {
+                (Some(n), None) => Ok(n),
+                (None, _) => Err("no normal map"),
+                _ => Err("several normal maps"),
+            }
+        });
+        let why = match source {
+            Ok(n) => {
+                any |= bake_set(jobs, n, &[m]);
+                continue;
+            }
+            Err(why) => why,
+        };
+        note(
+            &mut jobs[m],
+            Code::SetMissingCompanion,
+            format!("Skipped variance bake because this set has {why}. Use a single normal slot."),
+            None,
+        );
+    }
+    any
 }
 
 /// Decide every set's bake (spec §6.2–6.3). Attaches `ResolvedJob::bake` to each roughness member whose switch is on
@@ -526,6 +569,12 @@ pub(crate) fn plan_bakes(
     }
     for set in cx.sets {
         let idx = of(&set.key);
+        if file_bakes(jobs, idx) {
+            baking.insert(set.key.clone());
+        }
+        if group(jobs, idx) {
+            continue;
+        }
         // Spec §10 SET-MISSING-COMPANION, the two triggers that are not about the bake (any target).
         for &i in idx {
             let lacking = match jobs[i].profile.subtype {
@@ -614,6 +663,9 @@ pub(crate) fn plan_gloss_bakes(
         let Some(idx) = by_set.get(&set.key) else {
             continue;
         };
+        if group(jobs, idx) {
+            continue;
+        }
         let Some(n) = first_of(jobs, idx, Subtype::Normal) else {
             continue;
         };
@@ -625,12 +677,7 @@ pub(crate) fn plan_gloss_bakes(
             .copied()
             .filter(|&i| {
                 !is_dds(&jobs[i])
-                    && jobs[i]
-                        .profile
-                        .subtype
-                        .info()
-                        .channel_of(ChannelKind::Glossiness)
-                        .is_some()
+                    && jobs[i].profile.subtype.is_complex_material()
                     && writable(&jobs[i])
                     && jobs[i].profile.bakes_variance()
             })

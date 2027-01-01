@@ -419,6 +419,11 @@ mod tests {
         let dir = d.path().join("targets");
         let types = d.path().join("types");
         fs::create_dir_all(&types).unwrap();
+        let typo = window(&dir, "[files.'textures/wall_n.png']\nsubtype='difuse'");
+        assert!(typo
+            .target_problems()
+            .any(|(e, used)| used && e.to_string().contains("did you mean 'diffuse'")));
+        drop(typo);
         let m = window(&dir, "[subtypes.first-map]\nformat='bc3'\n[files.'textures/wall_n.png']\nsubtype='second-map'");
         assert_eq!(m.target_problems().filter(|(_, used)| *used).count(), 2);
         drop(m);
