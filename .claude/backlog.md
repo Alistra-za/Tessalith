@@ -5,13 +5,13 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-272
+- Next number: bug-277
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
-| bug-271 | 2026-12-31 | custom-targets | review5 4 | A float cubemap can clip without `LOSS-CLAMP-HDR`. Peak luminance misses individual channels above 1 (blue at 5, for example) and negative values. Check the channel ranges too. | Minor, edge case | engine/src/policy.rs, engine/src/cube/run.rs | open |
+| bug-276 | 2026-12-31 | custom-targets | review5 4 | A float cubemap can clip without `LOSS-CLAMP-HDR`. Peak luminance misses individual channels above 1 (blue at 5, for example) and negative values. Check the channel ranges too. | Minor, edge case | engine/src/policy.rs, engine/src/cube/run.rs | open |
 | bug-270 | 2026-12-31 | MippRs design | 7 | sdc mip add and replace treat a complex grass texture as one picture, so its two halves mix in the small mips (read in the code, not run) | Minor, edge case | engine/src/mip_edit.rs | open |
 | bug-269 | 2026-12-31 | NB-26 review 2 | B6 | A failed database read says that the latest scan didn't read the plugins. Fix: own wording, "Plugin records are unavailable". | Minor, edge case | gui/src/model/known_paths.rs, gui/src/ui/meshes.rs | open |
 | bug-268 | 2026-12-31 | NB-26 review 2 | B5 | `replaced` stays false when another open rebuilt the old schema while this one waited for the lock. Fix: remember the version seen first. | Minor, edge case | modscan/src/store.rs `open_store` | open |
