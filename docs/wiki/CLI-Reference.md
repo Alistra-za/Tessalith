@@ -282,7 +282,7 @@ sdc export src -o out --set "set:textures/armor/iron/iron.shader=envmap"
 A blocking code stops its file until you acknowledge it ([which codes](Diagnostic-Codes.md)). `--allow <CODE>` acknowledges it for the whole batch.
 
 - `--allow CFG-UNAVAILABLE` converts a type or format the target lacks as the fallback the message names. With no fallback, change the type or the target ([which types the Vanilla target lacks](Texture-Types.md#types-what-each-file-becomes)).
-- `--allow FMT-CS-SKIN-LOADER` does nothing: that code can't be lifted.
+- `--allow` can’t clear `FMT-CS-SKIN-LOADER` or `FMT-TARGET-FORBIDS`. Choose a format the game can read.
 - `--allow SUG-LOW-CONFIDENCE` converts nothing that has no suggestion ([above](#why-you-usually-want---accept-suggestions-high)).
 
 ## Target and preset from the command line
@@ -832,7 +832,9 @@ Runs the post-encode checks that need no source on DDS files that already exist,
 | `--exact-opaque` | off | Hold BC7 files under `remove` to Tessalith's own guarantee with channel guard A on: opaque alpha decodes as exactly 255. Off by default because other encoders don't promise it. |
 | `--json` | off | One JSON object per file on stdout; the human report moves to stderr. |
 
-The format and `_SRGB` tag are taken from the file, so third-party files are judged on header and alpha rules, not on Tessalith's preferred format. For formats outside the export profiles, such as BC2, Tessalith checks only the header and reports the file as not judged.
+Tessalith reads the format and `_SRGB` tag from the DDS and checks the header and alpha. For a format Tessalith doesn’t write, like BC2, it normally checks only the header and reports the file as not judged.
+
+If your custom target limits the formats its base can read, a forbidden format or header fails validation with `FMT-TARGET-FORBIDS`. That includes BC2 and, for Classic Skyrim, any DX10 header. <!-- D:XE13 -->
 
 ```text
 ok    C:/out/rock.dds (diffuse, alpha remove)

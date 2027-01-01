@@ -224,6 +224,30 @@ fn a_file_or_setting_that_cant_be_used_stops_it() {
     }
 }
 
+/// Both destinations already failed planning with exit 2. Keep that reason even though
+/// the command's later folder checks would also refuse them.
+#[test]
+fn a_plan_refusal_precedes_the_destination_check() {
+    let d = tempfile::tempdir().unwrap();
+    let root = small(d.path(), "", "[project]\nexport_folder=''\n");
+    let before = disk(d.path());
+    for (out, why) in [
+        (None, "discover:"),
+        (Some(root.join("_sdc")), "Tessalith's records (_sdc)"),
+    ] {
+        let m = headless(&root, out.as_deref());
+        assert_eq!(m.plan_exit_code, Some(2));
+        let (seen, said) = look_at(d.path(), &m);
+        assert_eq!(disk(d.path()), before);
+        assert!(seen.outputs.is_empty() && seen.json.is_empty());
+        assert!(said.usage.is_none() && said.questions.is_empty());
+        let [issue] = &said.blocks[..] else {
+            panic!("{said:?}")
+        };
+        has(&issue.text, &["Planning failed: ", why]);
+    }
+}
+
 /// Exit 2. Catches a check that reads `-o` alone or the saved folder alone, and one that asks only where nothing exists.
 #[test]
 fn a_destination_that_is_no_folder_stops_it() {
@@ -254,7 +278,6 @@ fn a_destination_that_is_no_folder_stops_it() {
             None,
             ["-o <folder>", "export_folder in [project]"],
         ),
-        ("", saved(""), None, ["names no folder", whole]),
         ("", saved("  "), None, ["names no folder", whole]),
         ("", saved("out"), None, ["not a whole path", whole]),
         (
@@ -291,7 +314,6 @@ fn an_export_folder_over_the_project_stops_it() {
     for out in [
         root.clone(),
         d.path().join("mods"),
-        root.join("_sdc"),
         link.clone(),
         link.join("Mod"),
     ] {

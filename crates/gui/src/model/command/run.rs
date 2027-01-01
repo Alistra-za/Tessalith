@@ -1163,20 +1163,75 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutco
 
 #[cfg(test)]
 #[test]
-fn named_target_is_pinned_from_review_through_inventory_and_export() {
+fn plan_usage_precedes_folder_and_also_checks() {
+    for (settings, destination, reason) in [
+        (
+            "preset='cs-quality'",
+            true,
+            "Preset cs-quality does not match Classic Skyrim",
+        ),
+        (
+            "[export]\nalso=['vanilla']\n[export.names]\npbr='textures'",
+            false,
+            "Also export cannot keep a custom target",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let m = reviewed(dir.path(), &format!("target='trial'\n{settings}"), None);
+        assert_eq!(m.plan_exit_code, Some(2), "{}", m.status_line);
+        let checked = super::check::checked(&m, &Inspected::default(), destination);
+        let [issue] = &checked.blocks[..] else {
+            panic!("{checked:?}")
+        };
+        assert!(issue.text.contains(reason), "{issue:?}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn inventory_reports_a_config_error_as_usage() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().join("mod");
+    let m = reviewed(dir.path(), "", Some(dir.path().join("out")));
+    assert!(!m.plan_failed, "{}", m.status_line);
+    std::fs::write(dir.path().join("config.toml"), "target='Missing'").unwrap();
+    let seen = inspect(&m, &CancelToken::default()).unwrap();
+    let checked = check(&m, &seen);
+    assert!(checked.blocks.is_empty(), "{checked:?}");
+    assert!(checked.usage.unwrap().contains("Missing"));
+}
+
+#[cfg(test)]
+fn reviewed(dir: &Path, settings: &str, out: Option<PathBuf>) -> AppModel {
+    let (mut m, req, cancel, events) = trial_command(dir, settings, out);
+    let mut c = Export {
+        m: &mut m,
+        req: &req,
+        cancel: &cancel,
+        events,
+        send: &mut |_| {},
+        said: None,
+    };
+    assert!(c.review(None).is_ok());
+    m
+}
+
+#[cfg(test)]
+fn trial_command(
+    dir: &Path,
+    settings: &str,
+    out: Option<PathBuf>,
+) -> (AppModel, ExportRequest, CancelToken, Receiver<EngineEvent>) {
+    let root = dir.join("mod");
     std::fs::create_dir_all(root.join("textures")).unwrap();
     image::RgbImage::from_pixel(32, 32, image::Rgb([128, 128, 255]))
         .save(root.join("textures/wall_n.png"))
         .unwrap();
-    let file = dir.path().join("Trial.toml");
     std::fs::write(
-        &file,
+        dir.join("Trial.toml"),
         include_str!("../../../../../targets/classic-skyrim.toml"),
     )
     .unwrap();
-    std::fs::write(root.join("sdc.toml"), "target='trial'").unwrap();
+    std::fs::write(root.join("sdc.toml"), settings).unwrap();
     let mut m = AppModel::new(
         Default::default(),
         None,
@@ -1184,13 +1239,25 @@ fn named_target_is_pinned_from_review_through_inventory_and_export() {
     );
     let req = ExportRequest {
         folder: root,
-        out: Some(dir.path().join("out")),
+        out,
         ..Default::default()
     };
     let cancel = CancelToken::default();
     let (to, events) = channel();
     configure(&mut m, &req, &cancel, Some(to)).unwrap();
-    m.export_mode.as_mut().unwrap().settings.targets_dir = Some(dir.path().into());
+    m.export_mode.as_mut().unwrap().settings.targets_dir = Some(dir.into());
+    std::fs::write(dir.join("config.toml"), "target='cs'").unwrap();
+    m.user_config = Some(dir.join("config.toml"));
+    (m, req, cancel, events)
+}
+
+#[cfg(test)]
+#[test]
+fn named_target_is_pinned_from_review_through_inventory_and_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Trial.toml");
+    let (mut m, req, cancel, events) =
+        trial_command(dir.path(), "target='trial'", Some(dir.path().join("out")));
     let mut edited = false;
     let mut send = |e| {
         if matches!(

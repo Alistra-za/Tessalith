@@ -1604,9 +1604,7 @@ fn cube_style_layer(
             CubeStyle::Hd => (512, Format::Bc7, 0.1, None),
         };
         fill("cubemap.face_size", json!(size));
-        if ctx.allows_format(format) {
-            fill("format", json!(format));
-        }
+        fill("format", json!(format));
         fill("cubemap.blur", json!(blur));
         if let Some(s) = saturation {
             fill("cubemap.saturation", json!(s));
@@ -3428,7 +3426,7 @@ fn check_profile_with(
             "the alpha made by channels.swizzle is not written (alpha is removed)".into(),
         );
     }
-    // DECISIONS S1: a float source is linear light; Quantise clamps it to [0, 1] and encodes it per color.content.
+    // S1, XE18: report the source range before Preprocess or Quantise clips it.
     // Values outside that range are lost: a warning, never a block.
     if st == Subtype::Cubemap {
         // A cube's own check (DECISIONS DS7): `cubemap.highlight_clamp` is the way to keep or tame highlights.

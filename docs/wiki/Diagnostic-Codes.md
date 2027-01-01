@@ -56,7 +56,7 @@ For anyone who saw a code in the Problems list or a conversion log: what it mean
 | `FMT-RGB8-ALPHA` | blocking | RGB8 with alpha kept. | Use BC7 or RGBA8, or `remove` the alpha. |
 | `FMT-BC6H-SOURCE` | blocking | BC6H on a colour map from an 8-bit source, or one whose alpha varies ([the rule](Texture-Types.md#when-to-use-bc6h-for-colour)). | Use BC7, or a 16-bit source without varying alpha. |
 | `FMT-PERCEPTUAL-DATA` | error | Perceptual encoding on a data map. | Turn `encoder.perceptual` off. |
-| `FMT-HDR-SOURCE` | info | Why a `pbr_emissive` is BC6H (float source above 1.0) or BC7 sRGB. | Set `format` on the file to choose. |
+| `FMT-HDR-SOURCE` | info | Why a `pbr_emissive` uses BC6H (float source above 1.0) or an SDR format (BC7 sRGB by default). | Set `format` on the file to choose. |
 | `TAG-SRGB-VANILLA` | error | `_SRGB` under `vanilla`. | UNORM ([rule](Texture-Types.md#srgb-or-unorm)). |
 | `TAG-SRGB-NONPBR` | blocking | `_SRGB` on a non-PBR type under `cs`; renders darker. | Remove the `color.tag = "srgb"` override, or set the PBR type ([rule](Texture-Types.md#srgb-or-unorm)). |
 | `TAG-UNORM-PBR` | blocking | UNORM on PBR colour; looks washed out with linear lighting off. | Remove the `color.tag = "unorm"` override ([rule](Texture-Types.md#srgb-or-unorm)). |

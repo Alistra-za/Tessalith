@@ -513,14 +513,23 @@ fn hdr_replacements_clip_highlights_and_keep_the_sdr_transfer_curve() {
         let root = d.join("in/textures");
         fs::create_dir_all(&root).unwrap();
         for file in ["sky.hdr", "lamp.hdr"] {
-            ImageBuffer::from_pixel(64, 64, image::Rgb([3.0f32, 0.25, 0.5]))
-                .save(root.join(file))
-                .unwrap();
+            // Solid highlights on the left, one per box on the right.
+            ImageBuffer::from_fn(64, 64, |x, y| {
+                let red = if x < 32 || (x % 2 == 0 && y % 2 == 0) {
+                    10.0f32
+                } else {
+                    0.0
+                };
+                image::Rgb([red, 0.25, 0.5])
+            })
+            .save(root.join(file))
+            .unwrap();
         }
         let mut r = request(
             d,
             &CS.replace("bc5", level),
             &[
+                "mips.filter=box",
                 "file:**/sky.hdr.subtype=hdr_sky",
                 "file:**/lamp.hdr.subtype=pbr_emissive",
             ],
@@ -554,25 +563,36 @@ fn hdr_replacements_clip_highlights_and_keep_the_sdr_transfer_curve() {
         for (file, srgb) in outputs {
             let dds = engine::dds::read_dds(&fs::read(&file).unwrap()).unwrap();
             assert_eq!(dds.format.as_format(), Some((format, srgb)), "{file:?}");
-            let (w, h, range) = &dds.levels[0];
-            let Decoded::Ldr(pixels) =
-                decode_level(dds.format, *w, *h, &dds.data[range.clone()]).unwrap()
-            else {
-                panic!("{file:?}")
-            };
-            let expected = if srgb {
-                [255, 137, 188, 255]
-            } else {
-                [255, 64, 128, 255]
-            };
-            for pixel in pixels {
-                assert!(
-                    pixel
-                        .into_iter()
-                        .zip(expected)
-                        .all(|(a, b)| a.abs_diff(b) <= 5),
-                    "{file:?} {pixel:?}"
-                );
+            for (level, (w, h, range)) in dds.levels[..2].iter().enumerate() {
+                let Decoded::Ldr(pixels) =
+                    decode_level(dds.format, *w, *h, &dds.data[range.clone()]).unwrap()
+                else {
+                    panic!("{file:?}")
+                };
+                let mut expected = if srgb {
+                    [137, 137, 188, 255]
+                } else {
+                    [64, 64, 128, 255]
+                };
+                for (i, pixel) in pixels.into_iter().enumerate() {
+                    let x = i % *w as usize;
+                    expected[0] = if x < *w as usize / 2 {
+                        255
+                    } else if level == 1 {
+                        expected[1]
+                    } else if x.is_multiple_of(2) && (i / *w as usize).is_multiple_of(2) {
+                        255
+                    } else {
+                        0
+                    };
+                    assert!(
+                        pixel
+                            .into_iter()
+                            .zip(expected)
+                            .all(|(a, b)| a.abs_diff(b) <= 5),
+                        "{file:?} mip {level} {pixel:?}"
+                    );
+                }
             }
         }
     }
@@ -590,12 +610,20 @@ fn bc5_uses_sdr_for_emissive_when_the_automatic_bc7_is_forbidden() {
     let lamp = job(&p, "lamp_g.dds");
     check(lamp, Format::Bc1, HeaderForm::Auto);
     assert_eq!(lamp.profile.color.tag, ColorTag::Srgb);
+    assert_eq!(
+        lamp.target_replacement,
+        Some((Format::Bc6hUf16, Format::Bc1))
+    );
+    assert!(!matches!(
+        lamp.provenance.get("format"),
+        Some(engine::presets::Provenance::AnalysisFact(_))
+    ));
     check(job(&p, "dim_g.dds"), Format::Bc1, HeaderForm::Auto);
     assert_eq!(replacements(&events).len(), 1);
 }
 
 #[test]
-fn automatic_cube_style_skips_forbidden_bc7_and_fills_the_other_fields() {
+fn cube_style_fills_size_and_blur_and_only_eye_needs_a_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     let path = d.join("in/textures/cubemaps/room.png");
@@ -607,7 +635,16 @@ fn automatic_cube_style_skips_forbidden_bc7_and_fills_the_other_fields() {
     let cube = job(&p, "room.dds");
     check(cube, Format::Bc1, HeaderForm::Auto);
     assert_eq!(cube.profile.cubemap.face_size, Some(256));
+    assert_eq!(cube.profile.cubemap.blur, Some(0.35));
+    assert_eq!(cube.target_replacement, Some((Format::Bc7, Format::Bc1)));
     assert_eq!(replacements(&events).len(), 1);
+
+    let (p, events) = plan(request(d, LIMIT, &["file:**/room.png.cubemap.style=room"]));
+    let cube = job(&p, "room.dds");
+    check(cube, Format::Bc1, HeaderForm::Auto);
+    assert_eq!(cube.profile.cubemap.face_size, Some(128));
+    assert_eq!(cube.target_replacement, None);
+    assert!(replacements(&events).is_empty());
 }
 
 #[test]

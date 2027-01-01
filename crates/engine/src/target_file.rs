@@ -5,7 +5,6 @@ use crate::presets;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::{fs, io, str::FromStr};
 use toml::Spanned;
@@ -150,7 +149,6 @@ pub struct BrokenTarget {
 #[derive(Debug, Default)]
 pub struct CommandTargets {
     files: OnceLock<Targets>,
-    refused: AtomicBool,
     pub(crate) window: bool,
     requested: OnceLock<TargetId>,
 }
@@ -181,7 +179,7 @@ impl CommandTargets {
         id: &TargetId,
         dir: Option<&Path>,
     ) -> Result<Chosen, TargetProblem> {
-        let choice = match id.builtin() {
+        match id.builtin() {
             Some(base) => Ok(Chosen::Builtin(base)),
             None => {
                 if self.window {
@@ -189,15 +187,7 @@ impl CommandTargets {
                 }
                 self.load(dir).choose(id)
             }
-        };
-        self.refused.store(choice.is_err(), Ordering::Relaxed);
-        choice
-    }
-
-    /// The command must report a failed lookup before checking the destination
-    /// against a mode the plan never selected.
-    pub fn refused(&self) -> bool {
-        self.refused.load(Ordering::Relaxed)
+        }
     }
 }
 

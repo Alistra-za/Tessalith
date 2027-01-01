@@ -47,12 +47,10 @@ pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
 
 /// Without a destination status still reports project problems and decisions.
 pub(super) fn checked(m: &AppModel, seen: &Inspected, destination: bool) -> Checked {
-    let target_refused = m
-        .export_mode
-        .as_ref()
-        .is_some_and(|mode| mode.settings.command_targets.refused());
-    let usage = if m.plan_failed && target_refused {
-        documents(m)
+    // A refused plan is the only block. Its settings never landed, so folder and Also
+    // checks could otherwise report a problem with the previous plan.
+    let usage = if m.plan_failed && m.plan_exit_code == Some(2) {
+        None
     } else {
         usage_for(m, destination).or_else(|| seen.usage.clone())
     };

@@ -9,6 +9,7 @@
 - New: Try `mips.coverage_target = "sampled"` in `sdc.toml` if hair thins out at a distance. It accounts for the way the game blends alpha between texels. In our test it helped distant hair but not leaves, so the default is still `"texels"`.
 - Set `format = "r8"` and `header = "legacy"` to write an L8 DDS. With `header = "auto"`, R8 keeps its DX10 header.
 - Pick **Classic Skyrim** under **Settings** → **Mode** or use `sdc export --target classic-skyrim` for legacy DDS headers and DXT1, DXT5 or uncompressed textures. Copy `targets\classic-skyrim.toml` under another name to set your own format limits.
+- Fixed bright spots and dark patches in smaller textures when exporting HDR images to SDR. Tessalith now clips the highlights and negative values before resizing and building mips.
 
 ## 3.8.0
 
