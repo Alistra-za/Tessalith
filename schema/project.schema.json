@@ -123,6 +123,14 @@
           "readOnly": true,
           "type": "object"
         },
+        "auto_suggested": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Written by Tessalith; do not edit.",
+          "readOnly": true,
+          "type": "object"
+        },
         "auto_type": {
           "additionalProperties": {
             "anyOf": [

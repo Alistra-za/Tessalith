@@ -8,7 +8,7 @@
 //! `auto_normal` is decided by the normal rule alone, in every path: it is never in `auto_pbr` afterwards.
 // shortcut: list keys are not renamed with `[files]` keys (`retarget_auto`, input renames), so a renamed file reads as
 // the user's and its old entry stays until Tessalith next writes the list; rename list keys there if it matters.
-use super::sets::{locked_items, SlotFill, SlotKind};
+use super::sets::{locked_items, shader_member, SlotKind};
 use super::AppModel;
 use crate::project::ProjectDoc;
 use crate::sets_doc::SetsDoc;
@@ -149,17 +149,9 @@ impl AppModel {
             return plan;
         };
         let chosen = explicit_pick(&view);
-        let ordinary;
-        let slots = if view.is_group() {
-            ordinary = super::sets::own_fills(self, &view.members);
-            &ordinary
-        } else {
-            &view.slots
-        };
-        let own_n = match slots.get(&SlotKind::Normal) {
-            Some(SlotFill::Own { item }) if safe(item) => Some(item.clone()),
-            _ => None,
-        };
+        let own_n = shader_member(self, &view, SlotKind::Normal)
+            .filter(|(item, _)| safe(item))
+            .map(|(item, _)| item.clone());
         let stored = |k: &str| {
             p.file_value(k, "subtype")
                 .and_then(|v| serde_json::from_value::<Subtype>(v).ok())
@@ -254,11 +246,8 @@ impl AppModel {
     }
 }
 
-pub(super) fn listed_write(w: &crate::project::AutoWrite) -> Option<&str> {
-    match (w.field, w.value.as_str()) {
-        ("subtype", Some(word @ ("normal" | "landscape_normal" | "pbr_normal"))) => Some(word),
-        _ => None,
-    }
+pub(super) fn listed_write(w: &crate::project::AutoWrite, groups: bool) -> bool {
+    w.field == "subtype" && (groups || w.value.as_str().is_some_and(crate::sets_doc::normal_word))
 }
 
 /// Older Undo states can contain a user's same-word pick or a different alpha policy. Replay only decisions
@@ -270,6 +259,7 @@ pub(super) fn protected_normals(
     writes: &[crate::project::AutoWrite],
     followed: &std::collections::HashSet<String>,
     promoted: &std::collections::HashSet<String>,
+    groups: bool,
 ) -> std::collections::HashSet<String> {
     let snapshot = std::cell::LazyCell::new(|| {
         let project = ProjectDoc::from_state(files, skipped)?;
@@ -280,17 +270,17 @@ pub(super) fn protected_normals(
         ))
     });
     let mut protected = std::collections::HashSet::new();
-    for w in writes.iter().filter(|w| listed_write(w).is_some()) {
+    for w in writes.iter().filter(|w| listed_write(w, groups)) {
         let Some((tables, settings, project)) = snapshot.as_ref() else {
             protected.insert(w.key.clone());
             continue;
         };
         let ownership = || {
-            settings
-                .get("project")
-                .and_then(|p| p.get("auto_normal"))
-                .and_then(|l| l.get(&w.key))
-                .and_then(|v| v.as_str())
+            settings.get("project").and_then(|p| {
+                crate::sets_doc::TYPE_LISTS
+                    .into_iter()
+                    .find_map(|name| p.get(name)?.get(&w.key)?.as_str())
+            })
         };
         let free = || {
             free_alpha_holders(tables.alpha(&w.key).into_iter(), |key| {
@@ -302,7 +292,7 @@ pub(super) fn protected_normals(
             })
         };
         if project.auto_table(w).is_none()
-            || (followed.contains(&w.key)
+            || ((followed.contains(&w.key) || w.value.is_null())
                 && ownership() != w.only_if.as_ref().and_then(Value::as_str))
             || (promoted.contains(&w.key) && !free())
         {
@@ -344,13 +334,14 @@ pub(super) fn allowed_listing<'a>(
     listing
 }
 
-/// Lists every tangent-space sub-type in `writes` with its word (the recorder's step). N-27: entries whose `[files]`
+/// List tangent normals and, with groups installed, other automatic types. N-27: entries whose `[files]`
 /// value changed since are pruned on this, Tessalith's own, write.
-pub(super) fn list_normals(
+pub(super) fn list_types(
     p: &ProjectDoc,
     s: &mut SetsDoc,
     listing: &mut BTreeMap<String, String>,
     writes: &[crate::project::AutoWrite],
+    groups: bool,
 ) {
     if s.read_only() {
         return;
@@ -358,7 +349,11 @@ pub(super) fn list_normals(
     let mut changed = false;
     let mut added = false;
     for w in writes {
-        if let Some(word) = listed_write(w) {
+        if listed_write(w, groups) {
+            let Some(word) = w.value.as_str() else {
+                changed |= listing.remove(&w.key).is_some();
+                continue;
+            };
             if listing.get(&w.key).map(String::as_str) != Some(word) {
                 listing.insert(w.key.clone(), word.to_owned());
                 changed = true;
@@ -366,13 +361,13 @@ pub(super) fn list_normals(
             added = true;
         }
     }
-    if added {
+    if added || changed {
         let count = listing.len();
         listing.retain(|k, w| {
             p.file_value(k, "subtype").as_ref().and_then(Value::as_str) == Some(w.as_str())
         });
         if changed || listing.len() != count {
-            s.set_auto_normal(listing);
+            s.set_recorded_types(listing);
         }
     }
 }
@@ -391,7 +386,7 @@ pub(super) fn relist(p: &ProjectDoc, s: &mut SetsDoc, changes: &[(String, Option
             l.prune_normals();
         });
     }
-    let before = s.auto_normal();
+    let before = s.recorded_types();
     let mut l = before.clone();
     for (k, st) in changes {
         match st {
@@ -407,14 +402,14 @@ pub(super) fn relist(p: &ProjectDoc, s: &mut SetsDoc, changes: &[(String, Option
         p.file_value(k, "subtype").as_ref().and_then(Value::as_str) == Some(w.as_str())
     });
     if l != before {
-        s.set_auto_normal(&l);
+        s.set_recorded_types(&l);
     }
 }
 
 /// N-27: the user picked the word the list holds, so the key is theirs now (the rare write to `sdc-project.toml`). A
 /// different value needs no write: it already reads as the user's.
 pub(super) fn unlist_same(s: &mut SetsDoc, key: &str, new: Option<Subtype>) {
-    if new.is_some_and(|st| s.auto_normal_word(key) == Some(word(st).as_str())) {
+    if new.is_some_and(|st| s.recorded_type(key) == Some(word(st).as_str())) {
         s.edit_lists(|l| l.put_normal(key, None));
     }
 }

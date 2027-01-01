@@ -11190,6 +11190,7 @@ mod tests {
                     std::slice::from_ref(&write),
                     &Default::default(),
                     &[write.key.clone()].into(),
+                    false,
                 )
             });
             assert!(

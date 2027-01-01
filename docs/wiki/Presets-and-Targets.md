@@ -81,7 +81,7 @@ slots = [
 
 You can pick a group for any set under **Shader**. Do this if two groups fit or two sets need the same file. A missing required map gives a warning and export continues. If two files fill one slot, move or exclude one to unblock the other. <!-- D:XG1,XG3,XG4 -->
 
-Inside a group, the slot decides what an ending means. In **Stone**, `rock_m.png` is a plain grey map, not an environment mask. Tessalith uses the group's longest matching ending and keeps your spelling on export. A manual type or an `sdc.toml` rule takes priority. <!-- D:XG2,XG5,XG7 -->
+Inside a group, the slot decides what an ending means. In **Stone**, `rock_m.png` is a plain grey map, not an environment mask. Tessalith uses the group's longest matching ending and keeps your spelling on export. A manual type or an `sdc.toml` rule takes priority. If a slot says "Grey map (_m) as Environment mask", the file still has an older type: select it and pick the group's type. <!-- D:XG2,XG5,XG7,XG13 -->
 
 Groups use file endings instead of numbered Skyrim slots. There's no borrowing, mesh lookup, 3D preview or JSON export. You can still preview individual textures. Saved Skyrim settings stay in `sdc-project.toml` and apply again with a built-in shader. <!-- D:XG10 -->
 
