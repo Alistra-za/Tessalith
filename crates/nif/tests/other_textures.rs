@@ -62,3 +62,19 @@ fn a_source_texture_that_does_not_decode_is_a_problem() {
     assert!(s.textures.is_empty());
     assert_eq!(s.problems.len(), 1, "{:?}", s.problems);
 }
+
+/// NB-28 review I8: a subclass of `NiSourceTexture` names a file the same way.
+#[test]
+fn a_source_cube_map_is_a_source_texture() {
+    let mut n = Nif::new(100);
+    let cube = n.string("textures\\cubemaps\\sky_e.dds");
+    n.block("NiSourceCubeMap", source(cube, 1));
+    let s = scan(&n.bytes()).unwrap();
+    assert_eq!(s.problems, Vec::<String>::new());
+    let got: Vec<_> = s
+        .textures
+        .iter()
+        .map(|t| (&*t.kind, t.path.as_str()))
+        .collect();
+    assert_eq!(got, [("NiSourceCubeMap", "textures/cubemaps/sky_e.dds")]);
+}

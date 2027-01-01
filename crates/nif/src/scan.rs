@@ -61,7 +61,11 @@ const PATH_FIELDS: [(&[u8], &str); 4] = [
 
 /// The `.dds` path of block `i`, if its type has one.
 fn other_texture(h: &Header, b: &[u8], i: usize) -> Option<Result<OtherTexture, String>> {
-    let (_, field) = PATH_FIELDS.iter().find(|(k, _)| h.kind(i) == *k)?;
+    // Subclasses of a source texture (a cube map) carry its field; the others are taken by their exact name.
+    let (_, field) = PATH_FIELDS.iter().find(|(k, _)| match *k {
+        b"NiSourceTexture" => crate::schema::is_a(h.kind(i), "NiSourceTexture"),
+        k => h.kind(i) == k,
+    })?;
     let nodes = match crate::schema::read(h, b, i, 0) {
         Ok(n) => n,
         Err(e) => return Some(Err(label(&format!("block {i}: {e}")).into_owned())),
