@@ -1,8 +1,10 @@
 //! Whole-list reads of a scan: every winning texture, everything that names one, and what could not be read. Facts as
-//! the files state them; what a texture or a mesh is, the caller judges (Note QK).
+//! the files state them; what a texture or a mesh is, the caller judges (Note QK). Ask [`Store::scan_outcome`] first:
+//! after anything but a finished scan, an absent row says nothing.
 use crate::plugin_store::{swap_row, ShapeSwap, SWAP_JOINS};
 use crate::store::{Store, KIND_BSA, PARSE_OK, PARSE_PARTIAL};
 use crate::ScanError;
+use rusqlite::{params, OptionalExtension};
 use std::collections::HashMap;
 
 /// A `.dds` the game loads, and where its winning copy lies.
@@ -115,6 +117,53 @@ pub struct UnreadMesh {
     pub problem: String,
 }
 
+/// How the last scan into a database ended ([`Store::scan_outcome`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScanOutcome {
+    /// No scan has run, or the database was just built or rebuilt.
+    Never,
+    /// A scan started and did not finish: still running, cancelled, failed, or PGPatcher ran during it.
+    Unfinished,
+    /// Finished, every input read.
+    Finished,
+    /// Finished without these inputs: what they hold is missing, and a lower copy may show as the winner.
+    Incomplete(Vec<Missing>),
+    /// A finished scan of one folder, which has no plugins; with what it could not read.
+    Folder(Vec<Missing>),
+}
+
+/// Something a finished scan should have read and did not. Files that were read with errors are not here: see
+/// [`Store::unread_meshes`] and [`Store::plugin_errors`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    pub kind: MissingKind,
+    /// The archive's or folder's path, or the plugin's name.
+    pub name: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingKind {
+    /// An archive that could not be opened.
+    Archive,
+    /// A folder (or a file in it) that could not be walked.
+    Folder,
+    /// A plugin the profile has active that was not found or not read. A plugin of the left-out folder is not listed.
+    Plugin,
+    /// A master of an active plugin that is not loaded: records that point into it are not resolved.
+    Master,
+}
+
+const MISSING_KINDS: [MissingKind; 4] = [
+    MissingKind::Archive,
+    MissingKind::Folder,
+    MissingKind::Plugin,
+    MissingKind::Master,
+];
+
+const FINISHED: i64 = 1;
+const FOLDER: i64 = 2;
+
 /// The shapes of the game-winning copies, ordered by texture; `path.p`'s index gives the order without a sort.
 const TEXTURE_USES: &str =
     "SELECT tp.p, tu.slot, s.shader_kind, s.shader_type, s.slsf1, s.slsf2, s.alpha_flags,
@@ -140,13 +189,13 @@ const MESH_TEXTURES: &str = "SELECT tp.p, m.kind, np.p
      ORDER BY tp.p, np.p, m.block";
 
 /// Models of the winning records, then each winning armour's models through its winning armatures.
-const MESH_RECORDS: &str = "SELECT p.p, r.sig, m.formid, r.edid, m.slot, r.part_type, NULL, m.plugin_id, m.local
+const MESH_RECORDS: &str = "SELECT p.p, r.sig, m.formid, r.edid, m.slot, r.part_type, NULL, m.plugin_id, m.local, m.occ
      FROM model_ref m
      CROSS JOIN rec_winner w ON w.formid = m.formid AND w.plugin_id = m.plugin_id
      CROSS JOIN rec r ON r.plugin_id = m.plugin_id AND r.local = m.local AND r.owner_ok = 1
      CROSS JOIN path p ON p.id = m.path_id
      UNION ALL
-     SELECT p.p, r.sig, a.formid, r.edid, m.slot, NULL, a.to_formid, m.plugin_id, m.local
+     SELECT p.p, r.sig, a.formid, r.edid, m.slot, NULL, a.to_formid, m.plugin_id, m.local, m.occ
      FROM rec_ref a
      CROSS JOIN rec_winner w ON w.formid = a.formid AND w.plugin_id = a.plugin_id
      CROSS JOIN rec r ON r.plugin_id = a.plugin_id AND r.local = a.local AND r.owner_ok = 1 AND r.sig = 'ARMO'
@@ -156,7 +205,7 @@ const MESH_RECORDS: &str = "SELECT p.p, r.sig, m.formid, r.edid, m.slot, r.part_
      CROSS JOIN model_ref m ON m.plugin_id = ar.plugin_id AND m.local = ar.local
      CROSS JOIN path p ON p.id = m.path_id
      WHERE a.sub = 'MODL'
-     ORDER BY 1, 2, 3, 5, 7";
+     ORDER BY 1, 2, 3, 5, 7, 10";
 
 const RECORD_TEXTURES: &str = "SELECT p.p, r.sig, t.sub, t.formid, r.edid, NULL
      FROM rec_tex t
@@ -180,7 +229,7 @@ const TXST_LINKS: &str = "SELECT a.to_formid, r.sig, a.sub, a.formid, r.edid, r.
 
 fn swaps_sql() -> String {
     format!(
-        "SELECT a.shape_name, a.txst_formid, tr.edid, a.idx, a.plugin_id, a.local, a.model_slot FROM {SWAP_JOINS}
+        "SELECT a.shape_name, a.txst_formid, tr.edid, a.idx, a.plugin_id, a.local, a.occ FROM {SWAP_JOINS}
          ORDER BY a.idx, a.shape_name"
     )
 }
@@ -194,7 +243,68 @@ fn number(r: &rusqlite::Row, i: usize) -> rusqlite::Result<Option<u32>> {
 }
 
 impl Store {
-    /// Every winning `.dds` of the latest scan, by path.
+    /// How the last scan ended. Ask this before taking an absent row for an absent fact.
+    pub fn scan_outcome(&self) -> Result<ScanOutcome, ScanError> {
+        let state: Option<i64> = self
+            .conn
+            .query_row("SELECT state FROM scan_state", [], |r| r.get(0))
+            .optional()?;
+        let Some(state) = state else {
+            return Ok(ScanOutcome::Never);
+        };
+        if state != FINISHED && state != FOLDER {
+            return Ok(ScanOutcome::Unfinished);
+        }
+        let mut st = self
+            .conn
+            .prepare("SELECT kind, name, detail FROM scan_gap ORDER BY kind, name, detail")?;
+        let missing: Vec<Missing> = st
+            .query_map([], |r| {
+                Ok(Missing {
+                    kind: MISSING_KINDS[usize::from(r.get::<_, u8>(0)?).min(3)],
+                    name: r.get(1)?,
+                    detail: r.get(2)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(match (state, missing.is_empty()) {
+            (FOLDER, _) => ScanOutcome::Folder(missing),
+            (_, true) => ScanOutcome::Finished,
+            (_, false) => ScanOutcome::Incomplete(missing),
+        })
+    }
+
+    pub(crate) fn add_missing(
+        &self,
+        kind: MissingKind,
+        name: &str,
+        detail: &str,
+    ) -> Result<(), ScanError> {
+        self.conn
+            .prepare_cached("INSERT INTO scan_gap VALUES (?1,?2,?3)")?
+            .execute(params![kind as i64, name, detail])?;
+        Ok(())
+    }
+
+    /// Takes back the "not found" of a plugin that was left out on purpose.
+    pub(crate) fn forget_missing_plugin(&self, name: &str) -> Result<(), ScanError> {
+        self.conn.execute(
+            "DELETE FROM scan_gap WHERE kind = ?1 AND name = ?2",
+            params![MissingKind::Plugin as i64, name],
+        )?;
+        Ok(())
+    }
+
+    /// The last act of a scan that got to its end.
+    pub(crate) fn finish_scan(&self, folder: bool) -> Result<(), ScanError> {
+        let state = if folder { FOLDER } else { FINISHED };
+        self.conn
+            .execute("UPDATE scan_state SET state = ?1", [state])?;
+        Ok(())
+    }
+
+    /// Every winning `.dds` of the latest scan, by path: under `textures/`, and Community Shaders' one file outside it,
+    /// `shaders/skin/skin_detail_n.dds`. FaceGen textures are not listed.
     pub fn winning_textures(&self) -> Result<Vec<WinningTexture>, ScanError> {
         let mut st = self.conn.prepare(
             "SELECT p.p, o.name, o.kind, o.root, w.n_copies FROM path p
@@ -262,14 +372,17 @@ impl Store {
     }
 
     /// Every winning record that names a mesh, by mesh, signature and FormID; one row per model slot. An armour
-    /// (`ARMO`) also has a row for each model of each armature it names (`via_arma`). Empty while the plugins are
-    /// unread ([`Store::plugins_unread`]), and after a folder scan.
+    /// (`ARMO`) also has a row for each model of each armature it names (`via_arma`). Ask [`Store::scan_outcome`]
+    /// first: empty while the plugins are unread ([`Store::plugins_unread`]), and after a folder scan.
     pub fn mesh_records(&self) -> Result<Vec<MeshRecord>, ScanError> {
-        let mut swaps: HashMap<(i64, i64, u32), Vec<ShapeSwap>> = HashMap::new();
+        if self.plugins_unread()? {
+            return Ok(vec![]);
+        }
+        let mut swaps: HashMap<(i64, i64, i64), Vec<ShapeSwap>> = HashMap::new();
         let mut st = self.conn.prepare(&swaps_sql())?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
-            let key = (r.get(4)?, r.get(5)?, formid(r, 6)?);
+            let key = (r.get(4)?, r.get(5)?, r.get(6)?);
             swaps.entry(key).or_default().push(swap_row(r, 0)?);
         }
         let mut st = self.conn.prepare(MESH_RECORDS)?;
@@ -285,7 +398,7 @@ impl Store {
                     part_type: number(r, 5)?,
                     via_arma: number(r, 6)?,
                     swaps: swaps
-                        .get(&(r.get(7)?, r.get(8)?, slot))
+                        .get(&(r.get(7)?, r.get(8)?, r.get(9)?))
                         .cloned()
                         .unwrap_or_default(),
                 })
@@ -295,8 +408,12 @@ impl Store {
     }
 
     /// Every texture the winning records name themselves, TXST slots included, by texture. Paths under `lod` and
-    /// `dyndolod` folders and `_lod` files are left out, and `interface` icons. Empty while the plugins are unread.
+    /// `dyndolod` folders and `_lod` files are left out, and `interface` icons: LOD is judged by the folder, by the
+    /// caller. Ask [`Store::scan_outcome`] first: empty while the plugins are unread.
     pub fn record_textures(&self) -> Result<Vec<RecordTexture>, ScanError> {
+        if self.plugins_unread()? {
+            return Ok(vec![]);
+        }
         let mut st = self.conn.prepare(RECORD_TEXTURES)?;
         let v = st
             .query_map([], |r| {
@@ -314,8 +431,11 @@ impl Store {
     }
 
     /// Which winning record names which TXST, and through what, by TXST. Alternate textures of models are
-    /// [`MeshRecord::swaps`].
+    /// [`MeshRecord::swaps`]. Ask [`Store::scan_outcome`] first: empty while the plugins are unread.
     pub fn txst_links(&self) -> Result<Vec<TxstLink>, ScanError> {
+        if self.plugins_unread()? {
+            return Ok(vec![]);
+        }
         let mut st = self.conn.prepare(TXST_LINKS)?;
         let v = st
             .query_map([], |r| {
@@ -332,8 +452,9 @@ impl Store {
         Ok(v)
     }
 
-    /// The winning meshes that could not be read, or only in part, by path. A mesh not listed here that gives no
-    /// [`Store::texture_uses`] row names no texture.
+    /// The winning meshes that could not be read, or only in part, by path. After a finished scan
+    /// ([`Store::scan_outcome`]), a mesh not listed here that gives no [`Store::texture_uses`] and no
+    /// [`Store::mesh_textures`] row names no texture.
     pub fn unread_meshes(&self) -> Result<Vec<UnreadMesh>, ScanError> {
         let mut st = self.conn.prepare(
             "SELECT p.p, o.name, c.parse_status = ?1, ifnull(c.problem, '') FROM nif_winner w
@@ -356,8 +477,11 @@ impl Store {
     }
 
     /// (plugin, errors one per line) of the loaded plugins that were read with errors: their records may be
-    /// incomplete. A plugin the scan didn't find is only in its report.
+    /// incomplete. A plugin the scan didn't find is in [`Store::scan_outcome`]. Empty while the plugins are unread.
     pub fn plugin_errors(&self) -> Result<Vec<(String, String)>, ScanError> {
+        if self.plugins_unread()? {
+            return Ok(vec![]);
+        }
         let mut st = self.conn.prepare(
             "SELECT name, error_text FROM plugin WHERE lo_index IS NOT NULL AND error_text IS NOT NULL
              ORDER BY lo_index",

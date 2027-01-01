@@ -64,7 +64,7 @@ CREATE TABLE plugin (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE N
 -- rec.mato_flags: the MATO DATA flags of that copy (bit 0 single pass, offset 44), NULL when DATA is under 48 bytes.
 CREATE TABLE rec (formid INTEGER, local INTEGER NOT NULL, plugin_id INTEGER NOT NULL, sig TEXT NOT NULL, edid TEXT,
                      owner_ok INTEGER NOT NULL DEFAULT 0, txst_flags INTEGER, decal INTEGER, mato_flags INTEGER,
-                     part_type INTEGER);
+                     part_type INTEGER, deleted INTEGER NOT NULL DEFAULT 0);
 -- rec_tex: textures a record names itself; rec_ref: records it names (`esp::Payload::textures` / `links`).
 CREATE TABLE rec_tex (formid INTEGER, local INTEGER NOT NULL, plugin_id INTEGER NOT NULL, sub TEXT NOT NULL,
                      path_id INTEGER NOT NULL);
@@ -74,10 +74,16 @@ CREATE TABLE rec_winner (formid INTEGER PRIMARY KEY, plugin_id INTEGER NOT NULL,
 -- txst_slot.slot: the raw TXST index (TX00 = 0 .. TX07 = 7), not a lighting slot. TX02 is the env mask, TX03 the glow; convert with plugin_store::TX_TO_NIF.
 CREATE TABLE txst_slot (formid INTEGER, local INTEGER NOT NULL, plugin_id INTEGER NOT NULL, slot INTEGER NOT NULL,
                      path_id INTEGER NOT NULL);
+-- occ: the model's number within its record; two destruction stages share a slot.
 CREATE TABLE model_ref (formid INTEGER, local INTEGER NOT NULL, plugin_id INTEGER NOT NULL, slot INTEGER NOT NULL,
-                     path_id INTEGER NOT NULL);
+                     occ INTEGER NOT NULL DEFAULT 0, path_id INTEGER NOT NULL);
+-- idx: the 3D index as stored; NULL for an ARMA's skin texture, which has none.
 CREATE TABLE alt_tex (formid INTEGER, local INTEGER NOT NULL, plugin_id INTEGER NOT NULL, model_slot INTEGER NOT NULL,
-                     shape_name TEXT NOT NULL, txst_formid INTEGER, txst_local INTEGER NOT NULL, idx INTEGER NOT NULL);
+                     occ INTEGER NOT NULL DEFAULT 0, shape_name TEXT NOT NULL, txst_formid INTEGER, txst_local INTEGER NOT NULL,
+                     idx INTEGER);
+-- scan_state: one row once a scan has started (0 unfinished, 1 finished, 2 folder scan); scan_gap: what it couldn't read.
+CREATE TABLE scan_state (state INTEGER NOT NULL);
+CREATE TABLE scan_gap (kind INTEGER NOT NULL, name TEXT NOT NULL, detail TEXT NOT NULL);
 CREATE INDEX rec_formid ON rec(formid);
 CREATE INDEX rec_plugin ON rec(plugin_id, local);
 CREATE INDEX txst_slot_path ON txst_slot(path_id);
@@ -1384,7 +1390,11 @@ impl Store {
     /// Rows of disabled origins stay cached (a disabled mod or a Folder scan in between costs no re-parse).
     pub fn begin_scan(&mut self) -> Result<(), ScanError> {
         self.conn.execute_batch(TEMP)?;
-        self.conn.execute("UPDATE origin SET enabled = 0", [])?;
+        // Unfinished from before anything is touched until `finish_scan`.
+        self.conn.execute_batch(
+            "BEGIN; DELETE FROM scan_gap; DELETE FROM scan_state; INSERT INTO scan_state VALUES (0);
+             UPDATE origin SET enabled = 0; COMMIT;",
+        )?;
         self.cold = !self
             .conn
             .query_row("SELECT EXISTS(SELECT 1 FROM nif_copy)", [], |r| {

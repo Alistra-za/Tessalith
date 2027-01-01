@@ -100,8 +100,8 @@ impl Store {
             let local = i64::from(clamp_local(r.local_formid, nm));
             let t = r.payload.txst.as_ref();
             tx.prepare_cached(
-                "INSERT INTO rec(local, plugin_id, sig, edid, txst_flags, decal, mato_flags, part_type)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                "INSERT INTO rec(local, plugin_id, sig, edid, txst_flags, decal, mato_flags, part_type, deleted)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
             )?
             .execute(params![
                 local,
@@ -111,7 +111,8 @@ impl Store {
                 t.map(|t| i64::from(t.flags)),
                 t.map(|t| t.decal),
                 r.payload.mato_flags.map(i64::from),
-                r.payload.part_type.map(i64::from)
+                r.payload.part_type.map(i64::from),
+                r.payload.deleted
             ])?;
             for (sub, path) in &r.payload.textures {
                 let pid = intern_path(&tx, &mut self.intern, path)?;
@@ -142,27 +143,29 @@ impl Store {
                     }
                 }
             }
-            for m in &r.payload.models {
+            for (occ, m) in r.payload.models.iter().enumerate() {
+                let occ = occ as i64;
                 let pid = intern_path(&tx, &mut self.intern, &m.path)?;
                 tx.prepare_cached(
-                    "INSERT INTO model_ref(local, plugin_id, slot, path_id) VALUES (?1,?2,?3,?4)",
+                    "INSERT INTO model_ref(local, plugin_id, slot, occ, path_id) VALUES (?1,?2,?3,?4,?5)",
                 )?
-                .execute(params![local, id, i64::from(m.slot), pid])?;
+                .execute(params![local, id, i64::from(m.slot), occ, pid])?;
                 for a in &m.alt {
                     tx.prepare_cached(
-                        "INSERT INTO alt_tex(local, plugin_id, model_slot, shape_name, txst_local, idx)
-                         VALUES (?1,?2,?3,?4,?5,?6)",
+                        "INSERT INTO alt_tex(local, plugin_id, model_slot, occ, shape_name, txst_local, idx)
+                         VALUES (?1,?2,?3,?4,?5,?6,?7)",
                     )?
                     .execute(params![
                         local,
                         id,
                         i64::from(m.slot),
+                        occ,
                         a.shape_name,
                         i64::from(clamp_local(a.txst_local_formid, nm)),
                         i64::from(a.index)
                     ])?;
                 }
-                // Note GO4: the ARMA's skin texture for this model's sex, stored as a swap marked SKIN_TEXTURE.
+                // Note GO4: the ARMA's skin texture for this model's sex, stored as a swap without a 3D index.
                 let skin = match m.slot {
                     2 | 4 => r.payload.skin_txst[0],
                     3 | 5 => r.payload.skin_txst[1],
@@ -170,15 +173,15 @@ impl Store {
                 };
                 if &r.sig == b"ARMA" && skin != 0 {
                     tx.prepare_cached(
-                        "INSERT INTO alt_tex(local, plugin_id, model_slot, shape_name, txst_local, idx)
-                         VALUES (?1,?2,?3,'',?4,?5)",
+                        "INSERT INTO alt_tex(local, plugin_id, model_slot, occ, shape_name, txst_local)
+                         VALUES (?1,?2,?3,?4,'',?5)",
                     )?
                     .execute(params![
                         local,
                         id,
                         i64::from(m.slot),
-                        i64::from(clamp_local(skin, nm)),
-                        i64::from(SKIN_TEXTURE)
+                        occ,
+                        i64::from(clamp_local(skin, nm))
                     ])?;
                 }
             }
@@ -417,10 +420,6 @@ pub struct TxstUse {
     pub n_overrides: u32,
 }
 
-/// `ShapeSwap::index` of an ARMA's skin texture (NAM0 / NAM1, Note GO4): it re-textures the model's skin shapes,
-/// not one 3D index, and has no shape name.
-pub const SKIN_TEXTURE: i32 = -1;
-
 /// One alternate-texture entry: a NIF shape re-textured with a TXST.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShapeSwap {
@@ -428,13 +427,14 @@ pub struct ShapeSwap {
     pub txst_formid: u32,
     /// The EDID of the TXST's winning copy.
     pub txst_edid: Option<String>,
-    /// The 3D index, or [`SKIN_TEXTURE`].
-    pub index: i32,
+    /// The 3D index as stored. `None` for an ARMA's skin texture (NAM0 / NAM1, Note GO4): it re-textures the model's
+    /// skin shapes, not one 3D index, and has no shape name.
+    pub index: Option<i32>,
 }
 
 impl ShapeSwap {
     pub fn is_skin(&self) -> bool {
-        self.index == SKIN_TEXTURE
+        self.index.is_none()
     }
 }
 
@@ -472,7 +472,7 @@ pub(crate) fn swap_row(r: &rusqlite::Row, at: usize) -> rusqlite::Result<ShapeSw
         shape_name: r.get(at)?,
         txst_formid: r.get::<_, Option<i64>>(at + 1)?.unwrap_or(0) as u32,
         txst_edid: r.get(at + 2)?,
-        index: r.get::<_, i64>(at + 3)? as i32,
+        index: r.get::<_, Option<i64>>(at + 3)?.map(|i| i as i32),
     })
 }
 
@@ -532,7 +532,7 @@ impl Store {
         let mut st = self.conn.prepare(
             "SELECT r.plugin_id, r.local FROM rec_winner w
              JOIN rec r ON r.plugin_id = w.plugin_id AND r.formid = w.formid AND r.owner_ok = 1
-             WHERE w.formid = ?1 AND r.sig = 'TXST'",
+             WHERE w.formid = ?1 AND r.sig = 'TXST' AND r.deleted = 0",
         )?;
         let Some((plugin_id, local)) = st
             .query_row([i64::from(formid)], |r| {
@@ -560,14 +560,14 @@ impl Store {
     /// Winning records whose model (any slot) is `norm`, with the swaps of that model slot (spec §4.2).
     pub fn plugin_uses_of_mesh(&self, norm: &str) -> Result<Vec<MeshUse>, ScanError> {
         let mut st = self.conn.prepare(
-            "SELECT m.formid, r.edid, r.sig, pl.name, m.slot, w.n_overrides, m.plugin_id, m.local
+            "SELECT m.formid, r.edid, r.sig, pl.name, m.slot, w.n_overrides, m.plugin_id, m.local, m.occ
              FROM path p JOIN model_ref m ON m.path_id = p.id
              JOIN rec_winner w ON w.formid = m.formid AND w.plugin_id = m.plugin_id
              JOIN rec r ON r.plugin_id = m.plugin_id AND r.local = m.local AND r.owner_ok = 1
              JOIN plugin pl ON pl.id = m.plugin_id
-             WHERE p.p = ?1 ORDER BY r.sig, r.edid, m.formid, m.slot",
+             WHERE p.p = ?1 ORDER BY r.sig, r.edid, m.formid, m.slot, m.occ",
         )?;
-        let rows: Vec<(MeshUse, i64, i64)> = st
+        let rows: Vec<(MeshUse, i64, i64, i64)> = st
             .query_map([norm], |r| {
                 Ok((
                     MeshUse {
@@ -581,18 +581,17 @@ impl Store {
                     },
                     r.get(6)?,
                     r.get(7)?,
+                    r.get(8)?,
                 ))
             })?
             .collect::<Result<_, _>>()?;
         let mut sw = self.conn.prepare(&format!(
-            "SELECT a.shape_name, a.txst_formid, tr.edid, a.idx FROM {SWAP_JOINS} WHERE a.plugin_id = ?1 AND a.local = ?2 AND a.model_slot = ?3 ORDER BY a.idx, a.shape_name"
+            "SELECT a.shape_name, a.txst_formid, tr.edid, a.idx FROM {SWAP_JOINS} WHERE a.plugin_id = ?1 AND a.local = ?2 AND a.occ = ?3 ORDER BY a.idx, a.shape_name"
         ))?;
         let mut out = Vec::with_capacity(rows.len());
-        for (mut u, plugin_id, local) in rows {
+        for (mut u, plugin_id, local, occ) in rows {
             u.swaps = sw
-                .query_map(params![plugin_id, local, i64::from(u.model_slot)], |r| {
-                    swap_row(r, 0)
-                })?
+                .query_map(params![plugin_id, local, occ], |r| swap_row(r, 0))?
                 .collect::<Result<_, _>>()?;
             out.push(u);
         }

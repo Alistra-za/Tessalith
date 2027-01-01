@@ -4,14 +4,15 @@ mod b;
 #[path = "../../nif/tests/builder/mod.rs"]
 mod builder;
 mod common;
-use b::{alt, edid, form, grup, plugin, rec, sub, top, zstr};
-use builder::scenes::{bstri_named, lsp, net, texset};
+use b::{alt, edid, form, grup, plugin, rec, rec_raw, sub, top, zstr};
+use builder::scenes::{bstri_named, effect, lsp, net, texset};
 use builder::Nif;
 use common::{bsa, instance_fixture, put};
+use modscan::facts::{Missing, MissingKind, ScanOutcome};
 use modscan::mo2::Instance;
 use modscan::scan::{run, Report, Source};
 use modscan::store::Store;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const TXST: u32 = 0x100;
 const ARMA: u32 = 0x200;
@@ -84,6 +85,7 @@ fn skyrim_esm() -> Vec<u8> {
                     sub(b"DNAM", &[4, 0]),
                 ],
             ),
+            top(b"TXST", &[rec(b"TXST", TXST + 0x10, &[edid("Ground")])]),
             group(
                 b"STAT",
                 0x101,
@@ -122,7 +124,7 @@ fn skyrim_esm() -> Vec<u8> {
                 ],
             ),
             group(b"NPC_", 0x103, &[edid("Bob"), form(b"FTST", TXST)]),
-            group(b"LTEX", 0x104, &[edid("Dirt"), form(b"TNAM", TXST)]),
+            group(b"LTEX", 0x104, &[edid("Dirt"), form(b"TNAM", TXST + 0x10)]),
             group(
                 b"EFSH",
                 0x105,
@@ -253,12 +255,22 @@ fn fixture() -> tempfile::TempDir {
     d
 }
 
+/// The plugins every load order names, so that none of them is missing.
+fn base_masters(d: &tempfile::TempDir) {
+    for name in ["Update", "Dawnguard", "HearthFires", "Dragonborn"] {
+        put(
+            d.path(),
+            &format!("Game/Data/{name}.esm"),
+            &plugin(esp::FLAG_ESM, &[], &[]),
+        );
+    }
+}
+
 fn scan(d: &tempfile::TempDir, leave_out: Option<&str>) -> (Store, Report) {
     let mut inst = Instance::load(d.path(), None).unwrap();
     inst.leave_out = leave_out.map(|m| d.path().join("mods").join(m));
     // One database for every scan of a fixture: what an earlier scan stored of a folder left out now must not show.
-    let db = d.path().join("scan.db");
-    let mut store = Store::open(&db).unwrap();
+    let mut store = open(d);
     let r = run(
         &Source::Mo2(inst),
         &mut store,
@@ -267,6 +279,24 @@ fn scan(d: &tempfile::TempDir, leave_out: Option<&str>) -> (Store, Report) {
         &Vec::new,
     )
     .unwrap();
+    (store, r)
+}
+
+fn open(d: &tempfile::TempDir) -> Store {
+    Store::open(&d.path().join("scan.db")).unwrap()
+}
+
+/// A scan of `src` into the fixture's database that is cancelled when `phase` first reports.
+fn cancel_at(d: &tempfile::TempDir, phase: &str) -> (Store, Result<Report, modscan::ScanError>) {
+    let src = Source::Mo2(Instance::load(d.path(), None).unwrap());
+    let mut store = open(d);
+    let cancel = AtomicBool::new(false);
+    let seen = |p: modscan::scan::Progress| {
+        if p.phase == phase {
+            cancel.store(true, Ordering::Relaxed);
+        }
+    };
+    let r = run(&src, &mut store, &cancel, &seen, &Vec::new);
     (store, r)
 }
 
@@ -359,9 +389,19 @@ fn texture_uses_are_the_game_winners_by_texture() {
 fn winning_textures_say_where_each_lies() {
     let d = fixture();
     let (s, _) = scan(&d, Some("Out"));
-    let got: Vec<_> = s
-        .winning_textures()
-        .unwrap()
+    let all = s.winning_textures().unwrap();
+    let roots: Vec<_> = all
+        .iter()
+        .map(|t| std::path::PathBuf::from(&t.root))
+        .collect();
+    assert_eq!(
+        roots,
+        [
+            d.path().join("Game/Data/Skyrim - Textures0.bsa"),
+            d.path().join("mods/B")
+        ]
+    );
+    let got: Vec<_> = all
         .into_iter()
         .map(|t| (t.path, t.origin, t.in_archive, t.n_copies))
         .collect();
@@ -413,16 +453,26 @@ fn record_textures_and_links_come_from_winning_records_only() {
         .txst_links()
         .unwrap()
         .into_iter()
-        .map(|l| (l.sig, l.subrecord, l.txst_formid, l.part_type))
+        .map(|l| {
+            let named = (l.txst_formid, l.formid, l.edid.unwrap());
+            (l.sig, l.subrecord, named, l.part_type)
+        })
         .collect();
-    let link = |sig: &str, sub: &str, part| (sig.to_string(), sub.to_string(), TXST, part);
+    let link = |sig: &str, sub: &str, to, from, edid: &str, part| {
+        (
+            sig.to_string(),
+            sub.to_string(),
+            (to, from, edid.to_string()),
+            part,
+        )
+    };
     assert_eq!(
         links,
         [
-            link("ARMA", "NAM0", None),
-            link("HDPT", "TNAM", Some(3)),
-            link("LTEX", "TNAM", None),
-            link("NPC_", "FTST", None),
+            link("ARMA", "NAM0", TXST, ARMA, "CuirassAA", None),
+            link("HDPT", "TNAM", TXST, 0x102, "Hair", Some(3)),
+            link("NPC_", "FTST", TXST, 0x103, "Bob", None),
+            link("LTEX", "TNAM", TXST + 0x10, 0x104, "Dirt", None),
         ]
     );
 }
@@ -463,7 +513,7 @@ fn an_armour_has_its_armatures_meshes() {
     let rock = &got[4].swaps;
     assert_eq!(
         (&*rock[0].shape_name, rock[0].index, rock[0].txst_formid),
-        ("A", 3, TXST)
+        ("A", Some(3), TXST)
     );
 }
 
@@ -562,4 +612,295 @@ fn the_whole_list_queries_look_nothing_up_by_scanning() {
         "texture_uses sorts: {:#?}",
         plans[0].1
     );
+}
+
+/// NB-28 review I1: a scan that stopped before it resolved the plugins again leaves no record answers, though the
+/// last run's rows are still stored.
+#[test]
+fn a_cancelled_rescan_gives_no_record_rows() {
+    for phase in ["walk", "parse"] {
+        let d = fixture();
+        put(d.path(), "mods/A/meshes/bad_plugin.nif", b"x");
+        put(
+            d.path(),
+            "mods/A/Bad.esp",
+            &plugin(
+                0,
+                &[],
+                &[top(b"STAT", &[rec_raw(b"STAT", 0x800, 0, b"EDID\xff\0")])],
+            ),
+        );
+        put(
+            d.path(),
+            "profiles/Default/plugins.txt",
+            b"*A.esp\n*Bad.esp\n",
+        );
+        let (s, _) = scan(&d, None);
+        assert!(!s.mesh_records().unwrap().is_empty());
+        assert_eq!(s.plugin_errors().unwrap().len(), 1);
+        drop(s);
+        // Changed profile, and enough new meshes for a second parse chunk.
+        put(d.path(), "profiles/Default/modlist.txt", b"+Out\n+B\n+A\n");
+        for i in 0..600 {
+            put(d.path(), &format!("mods/B/meshes/many/{i}.nif"), b"x");
+        }
+        let (s, r) = cancel_at(&d, phase);
+        assert!(matches!(r, Err(modscan::ScanError::Cancelled)), "{phase}");
+        assert!(s.plugins_unread().unwrap());
+        assert_eq!(s.mesh_records().unwrap(), [], "{phase}");
+        assert_eq!(s.record_textures().unwrap(), [], "{phase}");
+        assert_eq!(s.txst_links().unwrap(), [], "{phase}");
+        assert_eq!(s.plugin_errors().unwrap(), [], "{phase}");
+        assert_eq!(
+            s.scan_outcome().unwrap(),
+            ScanOutcome::Unfinished,
+            "{phase}"
+        );
+    }
+}
+
+fn gap(kind: MissingKind, name: &str, detail: &str) -> Missing {
+    Missing {
+        kind,
+        name: name.into(),
+        detail: detail.into(),
+    }
+}
+
+/// NB-28 review I2: the database says by itself how its last scan ended.
+#[test]
+fn a_database_says_how_its_last_scan_ended() {
+    let d = fixture();
+    base_masters(&d);
+    assert_eq!(open(&d).scan_outcome().unwrap(), ScanOutcome::Never);
+    let (s, r) = scan(&d, None);
+    assert_eq!(r.plugins.unwrap().problems, []);
+    drop(s);
+    assert_eq!(open(&d).scan_outcome().unwrap(), ScanOutcome::Finished);
+    // Cancelled in the plugin pass: the run returns, and is not finished.
+    let (s, r) = cancel_at(&d, "plugins");
+    assert!(r.is_ok());
+    assert_eq!(s.scan_outcome().unwrap(), ScanOutcome::Unfinished);
+    let mut s = s;
+    let folder = Source::Folder(d.path().join("mods/A"));
+    run(&folder, &mut s, &AtomicBool::new(false), &|_| {}, &Vec::new).unwrap();
+    assert_eq!(s.scan_outcome().unwrap(), ScanOutcome::Folder(vec![]));
+}
+
+/// NB-28 review I2: the pass fails after the origins are enabled.
+#[test]
+fn a_scan_that_fails_in_the_plugin_pass_is_unfinished() {
+    let d = fixture();
+    open(&d)
+        .conn()
+        .execute_batch(
+            "CREATE TRIGGER t BEFORE INSERT ON plugin BEGIN SELECT RAISE(ABORT, 'no'); END",
+        )
+        .unwrap();
+    let (s, r) = cancel_at(&d, "never");
+    assert!(r.is_err(), "{r:?}");
+    assert_eq!(s.scan_outcome().unwrap(), ScanOutcome::Unfinished);
+}
+
+#[test]
+fn a_finished_scan_keeps_what_it_could_not_read() {
+    let d = fixture();
+    base_masters(&d);
+    let r = d.path();
+    put(r, "Game/Data/Skyrim - Meshes0.bsa", b"not an archive");
+    let missing = plugin(0, &["Gone.esm"], &[]);
+    put(r, "mods/A/Needs.esp", &missing);
+    put(
+        r,
+        "profiles/Default/plugins.txt",
+        b"*A.esp\n*Needs.esp\n*Absent.esp\n",
+    );
+    drop(scan(&d, None));
+    let ScanOutcome::Incomplete(got) = open(&d).scan_outcome().unwrap() else {
+        panic!("finished");
+    };
+    let bsa = r.join("Game").join("Data").join("Skyrim - Meshes0.bsa");
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert_eq!(
+        got.iter().map(|m| (m.kind, &*m.name)).collect::<Vec<_>>(),
+        [
+            (MissingKind::Archive, &*bsa.display().to_string()),
+            (MissingKind::Plugin, "absent.esp"),
+            (MissingKind::Master, "Gone.esm"),
+        ]
+    );
+    assert_eq!(
+        got[2],
+        gap(MissingKind::Master, "Gone.esm", "a master of Needs.esp")
+    );
+}
+
+/// NB-28 review I3.
+#[test]
+fn a_deleted_record_wins_and_has_no_content() {
+    let d = fixture();
+    let deleted =
+        |sig: &[u8; 4], id, subs: &[Vec<u8>]| top(sig, &[rec_raw(sig, id, 0x20, &subs.concat())]);
+    let a = plugin(
+        0,
+        &["Skyrim.esm"],
+        &[
+            deleted(b"TXST", TXST, &[edid("Skin"), path(b"TX00", "skin.dds")]),
+            deleted(b"STAT", 0x101, &[edid("Rock"), modl("rock.nif")]),
+        ],
+    );
+    put(d.path(), "mods/A/A.esp", &a);
+    let (s, _) = scan(&d, Some("Out"));
+    let records = s.record_textures().unwrap();
+    assert!(records.iter().all(|t| t.sig != "TXST"), "{records:?}");
+    let meshes = s.mesh_records().unwrap();
+    assert!(meshes.iter().all(|m| m.sig != "STAT"), "{meshes:?}");
+    assert_eq!(s.txst_textures(TXST).unwrap(), None);
+    let named: Vec<_> = s.winning_records("TXST").unwrap();
+    assert!(named.iter().all(|w| w.formid != TXST), "{named:?}");
+    assert!(s.plugin_uses_of_mesh("meshes/rock.nif").unwrap().is_empty());
+}
+
+/// NB-28 review I4 and I5.
+#[test]
+fn each_model_has_its_own_swaps_and_a_stored_index_stays() {
+    let d = fixture();
+    let stages = rec(
+        b"ACTI",
+        0x0100_0800,
+        &[
+            edid("Crate"),
+            sub(b"DMDL", &zstr("stage1.nif")),
+            sub(b"DMDS", &alt(&[("One", TXST, -1)])),
+            sub(b"DMDL", &zstr("stage2.nif")),
+            sub(b"DMDS", &alt(&[("Two", TXST, 2)])),
+        ],
+    );
+    put(
+        d.path(),
+        "mods/A/A.esp",
+        &plugin(0, &["Skyrim.esm"], &[top(b"ACTI", &[stages])]),
+    );
+    let (s, _) = scan(&d, Some("Out"));
+    let want = [
+        ("meshes/stage1.nif", "One", -1),
+        ("meshes/stage2.nif", "Two", 2),
+    ];
+    let all = s.mesh_records().unwrap();
+    for (mesh, shape, index) in want {
+        let row = all.iter().find(|m| m.mesh == mesh).unwrap();
+        let used = &s.plugin_uses_of_mesh(mesh).unwrap()[0];
+        for swaps in [&row.swaps, &used.swaps] {
+            assert_eq!(swaps.len(), 1, "{mesh}: {swaps:?}");
+            assert_eq!(
+                (&*swaps[0].shape_name, swaps[0].index),
+                (shape, Some(index))
+            );
+            assert!(!swaps[0].is_skin(), "{mesh}");
+        }
+    }
+}
+
+#[test]
+fn an_effect_shape_gives_its_source_and_palette_with_flags_and_name() {
+    let d = instance_fixture("+A\n");
+    let mut n = Nif::new(100);
+    let name = n.string("Glow");
+    n.block("BSTriShape", bstri_named(name, 1, -1));
+    n.block(
+        "BSEffectShaderProperty",
+        effect("textures\\fx.dds", "textures\\grey.dds"),
+    );
+    put(d.path(), "mods/A/meshes/fx.nif", &n.bytes());
+    let (s, _) = scan(&d, None);
+    let mut got = vec![];
+    s.texture_uses(|u| {
+        got.push((
+            u.texture.to_string(),
+            u.slot,
+            (u.shader_kind, u.shader_type),
+            (u.slsf1, u.slsf2),
+            u.shape_name.map(str::to_string),
+        ))
+    })
+    .unwrap();
+    let row = |t: &str, slot| {
+        (
+            t.to_string(),
+            slot,
+            (2, None),
+            (Some(0x8000_0000), Some(0x21)),
+            Some("Glow".to_string()),
+        )
+    };
+    assert_eq!(
+        got,
+        [row("textures/fx.dds", 0), row("textures/grey.dds", 1)]
+    );
+}
+
+/// The armour's rows are its winning armature's, not a losing copy's.
+#[test]
+fn a_losing_armature_gives_no_mesh() {
+    let d = fixture();
+    let arma = rec(
+        b"ARMA",
+        ARMA,
+        &[edid("CuirassAA"), sub(b"MOD2", &zstr("armor_new.nif"))],
+    );
+    put(
+        d.path(),
+        "mods/A/A.esp",
+        &plugin(0, &["Skyrim.esm"], &[top(b"ARMA", &[arma])]),
+    );
+    let (s, _) = scan(&d, Some("Out"));
+    let armour: Vec<_> = s
+        .mesh_records()
+        .unwrap()
+        .into_iter()
+        .filter(|m| m.via_arma.is_some())
+        .map(|m| (m.mesh, m.swaps.len()))
+        .collect();
+    assert_eq!(armour, [("meshes/armor_new.nif".to_string(), 0)]);
+}
+
+#[test]
+fn leaving_out_covers_the_overwrite_and_archives_and_undoes_itself() {
+    let d = fixture();
+    let r = d.path();
+    put(r, "overwrite/textures/over.dds", b"x");
+    put(
+        r,
+        "mods/Out/Out - Textures.bsa",
+        &bsa(&[("textures", "packed.dds", b"x")]),
+    );
+    let paths = |leave: Option<&str>| {
+        let mut inst = Instance::load(r, None).unwrap();
+        inst.leave_out = leave.map(|f| r.join(f));
+        let mut s = open(&d);
+        run(
+            &Source::Mo2(inst),
+            &mut s,
+            &AtomicBool::new(false),
+            &|_| {},
+            &Vec::new,
+        )
+        .unwrap();
+        let tex: Vec<_> = s
+            .winning_textures()
+            .unwrap()
+            .into_iter()
+            .map(|t| t.path)
+            .collect();
+        let stats = s.mesh_records().unwrap();
+        (
+            tex.contains(&"textures/over.dds".to_string()),
+            tex.contains(&"textures/packed.dds".to_string()),
+            stats.iter().any(|m| m.mesh == "meshes/out.nif"),
+        )
+    };
+    assert_eq!(paths(None), (true, true, true));
+    assert_eq!(paths(Some("overwrite")), (false, true, true));
+    assert_eq!(paths(Some("mods/Out")), (true, false, false));
+    assert_eq!(paths(None), (true, true, true));
 }
