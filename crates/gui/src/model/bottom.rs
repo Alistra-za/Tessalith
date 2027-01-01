@@ -1089,7 +1089,7 @@ fn choice_text(m: &AppModel, s: &Skipped, id: ChoiceId) -> String {
             return format!("{name}: \"{place}\" is an unknown setting. {REMOVE}");
         }
         ChoiceId::Target => {
-            let label = code_text::target_label(m.target);
+            let label = m.mode_label();
             let mode = label.split_once(" (").map_or(label, |(name, _)| name);
             format!("pick a mode, Tessalith uses {mode}")
         }
@@ -1132,7 +1132,7 @@ fn missing_preset(s: &Skipped) -> Option<String> {
 
 /// What `choice_rows` reads: the list by its place, the items by their revision, the mode, the last plan's preset and
 /// whether an Also export is ticked (a change of the project's text is a new list, unless it has none).
-type ChoiceKey = (usize, u64, engine::config::Target, String, (bool, bool));
+type ChoiceKey = (usize, u64, super::ModeKey, String, (bool, bool));
 
 /// `choice_rows` as last built, with the list it keeps in place.
 pub(super) type ChoiceRows = Option<(
@@ -1146,7 +1146,13 @@ pub fn choice_rows(m: &AppModel) -> std::sync::Arc<[Problem]> {
     let skipped = m.skipped_settings();
     let place = std::sync::Arc::as_ptr(&skipped).cast::<()>() as usize;
     let preset = m.batch_preset.clone();
-    let key = (place, m.items_rev(), m.target, preset, m.also_summary().0);
+    let key = (
+        place,
+        m.items_rev(),
+        m.mode_key(),
+        preset,
+        m.also_summary().0,
+    );
     let mut kept = m.choice_rows.borrow_mut();
     if let Some((k, _, rows)) = &*kept {
         if *k == key {
@@ -1428,6 +1434,22 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 .then(|| row(Level::Info, at.clone(), note_sentence(w), Some(w.code)))
         };
     let mut out = vec![];
+    out.extend(m.target_problems().map(|(problem, used)| {
+        use engine::target_file::TargetProblem;
+        let fix = match &problem {
+            TargetProblem::Broken(e) if !used => Fix::OpenInEditor(e.file.clone()),
+            _ => Fix::ChooseMode,
+        };
+        Problem {
+            fix: Some(fix),
+            ..row(
+                if used { Level::Blocks } else { Level::Info },
+                At::Project,
+                problem.to_string(),
+                None,
+            )
+        }
+    }));
     out.extend(choice_rows(m).iter().cloned());
     // Note FC10 (P8): an unreadable `sdc-project.toml` is a red row with Open in editor and Reload; sets stay
     // read-only until it is fixed. The row names the parser's first line; the hover has all of it.
@@ -2113,7 +2135,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     // row with every entry on hover.
     if !m.unmatched_keys.is_empty() {
         let keys = m.unmatched_keys.clone();
-        let mode = code_text::target_name(m.target);
+        let mode = m.mode_name();
         let text = match keys.len() {
             1 => format!("1 saved setting names no file in this mode ({mode})"),
             n => format!("{n} saved settings name no file in this mode ({mode})"),

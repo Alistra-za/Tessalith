@@ -159,6 +159,34 @@ newest_format='bc3'
     assert_eq!(last["target"], "Trial");
     assert_eq!(last["target_name"], "Old Game");
     assert_user_target(&out);
+    // Compare independent, clean copies, including all DDS files and manifest records.
+    let pair = Pair::new(|dir| {
+        let root = crate::command_check::small(dir, "target='vanilla'\n", "");
+        window(&root)
+    });
+    let config = std::fs::read(root.join("sdc.toml")).unwrap();
+    for side in ["w", "h"] {
+        std::fs::write(pair.root(side).join("sdc.toml"), &config).unwrap();
+    }
+    let mut m = crate::settings_tab::target_window(&pair.root("w"), &bin.join("targets"));
+    assert_eq!(m.plan_exit_code, None, "{}", m.status_line);
+    assert_eq!(press(&mut m), 0);
+    let mut headless = command(
+        &bin.join("sdc.exe"),
+        &pair.at.join("h"),
+        &app,
+        &[
+            "export",
+            &format!("Mod/{}", pair.name),
+            "-o",
+            "out",
+            "--json",
+        ],
+    );
+    assert_eq!(result(headless.output().unwrap()).exit_code, 0);
+    assert!(pair.out("w").join("textures/a/wall_n.dds").is_file());
+    pair.same();
+
     let (code, out, err) = run(&[
         "presets",
         "show",
@@ -239,7 +267,7 @@ fn named_target_failure_precedes_export_folder_and_also_settings() {
 }
 
 #[test]
-fn named_target_window_refuses_to_plan_a_custom_mode() {
+fn named_target_window_refuses_to_plan_a_missing_mode() {
     let d = tempfile::tempdir().unwrap();
     let mut m = crate::skipped_settings::project(
         d.path(),

@@ -1582,7 +1582,9 @@ impl AppModel {
         if self.root.is_none() {
             return (self.nif_rows.is_empty()).then(|| "open a folder first".into());
         }
-        self.toml_read_only_reason().map(Into::into)
+        self.toml_read_only_reason()
+            .or_else(|| self.refused_plan().map(str::to_owned))
+            .map(Into::into)
     }
 
     /// Note RJ7: the open folder's plan has landed and it holds no file Tessalith reads.

@@ -66,8 +66,6 @@ pub const REENCODE_TEXT: &str = "Re-encode every output";
 const REENCODE_HOVER: &str =
     "Encode every output again, even when nothing changed. Files Tessalith has no record of are kept.";
 
-pub(super) use crate::model::code_text::target_name;
-
 pub(super) fn target_help(t: Target) -> &'static str {
     match t {
         Target::Cs => "Community Shaders: TruePBR sets and its packed maps",
@@ -616,6 +614,10 @@ fn also_items(
     model: &AppModel,
     busy: Option<&str>,
 ) -> Option<(AlsoTarget, bool)> {
+    if model.custom_mode() {
+        ui.weak(crate::model::also::CUSTOM_MODE);
+        return None;
+    }
     let (v, c) = model.also_ticks();
     let mut out = None;
     for ((t, text, hover), on) in ALSO_ITEMS.into_iter().zip([v, c]) {
@@ -954,7 +956,6 @@ pub(super) fn preset_entries(ui: &mut egui::Ui, model: &mut AppModel) -> Option<
 
 /// The project's preset (AM12), and Presets….
 fn preset_combo(ui: &mut egui::Ui, model: &mut AppModel, text: String) {
-    let mode = target_name(model.target);
     let gap = ui.spacing().item_spacing.x;
     fit(
         ui,
@@ -971,6 +972,7 @@ fn preset_combo(ui: &mut egui::Ui, model: &mut AppModel, text: String) {
         .response;
     ui.spacing_mut().interact_size.y = interact_h;
     let combo = super::name_input(combo, "Preset").on_hover_ui(|ui| {
+        let mode = model.mode_name();
         ui.label(format!(
             "The preset the folder converts with. Saved in sdc.toml as preset. Mode: {mode}; the list shows this mode's presets. Change the mode in Settings…"
         ));

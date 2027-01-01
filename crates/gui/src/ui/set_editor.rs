@@ -1992,7 +1992,7 @@ fn format_combo(
             // Note NC5: a format the source cannot take is shown off, with its reason.
             let alpha = i.analysis.as_ref().map(|a| a.alpha);
             let retype = model.retype_for(&i.key);
-            let target = model.type_target();
+            let target = model.type_mode();
             let mut list: Vec<_> = texture_encodings(
                 target,
                 job,
@@ -2013,7 +2013,7 @@ fn format_combo(
                     ui.add_enabled(false, b);
                     continue;
                 }
-                match format_option_lock(target, st, i.source.as_ref(), alpha, e.0)
+                match format_option_lock(target.base, st, i.source.as_ref(), alpha, e.0)
                     .or_else(|| {
                         landscape_bc1_lock(job, i.analysis.as_deref(), e.0).map(String::from)
                     })

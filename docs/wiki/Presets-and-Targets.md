@@ -15,7 +15,7 @@ Your choice affects [types and colour tags](Texture-Types.md#types-what-each-fil
 
 ## Custom targets
 
-For **Classic Skyrim**, run `sdc export OakBeam -o OakBeam-out --target classic-skyrim --preset vanilla-quality`.
+In **Settings**, pick **Classic Skyrim** under **Mode** and **vanilla-quality** under **Preset**, then **Save**. On the command line, run `sdc export OakBeam -o OakBeam-out --target classic-skyrim --preset vanilla-quality`.
 
 To keep that choice, put `target = "classic-skyrim"` and `preset = "vanilla-quality"` on separate lines above the first table in `sdc.toml`.
 
@@ -23,7 +23,7 @@ Nobody has tried these exports in Classic Skyrim yet. <!-- D:XE16 -->
 
 ### Write a target for your game setup
 
-Open the `targets` folder beside `sdc.exe`. Copy `classic-skyrim.toml` to `my-game.toml`, edit the copy and use `--target my-game`. When you unpack a release over your installation, only `classic-skyrim.toml` gets replaced in that folder. <!-- D:XE16 -->
+Open the `targets` folder beside `tessalith.exe` and `sdc.exe`. Copy `classic-skyrim.toml` to `my-game.toml`, edit the copy and reload the project. Pick its name under **Mode** or use `--target my-game`. When you unpack a release over your installation, only `classic-skyrim.toml` gets replaced in that folder. <!-- D:XE16 -->
 
 ```toml
 schema_version = 1
@@ -51,7 +51,7 @@ A format or header you set by hand above the limit blocks that texture. Remove t
 
 Use a unique Windows file name. Case doesn't count and `cs` and `vanilla` are reserved. A missing, extra or invalid setting breaks the whole file. If you select a missing or broken target, `sdc` stops before writing anything.
 
-Use `sdc` for custom targets. The window can't plan or export them. You can't use **Also export** or define groups or texture types. <!-- D:XE8,XE14 -->
+**Also export** uses its own formats, so it could write files your game can’t read. The window keeps your ticks for when you switch back to `cs`. For `sdc export`, clear the ticks first. A target file can’t add groups or texture types. <!-- D:XE8,XE17 -->
 
 ## Built-in presets
 

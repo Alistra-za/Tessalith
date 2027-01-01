@@ -4,7 +4,7 @@ use super::fields::{
     all_fields, bake_limit_in_range, bc3_pair, cube_idle, effort_field, effort_write,
     encoding_options, field_view, filter_option_lock, format_name, format_option_lock, green_read,
     hidden_reason, is_weighting, landscape_bc1_lock, no_effect_reason, packed_header_lock,
-    packed_lock, requested_pair, type_lock, views_of, weighting_option_lock, weighting_options,
+    packed_lock, requested_pair, views_of, weighting_option_lock, weighting_options,
     weighting_value, FieldView, BAKE_LIMIT, BAKE_OFF, BC1_WEIGHTING, BC3_CHOICES, BC3_CUSTOM,
     BC3_SEARCH, CHANNEL_GUARD, EDGE_FIELD, EFFORT_FIELDS, FIELDS, FILTER_FIELD, FILTER_OPTIONS,
     FLOW_FIELDS, GREEN_FORCED, GUARD_A_ALIAS, GUARD_FIELDS, HEADER_OPTIONS, LEVELS_FIELD,
@@ -21,7 +21,7 @@ use super::sets::{
     SlotCommand, SlotKind, NOTHING, PLAN_AGAIN, SLOT_LOCKED,
 };
 use super::{AppModel, Dialog, Selection, SetTarget};
-use engine::config::{AlphaPolicy, ColorTag, Format, MipFilter, Subtype, Target};
+use engine::config::{AlphaPolicy, ColorTag, Format, MipFilter, Subtype};
 use engine::policy::ResolvedJob;
 use engine::presets::Provenance;
 use engine::sets::{fold_id, same_id};
@@ -78,7 +78,7 @@ pub type LinkRows = (Vec<MenuEntry>, Vec<MenuEntry>);
 
 /// `AppModel::panel_cache_inputs`: items, inputs and sets-document revisions, the target, the project revision,
 /// whether a plan is in flight, and the revision of the source sizes (Note RJ16).
-pub(crate) type PanelInputs = (u64, u64, u64, engine::config::Target, u64, bool, u64);
+pub(crate) type PanelInputs = (u64, u64, u64, super::ModeKey, u64, bool, u64);
 
 type CacheInputs = (
     MultiSelection,
@@ -87,7 +87,7 @@ type CacheInputs = (
     u64,
     u64,
     u64,
-    engine::config::Target,
+    super::ModeKey,
     u64,
     bool,
     u64,
@@ -768,7 +768,7 @@ fn skip_of(
     field: &str,
     op: Option<&BulkOp>,
     slot_locked: Option<&str>,
-    target: Target,
+    target: super::Mode<'_>,
     facts: Option<Facts<'_>>,
 ) -> Option<String> {
     if let Some(why) = slot_locked {
@@ -811,7 +811,7 @@ fn skip_of(
         let no_type = (field == "subtype")
             .then(|| serde_json::from_value::<Subtype>(v.clone()).ok())
             .flatten()
-            .and_then(|st| type_lock(target, st));
+            .and_then(|st| target.lock(st));
         if let Some(why) = no_type {
             return Some(why.into());
         }
@@ -827,7 +827,7 @@ fn skip_of(
         let weighting = is_weighting(field)
             .then(|| v.as_str())
             .flatten()
-            .and_then(|w| weighting_option_lock(target, &job.profile, w));
+            .and_then(|w| weighting_option_lock(target.base, &job.profile, w));
         if let Some(lock) = weighting {
             return Some(lock.into());
         }
@@ -839,6 +839,9 @@ fn skip_of(
             .then(|| serde_json::from_value::<ColorTag>(v.clone()).ok())
             .flatten()
             .map(|t| (requested, t));
+        if field == "header" && target.legacy_only() && v == "dx10" {
+            return Some(NOT_ALLOWED.into());
+        }
         if let Some(why) = (field == "header")
             .then(|| packed_header_lock(job, v))
             .flatten()
@@ -854,7 +857,7 @@ fn skip_of(
             let analysis = facts.map(|f| f.1);
             // Note NR5: a landscape diffuse takes BC1 only where its written alpha is gone; `job` is the projected one.
             if let Some(why) = format_option_lock(
-                target,
+                target.base,
                 job.profile.subtype,
                 facts.as_ref().map(|f| &f.0),
                 analysis.map(|a| a.alpha),
@@ -943,7 +946,7 @@ fn encoding_of(field: &str, v: &Value) -> Option<(Format, ColorTag)> {
 /// A format the sub-type does not list comes back with the own tag, which `skip_of` then refuses.
 fn pair_written(
     job: &ResolvedJob,
-    target: Target,
+    target: super::Mode<'_>,
     field: &str,
     v: &Value,
 ) -> Option<(Format, ColorTag)> {
@@ -963,7 +966,7 @@ fn pair_written(
 /// diffuse with its normal map), every format any of them allows, in first-seen order: a pick then reaches only the
 /// textures that allow it (`NOT_ALLOWED`, K of N).
 pub fn bulk_encodings(m: &AppModel, keys: &[String]) -> Vec<(Format, String)> {
-    let target = m.type_target();
+    let target = m.type_mode();
     let mut l16 = false;
     let lists: Vec<Vec<Format>> = keys
         .iter()
@@ -1066,12 +1069,12 @@ fn plan_edit(
 ) -> Vec<(String, Change)> {
     let locked = locked_items(m);
     let dirty = m.dirty_folded();
-    let target = m.type_target();
+    let target = m.type_mode();
     let type_off = type_change_offs(m, field, op);
     keys.iter()
         .map(|k| {
             let job = m.item(k).and_then(|i| i.job.as_ref());
-            let view = job.and_then(|j| field_view(target, j, field));
+            let view = job.and_then(|j| field_view(target.base, j, field));
             let wait = waits.then(|| m.type_wait(&dirty, k)).flatten();
             let tables = m.row_tables(k);
             let off = table_off(m, wait, job, &tables, field, *op == BulkOp::Clear);
@@ -1381,7 +1384,7 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
     let mut all_cubes = true;
     let mut show_keep_hidden = false;
     let mut keep_hidden_idle: Option<Option<&'static str>> = None;
-    let target = m.type_target();
+    let target = m.type_mode();
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
         cube = job
@@ -1410,7 +1413,7 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
         let facts = facts_of(m, k);
         let tables = &m.row_tables(k);
         // One profile serialisation per texture, not one per row.
-        let views = job.map_or_else(Vec::new, |j| views_of(&fields, target, j));
+        let views = job.map_or_else(Vec::new, |j| views_of(&fields, target.base, j));
         for (n, row) in rows.iter_mut().enumerate() {
             if row.formats_differ {
                 continue;
@@ -1420,7 +1423,7 @@ fn rows_and_resize_note(m: &AppModel, keys: &[String]) -> (Vec<BulkField>, Optio
             let view = if row.field == fields[n].0 {
                 views.get(n)
             } else {
-                other = job.and_then(|j| field_view(target, j, row.field));
+                other = job.and_then(|j| field_view(target.base, j, row.field));
                 other.as_ref()
             };
             let slot = locked.get(k).map(String::as_str);
@@ -1577,17 +1580,21 @@ fn option_candidates(m: &AppModel, keys: &[String], field: &str) -> Vec<(String,
             .collect(),
         "header" => HEADER_OPTIONS
             .iter()
+            .filter(|(v, _)| *v != "dx10" || !m.type_mode().legacy_only())
             .map(|(v, l)| (l.to_string(), Value::from(*v)))
             .collect(),
         "color.tag" => {
-            let target = m.type_target();
+            let target = m.type_mode();
             let mut tags: Vec<ColorTag> = vec![];
             for j in keys
                 .iter()
                 .filter_map(|k| m.item(k).and_then(|i| i.job.as_ref()))
             {
                 let (requested, _) = requested_pair(&j.profile);
-                for ((f, t), label) in encoding_options(target, &j.profile) {
+                for ((f, t), label) in encoding_options(target.base, &j.profile) {
+                    if !target.allows(f) {
+                        continue;
+                    }
                     let own = f == requested && !label.ends_with(NOT_VALID);
                     if own && t != ColorTag::NotApplicable && !tags.contains(&t) {
                         tags.push(t);
@@ -1636,14 +1643,14 @@ pub fn type_reach(m: &AppModel, keys: &[String], types: &[Subtype]) -> Vec<usize
     #[cfg(feature = "test-hooks")]
     TYPE_REACHES.set(TYPE_REACHES.get() + 1);
     let locked = locked_items(m);
-    let target = m.type_target();
+    let target = m.type_mode();
     let index = std::cell::OnceCell::new();
     let index = || index.get_or_init(|| m.view_index()).clone();
     // [any other type, skin albedo]
     let mut takes = [0; 2];
     for k in keys {
         let job = m.item(k).and_then(|i| i.job.as_ref());
-        let view = job.and_then(|j| field_view(target, j, "subtype"));
+        let view = job.and_then(|j| field_view(target.base, j, "subtype"));
         let lock = locked.get(k).map(String::as_str);
         if skip_of(job, view.as_ref(), "subtype", None, lock, target, None).is_some() {
             continue;
@@ -1656,7 +1663,7 @@ pub fn type_reach(m: &AppModel, keys: &[String], types: &[Subtype]) -> Vec<usize
         }
     }
     (types.iter())
-        .map(|&st| match type_lock(target, st) {
+        .map(|&st| match target.lock(st) {
             Some(_) => 0,
             None => takes[usize::from(st == Subtype::SkinAlbedo)],
         })
@@ -1718,7 +1725,7 @@ type CopyWrite = (String, Value, Vec<(String, Change)>);
 /// Why `writes[i]` is skipped on destination `n` (whose job is `job` and facts `facts`) as every other write the copy
 /// makes there leaves the job (`projected`), or `None` when it is written.
 fn verdict_beside(
-    target: Target,
+    target: super::Mode<'_>,
     writes: &[CopyWrite],
     i: usize,
     n: usize,
@@ -1733,7 +1740,7 @@ fn verdict_beside(
         .map(|(_, w)| (w.0.as_str(), &w.1))
         .collect();
     let pj = projected(job, target, &landed, f);
-    let view = field_view(target, &pj, f);
+    let view = field_view(target.base, &pj, f);
     let op = BulkOp::Set(v.clone());
     skip_of(Some(&pj), view.as_ref(), f, Some(&op), None, target, facts)
 }
@@ -1749,7 +1756,7 @@ fn verdict_beside(
 // Upgrade if another lock needs the new type's values, or if inert Channel picks are reported.
 fn projected(
     job: &ResolvedJob,
-    target: Target,
+    target: super::Mode<'_>,
     landed: &[(&str, &Value)],
     judged: &str,
 ) -> ResolvedJob {
@@ -1905,10 +1912,10 @@ impl AppModel {
     }
 
     pub(super) fn type_offer(&self) -> impl Fn(&str, Subtype) -> bool + '_ {
-        let target = self.type_target();
+        let target = self.type_mode();
         move |key, st| {
             self.grass_of(key)
-                .is_some_and(|grass| engine::policy::offered_for(target, st, grass))
+                .is_some_and(|grass| target.offered(st, grass))
         }
     }
 
@@ -2019,7 +2026,6 @@ impl AppModel {
         };
         let mut plan = plan;
         let written = plan.iter().filter(|(_, c)| *c == Change::Write).count();
-        let target = self.type_target();
         let changed = self.batch_edit(&format!("{verb} {label} on {}", textures(written)), |m| {
             if field == "subtype" && matches!(op, BulkOp::Set(_)) {
                 m.note_type_picks(&plan);
@@ -2034,7 +2040,7 @@ impl AppModel {
                         // pair and the weighting cleanup); a bare pick of the format it already has stays a plain
                         // write, which an equal value turns into no edit.
                         let write = m.item(k).and_then(|i| i.job.as_ref()).and_then(|j| {
-                            let e = pair_written(j, target, field, v)?;
+                            let e = pair_written(j, m.type_mode(), field, v)?;
                             (encoding_of(field, v).is_some() || e != requested_pair(&j.profile))
                                 .then_some(e)
                         });
@@ -2111,7 +2117,7 @@ impl AppModel {
     /// in `apply_copy_settings` keeps its locked filter so it never turns one back into Write. Do not remove that
     /// filter.
     fn rejudge(&self, writes: &mut [CopyWrite], to: &[String], is_field: impl Fn(&str) -> bool) {
-        let target = self.type_target();
+        let target = self.type_mode();
         for (n, k) in to.iter().enumerate() {
             let Some(job) = self.item(k).and_then(|i| i.job.as_ref()) else {
                 continue;
@@ -2224,7 +2230,7 @@ impl AppModel {
             (!is_bake(f) && self.row_off(k, f).is_some())
                 || (f == "subtype" && type_off.contains(k))
         };
-        let target = self.type_target();
+        let target = self.type_mode();
         loop {
             let mut flipped = false;
             for (n, k) in to.iter().enumerate() {
@@ -2253,7 +2259,7 @@ impl AppModel {
                         .map(|w| (w.0.as_str(), &w.1))
                         .collect();
                     let pj = projected(job, target, &landed, f);
-                    let view = field_view(target, &pj, f);
+                    let view = field_view(target.base, &pj, f);
                     let op = BulkOp::Set(v.clone());
                     match skip_of(Some(&pj), view.as_ref(), f, Some(&op), None, target, facts) {
                         None => {
@@ -2730,7 +2736,7 @@ impl AppModel {
             self.items_rev,
             self.inputs_rev,
             self.sets_doc.as_ref().map_or(0, |d| d.rev()),
-            self.target,
+            self.mode_key(),
             // Note FB3: an edit changes the document before the plan lands, and the view reads the document then.
             self.project.as_ref().map_or(0, |p| p.rev()),
             self.planning.is_some(),
@@ -2747,7 +2753,7 @@ impl AppModel {
             && inputs.3 == self.items_rev
             && inputs.4 == self.inputs_rev
             && inputs.5 == self.sets_doc.as_ref().map_or(0, |d| d.rev())
-            && inputs.6 == self.target
+            && inputs.6 == self.mode_key()
             && inputs.7 == self.project.as_ref().map_or(0, |p| p.rev())
             && inputs.8 == self.planning.is_some()
             && inputs.9 == self.sizes_rev()
@@ -2761,7 +2767,7 @@ impl AppModel {
             self.items_rev,
             self.inputs_rev,
             self.sets_doc.as_ref().map_or(0, |d| d.rev()),
-            self.target,
+            self.mode_key(),
             self.project.as_ref().map_or(0, |p| p.rev()),
             self.planning.is_some(),
             self.sizes_rev(),
@@ -2807,10 +2813,10 @@ impl AppModel {
         let grass = (undecided.0.iter())
             .try_fold(true, |all, k| Some(self.grass_of(k)? && all))
             .filter(|_| !undecided.0.is_empty());
-        let target = self.type_target();
+        let target = self.type_mode();
         let offered_to_all: Vec<Subtype> = grass.map_or_else(Vec::new, |grass| {
             (Subtype::ALL.into_iter())
-                .filter(|&s| engine::policy::offered_for(target, s, grass))
+                .filter(|&s| target.offered(s, grass))
                 .collect()
         });
         let job = self.bulk_job(&keys);
@@ -2823,7 +2829,7 @@ impl AppModel {
                 .map(|g| {
                     (
                         g,
-                        bulk_summary(g, &rows, target, &j.profile, size_no_effect),
+                        bulk_summary(g, &rows, target.base, &j.profile, size_no_effect),
                     )
                 })
                 .collect()

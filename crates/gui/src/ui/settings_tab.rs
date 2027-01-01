@@ -11,6 +11,7 @@ use eframe::egui;
 use engine::config::{RdoLevel, Target};
 use engine::config_clean::ChoiceId;
 use engine::rdo::{predicted, RdoClass};
+use engine::target_file::{NewestFormat, TargetId};
 
 /// The view's heading and tab name.
 pub const TITLE: &str = "Settings";
@@ -32,7 +33,7 @@ const CACHE_MB: (f64, f64) = (50.0, 5_000.0);
 
 /// What a control asks of the model.
 enum Act {
-    Target(Target),
+    Target(TargetId),
     Preset(Option<String>),
     Rdo(RdoLevel),
     ChooseExport,
@@ -66,7 +67,7 @@ pub fn view(ui: &mut egui::Ui, model: &mut AppModel) {
         });
     for a in acts {
         match a {
-            Act::Target(t) => model.set_target(t),
+            Act::Target(t) => model.set_target_id(t),
             Act::Preset(p) => model.set_preset(p),
             Act::Rdo(level) => model.set_rdo(level),
             Act::ChooseExport => {
@@ -140,7 +141,9 @@ pub(super) fn opt_out_checkbox(
     text: &str,
     hover: &str,
 ) -> Option<bool> {
-    let off = if model.can_cancel_open() {
+    let off = if let Some(why) = model.refused_plan() {
+        Some(why.into())
+    } else if model.can_cancel_open() {
         Some(EXPORT_WITHOUT_REVIEW_WAIT.to_string())
     } else {
         model.project_read_only_reason()
@@ -156,21 +159,42 @@ pub(super) fn opt_out_checkbox(
 
 /// Note FI16 (owner O7), moved from the Presets tab (Note JI1): the project's Mode (`target` in `sdc.toml`). The pick
 /// is returned for the caller to apply. The project's target wins over a preset's own Target.
-fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
+fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<TargetId> {
     let off = model.toml_read_only_reason();
     let mut picked = None;
     ui.horizontal(|ui| {
         row_label(ui, "Mode");
         ui.add_enabled_ui(off.is_none(), |ui| {
             let r = egui::ComboBox::from_id_salt("mode")
-                .selected_text(target_label(model.target))
+                .width(ui.available_width().min(290.0))
+                .truncate()
+                .selected_text(model.mode_label())
                 .show_ui_036(ui, |ui| {
+                    let custom = model.custom_id();
                     for t in [Target::Cs, Target::Vanilla] {
                         let row = ui
-                            .selectable_label(t == model.target, target_label(t))
+                            .selectable_label(custom.is_none() && t == model.target, target_label(t))
                             .on_hover_text(target_help(t));
                         if row.clicked() {
-                            picked = Some(t);
+                            picked = Some(t.into());
+                        }
+                    }
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    for rule in model.modes() {
+                        let id = rule.id.as_str();
+                        let row = ui.selectable_label(custom == Some(id), &rule.name)
+                            .on_hover_ui(|ui| {
+                                let newest = match rule.newest_format {
+                                    NewestFormat::Bc3 => "BC3",
+                                    NewestFormat::Bc5 => "BC5",
+                                    NewestFormat::Bc7 => "BC7",
+                                    NewestFormat::Bc6h => "BC6H",
+                                };
+                                ui.label(&rule.name);
+                                ui.label(format!("{id}.toml · Newest format {newest}"));
+                            });
+                        if row.clicked() {
+                            picked = Some(rule.id.clone());
                         }
                     }
                 })
@@ -180,7 +204,7 @@ fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
                 egui::WidgetInfo::labeled(
                     egui::Role::ComboBox,
                     enabled,
-                    format!("Mode (this project): {}", target_label(model.target)),
+                    format!("Mode (this project): {}", model.mode_label()),
                 )
             });
             match &off {
@@ -188,9 +212,10 @@ fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
                     r.on_disabled_hover_text(why);
                 }
                 None => {
-                    r.on_hover_text(
-                        "The target the textures are converted for: cs or vanilla. Saved in sdc.toml as target.",
-                    );
+                    r.on_hover_ui(|ui| {
+                        ui.label(model.mode_label());
+                        ui.label("Choose the game setup to export for. Save writes its target to sdc.toml.");
+                    });
                 }
             }
         });
@@ -202,7 +227,7 @@ fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<Target> {
         );
     });
     // Note PV: while the Mode needs a choice, a click on the one shown is the choice.
-    picked.filter(|t| model.mode_now() != Some(*t) || model.choice_open(ChoiceId::Target))
+    picked.filter(|t| model.mode_now().as_ref() != Some(t) || model.choice_open(ChoiceId::Target))
 }
 
 /// The project's preset: the header's Preset menu (`header::preset_entries`), without Presets…. Off while sdc.toml

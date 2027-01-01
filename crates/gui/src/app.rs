@@ -717,6 +717,7 @@ impl eframe::App for SdcApp {
         // Note GH9: the 3D view's menu reads these and leaves its click for the next frame, here: before its lines go to
         // Messages, which name the files ahead of the result, and before a Review it asks for opens.
         self.meshes.export_running = self.model.export.running.is_some();
+        self.meshes.texture_mode = Some(self.model.mode_key());
         self.meshes.export_hold = self.model.nif_export_hold();
         if self.meshes.take_quick_export_request() {
             match self.nif_export_refused() {

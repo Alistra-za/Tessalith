@@ -4,9 +4,9 @@ use engine::config::{stores_two_channels, Category, ColorTag, Format, Subtype, T
 
 /// The (format, tag) pairs the GUI offers and keeps for `st` under `target`: the engine's list, narrowed to BC4, R8
 /// or L16 UNORM for a grey map. Empty where the sub-type is unavailable (nothing is written).
-pub fn allowed(st: Subtype, target: Target) -> Vec<(Format, ColorTag)> {
+pub fn allowed<'a>(st: Subtype, target: impl Into<super::Mode<'a>>) -> Vec<(Format, ColorTag)> {
     let grey = st.category() == Category::Grayscale;
-    let all = engine::policy::allowed_encodings(st, target);
+    let all = target.into().encodings(st);
     if !grey {
         return all;
     }
@@ -45,12 +45,18 @@ pub fn pair_for(
 /// `allowed` lists, with `cur`'s tag where that format allows it, else the format's first allowed tag. `None` when
 /// nothing is allowed (the sub-type is unavailable under `target`).
 pub fn best(st: Subtype, target: Target, cur: (Format, ColorTag)) -> Option<(Format, ColorTag)> {
-    let list = allowed(st, target);
+    best_in(&allowed(st, target), cur)
+}
+
+pub(super) fn best_in(
+    list: &[(Format, ColorTag)],
+    cur: (Format, ColorTag),
+) -> Option<(Format, ColorTag)> {
     let f = BEST
         .into_iter()
         .find(|f| list.iter().any(|(x, _)| x == f))
         .or_else(|| list.first().map(|p| p.0))?;
-    pair_for(&list, f, cur.1)
+    pair_for(list, f, cur.1)
 }
 
 /// `alone_in_its_table`'s last answer: the items and `sdc.toml` revisions, the item, the answer.
@@ -146,6 +152,9 @@ impl super::AppModel {
         value: &serde_json::Value,
     ) -> bool {
         if field == "header" {
+            if self.type_mode().legacy_only() && value == "dx10" {
+                return false;
+            }
             let job = self.item(item).and_then(|i| i.job.as_ref());
             return self.batch
                 || job.is_none_or(|j| super::fields::packed_header_lock(j, value).is_none());
@@ -163,6 +172,9 @@ impl super::AppModel {
             let format = serde_json::from_value::<(Format, ColorTag)>(value.clone())
                 .map(|e| e.0)
                 .or_else(|_| serde_json::from_value::<Format>(value.clone()));
+            if field == "format" && format.as_ref().is_ok_and(|f| !self.type_mode().allows(*f)) {
+                return false;
+            }
             return match (own, format) {
                 (Some(st), Ok(f)) if field == "format" => ![Target::Cs, Target::Vanilla]
                     .into_iter()
@@ -204,7 +216,7 @@ impl super::AppModel {
         let target = self.type_target();
         pair.is_none_or(|e| {
             !hidden
-                && allowed(st, target).contains(&e)
+                && allowed(st, self.type_mode()).contains(&e)
                 && super::fields::format_option_lock(
                     target,
                     st,

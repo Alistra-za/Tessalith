@@ -890,18 +890,26 @@ fn unmatched_buttons(
     keys: &[String],
     off: Option<&str>,
 ) -> Option<Fix> {
-    let checked = m.target;
-    let now = m.project.as_ref().and_then(|d| d.target());
+    let doc = m.project.as_ref();
     let all_off = m
         .toml_read_only_reason()
         .or_else(|| {
-            now.filter(|t| *t != checked).map(|t| {
-                format!(
-                    "Checked in {}; the project is now {}. Wait for the plan.",
-                    code_text::target_name(checked),
-                    code_text::target_name(t)
-                )
-            })
+            let doc = doc?;
+            let now = match (doc.target(), m.custom_id()) {
+                (Some(t), None) if t == m.target => return None,
+                (Some(t), _) => code_text::target_name(t),
+                (None, _) => {
+                    let text = doc.target_text()?;
+                    if text.parse().ok() == Some(m.target_id()) {
+                        return None;
+                    }
+                    text
+                }
+            };
+            Some(format!(
+                "Checked in {}; the project is now {now}. Wait for the plan.",
+                m.mode_name()
+            ))
         })
         .or_else(|| off.map(str::to_string))
         // Ruling 3.3: a partial shown while the full plan (which alone replaces the entries) is still out.

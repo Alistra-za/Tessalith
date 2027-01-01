@@ -1674,6 +1674,27 @@ fn set_editor_row_titles_do_not_allocate() {
 }
 
 #[test]
+fn settled_mode_frames() {
+    use engine::config::Target;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let root = app_harness::demo(tmp.path());
+    for target in [Target::Cs, Target::Vanilla] {
+        let mut m = support::opened_as_the_app(root.clone(), tmp.path().join("export"));
+        m.set_target(target);
+        support::idle_long(&mut m);
+        assert_eq!(m.target, target);
+        m.open_settings_tab();
+        let mut h = app_harness::harness(m);
+        app_harness::quiet(&mut h);
+        h.get_by_label_contains("Mode (this project)");
+        let calls = five_frames(&mut h);
+        eprintln!("Mode {target:?}: {calls:?}");
+        assert!(calls.into_iter().all(|n| n <= PANEL_FRAME_CALLS));
+    }
+}
+
+#[test]
 fn a_settled_frame_stays_within_its_allocation_budget() {
     let tmp = tempfile::tempdir().unwrap();
     let _redirect = redirected_app_data(tmp.path());

@@ -84,11 +84,7 @@ fn named_target(
                 Provenance::ProjectConfig => sources[1].as_ref(),
                 _ => None,
             };
-            let mut message = if req.targets_dir.is_none() {
-                format!("Custom target '{}' cannot be loaded here. Use sdc export with the target file in targets beside sdc.exe, or choose cs or vanilla.",id.as_str())
-            } else {
-                problem.to_string()
-            };
+            let mut message = problem.to_string();
             if let Some(source) = context {
                 let at = source.target_location(req);
                 message = format!("{at}: target = \"{}\". {message}", id.as_str());
@@ -630,6 +626,10 @@ impl Engine {
     }
 
     pub(super) fn setup(&self, req: &BatchRequest) -> Result<Setup, EngineError> {
+        let window = req.command_targets.as_ref().filter(|s| s.window);
+        if let Some(snapshot) = window {
+            snapshot.load(req.targets_dir.as_deref());
+        }
         let mut registry = self.registry.clone();
         // What the presets need the user to choose. The checks go on, to ask for everything at once.
         let mut asked = vec![];
@@ -722,7 +722,9 @@ impl Engine {
         );
         warnings.extend(missing.map(|entry| entry.warning()));
         let [user_config, project_config] = sources.map(|s| s.map(|s| s.config));
+        // The window parks the project's Also settings while a custom mode is in use.
         if rules.is_some()
+            && window.is_none()
             && project_config
                 .as_ref()
                 .and_then(|c| c.export.as_ref())

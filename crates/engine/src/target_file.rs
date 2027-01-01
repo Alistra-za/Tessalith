@@ -146,14 +146,36 @@ pub struct BrokenTarget {
 }
 
 /// One directory snapshot for all the plans of a command, including the comparison
-/// with the old project on --save. The window's long-lived session has no such snapshot.
+/// with the old project on --save. The window takes a new snapshot per full plan.
 #[derive(Debug, Default)]
 pub struct CommandTargets {
     files: OnceLock<Targets>,
     refused: AtomicBool,
+    pub(crate) window: bool,
+    requested: OnceLock<TargetId>,
 }
 
 impl CommandTargets {
+    /// A window needs the menu and file problems even for a built-in mode.
+    pub fn window() -> Self {
+        Self {
+            window: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn load(&self, dir: Option<&Path>) -> &Targets {
+        self.files.get_or_init(|| Targets::load(dir))
+    }
+
+    pub fn loaded(&self) -> Option<&Targets> {
+        self.files.get()
+    }
+
+    pub fn requested_custom(&self) -> Option<&TargetId> {
+        self.requested.get()
+    }
+
     pub(crate) fn choose(
         &self,
         id: &TargetId,
@@ -161,7 +183,12 @@ impl CommandTargets {
     ) -> Result<Chosen, TargetProblem> {
         let choice = match id.builtin() {
             Some(base) => Ok(Chosen::Builtin(base)),
-            None => self.files.get_or_init(|| Targets::load(dir)).choose(id),
+            None => {
+                if self.window {
+                    self.requested.get_or_init(|| id.clone());
+                }
+                self.load(dir).choose(id)
+            }
         };
         self.refused.store(choice.is_err(), Ordering::Relaxed);
         choice
@@ -174,7 +201,7 @@ impl CommandTargets {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Targets {
     pub rules: BTreeMap<TargetId, Arc<TargetRules>>,
     pub broken: Vec<BrokenTarget>,

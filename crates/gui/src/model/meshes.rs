@@ -205,6 +205,12 @@ struct ProjectCache {
 type ProjectKey = (PathBuf, Option<ScanTarget>, Option<u64>);
 /// The pill read's answer: the NIF paths, or the store error.
 type ProjectAnswer = Result<HashSet<String>, String>;
+type KeptLook = (
+    Option<PathBuf>,
+    Option<ScanTarget>,
+    Option<super::ModeKey>,
+    nif_edit::Mo2Look,
+);
 
 /// What the pill's worker reads: the project mod's NIF copies, or the users of the folder's textures.
 enum ProjectJob {
@@ -781,8 +787,9 @@ pub struct MeshesModel {
     presence: pg_entries::Presence,
     /// Where `mod_name` found its last answer.
     mod_at: std::cell::Cell<usize>,
-    /// The MO2 look `load_closed` keeps while drafts wait, with the export folder and the target it was taken for.
-    mo2_kept: Option<(Option<PathBuf>, Option<ScanTarget>, nif_edit::Mo2Look)>,
+    pub(crate) texture_mode: Option<super::ModeKey>,
+    /// The MO2 look kept while drafts wait, with its folder, scan target and texture mode.
+    mo2_kept: Option<KeptLook>,
     #[cfg(feature = "test-hooks")]
     mo2_reads: std::cell::Cell<usize>,
 }
@@ -921,6 +928,7 @@ impl MeshesModel {
             mod_kinds: HashMap::new(),
             scan_rev: 0,
             presence: Default::default(),
+            texture_mode: None,
             mo2_kept: None,
             mod_at: Default::default(),
             #[cfg(feature = "test-hooks")]

@@ -59,6 +59,9 @@ pub(super) fn phase_name(p: Phase) -> &'static str {
     }
 }
 
+pub(crate) const CUSTOM_MODE: &str =
+    "Also export needs the Community Shaders (cs) mode. Your settings stay in sdc.toml.";
+
 impl AppModel {
     /// `[export]` of the project (the default without a usable `sdc.toml`).
     pub fn also_config(&self) -> ExportConfig {
@@ -78,7 +81,9 @@ impl AppModel {
     fn export_project(&self) -> Option<&ProjectDoc> {
         #[cfg(feature = "test-hooks")]
         sets::count_root_read(true);
-        self.project.as_ref().filter(|p| !p.read_only())
+        self.project
+            .as_ref()
+            .filter(|p| !p.read_only() && !self.custom_mode())
     }
 
     /// (Vanilla, CM) from `[export] also`.
@@ -106,6 +111,10 @@ impl AppModel {
 
     /// One `[export]` edit, one undo step, planned again (the PBR folder is the plan's output root, TA10).
     fn edit_export(&mut self, label: &str, f: impl FnOnce(&mut ProjectDoc)) {
+        if self.custom_mode() {
+            self.status_line = CUSTOM_MODE.into();
+            return;
+        }
         // So the plan on screen and the NIF root match the running export (the finishers use roots captured at its
         // start). Undo and Redo are not guarded: harmless for the same reason (review M4).
         if self.export.running.is_some() {
