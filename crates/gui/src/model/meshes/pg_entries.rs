@@ -110,10 +110,10 @@ pub struct PgFile {
     pub crash: Option<String>,
 }
 
-/// The winning loose `PBRNifPatcher\**\*.json` of the instance ([`pbr::patcher_files`]), prepared for pgpsim. Files
+/// The winning loose `PBRNifPatcher\**\*.json` of the instance, links passed over, prepared for pgpsim. Files
 /// PGPatcher would skip (parse error, an object without `default` and `entries`) are left out.
 pub fn pg_entries(inst: &Instance) -> Result<Vec<PgFile>, String> {
-    let read = pbr::patcher_files(inst).map_err(|e| e.to_string())?;
+    let read = pbr::patcher_files_past_links(inst).map_err(|e| e.to_string())?;
     // shortcut: loose files only; JSON packed in a BSA is not read (the UI says so).
     Ok(read
         .files

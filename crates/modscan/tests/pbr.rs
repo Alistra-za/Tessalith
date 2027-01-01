@@ -2,7 +2,10 @@
 mod common;
 use common::{instance_fixture, put};
 use modscan::mo2::Instance;
-use modscan::pbr::{material_object_files, patcher_files, texture_set_files, Named, PbrRead};
+use modscan::pbr::{
+    material_object_files, patcher_files, patcher_files_past_links, texture_set_files, Named,
+    PbrJson, PbrRead,
+};
 use serde_json::{json, Value};
 
 fn fixture() -> tempfile::TempDir {
@@ -151,4 +154,132 @@ fn a_file_that_cannot_be_read_is_a_problem_not_a_gap() {
         (&r.problems[0].path, &*r.problems[0].origin),
         (&locked, "A")
     );
+}
+
+/// A bare instance: priority, highest first, B then A.
+fn two() -> tempfile::TempDir {
+    instance_fixture("+B\n+A\n")
+}
+
+/// NB-28 review I10.
+#[test]
+fn unusable_entries_and_defaults_are_said_and_the_file_stays() {
+    let d = two();
+    let r = d.path();
+    put(
+        r,
+        "mods/A/PBRNifPatcher/a.json",
+        br#"[{"texture":"x"},7,null]"#,
+    );
+    put(
+        r,
+        "mods/A/PBRNifPatcher/b.json",
+        br#"{"default":42,"entries":[{}]}"#,
+    );
+    let got = patcher_files(&instance(&d, false)).unwrap();
+    assert_eq!(files(&got).len(), 2);
+    let reasons: Vec<_> = got.problems.iter().map(|p| &*p.reason).collect();
+    assert_eq!(
+        reasons,
+        ["entries 1, 2 are not objects", "`default` is not an object",]
+    );
+}
+
+/// NB-28 review I10: `entries` and `default` in a Community Shaders file are unknown keys, not PGPatcher's.
+#[test]
+fn a_community_shaders_file_has_no_entries() {
+    let d = two();
+    let text = br#"{"entries":[{"texture":"x"}],"default":{}}"#;
+    put(d.path(), "mods/A/PBRTextureSets/Rock.json", text);
+    let got = texture_set_files(&instance(&d, false)).unwrap();
+    let f = &got.files[0];
+    assert_eq!(f.named(), []);
+    assert!(f.entries().0.is_empty());
+}
+
+/// NB-28 review I12: MO2 takes the two spellings as one file; the extension rule is asked of the winner's.
+#[test]
+fn the_winner_is_found_before_the_extension_rule() {
+    let d = two();
+    put(d.path(), "mods/A/PBRTextureSets/rock.json", b"{}");
+    put(d.path(), "mods/B/PBRTextureSets/rock.JSON", b"{}");
+    let got = texture_set_files(&instance(&d, false)).unwrap();
+    assert_eq!(files(&got), []);
+}
+
+#[test]
+fn files_of_one_mod_come_by_path() {
+    let d = two();
+    for n in ["c", "a", "B"] {
+        put(d.path(), &format!("mods/A/PBRNifPatcher/{n}.json"), b"[]");
+    }
+    let got = patcher_files(&instance(&d, false)).unwrap();
+    let names: Vec<_> = got.files.iter().map(PbrJson::edid).collect();
+    assert_eq!(names, ["a", "B", "c"]);
+}
+
+/// NB-28 review I11: what a link holds is not followed, and no lower copy is given out in its place.
+#[cfg(windows)]
+#[test]
+fn a_linked_folder_hides_the_lower_copies_and_is_a_problem() {
+    let d = two();
+    let r = d.path();
+    put(r, "mods/A/PBRNifPatcher/sub/x.json", b"[]");
+    put(r, "mods/A/PBRNifPatcher/y.json", b"[]");
+    put(r, "elsewhere/x.json", b"[]");
+    std::fs::create_dir_all(r.join("mods/B/PBRNifPatcher")).unwrap();
+    // `mklink` takes `/` for a switch.
+    let link = r.join("mods").join("B").join("PBRNifPatcher").join("sub");
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .arg(&link)
+        .arg(r.join("elsewhere"))
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let got = patcher_files(&instance(&d, false)).unwrap();
+    assert_eq!(files(&got), [(r"PBRNifPatcher\y.json", "A")]);
+    assert_eq!(got.problems.len(), 1, "{:?}", got.problems);
+    assert_eq!(
+        (&got.problems[0].path, &*got.problems[0].origin),
+        (&link, "B")
+    );
+    // The window keeps what it showed: the copy below the link.
+    let window = patcher_files_past_links(&instance(&d, false)).unwrap();
+    assert_eq!(
+        files(&window),
+        [
+            (r"PBRNifPatcher\sub\x.json", "A"),
+            (r"PBRNifPatcher\y.json", "A")
+        ]
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_linked_file_hides_the_lower_copy_and_is_a_problem() {
+    let d = two();
+    let r = d.path();
+    put(r, "mods/A/PBRNifPatcher/x.json", b"[]");
+    put(r, "elsewhere.json", b"[]");
+    std::fs::create_dir_all(r.join("mods/B/PBRNifPatcher")).unwrap();
+    let link = r.join("mods/B/PBRNifPatcher/x.json");
+    if !common::symlink(&r.join("elsewhere.json"), &link, false) {
+        return;
+    }
+    let got = patcher_files(&instance(&d, false)).unwrap();
+    assert_eq!(files(&got), []);
+    assert_eq!(got.problems.len(), 1, "{:?}", got.problems);
+}
+
+/// NB-28 review I13: a folder that can't be looked up is not the same as one that isn't there.
+#[cfg(windows)]
+#[test]
+fn a_left_out_folder_that_cannot_be_looked_up_is_an_error() {
+    let d = two();
+    let mut i = instance(&d, false);
+    i.leave_out = Some(d.path().join("mods/not there"));
+    assert!(patcher_files(&i).is_ok());
+    i.leave_out = Some(d.path().join("mods/a<b"));
+    assert!(patcher_files(&i).is_err());
 }

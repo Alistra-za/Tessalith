@@ -16,14 +16,16 @@ pub struct Instance {
     pub leave_out: Option<PathBuf>,
 }
 
-impl Instance {
-    /// Whether `root` is the left-out folder, however either path is written. A folder that can't be found is not.
-    fn leaves_out(&self, root: &Path) -> bool {
-        let found = |p: &Path| std::fs::canonicalize(p).ok();
-        self.leave_out
-            .as_deref()
-            .and_then(found)
-            .is_some_and(|out| found(root) == Some(out))
+/// The folder `p` names, however it is written; `None` when there is none. Any other failure is an error: taken as
+/// "another folder", it would read what was to be left out.
+fn identity(p: &Path) -> Result<Option<PathBuf>, ScanError> {
+    match std::fs::canonicalize(p) {
+        Ok(c) => Ok(Some(c)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ScanError::Io(std::io::Error::new(
+            e.kind(),
+            format!("{}: {e}", p.display()),
+        ))),
     }
 }
 
@@ -99,6 +101,16 @@ impl Instance {
 pub fn loose_origins(inst: &Instance) -> Result<(Vec<LooseOrigin>, Vec<String>), ScanError> {
     let text = crate::read_text(&inst.profiles.join(&inst.profile).join("modlist.txt"))
         .map_err(ScanError::Io)?;
+    let out_folder = match &inst.leave_out {
+        Some(p) => identity(p)?,
+        None => None,
+    };
+    let leaves_out = |root: &Path| -> Result<bool, ScanError> {
+        Ok(match &out_folder {
+            Some(left) => identity(root)?.as_ref() == Some(left),
+            None => false,
+        })
+    };
     let mut enabled = vec![];
     let mut missing = vec![];
     for line in text.lines() {
@@ -117,7 +129,7 @@ pub fn loose_origins(inst: &Instance) -> Result<(Vec<LooseOrigin>, Vec<String>),
             (Some(std::path::Component::Normal(_)), None)
         );
         if plain && root.is_dir() {
-            if !inst.leaves_out(&root) {
+            if !leaves_out(&root)? {
                 enabled.push((name.to_string(), root));
             }
         } else {
@@ -138,7 +150,7 @@ pub fn loose_origins(inst: &Instance) -> Result<(Vec<LooseOrigin>, Vec<String>),
             priority: i as i32,
         });
     }
-    if !inst.leaves_out(&inst.overwrite) {
+    if !leaves_out(&inst.overwrite)? {
         out.push(LooseOrigin {
             kind: OriginKind::Overwrite,
             name: "overwrite".into(),
