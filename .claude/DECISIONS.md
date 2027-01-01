@@ -569,7 +569,7 @@ Rules still in force, one or two lines each, with the 1.x IDs (in `.claude/DECIS
 
 ### NIF crates: modscan
 
-- Scan schema 10 (GO4/GO5); every schema bump empties scan.db until the next scan. Schema 9 dropped the dead tables, columns and writers; Plugin overrides lists every record. [GJ7, GO5]
+- Scan schema 11 (GO4/GO5, QK2); every schema bump empties scan.db until the next scan. Schema 9 dropped the dead tables, columns and writers; Plugin overrides lists every record. [GJ7, GO5]
 - A tainted scan unloads plugin rows and empties the winner tables; only a completed scan refreshes the Textures view's mesh evidence. [BW, BT3, BT6]
 - A plan while the scan store is unsettled keeps the mesh evidence; a scan start re-issues the mesh-evidence read in flight. [BY6, CW1, CW2]
 - Failed origins keep their cache; the ASCII filter and `winners` as BE rules. [BE3, BE4, BE5]
@@ -5417,8 +5417,11 @@ A broken or unusually large file from a mod gets a line in the panel. The owner'
 MippRs links `modscan` and opens a database of its own. It gets facts (`modscan::facts`, `modscan::pbr`) and judges them itself: no texture type or kind is decided here.
 
 - **QK1 Winners only, and the meshes the game loads.** The whole-list reads take `nif_winner` copies, so PGPatcher's output counts and its source meshes do not, and `rec_winner` records, so an override that drops a texture drops it.
-- **QK2 Schema 11** stores, beside what 10 had: the textures a record names itself (`rec_tex`), the records it names (`rec_ref`: ARMO to ARMA, and the TXST of ARMA, HDPT, NPC_ and LTEX), a head part's `PNAM`, and the textures a mesh names outside texture sets and effect shaders (`mesh_tex`: sky shader properties and external `NiSourceTexture`).
+- **QK2 Schema 11** stores, beside what 10 had: the textures a record names itself (`rec_tex`), the records it names (`rec_ref`: ARMO to ARMA, and the TXST of ARMA, HDPT, NPC_ and LTEX), a head part's `PNAM`, the textures a mesh names outside texture sets and effect shaders (`mesh_tex`: sky shader properties and external `NiSourceTexture`, subclasses too), a number per model of a record (two destruction stages share a slot), a skin assignment as an alternate texture without a 3D index, and how the last scan ended (QK7).
 - **QK3 Which subrecords hold textures** was counted over 2,425 plugin files (the vanilla masters and a large list); `esp::Payload::textures` names them. Interior cells are read for their `XWEM`; exterior cells are not (none had one).
 - **QK4 A left-out folder** (`mo2::Instance::leave_out`) is dropped where the load order is read, so the scan, the archives, the plugins and the JSON reader all miss it the same way. Tessalith sets none.
-- **QK5 The PBR JSON reader** hands each winning file over as it stands, with what it could not read. Community Shaders' files are found as the runtime finds them: `PBRTextureSets\*.json` and `PBRMaterialObjects\*.json`, no subfolders, the extension in lower case, the editor ID from the file name. They name no texture. PGPatcher's entry names come from `pgpsim::named_textures`.
-- **QK6 An empty MO2 folder line is the default.** MO2 itself is not known to write one.
+- **QK5 The PBR JSON reader** hands each winning file over as it stands, with what it could not read. Community Shaders' files are found as the runtime finds them: `PBRTextureSets\*.json` and `PBRMaterialObjects\*.json`, no subfolders, the extension of the winning name in lower case, the editor ID from the file name (CS `src/TruePBR.cpp`: the two directory reads and the lookup by `GetFormEditorID`). They name no texture. PGPatcher's entry names come from `pgpsim::named_textures`, by the same two functions the matching and the slot patch use. A link is not followed and hides the copies below it; the window's PGPatcher read passes it over, as before.
+- **QK6 An empty MO2 folder line is the default, by our choice.** MO2 takes a present empty value as it stands (`settingsutilities.h` `getOptional`, `settings.cpp` `getConfigurablePath`) and does not write one: its setter removes the key.
+- **QK7 A database says how its last scan ended** (`Store::scan_outcome`: never, unfinished, finished, finished with missing inputs, folder). It is unfinished from the scan's start to its last step, and record reads are empty while the plugins are unread. A left-out folder's plugin is not a missing input.
+- **QK8 A deleted record (flag `0x20`) wins and has no content**, so the copy before it does not come back.
+- **QK9 Record facts leave LOD paths out**; a reader handles LOD folders by path.
