@@ -979,6 +979,24 @@ impl Maker<'_> {
                 _ => self.unknown(c),
             }
         }
+        if let Ok(s) = &shape.touch {
+            if self.meshes.len() == SHAPES {
+                return Err(format!("it makes more than {SHAPES} collision shapes"));
+            }
+            let points: usize = self.meshes.iter().map(|m| m.points.len()).sum();
+            if points + s.points.len() > POINTS {
+                return Err(format!(
+                    "its collision shapes have more than {POINTS} points"
+                ));
+            }
+            let of = |m: &Mesh| m.triangles.as_ref().map_or(0, Vec::len);
+            let all: usize = self.meshes.iter().map(of).sum();
+            if triangles && all + s.triangles.len() > TRIANGLES {
+                return Err(format!(
+                    "its collision shapes have more than {TRIANGLES} triangles"
+                ));
+            }
+        }
         match &shape.touch {
             Ok(s) => {
                 (m.bones, m.points) = (s.bones.clone(), s.points.clone());
