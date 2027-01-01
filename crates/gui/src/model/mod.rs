@@ -2153,9 +2153,9 @@ pub struct AppModel {
     /// A focus check saw another window's save during an export. Recheck after the last writer (TX3).
     hand_edit_waiting: bool,
     /// Ruling 3b-F21: the last full plan failed, or `sdc.toml` can't be used, so the items are still the plan before it;
-    /// set by `no_plan_lands`, cleared when the next plan starts. A From another set pick waits (`pick_waits`).
+    /// set by `no_plan_lands`, cleared by a successful full plan. A From another set pick waits (`pick_waits`).
     plan_failed: bool,
-    /// Note PX: that failure's exit code, until the next plan starts. An `sdc.toml` that can't be used starts no plan, so
+    /// Note PX: that failure's exit code, until a full plan succeeds. An `sdc.toml` that can't be used starts no plan, so
     /// its code is the project's load error (`ProjectDoc::read_only`), not this.
     pub plan_exit_code: Option<i32>,
     /// The reason still applies after another action changes the status line.
@@ -2732,7 +2732,7 @@ impl AppModel {
             && !root.join("sdc.toml").exists()
             && !root.join("sdc-project.toml").exists();
         let on_disk = self.disk_hashes();
-        self.plan_failure = None;
+        self.reset_plan_state();
         let (mut project, mut sets) = documents.unwrap_or_else(|| {
             (
                 ProjectDoc::open(&root),
@@ -2745,8 +2745,6 @@ impl AppModel {
             }
         }
         self.project = Some(project);
-        self.targets.id = None;
-        self.target_rules = None;
         // Before anything reads the sets: a plan can rename one (Note PZ).
         self.project_cleaned = match self.export_mode {
             Some(_) => sets.clean(),
@@ -3018,7 +3016,7 @@ impl AppModel {
             }
         } else {
             req.targets_dir.clone_from(&self.targets_dir);
-            req.command_targets = Some(self.targets.active.clone());
+            req.command_targets = Some(self.targets.snapshot());
         }
         req.own_layout_only = self.export_mode.is_none();
         req.set_export(self.output_root());
@@ -3421,9 +3419,6 @@ impl AppModel {
         if let Some(c) = self.planning.take() {
             c.cancel();
         }
-        self.plan_failed = false;
-        self.plan_exit_code = None;
-        self.plan_failure = None;
         self.pending_slot_paths = slot_paths;
         self.generation += 1;
         self.invalidate_currency();
@@ -3523,6 +3518,8 @@ impl AppModel {
         self.next_step_pending = false;
         self.drop_waiting_export();
         self.plan_failed = true;
+        self.settled_writes_now = false;
+        self.settled_export_files = 0;
         self.waits_epoch += 1;
         self.forget_new_sets();
     }
@@ -3723,6 +3720,7 @@ impl AppModel {
             }
             None => {
                 self.root = None;
+                self.reset_plan_state();
                 self.clear_profile_readers();
                 self.project = None;
                 self.sets_doc = None;
@@ -4097,17 +4095,21 @@ impl AppModel {
         }
     }
 
+    fn reset_plan_state(&mut self) {
+        self.targets = Default::default();
+        self.target_rules = None;
+        self.clear_plan_failure();
+    }
+
+    fn clear_plan_failure(&mut self) {
+        self.plan_failed = false;
+        self.plan_exit_code = None;
+        self.plan_failure = None;
+    }
+
     /// Planning can fail after parsing, for example when the selected target is missing.
     fn plan_failed(&mut self, f: PlanFailure) {
-        self.target_rules = self
-            .targets
-            .pending
-            .as_ref()
-            .and_then(|snap| snap.loaded()?.rules.get(snap.requested_custom()?).cloned());
-        if let Some(r) = &self.target_rules {
-            self.target = r.base;
-        }
-        self.land_targets();
+        self.land_targets(false);
         self.name_sets_as_documents();
         self.no_plan_lands();
         self.plan_exit_code = Some(f.exit_code);
@@ -5868,7 +5870,14 @@ impl AppModel {
     /// `reviewed`: Review's Export, which writes only what Review showed (Note SQ).
     fn start_export_pass_with(&mut self, intent: Option<ExportIntent>, reviewed: bool) {
         let overwrite = self.approved_scope(intent.as_ref());
-        if self.export.running.is_some() || self.save().is_err() {
+        if self.export.running.is_some() {
+            return;
+        }
+        if let Some(why) = self.target_changed() {
+            self.dialog = Some(Dialog::Error(why));
+            return;
+        }
+        if self.save().is_err() {
             return;
         }
         self.expand_scope_hosts();
@@ -6693,9 +6702,21 @@ impl AppModel {
         let carried = std::mem::take(&mut *self.views.borrow_mut());
         let paths_changed = self.slot_paths != self.pending_slot_paths;
         self.slot_paths = std::mem::take(&mut self.pending_slot_paths);
+        // An export waiting for a source replan still belongs to the rules on screen at the click.
+        if self.export_mode.is_none() && self.export_queued() && self.target_rules != view.rules {
+            if let Some(rules) = self.target_rules.as_ref().or(view.rules.as_ref()) {
+                let why = format!(
+                    "The plan for {}.toml changed. Check it before exporting again.",
+                    rules.id.as_str()
+                );
+                self.drop_waiting_export();
+                self.raise_error(why);
+            }
+        }
+        self.clear_plan_failure();
         self.target = view.target;
         self.target_rules = view.rules;
-        self.land_targets();
+        self.land_targets(true);
         if self.settings_tab_open {
             self.inherited_rdo = self.read_inherited_rdo();
         }
@@ -8994,8 +9015,7 @@ impl AppModel {
     // shortcut: a document that names no target (a Mode change undone, a preset that brings its own) is judged by the
     // landed one until its plan lands; resolve it as the engine does if a refused or misplaced type is reported there.
     pub(crate) fn type_target(&self) -> Target {
-        let own = self.project.as_ref().and_then(ProjectDoc::target);
-        own.unwrap_or(self.target)
+        self.type_mode().base
     }
 
     pub fn set_field(&mut self, item_key: &str, field: &str, value: serde_json::Value) {
@@ -9004,9 +9024,6 @@ impl AppModel {
         }
         if field == "subtype" {
             if let Ok(st) = serde_json::from_value::<Subtype>(value.clone()) {
-                if self.type_refused(st) {
-                    return self.note_refused(item_key, field);
-                }
                 return self.edit_subtype("Change type", item_key, Some(st));
             }
         }
@@ -9326,7 +9343,7 @@ impl AppModel {
             .any(|s| s.is_open() && s.choice == Some(id))
     }
 
-    // In the window a failed target lookup holds the whole export, even with a previous plan.
+    // A refusal holds every window write until a full plan succeeds.
     pub(crate) fn refused_plan(&self) -> Option<&str> {
         self.plan_failure.as_deref().filter(|_| {
             self.plan_failed && self.plan_exit_code == Some(2) && self.export_mode.is_none()
@@ -9379,6 +9396,9 @@ impl AppModel {
     pub(crate) fn write_refused(&mut self) -> Option<String> {
         self.root.as_ref()?;
         if let Some(why) = self.nif_export_hold() {
+            return Some(why);
+        }
+        if let Some(why) = self.target_changed() {
             return Some(why);
         }
         let req = self.export_request()?;

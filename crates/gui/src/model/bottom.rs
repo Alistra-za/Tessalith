@@ -514,6 +514,12 @@ pub enum Fix {
     /// Notes FC10 (P8), PV: open a settings file only its user can repair with the OS default program; the row also
     /// has `Reload`.
     OpenInEditor(PathBuf),
+    TargetFile {
+        path: PathBuf,
+        folder: bool,
+        used: bool,
+    },
+    ReloadTargets,
     /// Note FC10 (P8): reload both documents (asks first when something is unsaved), as the banner's Reload.
     Reload,
     /// Note FC10 (item 27): clear the read-only flag of this project file.
@@ -553,7 +559,10 @@ pub enum Fix {
     /// Review E10 (ALPHA-PARALLAX-NO-ALPHA): write `alpha.parallax = false` for this item.
     ParallaxOff(String),
     /// Review E10 (SHADER-EXTRA-MAP): take the member `item` (an item key) out of the set `set_id`.
-    RemoveMember { set_id: String, item: String },
+    RemoveMember {
+        set_id: String,
+        item: String,
+    },
     /// Note PW (SHADER-EXTRA-MAP): give `item` the type the set's shader reads in its slot. The button's text and its
     /// accessible name, and why this item can't take the type, are read once for the list.
     ChangeType {
@@ -1434,22 +1443,30 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 .then(|| row(Level::Info, at.clone(), note_sentence(w), Some(w.code)))
         };
     let mut out = vec![];
-    out.extend(m.target_problems().map(|(problem, used)| {
+    let mut target_block = false;
+    for (problem, used) in m.target_problems() {
         use engine::target_file::TargetProblem;
-        let fix = match &problem {
-            TargetProblem::Broken(e) if !used => Fix::OpenInEditor(e.file.clone()),
-            _ => Fix::ChooseMode,
+        target_block |= used;
+        let (path, folder) = match &problem {
+            TargetProblem::Broken(e) => (e.file.clone(), e.id.is_empty()),
+            TargetProblem::Missing(e) => (e.file.parent().unwrap_or(&e.file).to_owned(), true),
         };
-        Problem {
-            fix: Some(fix),
+        out.push(Problem {
+            fix: Some(Fix::TargetFile { path, folder, used }),
             ..row(
                 if used { Level::Blocks } else { Level::Info },
                 At::Project,
                 problem.to_string(),
                 None,
             )
-        }
-    }));
+        });
+    }
+    if let Some(why) = m.plan_failure.as_ref().filter(|_| !target_block) {
+        out.push(Problem {
+            fix: Some(Fix::ReloadTargets),
+            ..row(Level::Blocks, At::Project, why.clone(), None)
+        });
+    }
     out.extend(choice_rows(m).iter().cloned());
     // Note FC10 (P8): an unreadable `sdc-project.toml` is a red row with Open in editor and Reload; sets stay
     // read-only until it is fixed. The row names the parser's first line; the hover has all of it.
@@ -2155,6 +2172,9 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         let at = || At::Texture(i.key.clone());
         if j.profile.subtype == engine::config::Subtype::Diffuse
             && engine::grass::looks_like_grass(a)
+            && m.type_mode()
+                .lock(engine::config::Subtype::ComplexGrass)
+                .is_none()
         {
             out.push(Problem {
                 fix: Some(Fix::TagAsGrass(i.key.clone())),

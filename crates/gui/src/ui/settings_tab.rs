@@ -170,29 +170,29 @@ fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<TargetId> {
                 .truncate()
                 .selected_text(model.mode_label())
                 .show_ui_036(ui, |ui| {
+                    ui.set_max_width(290.0);
                     let custom = model.custom_id();
                     for t in [Target::Cs, Target::Vanilla] {
                         let row = ui
-                            .selectable_label(custom.is_none() && t == model.target, target_label(t))
+                            .selectable_label(custom.is_none() && t == model.type_target(), target_label(t))
                             .on_hover_text(target_help(t));
                         if row.clicked() {
                             picked = Some(t.into());
                         }
                     }
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    for rule in model.modes() {
+                    for entry in model.modes() {
+                        let rule = &entry.rules;
                         let id = rule.id.as_str();
-                        let row = ui.selectable_label(custom == Some(id), &rule.name)
-                            .on_hover_ui(|ui| {
-                                let newest = match rule.newest_format {
-                                    NewestFormat::Bc3 => "BC3",
-                                    NewestFormat::Bc5 => "BC5",
-                                    NewestFormat::Bc7 => "BC7",
-                                    NewestFormat::Bc6h => "BC6H",
-                                };
-                                ui.label(&rule.name);
-                                ui.label(format!("{id}.toml · Newest format {newest}"));
-                            });
+                        let newest = match rule.newest_format {
+                            NewestFormat::Bc3 => "BC3",
+                            NewestFormat::Bc5 => "BC5",
+                            NewestFormat::Bc7 => "BC7",
+                            NewestFormat::Bc6h => "BC6H",
+                        };
+                        let tip = format!("{}\n{id}.toml · Newest format {newest}", entry.label);
+                        let row = ui.selectable_label(custom == Some(id), &entry.label).on_hover_text(&tip);
+                        if row.has_focus() && !row.hovered() { row.show_tooltip_text(tip); }
                         if row.clicked() {
                             picked = Some(rule.id.clone());
                         }

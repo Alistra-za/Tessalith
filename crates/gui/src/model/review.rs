@@ -321,7 +321,7 @@ pub(super) struct WritesKey<'a> {
     doc: u64,
     /// `sdc.toml`'s revision: the decisions and the Also ticks.
     project: u64,
-    target: engine::config::Target,
+    target: super::ModeKey,
     scan: super::cs_pbr::Stamp,
     scan_db: Option<Cow<'a, Path>>,
     known: u64,
@@ -846,7 +846,7 @@ impl AppModel {
                 .project
                 .as_ref()
                 .map_or(0, crate::project::ProjectDoc::rev),
-            target: self.target,
+            target: self.mode_key(),
             scan: self.scan_stamp,
             scan_db: self.scan_db.as_deref().map(Cow::Borrowed),
             known: self.known_rev,

@@ -164,7 +164,8 @@ newest_format='bc3'
         let root = crate::command_check::small(dir, "target='vanilla'\n", "");
         window(&root)
     });
-    let config = std::fs::read(root.join("sdc.toml")).unwrap();
+    let mut config = std::fs::read(root.join("sdc.toml")).unwrap();
+    config.extend_from_slice(b"\n[export]\nalso=['vanilla']\n");
     for side in ["w", "h"] {
         std::fs::write(pair.root(side).join("sdc.toml"), &config).unwrap();
     }
@@ -183,7 +184,19 @@ newest_format='bc3'
             "--json",
         ],
     );
-    assert_eq!(result(headless.output().unwrap()).exit_code, 0);
+    let run_result = result(headless.output().unwrap());
+    assert_eq!(run_result.exit_code, 0, "{run_result:?}");
+    assert_eq!(
+        run_result
+            .notes
+            .iter()
+            .filter(|n| n.contains("Also export is off"))
+            .count(),
+        1
+    );
+    let (code, _, _) = run(&["export", ".", "--also", "vanilla", "-o", "another"]);
+    assert_eq!(code, 2);
+    assert!(!root.join("another").exists());
     assert!(pair.out("w").join("textures/a/wall_n.dds").is_file());
     pair.same();
 
@@ -269,12 +282,10 @@ fn named_target_failure_precedes_export_folder_and_also_settings() {
 #[test]
 fn named_target_window_refuses_to_plan_a_missing_mode() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = crate::skipped_settings::project(
-        d.path(),
-        &format!("target='Trial'\n\n{}", crate::skipped_settings::TYPED),
-    );
+    let root = crate::command_check::small(d.path(), "target='Trial'", "");
+    let mut m = crate::settings_tab::target_window(&root, &d.path().join("targets"));
     assert_eq!(m.plan_exit_code, Some(2), "{}", m.status_line);
-    assert!(m.status_line.contains("Trial"), "{}", m.status_line);
+    assert!(m.status_line.contains("Trial.toml"), "{}", m.status_line);
     m.dialog = None;
     m.status_line = "Unrelated status".into();
     assert!(m.review_gate().unwrap_err().contains("Trial"));

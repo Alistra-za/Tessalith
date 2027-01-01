@@ -1164,18 +1164,10 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutco
 #[cfg(test)]
 #[test]
 fn plan_usage_precedes_folder_and_also_checks() {
-    for (settings, destination, reason) in [
-        (
-            "preset='cs-quality'",
-            true,
-            "Preset cs-quality does not match Classic Skyrim",
-        ),
-        (
-            "[export]\nalso=['vanilla']\n[export.names]\npbr='textures'",
-            false,
-            "Also export cannot keep a custom target",
-        ),
-    ] {
+    for destination in [true, false] {
+        let settings =
+            "preset='cs-quality'\n[export]\nalso=['vanilla']\n[export.names]\npbr='textures'";
+        let reason = "Preset cs-quality does not match Classic Skyrim";
         let dir = tempfile::tempdir().unwrap();
         let m = reviewed(dir.path(), &format!("target='trial'\n{settings}"), None);
         assert_eq!(m.plan_exit_code, Some(2), "{}", m.status_line);
@@ -1185,6 +1177,31 @@ fn plan_usage_precedes_folder_and_also_checks() {
         };
         assert!(issue.text.contains(reason), "{issue:?}");
     }
+}
+
+#[cfg(test)]
+#[test]
+fn custom_mode_parks_also_before_planning_the_destination() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    let m = reviewed(
+        d.path(),
+        "target='trial'\n[export]\nalso=['vanilla']\n[export.names]\npbr='textures'",
+        Some(out.clone()),
+    );
+    assert!(!m.plan_failed, "{}", m.status_line);
+    assert!(!m.also_on());
+    assert_eq!(m.output_root(), out);
+    let checked = check(&m, &Inspected::default());
+    assert!(checked.usage.is_none());
+    assert_eq!(
+        checked
+            .notes
+            .iter()
+            .filter(|n| n.contains("Also export is off"))
+            .count(),
+        1
+    );
 }
 
 #[cfg(test)]

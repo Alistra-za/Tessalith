@@ -2218,6 +2218,42 @@ fn the_resize_note_counts_only_what_resize_writes() {
 /// The bulk Texture type list says how many textures a type reaches where a packing recipe can't follow it, on that
 /// type alone, asked once per opening (backlog L48).
 #[test]
+fn custom_mode_bulk_omits_complex_grass() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = opened(d.path());
+    std::fs::write(
+        d.path().join("Trial.toml"),
+        include_str!("../../../targets/classic-skyrim.toml"),
+    )
+    .unwrap();
+    m.targets_dir = Some(d.path().into());
+    m.set_target_id("trial".parse().unwrap());
+    idle_long(&mut m);
+    m.click_item(ROCK, false, false);
+    m.click_item(LEAF, true, false);
+    let mut h = harness(m);
+    h.run();
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Texture type")
+        .click();
+    h.run_steps(4);
+    let name = sdc_gui::ui::settings_panel::subtype_label;
+    h.get_by_label(&name(Subtype::Glow));
+    assert!(h
+        .query_by_label_contains(&name(Subtype::ComplexGrass))
+        .is_none());
+    h.key_press(eframe::egui::Key::Escape);
+    h.run_steps(4);
+    h.state_mut().set_target_id("Lost".parse().unwrap());
+    idle_long(h.state_mut());
+    h.state_mut().dialog = None;
+    h.run_steps(4);
+    h.get_by_role_and_label(eframe::egui::accesskit::Role::ComboBox, "Texture type")
+        .click();
+    h.run_steps(4);
+    assert!(h.query_by_label(&name(Subtype::Glow)).is_none());
+}
+
+#[test]
 fn the_type_list_counts_the_textures_that_refuse_a_type() {
     use eframe::egui::accesskit::Role;
     let d = tempfile::tempdir().unwrap();

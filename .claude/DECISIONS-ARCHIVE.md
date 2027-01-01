@@ -4313,6 +4313,11 @@ ARCHIVED (wording before the edit, superseded in part by Notes XA2, XA3, XA6, XA
   - A window that has the project open keeps its hashes until it opens or reloads the project (PX3), so its next export can keep the command's new files as someone else's.
   - Not built: a scan snapshot, a record flush after a hard stop, and any change to **Copy CLI command**, which gives the line for `convert`.
 
+ARCHIVED (wording before the edit; superseded in part by Note XE17, 2026-12-31)
+- **PX8 `ExportModel::detail` keeps the whole answer of the export worker.** `ExportDetail` holds the engine's summary, or the error with its exit code and the files not made. A plain run adds the lines `convert` prints for its plan (`Session::export_listed`), also when it stopped after that plan. `exit_code()` is the failure's, else the Also summary's, else the plain summary's. It counts no JSON file, and no cancel after the last folder.
+  - An engine error in one of the Also folders, the PBR folder included, is in `AlsoSummary::error`. `failed` is for an error that left no summary, and for a panic (exit 3). After a panic in the folder walk both are there, and `failed` decides the code.
+  - A failed plan keeps its code in `AppModel::plan_exit_code` until the next plan starts.
+
 ## Note RH - Seven points of the UI break run (owner, 2026-12-24)
 
 ARCHIVED (wording before the edit; superseded in part by Note RA, 2026-12-25)

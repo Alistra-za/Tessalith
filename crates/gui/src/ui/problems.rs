@@ -565,6 +565,27 @@ pub(super) fn fix_click(
     off: Option<&str>,
     sets_off: Option<&str>,
 ) -> Option<Fix> {
+    if let Fix::TargetFile { path, folder, used } = fix {
+        let choose = used
+            .then(|| fix_click(ui, m, p, &Fix::ChooseMode, off, sets_off))
+            .flatten();
+        let file = path.file_name().unwrap_or_default().to_string_lossy();
+        let r = ui.button("Reload");
+        r.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Reload {file}"))
+        });
+        let reload = r
+            .on_hover_text("Read the targets again and keep your project edits")
+            .clicked()
+            .then_some(Fix::ReloadTargets);
+        let label = if *folder {
+            "Open folder"
+        } else {
+            "Open in editor"
+        };
+        let open = button(ui, label, &path.display().to_string(), None).then(|| fix.clone());
+        return choose.or(reload).or(open);
+    }
     if let Fix::OpenInEditor(path) = fix {
         // Named for its file: the banner has a Reload of its own (rule 8.4).
         let reload = |ui: &mut egui::Ui| {
@@ -725,7 +746,8 @@ pub(super) fn fix_click(
             )
         }
         // Drawn above with Open in editor.
-        Fix::OpenInEditor(_) => false,
+        Fix::OpenInEditor(_) | Fix::TargetFile { .. } => false,
+        Fix::ReloadTargets => button(ui, "Retry", "Plan again and keep your project edits", None),
         Fix::Reload => button(ui, "Reload", "Read the project files again", None),
         Fix::ClearReadOnly(path) => click_only_button(
             ui,
@@ -1540,6 +1562,15 @@ fn apply_fix(ctx: &egui::Context, model: &mut AppModel, fix: Fix, at: At) {
         Fix::UseDefault(path) => model.use_default(&path),
         // Note FC10: each writes from this click only (Review Focus 3); a refusal goes to the status line.
         Fix::OpenInEditor(p) => model.shell.push(ShellRequest::Open(p)),
+        Fix::TargetFile { path, folder, .. } => {
+            let path = if folder && !path.is_dir() {
+                path.parent().unwrap_or(&path).to_owned()
+            } else {
+                path
+            };
+            model.shell.push(ShellRequest::Open(path));
+        }
+        Fix::ReloadTargets => model.replan(),
         Fix::Reload => model.request_reload(),
         Fix::ClearReadOnly(p) => {
             if let Err(why) = model.clear_read_only_flag(&p) {

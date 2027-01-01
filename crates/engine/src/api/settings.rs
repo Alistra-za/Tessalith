@@ -722,16 +722,6 @@ impl Engine {
         );
         warnings.extend(missing.map(|entry| entry.warning()));
         let [user_config, project_config] = sources.map(|s| s.map(|s| s.config));
-        // The window parks the project's Also settings while a custom mode is in use.
-        if rules.is_some()
-            && window.is_none()
-            && project_config
-                .as_ref()
-                .and_then(|c| c.export.as_ref())
-                .is_some_and(|e| !e.also.is_empty())
-        {
-            return Err(EngineError::Config(crate::also::CUSTOM_TARGET.into()));
-        }
         Ok(Setup {
             registry,
             user_config,

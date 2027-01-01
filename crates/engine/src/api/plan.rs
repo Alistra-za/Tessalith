@@ -208,11 +208,29 @@ impl Checked {
         self
     }
 
-    /// The project config's `[export]`, else the default. A bad `[export.legacy]` value is not refused, so it cannot break
+    /// The project's `[export]`, or the default when absent or parked for a custom target.
+    /// A bad `[export.legacy]` value is not refused, so it cannot break
     /// a plain export (O2): `run_also` checks it before it plans.
     pub fn export(&self) -> ExportConfig {
-        let project = self.setup.project_config.as_ref();
-        project.and_then(|c| c.export.clone()).unwrap_or_default()
+        if self.custom_target() {
+            return ExportConfig::default();
+        }
+        self.setup
+            .project_config
+            .as_ref()
+            .and_then(|c| c.export.clone())
+            .unwrap_or_default()
+    }
+
+    /// Saved Also destinations that this run must skip.
+    pub fn also_parked(&self) -> bool {
+        self.custom_target()
+            && self
+                .setup
+                .project_config
+                .as_ref()
+                .and_then(|c| c.export.as_ref())
+                .is_some_and(|e| !e.also.is_empty())
     }
 }
 

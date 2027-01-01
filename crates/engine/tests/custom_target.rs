@@ -747,7 +747,7 @@ fn fallback_is_resolved_under_the_file_too() {
 mod also_support;
 
 #[test]
-fn named_target_rejects_also_before_planning_or_saving() {
+fn named_target_parks_saved_also() {
     let dir = tempfile::tempdir().unwrap();
     let d = dir.path();
     png(d, "stone.png");
@@ -759,9 +759,8 @@ fn named_target_rejects_also_before_planning_or_saving() {
         "target='test'\n[export]\nalso=['vanilla']",
     )
     .unwrap();
-    let err = Engine::new().unwrap().preflight(&req).err().unwrap();
-    assert_eq!(err.exit_code(), 2);
-    assert!(err.to_string().contains("Also export"));
+    let checked = Engine::new().unwrap().check(req).unwrap();
+    assert!(checked.export().also.is_empty());
 }
 
 #[test]

@@ -49,9 +49,9 @@ Below `"bc6h"`, an HDR preset uses BC7 where available, otherwise BC1, BC3 or RG
 
 A format or header you set by hand above the limit blocks that texture. Remove the setting or pick an allowed value. `--allow` can't lift this block. <!-- D:XE7 -->
 
-Use a unique Windows file name. Case doesn't count and `cs` and `vanilla` are reserved. A missing, extra or invalid setting breaks the whole file. If you select a missing or broken target, `sdc` stops before writing anything.
+Use a unique Windows file name. Case doesn't count and `cs` and `vanilla` are reserved. Keep the file under 1 MB. A missing, extra or invalid setting breaks the whole file. A missing or broken target stops export if you picked it. Fix the file and click **Reload** on its row in **Problems**, or run your command again. <!-- D:XE17 -->
 
-**Also export** uses its own formats, so it could write files your game can’t read. The window keeps your ticks for when you switch back to `cs`. For `sdc export`, clear the ticks first. A target file can’t add groups or texture types. <!-- D:XE8,XE17 -->
+A target file can’t add groups or texture types. **Also export** uses its own formats, so it could write files your game can’t read. Both the window and `sdc export` skip those copies and keep your settings for when you switch back to `cs`. <!-- D:XE8,XE17 -->
 
 ## Built-in presets
 

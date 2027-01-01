@@ -59,8 +59,7 @@ pub(super) fn phase_name(p: Phase) -> &'static str {
     }
 }
 
-pub(crate) const CUSTOM_MODE: &str =
-    "Also export needs the Community Shaders (cs) mode. Your settings stay in sdc.toml.";
+pub(crate) use engine::also::ALSO_OFF as CUSTOM_MODE;
 
 impl AppModel {
     /// `[export]` of the project (the default without a usable `sdc.toml`).

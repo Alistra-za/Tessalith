@@ -36,6 +36,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+pub const ALSO_OFF: &str = "Also export is off for this target. Your settings stay in sdc.toml.";
+
 pub(crate) const CUSTOM_TARGET: &str =
     "Also export cannot keep a custom target's format limits. Turn off Also export or choose cs.";
 

@@ -116,6 +116,8 @@ pub struct TargetRules {
     pub name: String,
     pub base: Target,
     pub newest_format: NewestFormat,
+    // Window write guard. Even a comment-only edit belongs to a new review.
+    source_hash: [u8; 32],
 }
 
 impl TargetRules {
@@ -357,13 +359,18 @@ fn read(path: &Path, stem: &str) -> Result<TargetRules, Problem> {
     let id = stem
         .parse()
         .map_err(|e| (None, format!("Rename this file. {e}")))?;
-    let text = fs::read_to_string(path).map_err(|e| {
-        (
-            None,
-            format!("Check that you can read this file and save it as UTF-8 ({e})."),
-        )
-    })?;
-    parse(id, presets::without_bom(&text))
+    use std::io::Read;
+    const LIMIT: usize = 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take((LIMIT + 1) as u64).read_to_end(&mut bytes))
+        .map_err(|e| (None, format!("Check that you can read this file ({e}).")))?;
+    if bytes.len() > LIMIT {
+        return Err((None, "Shorten this target file to 1 MB or less.".into()));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| (None, "Check the file encoding and save it as UTF-8.".into()))?;
+    parse(id, text)
 }
 
 #[derive(Deserialize)]
@@ -397,7 +404,9 @@ fn syntax(e: &toml::de::Error) -> String {
     }
 }
 
-fn parse(id: TargetId, text: &str) -> Result<TargetRules, Problem> {
+fn parse(id: TargetId, source: &str) -> Result<TargetRules, Problem> {
+    use sha2::{Digest, Sha256};
+    let text = presets::without_bom(source);
     let raw: Document = toml::from_str(text).map_err(|e| {
         (
             Some(line(text, e.span().map_or(0, |s| s.start))),
@@ -446,6 +455,7 @@ fn parse(id: TargetId, text: &str) -> Result<TargetRules, Problem> {
         name: raw.name.into_inner(),
         base,
         newest_format,
+        source_hash: Sha256::digest(source).into(),
     })
 }
 
@@ -458,6 +468,21 @@ mod tests {
         let body = "name = 'A\u{feff}B'\r\n";
         assert_eq!(presets::without_bom(&format!("\u{feff}{body}")), body);
         assert_eq!(presets::without_bom(body), body);
+    }
+
+    #[test]
+    fn target_files_stop_at_one_mib() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Trial.toml");
+        let mut text = include_str!("../../../targets/classic-skyrim.toml").to_owned();
+        text.push_str("\n#");
+        text.push_str(&"x".repeat(1024 * 1024 - text.len()));
+        fs::write(&path, &text).unwrap();
+        assert!(read(&path, "Trial").is_ok());
+        text.push('x');
+        fs::write(&path, &text).unwrap();
+        let e = read(&path, "Trial").unwrap_err();
+        assert!(e.1.contains("1 MB"), "{e:?}");
     }
 
     #[test]

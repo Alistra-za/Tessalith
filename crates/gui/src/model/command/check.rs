@@ -61,6 +61,13 @@ pub(super) fn checked(m: &AppModel, seen: &Inspected, destination: bool) -> Chec
         None => (blocks(m, seen, destination), questions(m)),
     };
     let mut notes = slot_paths::unchecked(m);
+    if m.custom_mode()
+        && m.project
+            .as_ref()
+            .is_some_and(|p| p.with_export_config(|c| !c.also.is_empty()))
+    {
+        notes.push(also::CUSTOM_MODE.into());
+    }
     if !m.plan_failed && !blocks.iter().any(|b| b.text == REVIEW_NOTHING) {
         notes.extend(m.skipped_sources.iter().cloned());
     }

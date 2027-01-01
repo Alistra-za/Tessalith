@@ -3066,6 +3066,17 @@ impl AppModel {
         v
     }
 
+    pub(crate) fn set_export_off(&self) -> Option<String> {
+        self.export
+            .running
+            .is_some()
+            .then_some(super::also::EXPORT_RUNNING)
+            .or(self.renaming())
+            .or_else(|| self.refused_plan())
+            .map(String::from)
+            .or_else(|| self.toml_read_only_reason())
+    }
+
     /// F3a D4: a pill's menu while two or more sets are selected.
     pub fn set_menu(&self) -> Vec<MenuEntry> {
         let sets = self.selected_sets();
@@ -3091,13 +3102,7 @@ impl AppModel {
             action: MenuAction::ExportSets,
             label: format!("Export {n} sets"),
             // Note HF10: a scope set under a running export would change what its lists count.
-            disabled: self
-                .export
-                .running
-                .is_some()
-                .then_some(super::also::EXPORT_RUNNING)
-                .or(self.renaming())
-                .map(String::from),
+            disabled: self.set_export_off(),
         });
         v.extend(kind_chips(self, &sets).into_iter().map(|c| MenuEntry {
             action: MenuAction::SelectMembersOfKind(c.kind),

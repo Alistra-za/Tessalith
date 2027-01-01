@@ -242,6 +242,9 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
         err!("Target {} ({})", r.name, r.id.as_str());
     }
     let req = checked.request();
+    if checked.also_parked() {
+        err!("{}", engine::also::ALSO_OFF);
+    }
     let cfg = checked.export();
     if !cfg.also.is_empty() {
         let spec = AlsoSpec {

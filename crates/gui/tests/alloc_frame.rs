@@ -1679,17 +1679,38 @@ fn settled_mode_frames() {
     let tmp = tempfile::tempdir().unwrap();
     let _redirect = redirected_app_data(tmp.path());
     let root = app_harness::demo(tmp.path());
-    for target in [Target::Cs, Target::Vanilla] {
+    let targets = tmp.path().join("targets");
+    std::fs::create_dir(&targets).unwrap();
+    std::fs::write(
+        targets.join("Trial.toml"),
+        include_str!("../../../targets/classic-skyrim.toml"),
+    )
+    .unwrap();
+    std::fs::write(targets.join("Bad.toml"), "broken").unwrap();
+    for (id, target) in [
+        ("cs", Target::Cs),
+        ("vanilla", Target::Vanilla),
+        ("Trial", Target::Vanilla),
+    ] {
         let mut m = support::opened_as_the_app(root.clone(), tmp.path().join("export"));
-        m.set_target(target);
+        m.targets_dir = Some(targets.clone());
+        m.set_target_id(id.parse().unwrap());
+        m.replan();
         support::idle_long(&mut m);
         assert_eq!(m.target, target);
+        assert_eq!(
+            m.type_mode().allows(engine::config::Format::Bc7),
+            id != "Trial"
+        );
+        assert!(sdc_gui::model::bottom::problems(&m)
+            .iter()
+            .any(|p| p.text.contains("Bad.toml")));
         m.open_settings_tab();
         let mut h = app_harness::harness(m);
         app_harness::quiet(&mut h);
         h.get_by_label_contains("Mode (this project)");
         let calls = five_frames(&mut h);
-        eprintln!("Mode {target:?}: {calls:?}");
+        eprintln!("Mode {id}: {calls:?}");
         assert!(calls.into_iter().all(|n| n <= PANEL_FRAME_CALLS));
     }
 }

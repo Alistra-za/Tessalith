@@ -2289,7 +2289,7 @@ fn a_panic_in_the_walk_is_the_exit_code() {
     assert!(message.contains("walk broke"), "{message}");
 }
 
-/// Note PX: a plan that fails keeps its exit code until the next plan starts.
+/// Note PX8: keep the last failure until a full plan succeeds.
 #[test]
 fn a_failed_plan_keeps_its_exit_code() {
     use sdc_gui::worker::{PlanFailure, WorkerMsg};
@@ -2307,6 +2307,8 @@ fn a_failed_plan_keeps_its_exit_code() {
         assert_eq!(m.plan_exit_code, Some(code));
     }
     m.replan();
+    assert_eq!(m.plan_exit_code, Some(3));
+    idle_long(&mut m);
     assert_eq!(m.plan_exit_code, None);
 }
 

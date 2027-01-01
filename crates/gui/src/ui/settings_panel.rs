@@ -36,7 +36,7 @@ use engine::config::{
     Profile, ResizeMode, Subtype, Target, ALPHA_THRESHOLD,
 };
 use engine::helper::HelperRole;
-use engine::policy::{offered, ResolvedJob};
+use engine::policy::ResolvedJob;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -346,8 +346,8 @@ pub(super) const RESIZE_OPTIONS: [(ResizeMode, &str); 4] = [
 ];
 
 /// The types the target has, under their headings, and `current` whatever the target.
-pub(super) fn type_options(target: Target, current: Option<Subtype>) -> Options {
-    subtype_groups(|s| Some(s) == current || offered(target, s))
+pub(super) fn type_options(target: crate::model::Mode<'_>, current: Option<Subtype>) -> Options {
+    subtype_groups(|s| Some(s) == current || target.offered(s, false))
         .into_iter()
         .flat_map(|(heading, members)| {
             std::iter::once((Value::Null, heading.to_string()))
@@ -361,11 +361,12 @@ pub(crate) fn options_of(field: &str, target: Target, p: &Profile) -> Option<Opt
     picker_options(field, target, p).map(Cow::into_owned)
 }
 
-pub(super) fn picker_options(
+pub(super) fn picker_options<'a>(
     field: &str,
-    target: Target,
+    target: impl Into<crate::model::Mode<'a>>,
     p: &Profile,
 ) -> Option<Cow<'static, [(Value, String)]>> {
+    let target = target.into();
     if let Some(options) = effort_options(field, p) {
         return Some(Cow::Borrowed(options));
     }
@@ -436,7 +437,7 @@ pub(super) fn picker_options(
             .collect(),
         // Note FM44: own size, or a texture-set slot by the set editor's name for it (PBR names for a PBR map).
         "resize_relative_to" => {
-            let pbr = target == Target::Cs
+            let pbr = target.base == Target::Cs
                 && (p.subtype.is_pbr_color()
                     || matches!(
                         p.subtype,
@@ -469,7 +470,7 @@ pub(super) fn picker_options(
         ],
         // A (format, tag) pair, so a pick never leaves a tag the format cannot take; applied with `set_format`.
         // Note HI11: the name alone; the tag is the DDS tag row's.
-        "format" => format_choices(target, p)
+        "format" => format_choices(target.base, p)
             .into_iter()
             .map(|(e, label)| (json!(e), label))
             .collect(),
@@ -1099,7 +1100,7 @@ fn checkbox_hover(field: &str) -> Option<Option<&'static str>> {
 pub(super) fn editor(
     ui: &mut egui::Ui,
     key: &str,
-    target: Target,
+    target: crate::model::Mode<'_>,
     job: &ResolvedJob,
     busy: bool,
     f: &FieldView,
@@ -1124,7 +1125,7 @@ pub(super) fn editor(
         ),
         field if is_weighting(field) => {
             let id = egui::Id::unique((key, field));
-            weighting_combo(ui, id, target, &job.profile, f, mixed)
+            weighting_combo(ui, id, target.base, &job.profile, f, mixed)
         }
         field if let Some(hover) = checkbox_hover(field) => {
             let mut b = f.value.as_bool().unwrap_or(false);
@@ -1209,7 +1210,7 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
 
 /// The texture panel's DDS header combo: `editor`'s, with Legacy off on a packed normal whose format has none (Note PP).
 fn header_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, egui::Response) {
-    let options = picker_options(f.field, cx.target.base, &cx.job.profile).unwrap_or_default();
+    let options = picker_options(f.field, cx.target, &cx.job.profile).unwrap_or_default();
     let extra = |v: &Value| OptionExtra {
         off: if cx.target.legacy_only() && v == "dx10" {
             Some("This mode needs a legacy header. Choose Auto.".into())
@@ -1530,7 +1531,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
             if f.field == "header" {
                 return header_editor(ui, cx, f);
             }
-            editor(ui, cx.key, cx.target.base, cx.job, cx.busy, f, false)
+            editor(ui, cx.key, cx.target, cx.job, cx.busy, f, false)
         })
         .inner
     });

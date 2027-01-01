@@ -221,7 +221,7 @@ fn set_type_button_for(
     let mut pick = None;
     let grass = item.job.as_ref().is_some_and(engine::policy::grass_context);
     let t = model.type_mode();
-    let suggested = suggested.filter(|st| t.rules.is_none() || t.offered(*st, grass));
+    let suggested = suggested.filter(|st| !model.custom_mode() || t.offered(*st, grass));
     let opener = match suggested {
         Some(st) => {
             let (accept, arrow) = split_button(ui, &accept_text(st));
@@ -1189,7 +1189,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         .as_deref()
         .filter(|why| Some(*why) != toml_row.as_deref());
     // Note PV: a folder name also holds a scoped export back, which has no Also row.
-    let name_row = (hold.as_deref()).filter(|why| choices.is_empty() && also_row != Some(*why));
+    let name_row = hold.as_deref().filter(|why| {
+        (choices.is_empty() || m.refused_plan() == Some(*why)) && also_row != Some(*why)
+    });
     let blockers = blocks.len()
         + usize::from(also_row.is_some())
         + usize::from(name_row.is_some())
