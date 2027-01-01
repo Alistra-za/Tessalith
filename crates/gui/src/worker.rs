@@ -128,9 +128,9 @@ pub enum WorkerMsg {
         total: usize,
         phase: &'static str,
     },
-    /// Meshes view: the scan ended. The error keeps its kind (`PgpRunning`, `Cancelled`, a database error).
     /// Before `Scanned`: the scan's open replaced the scan database that was there.
     StoreReplaced,
+    /// Meshes view: the scan ended. The error keeps its kind (`PgpRunning`, `Cancelled`, a database error).
     Scanned(Result<modscan::scan::Report, modscan::ScanError>),
     /// Meshes view 3D panel (plan B Task B8): a reply of the render thread.
     Viewport3d(crate::model::viewport3d::V3Reply),

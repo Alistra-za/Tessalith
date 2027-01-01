@@ -2439,6 +2439,7 @@ impl MeshesModel {
                 self.shapes.clear();
                 self.resolved.clear();
                 self.plugin_uses.clear();
+                self.plugins_unread = true;
                 self.drop_txst_picks();
                 self.error = Some(db_err(e));
             }

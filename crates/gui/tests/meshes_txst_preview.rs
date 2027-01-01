@@ -378,6 +378,7 @@ fn a_failed_shape_read_drops_the_picks() {
         "the failed read dropped the pick"
     );
     assert!(worn(&m).is_empty(), "and took it out of the picture");
+    assert!(m.plugins_unread, "no claim that no plugin uses the mesh");
     // Only the shapes failed to read: what the scan found stays.
     assert!(m.report.as_ref().unwrap().plugins.is_some());
 }
