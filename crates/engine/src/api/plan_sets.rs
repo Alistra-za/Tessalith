@@ -84,6 +84,9 @@ impl Engine {
 
         let explicit = &p.explicit;
         for set in &mut sets {
+            if file_scopes.group(&set.key).is_some() {
+                continue;
+            }
             let complex = explicit
                 .get(&set.key)
                 .is_some_and(|s| *s == Shader::ComplexMaterial);
@@ -143,6 +146,15 @@ impl Engine {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
+            if let Some(group) = file_scopes.group(&set.key) {
+                if let Some(slot) = group.slot(f) {
+                    return SuffixSplit {
+                        base: stem[..stem.len() - slot.suffix.len()].to_owned(),
+                        suffix: slot.suffix.strip_prefix('_').map(str::to_ascii_lowercase),
+                        alias: None,
+                    };
+                }
+            }
             member_split(&stem, set, registry.alias_table())
         };
         // Note NS19: each skipped `.dds` the planner would type into slot 1, by set key, for `plan_references`.
@@ -161,6 +173,9 @@ impl Engine {
                             None
                         } else {
                             crate::policy::subtype_override(&ctx, &files[i])
+                                .or_else(|| {
+                                    file_scopes.group(&set.key)?.slot(&files[i]).map(|s| s.st)
+                                })
                                 .or_else(|| {
                                     crate::suggest::suggest(&SuggestContext {
                                         target,
@@ -332,7 +347,13 @@ impl Engine {
                 // DECISIONS AV4: a cache hit loads nothing, so it is admitted at 0 without reading its header.
                 let path = &item.1.path;
                 let split = split_for(*item);
-                let hints = hints_of(&ctx, item.1, &split);
+                let hints = match file_scopes.group(&item.0.key).and_then(|g| g.slot(item.1)) {
+                    Some(slot) => crate::checks::hints_for_subtype(
+                        crate::policy::subtype_override(&ctx, item.1).unwrap_or(slot.st),
+                        cache.checks,
+                    ),
+                    None => hints_of(&ctx, item.1, &split),
+                };
                 // Taken before the read, so a change made while it is loaded is seen as a change too.
                 let source = SourceStamp::of(path);
                 let hit = source.and_then(|s| cache.file(path, s, hints));
@@ -489,6 +510,9 @@ impl Engine {
         let mut picks: BTreeMap<String, ShaderPick> = sets
             .iter()
             .map(|s| {
+                if let Some(g) = file_scopes.group(&s.key) {
+                    return (s.key.clone(), g.pick.clone());
+                }
                 let pick = crate::shader::pick_for_set(
                     &ctx,
                     s,
@@ -513,9 +537,10 @@ impl Engine {
             .flat_map(|s| s.kept_maps.iter().map(PathBuf::as_path))
             .collect();
         for s in &sets {
-            if s.members
-                .iter()
-                .any(|&i| kept_maps.contains(files[i].path.as_path()))
+            if file_scopes.group(&s.key).is_none()
+                && s.members
+                    .iter()
+                    .any(|&i| kept_maps.contains(files[i].path.as_path()))
             {
                 picks.insert(
                     s.key.clone(),
@@ -623,7 +648,9 @@ impl Engine {
         let mut unpicked_sets: BTreeSet<String> = BTreeSet::new();
         for (b, o) in &req.borrowed_normal {
             let pick = picks.get(&crate::sets::set_key(&req.output_root, b));
-            if pick.is_some_and(|p| p.shader.rebuilds_bc5_normal_z()) {
+            if pick
+                .is_some_and(|p| p.shader.builtin().is_none() || p.shader.rebuilds_bc5_normal_z())
+            {
                 continue;
             }
             let (inputs, owners) = match pick {
@@ -650,6 +677,10 @@ impl Engine {
             };
             let (set, f) = work[wi];
             if late_paths.contains(f.path.as_path()) {
+                continue;
+            }
+            if file_scopes.group(&set.key).is_some() {
+                jobs.push(old);
                 continue;
             }
             // Built on first use, as the next two: only some shaders ask, and this runs for every file.
@@ -1904,7 +1935,12 @@ impl Engine {
             } else {
                 set
             };
-            let Some(pbr) = set_is_pbr(target, read, files) else {
+            let group = file_scopes.group(&set.key);
+            let Some(pbr) = (if group.is_some() {
+                Some(false)
+            } else {
+                set_is_pbr(target, read, files)
+            }) else {
                 continue;
             };
             if pbr {
@@ -1916,7 +1952,28 @@ impl Engine {
             if let Some(p) = &pick {
                 warnings = crate::shader::pick_notes(p, target);
                 // Note HG2: a shared set holds only the maps other skin sets use, so no map is missing or extra.
-                if !set.shared_skin {
+                if let Some(group) = group {
+                    warnings.extend_from_slice(&group.warnings);
+                    for &i in &set.members {
+                        let f = &files[i];
+                        if let (Some(kept), Some(slot)) =
+                            (kept_paths.get_mut(&f.path), group.slot(f))
+                        {
+                            kept.map = Some(crate::shader::MemberMap {
+                                name: f
+                                    .output
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned(),
+                                suffix: slot.suffix.strip_prefix('_').map(str::to_ascii_lowercase),
+                                subtype: Some(
+                                    crate::policy::subtype_override(&ctx, f).unwrap_or(slot.st),
+                                ),
+                            });
+                        }
+                    }
+                } else if !set.shared_skin {
                     let maps = map_members(
                         &ctx,
                         set,

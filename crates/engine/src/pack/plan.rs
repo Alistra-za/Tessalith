@@ -1173,7 +1173,7 @@ pub fn chosen_pbr(ctx: &ResolveCtx, set: &TextureSet) -> bool {
 /// set already reads it as the skin mask (this answer, on the set before prediction), so an `rfaos` in the suffixes is
 /// either a real `_rfaos` member or the prediction of a set that is already skin.
 pub fn set_is_advanced_skin(ctx: &ResolveCtx, set: &TextureSet, this: &InputFile) -> bool {
-    if ctx.target != Target::Cs {
+    if ctx.target != Target::Cs || ctx.files.group(&set.key).is_some() {
         return false;
     }
     if set.shared_skin {
@@ -1519,6 +1519,11 @@ pub fn plan_packing(
             let f = &files[i];
             // Images only: a re-encoded raw-map DDS keeps its old behaviour (no part in packing). The job's role comes
             // first: a hand-set `helper.role` (Note DY) overrides the name's.
+            if ctx.files.group(&set.key).is_some()
+                && !crate::policy::helper_requested(ctx, f).assigned()
+            {
+                continue;
+            }
             let image = f.kind.is_image();
             let by_name = || {
                 raw_role(f).or_else(|| {
@@ -1548,6 +1553,7 @@ pub fn plan_packing(
             // failed or was cancelled (its role then comes from its name). Under another shader it is listed unused.
             // A hand-set role is outside this (spec §3a).
             if role == RawMap::Fuzz
+                && ctx.files.group(&set.key).is_none()
                 && ctx.target == Target::Cs
                 && crate::group::is_fuzz_map_image(f)
                 && crate::policy::helper_requested(ctx, f).role.is_none()
@@ -1629,7 +1635,7 @@ pub fn plan_packing(
                 }
             }
         }
-        if ctx.target == Target::Cs {
+        if ctx.target == Target::Cs && ctx.files.group(&set.key).is_none() {
             prepacked_b(
                 ctx,
                 set,

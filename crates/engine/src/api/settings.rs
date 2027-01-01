@@ -613,15 +613,19 @@ fn check_set_shaders(
             .join(", ");
         EngineError::Config(format!("{source} set '{set}': unknown shader '{id}' for target '{}'. Choose one of: {choices}.", mode.as_str()))
     };
+    let known = |id: &str| rules.is_some_and(|r| r.group_ids.contains_key(id));
     for (set, shader) in &req.set_shaders {
         if let SetShader::Group(id) = shader {
+            if known(id) {
+                continue;
+            }
             return Err(refused(set, id, "sdc-project.toml"));
         }
     }
     for o in &req.overrides {
         if let Scope::Set(set) = &o.scope {
             let id = o.value.as_str().unwrap_or_default();
-            if !Shader::ALL.iter().any(|s| s.id() == id) {
+            if !Shader::ALL.iter().any(|s| s.id() == id) && !known(id) {
                 return Err(refused(set, id, "--set"));
             }
         }

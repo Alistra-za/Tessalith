@@ -154,6 +154,24 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
         return None;
     }
     let entries = m.sets_doc.as_ref()?.entries();
+    // Saved record blocks survive mode changes. A group cannot publish them even without a PGPatcher entry.
+    let groups = m
+        .target_rules
+        .as_ref()
+        .filter(|r| !r.groups.is_empty())
+        .map(|_| {
+            super::sets::views(m)
+                .iter()
+                .filter(|v| v.is_group())
+                .map(|v| fold_id(&v.id))
+                .collect::<BTreeSet<_>>()
+        });
+    let writes = |e: &&SetEntry| {
+        m.in_run_id(&e.id)
+            && !groups
+                .as_ref()
+                .is_some_and(|ids| ids.contains(&fold_id(&e.id)))
+    };
     let refused = refusals(&entries);
     let mut p = PendingCs {
         root: m.output_root(),
@@ -167,7 +185,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
     // A repeated id can have the block on a later document entry than the one the view reads.
     let txst: BTreeSet<_> = entries
         .iter()
-        .filter(|e| e.cs_txst.is_some() && m.in_run_id(&e.id))
+        .filter(|e| e.cs_txst.is_some() && writes(e))
         .map(|e| fold_id(&e.id))
         .collect();
     let mut written = BTreeMap::new();
@@ -183,7 +201,7 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
         );
     }
     // Note HF9: only the sets in the run write their files; the others' stay as they are.
-    for e in entries.iter().filter(|e| m.in_run_id(&e.id)) {
+    for e in entries.iter().filter(writes) {
         for (kind, b) in blocks(e) {
             let mut values = b.values.clone();
             values.retain(|k, v| writable(kind, k, v));

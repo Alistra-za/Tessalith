@@ -612,6 +612,7 @@ pub fn mesh_alpha_policy(shapes: &[MeshAlpha]) -> Option<(AlphaPolicy, Option<u8
 /// The auto-pick rule that chose a shader (spec §4.4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutoRule {
+    Group,
     AdvancedSkin,
     Pbr,
     PbrGrass,
@@ -632,7 +633,8 @@ pub enum AutoRule {
 }
 
 impl AutoRule {
-    const ALL: [AutoRule; 17] = [
+    const ALL: [AutoRule; 18] = [
+        AutoRule::Group,
         AutoRule::AdvancedSkin,
         AutoRule::Pbr,
         AutoRule::PbrGrass,
@@ -654,6 +656,7 @@ impl AutoRule {
 
     pub fn id(self) -> &'static str {
         match self {
+            AutoRule::Group => "group",
             AutoRule::AdvancedSkin => "advanced_skin",
             AutoRule::Pbr => "pbr",
             AutoRule::PbrGrass => "pbr_grass",

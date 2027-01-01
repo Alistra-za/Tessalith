@@ -132,6 +132,7 @@ pub struct TargetRules {
     pub base: Target,
     pub newest_format: NewestFormat,
     pub groups: Vec<Arc<Group>>,
+    pub(crate) group_ids: BTreeMap<Arc<str>, usize>,
     // Window write guard. Even a comment-only edit belongs to a new review.
     source_hash: [u8; 32],
 }
@@ -447,12 +448,11 @@ fn syntax(e: &toml::de::Error) -> String {
 fn read_groups(
     source: &str,
     groups: Vec<GroupFile>,
-    rules: &TargetRules,
+    rules: &mut TargetRules,
 ) -> Result<Vec<Arc<Group>>, Problem> {
     use crate::policy::{availability_with, Availability};
 
     let at = |span: std::ops::Range<usize>, why| (Some(line(source, span.start)), why);
-    let mut ids = BTreeSet::new();
     let mut result = Vec::with_capacity(groups.len());
     for group in groups {
         let id = group.id.get_ref();
@@ -465,7 +465,7 @@ fn read_groups(
                 format!("A built-in shader uses '{id}'. Choose another group id."),
             ));
         };
-        if !ids.insert(id.clone()) {
+        if rules.group_ids.insert(id.clone(), result.len()).is_some() {
             return Err(at(
                 group.id.span(),
                 format!("Another group uses '{id}'. Choose a different id."),
@@ -585,9 +585,10 @@ fn parse(id: TargetId, source: &str) -> Result<TargetRules, Problem> {
         base,
         newest_format,
         groups: Vec::new(),
+        group_ids: BTreeMap::new(),
         source_hash: Sha256::digest(source).into(),
     };
-    rules.groups = read_groups(text, raw.group, &rules)?;
+    rules.groups = read_groups(text, raw.group, &mut rules)?;
     Ok(rules)
 }
 

@@ -436,6 +436,13 @@ pub(crate) fn jobs_by_set(jobs: &[ResolvedJob]) -> BTreeMap<String, Vec<usize>> 
     JOB_INDEX_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut by_set: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, j) in jobs.iter().enumerate() {
+        // The built-in shaders alone define bake partners and companion maps.
+        if j.shader
+            .as_ref()
+            .is_some_and(|p| p.shader.builtin().is_none())
+        {
+            continue;
+        }
         by_set.entry(j.set_key.clone()).or_default().push(i);
     }
     by_set

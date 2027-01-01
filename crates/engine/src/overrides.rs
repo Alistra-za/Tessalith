@@ -137,6 +137,7 @@ pub(crate) type FormsByPath = BTreeMap<PathBuf, (Option<std::ffi::OsString>, Opt
 /// The `[files]` layer (DECISIONS N2) and the per-file acknowledgements, resolved against one project root.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FileScopes {
+    pub(crate) groups: Option<Arc<crate::shader_groups::Groups>>,
     /// The folder `[files]` keys are relative to; `None` disables the layer.
     pub root: Option<PathBuf>,
     /// `[files]` field values, every one `Scope::Path`, in key order then field order.
@@ -228,6 +229,7 @@ pub(crate) struct ScopeIndex {
 
 impl FileScopes {
     pub const NONE: FileScopes = FileScopes {
+        groups: None,
         root: None,
         overrides: Vec::new(),
         override_files: BTreeSet::new(),

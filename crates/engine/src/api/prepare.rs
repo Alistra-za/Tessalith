@@ -348,7 +348,7 @@ impl Engine {
                     project_config: project_config.as_ref(),
                     scope_root: scope_root.as_deref(),
                 },
-                &files,
+                &mut files,
             )?
         };
         let made = sets.clone();
@@ -402,6 +402,9 @@ impl Engine {
                 .iter_mut()
                 .find(|s| s.members.contains(&g))
                 .expect("a loser is a set member");
+            if file_scopes.group(&set.key).is_some() {
+                continue;
+            }
             set.members.retain(|&i| i != g);
             let suffix_of = |i: usize| {
                 let stem = files[i]
@@ -497,8 +500,29 @@ impl Engine {
             detail_host(&ctx, &files, &explicit),
             counts,
         );
-        let dup_idx: BTreeSet<usize> = dups.iter().chain(&details).flatten().copied().collect();
+        let mut dup_idx: BTreeSet<usize> = dups.iter().chain(&details).flatten().copied().collect();
+        if let Some(groups) = &file_scopes.groups {
+            dup_idx.extend(&groups.duplicates);
+        }
         let mut req = req.clone();
+        // A stored recipe may predate the mode change or the set edit that chose this group.
+        if let (Some(_), Some(d)) = (&file_scopes.groups, &mut req.derive) {
+            let grouped: BTreeSet<_> = sets
+                .iter()
+                .filter(|s| file_scopes.group(&s.key).is_some())
+                .flat_map(|s| s.members.iter().map(|&i| &files[i].path))
+                .collect();
+            d.sets.retain(|s| {
+                !s.members.iter().any(|p| grouped.contains(p))
+                    && file_scopes
+                        .group(&crate::sets::set_key(&req.output_root, &s.id))
+                        .is_none()
+            });
+            d.drop.retain(|p| !grouped.contains(p));
+            if d.sets.is_empty() && d.drop.is_empty() && d.left_out.ids.is_empty() {
+                req.derive = None;
+            }
+        }
         req.use_installed_id(rules.as_deref());
         Ok(Prepared {
             req,

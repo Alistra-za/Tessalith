@@ -9,6 +9,120 @@ use support::idle;
 use support::*;
 
 #[test]
+fn a_group_keeps_its_saved_records_but_writes_no_json() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = support::projects::cs_pbr::with_blocks(d.path());
+    idle(&mut m);
+    let name = "landscape/rock01";
+    assert!(json_entries(&m).iter().any(|(v, _)| v.id == name));
+    let cs = sdc_gui::model::cs_pbr_export::prepare;
+    assert!(!cs(&m).unwrap().files.is_empty());
+    let target = r#"schema_version=1
+name="Trial"
+based_on="cs"
+newest_format="bc6h"
+[[group]]
+id="stone"
+name="Stone"
+slots=[{suffix="",type="pbr_albedo",required=true},{suffix="_normal",type="pbr_normal"}]
+"#;
+    std::fs::write(d.path().join("trial.toml"), target).unwrap();
+    m.targets_dir = Some(d.path().to_owned());
+    m.set_target_id("trial".parse().unwrap());
+    idle(&mut m);
+    m.set_shader(name, Some("stone".parse().unwrap()));
+    idle(&mut m);
+    assert!(set_views(&m)
+        .iter()
+        .any(|v| v.id == name && v.shader.as_ref().is_some_and(|s| s.shader.id() == "stone")));
+    assert!(m
+        .sets_doc
+        .as_ref()
+        .unwrap()
+        .text()
+        .contains("LandscapeRock01"));
+    assert!(cs(&m).is_none_or(|p| p.files.is_empty()));
+    assert!(json_entries(&m).iter().all(|(v, _)| v.id != name));
+}
+
+#[test]
+fn a_group_keeps_its_own_maps_out_of_sidecars() {
+    use support::projects::{cm, cs_skin};
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("src/m");
+    std::fs::create_dir_all(&src).unwrap();
+    for f in ["x.png", "x_n.png", "x_m.png", "x_mark.png"] {
+        cs_skin::colour(&src, f);
+    }
+    std::fs::write(
+        d.path().join("src/sdc.toml"),
+        r#"[files."m/x.png"]
+subtype="skin_albedo"
+[files."m/x_m.png"]
+subtype="complex_material"
+[files."m/x_n.png"]
+subtype="hair_normal_flow"
+"#,
+    )
+    .unwrap();
+    let mut m = cm::open(d.path(), engine::config::Target::Cs);
+    let target = r#"schema_version=1
+name="Test"
+based_on="cs"
+newest_format="bc6h"
+[[group]]
+id="test"
+name="Test"
+slots=[{suffix="",type="skin_albedo"},{suffix="_n",type="hair_normal_flow"},{suffix="_m",type="complex_material"},{suffix="_mark",type="gray",required=true}]
+"#;
+    std::fs::write(d.path().join("trial.toml"), target).unwrap();
+    m.targets_dir = Some(d.path().to_owned());
+    m.set_target_id("trial".parse().unwrap());
+    idle(&mut m);
+    m.set_cm_export("m/x", true);
+    idle(&mut m);
+    assert!(set_views(&m)
+        .iter()
+        .any(|v| v.id == "m/x" && v.shader.as_ref().is_some_and(|s| s.shader.id() == "test")));
+    assert!(sdc_gui::model::cs_skin_json::skin_json_plan(&m)
+        .0
+        .is_empty());
+    assert!(sdc_gui::model::cm_json::targets(&m).is_empty());
+    let rows = m.review_json();
+    assert!(rows.is_empty(), "{rows:?}");
+}
+
+#[test]
+fn a_group_keeps_its_landscape_profile_on_disk_only_in_the_project() {
+    use support::projects::xpmf;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = xpmf::opened(d.path());
+    xpmf::set_block(&mut m, Some(json!({})));
+    let prepare = sdc_gui::model::xpmf_json::prepare;
+    assert_eq!(prepare(&m).unwrap().files.len(), 1);
+    std::fs::write(
+        d.path().join("trial.toml"),
+        r#"schema_version=1
+name="Test"
+based_on="cs"
+newest_format="bc6h"
+[[group]]
+id="test"
+name="Test"
+slots=[{suffix="",type="pbr_albedo",required=true}]
+"#,
+    )
+    .unwrap();
+    m.targets_dir = Some(d.path().to_owned());
+    m.set_target_id("trial".parse().unwrap());
+    idle(&mut m);
+    m.set_shader("landscape/rock01", Some("test".parse().unwrap()));
+    idle(&mut m);
+    assert!(m.sets_doc.as_ref().unwrap().text().contains("xpmf"));
+    assert!(prepare(&m).is_none_or(|p| p.files.is_empty()));
+}
+
+#[test]
 fn a_clean_project_has_no_blocks() {
     let d = tempfile::tempdir().unwrap();
     let m = pbr_ready(d.path());

@@ -47,7 +47,7 @@ pub(crate) struct Grouping {
 /// reads no disk, so `Skeleton::regroup` asks it what other names would give.
 pub(crate) fn group_files(
     inputs: &GroupInputs,
-    files: &[InputFile],
+    files: &mut [InputFile],
 ) -> Result<Grouping, EngineError> {
     let &GroupInputs {
         req,
@@ -105,7 +105,7 @@ pub(crate) fn group_files(
     file_scopes.index(files);
     // Note PT: a file a glob names counts even when it gets no settings (a skipped DDS, an unread image).
     if file_scopes.globs.is_some() {
-        for f in files {
+        for f in files.iter() {
             file_scopes.note_globs(f);
         }
     }
@@ -154,6 +154,17 @@ pub(crate) fn group_files(
         .filter(|&i| is_typed(&ctx, &files[i], hand[i]))
         .collect();
     // The skeleton keeps the grouping before the joins, so a patch can rerun them (fast re-plan).
+    file_scopes.groups =
+        crate::shader_groups::Groups::select(inputs, files, &mut sets, &hand, &typed);
+    let ctx = base_ctx(
+        req,
+        (target, rules),
+        registry,
+        preset_id,
+        user_config,
+        project_config,
+        &file_scopes,
+    );
     let grouped = sets.clone();
     drop_typed_roles(&mut sets, files, &typed);
     let explicit = pre_edit_shaders(req, &sets);
@@ -177,6 +188,13 @@ pub(crate) fn group_files(
     // A touched set's suffixes were rebuilt from its members' names.
     drop_typed_roles(&mut sets, files, &typed);
     // Note HG2: decided on the edited sets, so a created or renamed set is shared by the same rule.
+    if file_scopes.groups.is_some() {
+        for set in &mut sets {
+            if let Some(choice) = file_scopes.group(&set.key) {
+                crate::shader_groups::restore_suffixes(files, set, choice);
+            }
+        }
+    }
     let (explicit, stale_shaders) = explicit_shaders(req, &sets);
     if target == Target::Cs {
         crate::group::mark_shared_skin(&mut sets, files, registry.alias_table(), &explicit);
@@ -258,6 +276,20 @@ pub(crate) fn waiting_images(
 ) -> BTreeSet<PathBuf> {
     let mut waits = BTreeSet::new();
     for set in sets {
+        if let Some(group) = ctx.files.group(&set.key) {
+            for &i in &set.members {
+                let f = &files[i];
+                if group.slot(f).is_none()
+                    && f.kind.is_image()
+                    && !typed.contains(&i)
+                    && (matches!(hand[i], Some(crate::helper::HelperRole::Raw(_)))
+                        || pack::plan::raw_role(f).is_some())
+                {
+                    waits.insert(f.path.clone());
+                }
+            }
+            continue;
+        }
         let mut predicted = set.clone();
         let skin_fuzz = skin_fuzz(ctx, set, files);
         predict_suffixes(&mut predicted, skin_fuzz, target, false, files, typed, hand);
@@ -308,6 +340,7 @@ pub(crate) fn untyped_fuzz_map(ctx: &ResolveCtx, f: &InputFile) -> bool {
 // borrowing set (TK1). Revisit when one file can have two jobs (F10).
 pub(super) fn pbr_read_fuzz(ctx: &ResolveCtx, set: &TextureSet, files: &[InputFile]) -> bool {
     ctx.target == Target::Cs
+        && ctx.files.group(&set.key).is_none()
         && pack::plan::pbr_f_members(ctx, set, files).next().is_none()
         && set
             .members
@@ -407,6 +440,13 @@ pub(crate) fn join_members(
     crate::group::join_helpers(sets, files, aliases, |i| {
         hand[i].is_some_and(|r| r != crate::helper::HelperRole::NotHelper)
     });
+    // A group can be neither the source nor the host of a built-in companion join.
+    let protected = ctx.files.groups.as_ref().map(|groups| {
+        let (held, regular): (Vec<_>, Vec<_>) =
+            sets.drain(..).partition(|s| groups.protected(&s.key));
+        *sets = regular;
+        held
+    });
     // Final review I3 (DECISIONS Note R): `x_wet` joins set `x` as its skin `_wet` member only on cs and only
     // when `x` is Advanced skin. Before set edits, so they see the joined set like any automatic one.
     // shortcut: a set skin only by its chosen shader (Note DV7) is not seen here, unless it is shared (Note HG2, which
@@ -422,6 +462,10 @@ pub(crate) fn join_members(
     }
     // Note GW1: `x_detail_n` joins any detail host, on every target (Landscape is on both).
     join_detail_n(sets, files, aliases, detail_host(ctx, files, explicit));
+    if let Some(held) = protected {
+        sets.extend(held);
+        sets.sort_by(|a, b| a.key.cmp(&b.key));
+    }
 }
 
 /// Note GW1: a set takes the detail names `_detail`, `_detailnorm` and `_detail_n` as one map when it is an Advanced skin
@@ -434,6 +478,9 @@ pub(super) fn detail_host<'a>(
     explicit: &'a BTreeMap<String, SetShader>,
 ) -> impl Fn(&TextureSet) -> bool + 'a {
     move |s| {
+        if ctx.files.group(&s.key).is_some() {
+            return false;
+        }
         let first = s.members.first().map(|&i| &files[i]);
         first.is_some_and(|f| {
             (ctx.target == Target::Cs && pack::plan::set_is_advanced_skin(ctx, s, f))

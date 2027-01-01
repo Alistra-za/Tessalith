@@ -201,6 +201,9 @@ pub fn cm_members(m: &AppModel, v: &SetView) -> Vec<String> {
 }
 
 pub(super) fn is_cm_member(v: &SetView, subtype: Subtype) -> bool {
+    if v.is_group() {
+        return false;
+    }
     subtype == Subtype::ComplexMaterial
         || (subtype == Subtype::Envmask
             && v.shader_choice

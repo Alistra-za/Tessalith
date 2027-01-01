@@ -415,7 +415,18 @@ impl Skeleton {
                         return Err(NeedsFull(DIFFUSE_CHANGE));
                     }
                 }
-                if is_typed(&new_ctx, f, hand) {
+                let now_typed = is_typed(&new_ctx, f, hand);
+                // An unclaimed ingredient can become a real map (or vice versa), changing
+                // which groups fit, including sets that previously matched none.
+                if now_typed != typed.contains(&i)
+                    && p.rules.as_ref().is_some_and(|r| !r.groups.is_empty())
+                    && set
+                        .and_then(|s| p.file_scopes.group(&s.key)?.slot(f))
+                        .is_none()
+                {
+                    return Err(NeedsFull(MEMBERSHIP_CHANGE));
+                }
+                if now_typed {
                     typed.insert(i);
                 } else {
                     typed.remove(&i);
@@ -493,6 +504,9 @@ impl Skeleton {
             .collect();
         n.typed = Arc::new(typed);
         for s in flipped {
+            if n.file_scopes.group(&n.sets[s as usize].key).is_some() {
+                continue;
+            }
             refresh_suffixes(
                 &mut Arc::make_mut(&mut n.sets)[s as usize],
                 &n.files,
@@ -507,6 +521,9 @@ impl Skeleton {
             let complex = explicit
                 .get(&set.key)
                 .is_some_and(|s| *s == crate::shader::Shader::ComplexMaterial);
+            if ctx.files.group(&set.key).is_some() {
+                continue;
+            }
             let skin_fuzz = skin_fuzz(&ctx, &set, &n.files);
             predict_suffixes(
                 &mut set, skin_fuzz, n.target, complex, &n.files, &n.typed, &n.hand,
@@ -576,7 +593,7 @@ impl Skeleton {
                 project_config: p.project_config.as_ref(),
                 scope_root: root,
             },
-            &files,
+            &mut files,
         )?;
         Ok(self.regrouped(&files, g.joined, g.sets, &g.file_scopes))
     }

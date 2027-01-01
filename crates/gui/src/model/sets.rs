@@ -839,6 +839,12 @@ pub enum Tails {
 }
 
 impl SetView {
+    pub(super) fn is_group(&self) -> bool {
+        self.shader
+            .as_ref()
+            .is_some_and(|p| p.shader.builtin().is_none())
+    }
+
     pub(crate) fn cs_block(&self, kind: super::cs_pbr::Kind) -> Option<&super::cs_pbr::CsBlock> {
         match kind {
             super::cs_pbr::Kind::Txst => self.cs_txst.as_deref(),
@@ -2492,8 +2498,8 @@ fn finish_view(m: &AppModel, v: &mut SetView, diffuse_pick: Option<Subtype>) {
     };
     let st = diffuse_pick.or_else(|| diffuse?.job.as_ref().map(|j| j.profile.subtype));
     // AG90: everything that reads `pbr` is PGPatcher JSON.
-    v.pbr = st == Some(Subtype::PbrAlbedo);
-    v.skin = st == Some(Subtype::SkinAlbedo);
+    v.pbr = !v.is_group() && st == Some(Subtype::PbrAlbedo);
+    v.skin = !v.is_group() && st == Some(Subtype::SkinAlbedo);
     v.shared = is_shared(v, &m.suffix_aliases);
     // Note HL5: a PBR pick with no `pbr_albedo` is a JSON set too (the mesh keeps its own diffuse).
     // A set with no texture filled (all kept DDS, no job) writes none.
