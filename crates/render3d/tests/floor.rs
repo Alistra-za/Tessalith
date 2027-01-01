@@ -7,7 +7,7 @@ mod common;
 use common::{bundled, shared_cache, test_env};
 use nif::material::MaterialState;
 use render3d::background::GRADIENT_FLOOR_SRGB;
-use render3d::counters::bounds_buffered;
+use render3d::counters::{bounds_buffered, bounds_taken};
 use render3d::device::Gpu;
 use render3d::scene::{Background, Camera, DirLight, Scene, View};
 use render3d::{Builtin, ParsedShape, Place, Renderer, ShapeId};
@@ -588,22 +588,32 @@ fn the_sun_fit_follows_every_change_of_a_pose() {
         r.render(&solid, W, H).unwrap();
         r.last_sun_fit().unwrap()
     };
-    let up = |z: f32| {
-        let bone = [
+    let there = |z: f32| {
+        [
             [1.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],
             [0.0, 0.0, 1.0, z],
-        ];
+        ]
+    };
+    // The bone is where the points are; the world place is nowhere near.
+    let up = |z: f32| {
         [Place {
             id: ShapeId(0),
-            world: bone,
+            world: there(z + 300.0),
             hidden: false,
-            bones: Some(std::sync::Arc::new(vec![bone])),
+            bones: Some(std::sync::Arc::new(vec![there(z)])),
         }]
     };
     let rest = fit(&[]);
-    for (places, z) in [(up(50.0), 50.0), (up(50.0), 50.0), (up(-20.0), -20.0)] {
+    // The second pose is the first again: its bounds are not taken twice.
+    for (places, z, taken) in [
+        (up(50.0), 50.0, 1),
+        (up(50.0), 50.0, 0),
+        (up(-20.0), -20.0, 1),
+    ] {
+        let before = bounds_taken();
         let (c, radius) = fit(&places);
+        assert_eq!(bounds_taken() - before, taken, "{z}");
         assert!((c[2] - rest.0[2] - z).abs() < 0.01, "{z}: {c:?}");
         assert!((radius - rest.1).abs() < 0.01, "{z}: {radius} {}", rest.1);
     }

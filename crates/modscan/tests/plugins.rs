@@ -997,6 +997,7 @@ fn an_unreadable_plugins_txt_is_not_an_empty_list() {
         run(&src, store, &AtomicBool::new(false), &|_| {}, &|| vec![])
     };
     put(d.path(), "Game/Data/meshes/a.nif", b"any");
+    put(d.path(), "Game/Data/textures/a.dds", b"any");
     scan(&mut store).unwrap();
     // What is stored: mesh and texture winners, records and the load order's places.
     let stored = |s: &Store| -> String {
@@ -1007,10 +1008,7 @@ fn an_unreadable_plugins_txt_is_not_an_empty_list() {
         s.conn().query_row(all, [], |r| r.get(0)).unwrap()
     };
     let before = stored(&store);
-    assert!(
-        !before.starts_with(';') && !before.contains(";;;"),
-        "{before}"
-    );
+    assert!(before.split(';').all(|s| !s.is_empty()), "{before}");
     // A folder where the file belongs reads as "access denied", as a locked file does.
     let p = d.path().join("profiles/Default/plugins.txt");
     fs::remove_file(&p).unwrap();
@@ -1034,6 +1032,16 @@ fn an_unreadable_plugins_txt_is_not_an_empty_list() {
 #[test]
 fn a_scan_reads_the_load_order_once() {
     let d = load_order(ORDER);
+    let ccc = d.path().join("Game/Skyrim.ccc");
+    put(d.path(), "Game/Skyrim.ccc", b"Cc.esl\n");
+    let esl = plugin(
+        esp::FLAG_ESM | esp::FLAG_ESL,
+        &[],
+        &[top(b"STAT", &[stat(0x800, "CcStat", "cc.nif")])],
+    );
+    put(d.path(), "Game/Data/Cc.esl", &esl);
+    let bsa = common::bsa(&[("meshes", "cc.nif", b"any")]);
+    put(d.path(), "Game/Data/Cc.bsa", &bsa);
     let mut store = Store::open(&d.path().join("scan.db")).unwrap();
     let src = Source::Mo2(Instance::load(d.path(), None).unwrap());
     let list = d.path().join("profiles/Default/plugins.txt");
@@ -1042,7 +1050,8 @@ fn a_scan_reads_the_load_order_once() {
         if (p.phase, p.done) == ("resolve", 1) {
             fs::remove_file(&list).unwrap();
             fs::create_dir(&list).unwrap();
-            fs::create_dir(d.path().join("Game/Skyrim.ccc")).unwrap();
+            fs::remove_file(&ccc).unwrap();
+            fs::create_dir(&ccc).unwrap();
         }
     };
     let r = run(
@@ -1054,8 +1063,13 @@ fn a_scan_reads_the_load_order_once() {
     )
     .unwrap();
     assert!(list.is_dir(), "premise: the step was seen");
-    assert_eq!(r.plugins.unwrap().n, 5);
+    assert_eq!(r.plugins.unwrap().n, 6);
     assert!(!store.plugins_unread().unwrap());
+    let kept = "SELECT (SELECT count(*) FROM rec WHERE edid = 'CcStat')
+        + (SELECT count(*) FROM nif_winner w JOIN path p ON p.id = w.path_id
+           JOIN nif_copy c ON c.id = w.copy_id JOIN origin o ON o.id = c.origin_id
+           WHERE p.p = 'meshes/cc.nif' AND o.kind = ?1)";
+    assert_eq!(one_i64(&store, kept, [modscan::store::KIND_BSA]), 2);
 }
 
 /// bug-257: the other files of the lookup, the same: only "not there" is empty, and only a file that is needed counts.
@@ -1073,8 +1087,8 @@ fn an_unreadable_ccc_or_ini_is_not_an_empty_one() {
     assert_eq!(error(), "", "none of them is there");
     for file in [
         "Game/Skyrim.ccc",
-        "inis/Skyrim.ini",
-        "inis/SkyrimCustom.ini",
+        "inis/skyrim.ini",
+        "inis/skyrimcustom.ini",
         "Game/Skyrim_Default.ini",
     ] {
         fs::create_dir_all(r.join(file)).unwrap();
@@ -1085,7 +1099,7 @@ fn an_unreadable_ccc_or_ini_is_not_an_empty_one() {
     }
     put(
         r,
-        "inis/Skyrim.ini",
+        "inis/skyrim.ini",
         b"[Archive]\nsResourceArchiveList=A.bsa\n",
     );
     fs::create_dir(r.join("Game/Skyrim_Default.ini")).unwrap();

@@ -4141,8 +4141,17 @@ fn a_failed_scan_takes_the_plugin_results_off_the_screen() {
     let (_d, mut m) = scanned();
     let has = |m: &MeshesModel| m.report.as_ref().is_some_and(|r| r.plugins.is_some());
     assert!(has(&m) && !m.plugins_unread, "premise");
+    m.plugin_uses = vec![MeshUse {
+        formid: 1,
+        edid: Some("Rock".into()),
+        sig: "STAT".into(),
+        plugin: "Rock.esp".into(),
+        model_slot: 0,
+        n_overrides: 0,
+        swaps: vec![],
+    }];
     m.finish_scan_for_test(Err(ScanError::NotStarted(Box::new(failed()))));
-    assert!(has(&m) && !m.plugins_unread);
+    assert!(has(&m) && !m.plugins_unread && m.plugin_uses.len() == 1);
     m.finish_scan_for_test(Err(failed()));
     assert!(!has(&m) && m.plugins_unread && m.plugin_uses.is_empty());
 }

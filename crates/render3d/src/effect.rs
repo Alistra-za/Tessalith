@@ -276,7 +276,7 @@ pub fn around(points: impl Iterator<Item = [f32; 3]> + Clone) -> Option<(([f32; 
 }
 
 /// [`around`] for bent points, asking for each once: a skinned vertex costs its bones each time. `buf` is scratch, kept
-/// by the caller so that no pose allocates.
+/// by the caller, so that a pose allocates only when it needs more room than any before it.
 pub fn around_once(
     points: impl Iterator<Item = [f32; 3]>,
     buf: &mut Vec<[f32; 3]>,
@@ -365,10 +365,13 @@ mod tests {
             [c[0], c[1], c[2], r, low].map(f32::to_bits)
         };
         // What an earlier pose left there is no point of this one.
-        let mut buf = vec![[1e6; 3]];
+        let mut buf = Vec::with_capacity(200);
+        buf.push([1e6; 3]);
+        let room = (buf.as_ptr(), buf.capacity());
         let once = around_once(all().inspect(|_| asked.set(asked.get() + 1)), &mut buf);
         assert_eq!(bits(once), bits(around(all())));
         assert_eq!(asked.get(), 101);
+        assert_eq!((buf.as_ptr(), buf.capacity()), room, "not reused");
     }
 
     #[test]
