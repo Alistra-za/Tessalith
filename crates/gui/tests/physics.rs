@@ -918,3 +918,18 @@ fn a_failed_scan_leaves_an_unpicked_mesh_in_motion() {
     assert!(s.m.physics.as_ref().is_some_and(|p| p.ready()));
     assert!(matches!(s.m.v3.content(), Some(Content::Parsed { .. })));
 }
+
+/// A file that asks too much is refused in one line that names it, and the mesh stays as it was (Note QJ).
+#[test]
+fn a_refused_file_is_named_and_the_mesh_stays() {
+    let deep = "<a>".repeat(50_000) + &"</a>".repeat(50_000);
+    let deep = format!("<system>{deep}</system>");
+    let (s, tips) = Stand::open(|put| put("B", XML, Some(deep.as_bytes())));
+    let why = s.error();
+    assert!(
+        why.contains("strand.xml: ") && why.contains("deep"),
+        "{why}"
+    );
+    assert!(!why.contains('\n') && tips.is_empty(), "{why}");
+    assert!(matches!(s.m.v3.content(), Some(Content::Mesh(_))));
+}

@@ -4965,3 +4965,8 @@ ARCHIVED (wording before the edit; superseded in part by the owner's word on 3.8
 ARCHIVED (wording before the edit; superseded in part by the current XC2 and XC3, 2026-12-31)
 - **XC2** `engine::mip_edit` adds from the smallest level or replaces from level 0, 2D only. Refuse DXT2 and DXT4 for every kind because their alpha is premultiplied. Resize still copies their blocks. Keep the format, all retained levels byte for byte, and MippRs filtering and cutout tie order. Only the mip editor writes new BC2 blocks. Pair the best BC3 four-colour search with explicit four-bit alpha. Round to the nearest code on the fitted side of the cut, without dithering.
 - **XC3** `sdc mip` writes copies under dilate’s overwrite and input guards. Require a kind for `add` and `replace`. When building colour levels, require an alpha choice for alpha below 255 or NaN at level 0 or, for `add`, at the smallest existing level. Name the level and what was found.
+
+## Note QF - Hair and cloth in motion in the Meshes view (builder, 2026-12-30)
+
+ARCHIVED (wording before the edit; superseded in part by Note QJ, 2026-12-31)
+- **QF7 Not there:** the body and other worn meshes (told by a note when the physics file names them), clips, physics during Edit, changing or saving values, `defaultBBPs.xml`, patterns in an archive. A file made to do harm can end the program: a physics file nested thousands deep, a skeleton whose nodes form a ring of 260 or more, two touching shapes with tens of thousands of bones, `<repeat>` in `<repeat>` by the thousand.

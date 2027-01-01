@@ -214,13 +214,19 @@ impl MeshesModel {
             setup: self.physics_setup.clone(),
         };
         let mesh = job.mesh.clone();
+        let file = match &job.mesh.nif {
+            FileSource::Loose(p) => p.display().to_string(),
+            FileSource::Bsa { norm, .. } => norm.clone(),
+            other => format!("{other:?}"),
+        };
         let (asks, asked) = channel();
         let (tell, told) = channel();
         let to = tell.clone();
         crate::model::set_preview::spawn(
             tell,
             move || Told::Over(run(&job, &asked, &to)),
-            |why| Told::Over(Err(why)),
+            // A panic ends this thread and its physics, not the program.
+            move |why| Told::Over(Err(format!("{file}: the physics stopped: {why}"))),
         );
         self.physics = Some(Physics {
             mesh,
@@ -394,7 +400,9 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
     let (skeleton, pose) = (actor(Role::Skeleton)?, actor(Role::Pose)?);
     let mut tree = Tree::read(&skeleton.1, Some(&pose.1))
         .map_err(|e| format!("{}, {}: {e}", skeleton.0.display(), pose.0.display()))?;
-    let part = tree.merge(&bytes)?;
+    let part = tree
+        .merge(&bytes)
+        .map_err(|e| format!("{}: {e}", on_disk.display()))?;
     let named = part.physics.as_deref();
     if named.is_none() && job.setup.picks[Role::Physics as usize].is_none() {
         return Err("This mesh names no physics file. Choose one.".into());
@@ -471,7 +479,8 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
     loop {
         let mut last = None;
         for _ in 0..steps {
-            last = Some(player.step()?);
+            let shot = player.step();
+            last = Some(shot.map_err(|e| format!("{}: {e}", path.display()))?);
         }
         if let Some(shot) = last {
             // From the first one, before anything has moved.

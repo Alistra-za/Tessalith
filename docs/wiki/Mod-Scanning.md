@@ -75,6 +75,39 @@ A Face Tint or Skin Tint shape also has an **Advanced Skin preview** card, for t
 
 On such a shape the 3D view takes Community Shaders' skin detail map, `Shaders\Skin\skin_detail_n.dds`, from your installed copy (the winning mod's, or the game's `Data`) unless the `.csskin.json` names its own. Without one it draws no detail. <!-- D:OT1 -->
 
+### Hair and cloth in motion
+
+To see how SMP hair or cloth swings before you start the game:
+
+1. Select the mesh. Skyrim LE meshes and a mesh open in **Edit** have no physics.
+2. Press **Physics** under the 3D view. It reads the files and holds the mesh still.
+3. Press **Play**. Pick a **Motion** (the actor stands for a second first), a **Wind**, and the **Actor** whose skeleton wears it, which a mesh doesn't say. <!-- D:QF5,QF6 -->
+
+It needs a processor with AVX2 and FMA, as the physics plugin's own build does; without them the button is off. <!-- D:QF3 -->
+
+It runs Faster HDT-SMP's own joints and collision on the files your load order had at the last scan: the physics file that the mesh's root node names, and the actor's `skeleton_female.nif` and `.hkx` (or `skeleton.nif` and `.hkx`). **Change…** picks another file. <!-- D:QF2,QF5 -->
+
+What it leaves out:
+
+- The body and other worn meshes, so hair and cloth fall through them. A note names a shape the physics file expects.
+- Game animations: the five motions are its own.
+- Changing or saving physics values.
+- `defaultBBPs.xml` and pattern files inside a BSA: it reads loose patterns only. <!-- D:QF7 -->
+
+The panel names the file and says what is wrong with it; the mesh stays on screen.
+
+| Message | What to do |
+|---|---|
+| This mesh names no physics file. Choose one. | Press **Change…** beside **Physics file**. |
+| … isn't found. Choose the file. | The load order has no copy. Press **Change…**. |
+| This physics hangs on no bone of the actor. / This mesh has none of the actor's bones. | Check the **Actor**, the skeleton and the physics file. |
+| … is nowhere after N s: the physics blew up | A bone flew off. Its mass, stiffness or limits in the physics file are out of range. |
+| …: it is larger than…, nested more than…, makes more than… | The file or mesh asks for far more than any mod does (here, the largest physics file is about 260 KB and nests 5 deep). Fix or replace it. <!-- D:QJ1 --> |
+| …: its nodes form a ring | The skeleton is broken: a node is its own ancestor. |
+| …: the physics stopped: … | A bug in Tessalith. Please report it with the line. |
+
+Lines without an error are notes: what the file asks for that isn't done here, or what the plugin would skip too.
+
 ## Scan errors
 
 | Message | Meaning |
