@@ -1098,3 +1098,28 @@ fn an_unreadable_ccc_or_ini_is_not_an_empty_one() {
         "{e:?}"
     );
 }
+
+/// bug-262: `skyrim.ini` is not needed when `skyrimcustom.ini` sets both archive lists, even to nothing.
+#[test]
+fn an_unreadable_skyrim_ini_matters_only_when_the_custom_one_lacks_a_list() {
+    let d = load_order(ORDER);
+    let r = d.path();
+    let inst = Instance::load(r, None).unwrap();
+    let (loose, _) = loose_origins(&inst).unwrap();
+    let inis = r.join("inis");
+    fs::create_dir_all(inis.join("skyrim.ini")).unwrap();
+    let read = |custom: &str| {
+        put(r, "inis/skyrimcustom.ini", custom.as_bytes());
+        active_bsas_with(&inst, &loose, Some(&inis))
+    };
+    let both = "[Archive]\nsResourceArchiveList=\nsResourceArchiveList2=A.bsa\n";
+    assert!(read(both).is_ok(), "{:?}", read(both).err());
+    for one in ["sResourceArchiveList", "sResourceArchiveList2"] {
+        let e = read(&format!("[Archive]\n{one}=A.bsa\n")).err();
+        assert!(
+            e.as_ref()
+                .is_some_and(|e| e.to_string().contains("skyrim.ini")),
+            "{one}: {e:?}"
+        );
+    }
+}
