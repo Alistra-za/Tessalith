@@ -1,10 +1,12 @@
 //! Which textures a prepared entry names, by the rules of `matching` and `slots`, without a shape.
-use crate::matching::{str_of, MATCH_KEYS};
-use crate::slots::SLOT_KEYS;
+use crate::matching::{match_path, str_of, MATCH_KEYS};
+use crate::slots::{slot_path, SLOT_KEYS};
 use crate::text::tex_base;
 use serde_json::Value;
 
-/// One texture, or a part of its path, that an entry names. All lower case with `/`.
+/// One texture, or a part of its path, that an entry names: what the simulator compares or puts, lower case, shown
+/// with `/`. PGPatcher does not turn separators, so a value written with `/` matches only a NIF that writes `/` there
+/// too, and gets a second `textures/` where the prefix rule sees no `textures\`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Named {
     /// `match_diffuse` / `texture` (slot 0) and `match_normal` (slot 1): a match key, the end of the path without its
@@ -25,30 +27,26 @@ pub fn named_textures(prepared: &Value) -> Vec<Named> {
     let Some(e) = prepared.as_object() else {
         return vec![];
     };
-    let text = |k: &str| str_of(e, k).filter(|v| !v.trim_matches(['\\', '/']).is_empty());
-    let slashes = |v: &str| v.replace('\\', "/").to_ascii_lowercase();
-    let whole = |v: &str| {
-        let v = slashes(v);
-        match v.starts_with("textures/") {
-            true => v,
-            false => format!("textures/{v}"),
-        }
-    };
+    let text = |k: &str| str_of(e, k).filter(|v| !v.is_empty());
+    let shown = |v: String| v.replace('\\', "/");
     let mut out = vec![];
     for (slot, key) in [(0, "match_diffuse"), (1, "match_normal")] {
         if let Some(v) = text(key) {
-            let stem = slashes(&tex_base(v)).trim_start_matches('/').to_string();
-            out.push(Named::Stem { slot, stem });
+            let stem = shown(tex_base(v)).trim_start_matches('/').to_string();
+            // Nothing but separators: no name.
+            if !stem.is_empty() {
+                out.push(Named::Stem { slot, stem });
+            }
         }
     }
     if let Some(v) = text("path_contains") {
-        out.push(Named::Fragment(slashes(v)));
+        out.push(Named::Fragment(shown(v.to_ascii_lowercase())));
     }
     for (slot, key) in (0..).zip(MATCH_KEYS) {
         if let Some(v) = text(key) {
             out.push(Named::Match {
                 slot,
-                path: whole(v),
+                path: shown(match_path(v)),
             });
         }
     }
@@ -56,7 +54,7 @@ pub fn named_textures(prepared: &Value) -> Vec<Named> {
         if let Some(v) = text(key) {
             out.push(Named::Put {
                 slot,
-                path: whole(v),
+                path: shown(slot_path(v)),
             });
         }
     }
