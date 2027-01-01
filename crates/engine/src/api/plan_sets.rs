@@ -231,9 +231,10 @@ impl Engine {
         // thread admits each file's estimated bytes before spawning it, and the bytes are released as soon as its
         // analysis is done (or it unwinds). Only the `Analysis` is kept.
         let gras = &req.gras_diffuses;
-        // A sub-type a `[files]` entry or `--set` gave the file picks its hints; else the name's suffix does.
-        let hints_of = |ctx: &ResolveCtx, f: &InputFile, split: &SuffixSplit| {
-            match crate::policy::subtype_override(ctx, f) {
+        let hints_of = |ctx: &ResolveCtx, set: &TextureSet, f: &InputFile, split: &SuffixSplit| {
+            match crate::policy::subtype_override(ctx, f)
+                .or_else(|| Some(file_scopes.group(&set.key)?.slot(f)?.st))
+            {
                 Some(st) => crate::checks::hints_for_subtype(st, cache.checks),
                 None => crate::checks::hints_for(split.suffix.as_deref(), cache.checks),
             }
@@ -347,13 +348,7 @@ impl Engine {
                 // DECISIONS AV4: a cache hit loads nothing, so it is admitted at 0 without reading its header.
                 let path = &item.1.path;
                 let split = split_for(*item);
-                let hints = match file_scopes.group(&item.0.key).and_then(|g| g.slot(item.1)) {
-                    Some(slot) => crate::checks::hints_for_subtype(
-                        crate::policy::subtype_override(&ctx, item.1).unwrap_or(slot.st),
-                        cache.checks,
-                    ),
-                    None => hints_of(&ctx, item.1, &split),
-                };
+                let hints = hints_of(&ctx, item.0, item.1, &split);
                 // Taken before the read, so a change made while it is loaded is seen as a change too.
                 let source = SourceStamp::of(path);
                 let hit = source.and_then(|s| cache.file(path, s, hints));
@@ -679,7 +674,11 @@ impl Engine {
             if late_paths.contains(f.path.as_path()) {
                 continue;
             }
-            if file_scopes.group(&set.key).is_some() {
+            if let Some(group) = file_scopes.group(&set.key) {
+                // The cube planner needs the pick before the final pass attaches it to every job.
+                if old.profile.subtype == Subtype::Cubemap {
+                    old.shader = Some(group.pick.clone());
+                }
                 jobs.push(old);
                 continue;
             }
@@ -1080,7 +1079,7 @@ impl Engine {
                 // flip back and forth, as a wrap edge can lift a stray low column to constant 255); loop until stable
                 // if a real set needs it. At the limit the fill is analysed once more under the final job's profile
                 // and paired with that job: the kept analysis always comes from the edges the job exports with.
-                let hints = hints_of(&ctx, f, &split);
+                let hints = hints_of(&ctx, set, f, &split);
                 let hair_flow = c.fill.two_channel();
                 let filled = |prof: &crate::config::Profile| -> Result<_, PlanFailure> {
                     let key = fill_cache_key(&c.target, old.source, &c.fill, prof);
@@ -2126,6 +2125,7 @@ impl Engine {
             no_set: no_set.clone(),
             no_set_sets,
             rfaos_inherited: packed.rfaos_inherited,
+            groups: file_scopes.groups.clone(),
             recipe_names: packed.recipe_names,
             carried_not_written: Vec::new(),
             kept_twins: KeptTwins::default(),

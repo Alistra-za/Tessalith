@@ -697,3 +697,401 @@ fn a_group_cannot_take_a_map_from_an_explicit_ordinary_set() {
         .builtin()
         .is_some());
 }
+
+fn target(d: &Path, groups: &str) {
+    fs::write(d.join("targets/test.toml"), format!("{BASE}{groups}")).unwrap();
+}
+const NESTED: &str = r#"
+[[group]]
+id="g1"
+name="First"
+slots=[{suffix="_detail_p",type="normal",required=true}]
+[[group]]
+id="g2"
+name="Second"
+slots=[{suffix="",type="diffuse",required=true},{suffix="_p",type="gray",required=true},{suffix="_x",type="gray",required=true}]
+"#;
+fn move_to(file: &str, to: &str) -> SetEdit {
+    SetEdit::Move {
+        file: format!("textures/{file}.png"),
+        to: format!("textures/{to}"),
+    }
+}
+fn rename(from: &str, to: &str) -> SetEdit {
+    SetEdit::Rename {
+        from: format!("textures/{from}"),
+        to: format!("textures/{to}"),
+    }
+}
+fn picked<'a>(p: &'a Plan, file: &str) -> &'a str {
+    job(p, file).shader.as_ref().unwrap().shader.id()
+}
+
+#[test]
+fn review_nested_endings_are_local_to_each_group() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(d.path(), &["rock_detail", "rock_detail_p", "rock_detail_x"]);
+    target(d.path(), NESTED);
+    for hand in [false, true] {
+        if hand {
+            r.overrides
+                .push(parse_set("set:rock_detail.shader=g2").unwrap());
+        }
+        let (p, events) = plan(r.clone());
+        for file in ["rock_detail.png", "rock_detail_p.png", "rock_detail_x.png"] {
+            assert_eq!(picked(&p, file), "g2", "{file}, hand={hand}");
+        }
+        assert_eq!(job(&p, "rock_detail_p.png").profile.subtype, Subtype::Gray);
+        assert!(events.iter().all(|e|!matches!(&e.kind,EventKind::SetResolved{warnings,..} if warnings.iter().any(|w|w.code==Code::ShaderMissingMap))));
+    }
+}
+
+#[test]
+fn review_rejected_sets_match_ordinary_plans() {
+    let d = tempfile::tempdir().unwrap();
+    let r = req(d.path(), &[]);
+    for stem in ["rock", "a/big_rock", "ñ/Öl", "textures2/under_score"] {
+        for end in [
+            "",
+            "_x",
+            "_detail",
+            "_detail_n",
+            "_detail_p",
+            "_extra",
+            "_extra_n",
+            "_extra_p",
+        ] {
+            put(d.path(), &format!("{stem}{end}"));
+        }
+    }
+    target(d.path(), "");
+    let (base, base_ev) = plan(r.clone());
+    for mid in ["detail", "extra"] {
+        for tail in ["p", "n"] {
+            for hand in [false, true] {
+                let mut r = r.clone();
+                let extra = format!(",{{suffix='_{mid}_{tail}',type='gray'}}");
+                let mut groups=String::from("[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='',type='diffuse',required=true},{suffix='_x',type='gray',required=true}");
+                if hand {
+                    r.overrides
+                        .push(parse_set("set:rock.shader=stone").unwrap());
+                    groups.push_str("]\n[[group]]\nid='metal'\nname='Metal'\nslots=[{suffix='_unused',type='gray',required=true}");
+                }
+                groups.push_str(&extra);
+                groups.push(']');
+                target(d.path(), &groups);
+                let (p, ev) = plan(r);
+                // Only the explicit pick consumes the singleton rock_x. Check every other
+                // ordinary set against the complete, unfiltered plan without groups.
+                let ordinary = |key: &str| {
+                    !hand || !(key.ends_with("/textures/rock") || key.ends_with("/textures/rock_x"))
+                };
+                let jobs = |p: &Plan| {
+                    p.jobs
+                        .iter()
+                        .filter(|j| ordinary(&j.set_key))
+                        .map(|j| serde_json::to_value(j).unwrap())
+                        .collect::<Vec<_>>()
+                };
+                let sets = |ev: &[EngineEvent]| {
+                    ev.iter()
+                        .filter_map(|e| {
+                            if let EventKind::SetResolved {
+                                members,
+                                warnings,
+                                shader,
+                                ..
+                            } = &e.kind
+                            {
+                                let key = e.set.as_ref()?;
+                                if !ordinary(key) {
+                                    return None;
+                                }
+                                Some((
+                                    key.clone(),
+                                    members.clone(),
+                                    warnings.clone(),
+                                    shader.clone(),
+                                ))
+                            } else {
+                                None
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                };
+                assert_eq!(sets(&ev), sets(&base_ev), "{groups}");
+                assert_eq!(jobs(&p), jobs(&base));
+            }
+        }
+    }
+}
+
+#[test]
+fn review_renamed_hand_pick_does_not_take_polish() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(d.path(), &["rock", "rock_n", "rock_polish"]);
+    r.set_edits.push(rename("rock", "boulder"));
+    r.set_shaders
+        .insert("textures/boulder".into(), "stone".parse().unwrap());
+    let p = plan(r).0;
+    assert!(job(&p, "rock_polish.png").set_key.ends_with("rock_polish"));
+    assert_eq!(picked(&p, "rock.png"), "stone");
+}
+
+#[test]
+fn review_moved_extension_leaves_the_landscape_join_alone() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(
+        d.path(),
+        &[
+            "landscape/a",
+            "landscape/a_n",
+            "landscape/a_detail_n",
+            "landscape/a_detailp",
+            "landscape/b",
+            "landscape/b_n",
+        ],
+    );
+    target(
+        d.path(),
+        &STONE.replace(" {suffix=\"_detail_n\",type=\"diffuse\"},", ""),
+    );
+    r.set_edits
+        .push(move_to("landscape/a_detailp", "landscape/b"));
+    let p = plan(r).0;
+    assert_eq!(picked(&p, "b.png"), "stone");
+    assert_eq!(job(&p, "a_detail_n.png").set_key, job(&p, "a.png").set_key);
+    assert_eq!(
+        job(&p, "a_detail_n.png").profile.subtype,
+        Subtype::DetailNormal
+    );
+}
+
+#[test]
+fn review_a_shared_slot_is_typed_for_its_borrower_too() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(
+        d.path(),
+        &[
+            "rock",
+            "rock_n",
+            "rock_detailp",
+            "rock_roughness",
+            "wall",
+            "wall_n",
+        ],
+    );
+    let file = "textures/rock_roughness.png";
+    r.set_edits.push(SetEdit::Share {
+        file: file.into(),
+        to: "textures/wall".into(),
+    });
+    r.project_config_inline = Some(ConfigFile::parse("", "test").unwrap());
+    let s = Session::new().unwrap();
+    let c = CancelToken::default();
+    let p = s.plan_and_keep(r.clone(), &reporter(), &c).unwrap();
+    assert_eq!(job(&p, "rock_roughness.png").profile.subtype, Subtype::Gray);
+    assert_eq!(job(&p, "wall.png").profile.subtype, Subtype::Diffuse);
+    assert_eq!(job(&p, "wall_n.png").profile.subtype, Subtype::Normal);
+    let edit: toml::Table = toml::from_str("subtype='diffuse'").unwrap();
+    r.project_config_inline
+        .as_mut()
+        .unwrap()
+        .files
+        .insert(file.into(), serde_json::to_value(&edit).unwrap());
+    let fast = s
+        .replan_sets(&r, &[(file.into(), Some(edit))], &reporter(), &c)
+        .unwrap();
+    let full = plan(r).0;
+    for name in ["wall.png", "wall_n.png", "rock_roughness.png"] {
+        let expected = job(&full, name);
+        let part = if fast.scope.contains(&expected.set_key) {
+            &fast.plan
+        } else {
+            &p
+        };
+        assert_eq!(
+            serde_json::to_value(job(part, name)).unwrap(),
+            serde_json::to_value(expected).unwrap()
+        );
+    }
+}
+
+fn dds(path: &Path) {
+    let desc = engine::dds::DdsDesc {
+        width: 4,
+        height: 4,
+        format: Format::Rgba8,
+        srgb: false,
+        header: engine::dds::ResolvedHeader::Dx10,
+    };
+    fs::write(
+        path,
+        engine::dds::dds_bytes(&desc, &[vec![80; 64]]).unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn review_only_a_writer_hides_its_earlier_dds() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(d.path(), &["rock", "rock_n", "rock_detailp"]);
+    r.set_export(d.path().join("in"));
+    let path = d.path().join("in/textures/rock_n.dds");
+    dds(&path);
+    r.set_edits.push(SetEdit::NoSet {
+        file: "textures/rock_n.png".into(),
+    });
+    let p = plan(r).0;
+    assert_eq!(picked(&p, "rock.png"), "stone");
+    assert_eq!(
+        p.kept_dds[&path].map.as_ref().unwrap().subtype,
+        Some(Subtype::Gray)
+    );
+}
+
+#[test]
+fn review_an_ingredient_does_not_hide_a_real_extra_map() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(
+        d.path(),
+        &["rock", "rock_n", "rock_detailp", "rock_metallic"],
+    );
+    r.set_export(d.path().join("in"));
+    dds(&d.path().join("in/textures/rock_metallic.dds"));
+    assert_ne!(picked(&plan(r).0, "rock.png"), "stone");
+}
+
+#[test]
+fn review_no_set_cannot_trigger_an_automatic_pick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(d.path(), &["rock_detailp"]);
+    target(d.path(),"[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='_detailp',type='gray',required=true}]");
+    r.set_edits.push(SetEdit::NoSet {
+        file: "textures/rock_detailp.png".into(),
+    });
+    assert!(plan(r)
+        .0
+        .shaders
+        .values()
+        .all(|s| s.shader.builtin().is_some()));
+}
+
+#[test]
+fn review_edits_can_address_an_ordinary_extension_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(d.path(), &["rock_n", "rock_g", "rock_detailp"]);
+    r.set_edits.push(move_to("rock_n", "rock_detailp"));
+    let p = plan(r).0;
+    assert_eq!(picked(&p, "rock_detailp.png"), "stone");
+    assert_eq!(job(&p, "rock_n.png").profile.subtype, Subtype::Gray);
+}
+#[test]
+fn review_edits_can_address_a_renamed_singleton() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(d.path(), &["rock_detailp", "other_n"]);
+    r.set_edits = vec![
+        rename("rock_detailp", "myrock"),
+        move_to("other_n", "myrock"),
+    ];
+    let p = plan(r).0;
+    assert_eq!(picked(&p, "rock_detailp.png"), "stone");
+    assert!(job(&p, "other_n.png").set_key.ends_with("myrock"));
+}
+#[test]
+fn review_a_renamed_group_only_set_still_accepts_moves() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(d.path(), &["rock_x", "rock_y", "other_n"]);
+    target(d.path(),"[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='_x',type='gray',required=true},{suffix='_y',type='gray',required=true},{suffix='_n',type='gray'}]");
+    r.set_edits = vec![rename("rock", "myrock"), move_to("other_n", "myrock")];
+    let p = plan(r).0;
+    assert_eq!(picked(&p, "rock_x.png"), "stone");
+    assert!(job(&p, "other_n.png").set_key.ends_with("myrock"));
+}
+#[test]
+fn review_a_cubemap_slot_named_px_is_a_single_cross() {
+    let d = tempfile::tempdir().unwrap();
+    let r = req(d.path(), &["sky_px"]);
+    target(
+        d.path(),
+        "[[group]]\nid='sky'\nname='Sky'\nslots=[{suffix='_px',type='cubemap',required=true}]",
+    );
+    image::RgbImage::new(64, 48)
+        .save(d.path().join("in/textures/sky_px.png"))
+        .unwrap();
+    let p = plan(r).0;
+    let j = job(&p, "sky_px.png");
+    assert!(j.output.ends_with("sky_px.dds"), "{j:?}");
+    assert_eq!(j.cube.as_ref().unwrap().layout, CubeLayout::Hcross);
+    assert_eq!(run(p).0, 1);
+}
+#[test]
+fn review_fill_analysis_uses_the_slot_type() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(d.path(), &["rock_x", "rock_mask"]);
+    target(
+        d.path(),
+        "[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='_x',type='normal',required=true}]",
+    );
+    for x in [
+        "file:**/rock_mask.png.helper.role=specular",
+        "file:**/rock_mask.png.helper.fills=[\"n.a\"]",
+    ] {
+        r.overrides.push(parse_set(x).unwrap());
+    }
+    let s = Session::new().unwrap();
+    let p = s
+        .plan_and_keep(r, &reporter(), &CancelToken::default())
+        .unwrap();
+    let j = job(&p, "rock_x.png");
+    assert!(j.fill.is_some(), "{j:?}");
+    assert!(s
+        .cache()
+        .analysis(j)
+        .unwrap()
+        .checks
+        .unwrap()
+        .curl
+        .is_some());
+}
+
+#[test]
+fn review_auto_cannot_take_a_required_member_of_a_hand_pick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(
+        d.path(),
+        &["rock_y", "rock_detail", "rock_detail_p", "rock_detail_x"],
+    );
+    target(d.path(), &NESTED.replace("_detail_p", "_detail_x"));
+    r.overrides
+        .push(parse_set("set:rock_detail.shader=g2").unwrap());
+    let p = plan(r).0;
+    assert_eq!(picked(&p, "rock_detail_x.png"), "g2");
+    assert_eq!(job(&p, "rock_detail_p.png").profile.subtype, Subtype::Gray);
+    assert!(job(&p, "rock_y.png").set_key.ends_with("rock_y"));
+}
+
+#[test]
+fn review_losing_a_required_map_returns_a_built_in_member_to_its_own_set() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = req(
+        d.path(),
+        &[
+            "rock_n",
+            "rock_detailp",
+            "rock_detail_n",
+            "rock_detail_p",
+            "hill_n",
+        ],
+    );
+    r.set_edits.push(move_to("rock_detailp", "hill"));
+    let p = plan(r).0;
+    assert_eq!(picked(&p, "hill_n.png"), "stone");
+    assert!(job(&p, "rock_detail_n.png")
+        .set_key
+        .ends_with("rock_detail"));
+    assert_eq!(
+        job(&p, "rock_detail_n.png").profile.subtype,
+        Subtype::Normal
+    );
+}

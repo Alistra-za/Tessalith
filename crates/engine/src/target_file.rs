@@ -133,7 +133,7 @@ pub struct TargetRules {
     pub base: Target,
     pub newest_format: NewestFormat,
     pub groups: Vec<Arc<Group>>,
-    pub(crate) endings: std::collections::HashMap<String, BTreeMap<usize, usize>>,
+    pub(crate) endings: Vec<(String, BTreeMap<usize, usize>)>,
     pub(crate) group_ids: BTreeMap<Arc<str>, usize>,
     // Window write guard. Even a comment-only edit belongs to a new review.
     source_hash: [u8; 32],

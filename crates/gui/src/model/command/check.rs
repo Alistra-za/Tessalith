@@ -716,10 +716,11 @@ fn cs_pbr_clashes(m: &AppModel) -> Vec<Issue> {
         .as_ref()
         .filter(|_| m.target == engine::config::Target::Cs);
     let entries = doc.map(|d| d.entries()).unwrap_or_default();
-    let binders = cs_pbr_export::binders(&entries);
+    let active = entries.iter().filter(cs_pbr_export::active(m));
+    let binders = cs_pbr_export::binders(active.clone());
     let mut said = BTreeSet::new();
     let mut out = vec![];
-    for ((set, kind, edid), why) in cs_pbr_export::refusals(&entries) {
+    for ((set, kind, edid), why) in cs_pbr_export::check_bindings(active) {
         let one: (cs_pbr::Kind, String) = (kind, edid.to_lowercase());
         if !m.in_run_id(&set) || !said.insert(one.clone()) {
             continue;

@@ -1737,10 +1737,17 @@ slots=[{suffix="",type="gray"},{suffix="_n",type="normal",required=true}]
     let o = run("wall_N.dds", &[]);
     assert_eq!(code(&o), 2, "{}", text(&o.stdout));
     assert!(text(&o.stderr).contains("--subtype"), "{}", text(&o.stderr));
+    let o = run("wall_DETAIL_n.dds", &[]);
+    assert_eq!(code(&o), 2, "{}", text(&o.stdout));
+    assert!(text(&o.stderr).contains("--subtype"));
     for (name, args, st) in [
         ("wall_n.dds", &["--subtype", "gray"][..], "gray"),
         ("wall.dds", &[][..], "gray"),
-        ("wall_DETAIL_n.dds", &[][..], "diffuse"),
+        (
+            "wall_DETAIL_n.dds",
+            &["--subtype", "diffuse"][..],
+            "diffuse",
+        ),
         ("wall_g.dds", &[][..], "glow"),
     ] {
         let o = run(name, args);

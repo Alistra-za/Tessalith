@@ -324,6 +324,7 @@ impl Engine {
         //     members against a clone holding `f`, and its `set_resolved` reads a copy with `f`.
         let scope_root =
             project_root(req).or_else(|| req.inputs.first().filter(|p| p.is_dir()).cloned());
+        let no_set = crate::sets::no_set_paths(&files, scope_root.as_deref(), &req.set_edits);
         let Grouping {
             file_scopes,
             hand,
@@ -347,6 +348,7 @@ impl Engine {
                     user_config: user_config.as_ref(),
                     project_config: project_config.as_ref(),
                     scope_root: scope_root.as_deref(),
+                    no_set: &no_set,
                 },
                 &mut files,
             )?
@@ -456,7 +458,6 @@ impl Engine {
         }
         let waits = waiting_images(&ctx, target, &sets, &files, &typed, &hand);
         // Note HF1: a no-set file writes nothing, so it blocks no same-named file.
-        let no_set = crate::sets::no_set_paths(&files, scope_root.as_deref(), &req.set_edits);
         let counts = |f: &InputFile| {
             !losers.contains(&f.path)
                 && !waits.contains(&f.path)

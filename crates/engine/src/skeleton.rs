@@ -415,14 +415,13 @@ impl Skeleton {
                         return Err(NeedsFull(DIFFUSE_CHANGE));
                     }
                 }
-                let now_typed = is_typed(&new_ctx, f, hand);
+                let slot = set.and_then(|s| p.file_scopes.group(&s.key)?.slot(f));
+                let now_typed =
+                    is_typed(&new_ctx, f, hand) || (slot.is_some() && raw_role(f).is_some());
                 // An unclaimed ingredient can become a real map (or vice versa), changing
                 // which groups fit, including sets that previously matched none.
                 if now_typed != typed.contains(&i)
                     && p.rules.as_ref().is_some_and(|r| !r.groups.is_empty())
-                    && set
-                        .and_then(|s| p.file_scopes.group(&s.key)?.slot(f))
-                        .is_none()
                 {
                     return Err(NeedsFull(MEMBERSHIP_CHANGE));
                 }
@@ -471,6 +470,10 @@ impl Skeleton {
                 &new_ctx,
                 &p.hand,
                 &explicit,
+                p.file_scopes
+                    .groups
+                    .as_ref()
+                    .map(|_| |key: &str| p.file_scopes.group(key).is_some()),
             );
             let same = |a: &TextureSet, b: &TextureSet| {
                 a.key == b.key && a.members == b.members && a.shared_skin == b.shared_skin
@@ -592,6 +595,7 @@ impl Skeleton {
                 user_config: p.user_config.as_deref(),
                 project_config: p.project_config.as_ref(),
                 scope_root: root,
+                no_set: &crate::sets::no_set_paths(&files, root, &req.set_edits),
             },
             &mut files,
         )?;
@@ -665,6 +669,9 @@ fn partner_groups(p: &Prepared) -> Vec<BTreeSet<String>> {
     // an edit can make or unmake a face; an untagged output named like the base clashes with the merged cube.
     let mut cube: HashMap<(String, String), (bool, BTreeSet<String>)> = HashMap::new();
     for set in p.sets.iter() {
+        if p.file_scopes.group(&set.key).is_some() {
+            continue;
+        }
         for &m in &set.members {
             let out = &p.files[m].output;
             let Some(stem) = out.file_stem().and_then(|s| s.to_str()) else {

@@ -27,6 +27,7 @@ pub(crate) struct GroupInputs<'a> {
     pub(crate) user_config: Option<&'a ConfigFile>,
     pub(crate) project_config: Option<&'a ConfigFile>,
     pub(crate) scope_root: Option<&'a Path>,
+    pub(crate) no_set: &'a BTreeSet<PathBuf>,
 }
 
 /// The sets of a plan's files, and what making them worked out.
@@ -58,6 +59,7 @@ pub(crate) fn group_files(
         user_config,
         project_config,
         scope_root,
+        ..
     } = inputs;
     let mut sets = group_only_with(files, registry.alias_table());
     let (file_overrides, mut file_allow) = match project_config {
@@ -150,21 +152,12 @@ pub(crate) fn group_files(
         project_config,
         &file_scopes,
     );
-    let typed: BTreeSet<usize> = (0..files.len())
+    let mut typed: BTreeSet<usize> = (0..files.len())
         .filter(|&i| is_typed(&ctx, &files[i], hand[i]))
         .collect();
     // The skeleton keeps the grouping before the joins, so a patch can rerun them (fast re-plan).
-    file_scopes.groups =
-        crate::shader_groups::Groups::select(inputs, files, &mut sets, &hand, &typed);
-    let ctx = base_ctx(
-        req,
-        (target, rules),
-        registry,
-        preset_id,
-        user_config,
-        project_config,
-        &file_scopes,
-    );
+    let mut membership =
+        crate::shader_groups::Membership::start(inputs, files, &mut sets, &hand, &typed);
     let grouped = sets.clone();
     drop_typed_roles(&mut sets, files, &typed);
     let explicit = pre_edit_shaders(req, &sets);
@@ -175,27 +168,47 @@ pub(crate) fn group_files(
         &ctx,
         &hand,
         &explicit,
+        membership
+            .as_ref()
+            .map(|m| move |key: &str| m.contains(key)),
     );
     let joined = sets.clone();
-    let stale = crate::sets::apply_set_edits(
+    let mut changes = crate::sets::Changes::default();
+    let stale = crate::sets::edit_members(
         &mut sets,
         files,
         scope_root,
         &req.output_root,
         registry.alias_table(),
         &req.set_edits,
+        membership.as_ref().map(|_| &mut changes),
     );
-    // A touched set's suffixes were rebuilt from its members' names.
-    drop_typed_roles(&mut sets, files, &typed);
-    // Note HG2: decided on the edited sets, so a created or renamed set is shared by the same rule.
-    if file_scopes.groups.is_some() {
-        for set in &mut sets {
-            if let Some(choice) = file_scopes.group(&set.key) {
-                crate::shader_groups::restore_suffixes(files, set, choice);
-            }
+    if let Some(m) = membership.as_mut().filter(|_| !changes.touched.is_empty()) {
+        let released = m.edited(&mut sets, files, inputs, &changes);
+        if !released.is_empty() {
+            let (picks, _) = explicit_shaders(req, &sets);
+            join_companions(
+                &mut sets,
+                files,
+                registry.alias_table(),
+                &ctx,
+                &picks,
+                Some(|key: &str| {
+                    m.contains(key)
+                        || !(released.contains(key)
+                            || key
+                                .strip_suffix("_detail")
+                                .is_some_and(|base| released.contains(base))
+                            || key
+                                .strip_suffix("_wet")
+                                .is_some_and(|base| released.contains(base)))
+                }),
+            );
         }
     }
     let (explicit, stale_shaders) = explicit_shaders(req, &sets);
+    file_scopes.groups = membership.and_then(|m| m.finish(&mut sets, files, &explicit, &mut typed));
+    drop_typed_roles(&mut sets, files, &typed);
     if target == Target::Cs {
         crate::group::mark_shared_skin(&mut sets, files, registry.alias_table(), &explicit);
     }
@@ -435,15 +448,26 @@ pub(crate) fn join_members(
     ctx: &ResolveCtx,
     hand: &[Option<crate::helper::HelperRole>],
     explicit: &BTreeMap<String, SetShader>,
+    hold: Option<impl Fn(&str) -> bool>,
 ) {
     // Note DY: a hand-set helper with no recognised suffix (`x_mask`) joins set `x` when it exists.
     crate::group::join_helpers(sets, files, aliases, |i| {
         hand[i].is_some_and(|r| r != crate::helper::HelperRole::NotHelper)
     });
     // A group can be neither the source nor the host of a built-in companion join.
-    let protected = ctx.files.groups.as_ref().map(|groups| {
-        let (held, regular): (Vec<_>, Vec<_>) =
-            sets.drain(..).partition(|s| groups.protected(&s.key));
+    join_companions(sets, files, aliases, ctx, explicit, hold);
+}
+
+fn join_companions(
+    sets: &mut Vec<TextureSet>,
+    files: &[InputFile],
+    aliases: &BTreeMap<String, String>,
+    ctx: &ResolveCtx,
+    explicit: &BTreeMap<String, SetShader>,
+    hold: Option<impl Fn(&str) -> bool>,
+) {
+    let protected = hold.map(|skip| {
+        let (held, regular): (Vec<_>, Vec<_>) = sets.drain(..).partition(|s| skip(&s.key));
         *sets = regular;
         held
     });

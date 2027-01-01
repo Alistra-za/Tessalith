@@ -2895,20 +2895,25 @@ fn encoding_warnings(
 
 /// How a cubemap source is laid out: `cubemap.layout`, else six face files for a face-tagged name, else a cube DDS
 /// (a 6:1 strip), else the aspect ratio; `None` when nothing says (DECISIONS DS7).
-fn cube_layout(p: &Profile, f: &FileFacts) -> Option<crate::config::CubeLayout> {
+fn cube_layout(p: &Profile, f: &FileFacts, group: bool) -> Option<crate::config::CubeLayout> {
     let a = f.analysis;
-    cube_layout_of(p, &f.input.path, a.dds_cube, (a.width, a.height))
+    cube_layout_of(
+        p,
+        (!group).then_some(&f.input.path),
+        a.dds_cube,
+        (a.width, a.height),
+    )
 }
 
 /// `cube_layout` from the loaded size and the cube-DDS flag; `cube::plan::plan_cubes` reads the same order.
 pub(crate) fn cube_layout_of(
     p: &Profile,
-    path: &std::path::Path,
+    path: Option<&std::path::Path>,
     dds_cube: bool,
     (w, h): (u32, u32),
 ) -> Option<crate::config::CubeLayout> {
     use crate::config::CubeLayout;
-    let stem = path.file_stem().and_then(|s| s.to_str());
+    let stem = path.and_then(|p| p.file_stem()).and_then(|s| s.to_str());
     // A cube DDS has loaded as its six faces side by side, whatever its name or `cubemap.layout` say.
     dds_cube
         .then_some(CubeLayout::Hstrip)
@@ -3114,6 +3119,7 @@ pub fn check_profile(p: &Profile, f: &FileFacts, alpha_explicit: bool) -> Vec<Wa
         "mips.filter",
         availability(p.target, p.subtype),
         None,
+        false,
     )
 }
 
@@ -3125,6 +3131,7 @@ fn check_profile_with(
     filter_key: &str,
     available: Availability,
     rules: Option<&TargetRules>,
+    group: bool,
 ) -> Vec<Warning> {
     use Code::*;
     let a = f.analysis;
@@ -3549,7 +3556,7 @@ fn check_profile_with(
     }
     if st == Subtype::Cubemap {
         resized = None;
-        if let Some(layout) = cube_layout(p, f) {
+        if let Some(layout) = cube_layout(p, f, group) {
             use crate::cube::layout::{face_size, source_cell};
             let src = (a.width, a.height);
             let cell = source_cell(layout, src);
@@ -4261,6 +4268,7 @@ fn resolve_unhinted(
         filter_key,
         type_availability,
         ctx.rules,
+        ctx.files.group(&f.set.key).is_some(),
     ));
     if let Some(rules) = ctx.rules.filter(|_| available) {
         target::judge(

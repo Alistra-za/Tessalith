@@ -122,6 +122,25 @@ pub fn apply_set_edits(
     aliases: &BTreeMap<String, String>,
     edits: &[SetEdit],
 ) -> Vec<StaleEdit> {
+    edit_members(sets, files, root, output_root, aliases, edits, None)
+}
+
+#[derive(Default)]
+pub(crate) struct Changes {
+    pub touched: BTreeSet<String>,
+    pub moved: BTreeSet<usize>,
+    pub renames: Vec<(String, String)>,
+}
+
+pub(crate) fn edit_members(
+    sets: &mut Vec<TextureSet>,
+    files: &[InputFile],
+    root: Option<&Path>,
+    output_root: &Path,
+    aliases: &BTreeMap<String, String>,
+    edits: &[SetEdit],
+    mut changes: Option<&mut Changes>,
+) -> Vec<StaleEdit> {
     if edits.is_empty() {
         return vec![];
     }
@@ -157,7 +176,11 @@ pub fn apply_set_edits(
                 (None, _) => Err(format!("no set '{from}'")),
                 (Some(_), Some(_)) => Err(format!("a set '{to}' already exists")),
                 (Some(i), None) => {
-                    sets[i].key = set_key(output_root, to);
+                    let name = set_key(output_root, to);
+                    if let Some(ch) = changes.as_deref_mut() {
+                        ch.renames.push((sets[i].key.clone(), name.clone()));
+                    }
+                    sets[i].key = name;
                     touched.insert(sets[i].key.clone());
                     Ok(())
                 }
@@ -172,6 +195,9 @@ pub fn apply_set_edits(
                             s.members.retain(|&m| m != f);
                         }
                     }
+                    if let Some(ch) = changes.as_deref_mut() {
+                        ch.moved.insert(f);
+                    }
                     sets[t].members.push(f);
                     touched.insert(sets[t].key.clone());
                     Ok(())
@@ -185,6 +211,9 @@ pub fn apply_set_edits(
                     _ => 1,
                 };
                 for &f in hits.iter().take(take) {
+                    if let Some(ch) = changes.as_deref_mut() {
+                        ch.moved.insert(f);
+                    }
                     for s in sets.iter_mut() {
                         if s.members.contains(&f) {
                             touched.insert(s.key.clone());
@@ -239,18 +268,7 @@ pub fn apply_set_edits(
     // `join_skin_wet` / `join_skin_detail` joined keeps its `wet` / `detail_n`).
     // Note HH1: a shared file adds its role, as `predict_suffixes` reads it; one that later joined the set is a member.
     for s in sets.iter_mut().filter(|s| touched.contains(&s.key)) {
-        s.members.sort_unstable();
-        let members = &s.members;
-        s.shares.retain(|i| !members.contains(i));
-        let suffixes =
-            s.members
-                .iter()
-                .filter_map(|&i| member_split(&stem_lower(&files[i]), s, aliases).suffix)
-                .chain(s.shares.iter().filter_map(|&i| {
-                    crate::pack::plan::raw_role(&files[i]).map(|r| r.id().to_owned())
-                }))
-                .collect();
-        s.suffixes = suffixes;
+        refresh(s, files, aliases);
     }
     for (t, e) in shared {
         if let (true, SetEdit::Share { to, .. }) = (sets[t].members.is_empty(), e) {
@@ -262,6 +280,9 @@ pub fn apply_set_edits(
     }
     sets.retain(|s| !s.members.is_empty());
     sets.sort_by(|a, b| a.key.cmp(&b.key));
+    if let Some(ch) = changes {
+        ch.touched = touched;
+    }
     stale
 }
 
@@ -388,4 +409,21 @@ pub fn packed_outputs(
             OutputKey::File(_) => None,
         })
         .collect()
+}
+
+pub(crate) fn refresh(s: &mut TextureSet, files: &[InputFile], aliases: &BTreeMap<String, String>) {
+    s.members.sort_unstable();
+    let members = &s.members;
+    s.shares.retain(|i| !members.contains(i));
+    let suffixes = s
+        .members
+        .iter()
+        .filter_map(|&i| member_split(&stem_lower(&files[i]), s, aliases).suffix)
+        .chain(
+            s.shares
+                .iter()
+                .filter_map(|&i| crate::pack::plan::raw_role(&files[i]).map(|r| r.id().to_owned())),
+        )
+        .collect();
+    s.suffixes = suffixes;
 }

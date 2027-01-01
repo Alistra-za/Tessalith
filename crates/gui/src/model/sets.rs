@@ -466,6 +466,7 @@ pub enum MatchFrom {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct GroupCard {
     group: Arc<engine::target_file::Group>,
+    assigned: Option<Arc<HashMap<std::path::PathBuf, usize>>>,
     titles: Vec<String>,
 }
 
@@ -894,7 +895,16 @@ impl SetView {
         if !self.is_group() {
             return slot_of(item);
         }
-        Self::group_item(m, &self.group.as_ref()?.group, item)
+        let card = self.group.as_ref()?;
+        if let Some(assigned) = &card.assigned {
+            if let Some(&n) = assigned.get(&item.input) {
+                return self.group_kind(n);
+            }
+            if self.members.contains(&item.key) {
+                return None;
+            }
+        }
+        Self::group_item(m, &card.group, item)
     }
 
     pub(crate) fn cs_block(&self, kind: super::cs_pbr::Kind) -> Option<&super::cs_pbr::CsBlock> {
@@ -2097,7 +2107,12 @@ fn base_view(m: &AppModel, root: &Path, s: &SetItem) -> SetView {
             if matches!(item.kind, ItemKind::Helper | ItemKind::Packed) {
                 continue;
             }
-            if let Some(kind) = SetView::group_item(m, group, item) {
+            if let Some(&i) = s
+                .group_slots
+                .as_ref()
+                .and_then(|slots| slots.get(&item.input))
+            {
+                let kind = SlotKind::Group(group.order, i);
                 v.slots
                     .entry(kind)
                     .or_insert_with(|| SlotFill::Own { item: key.clone() });
@@ -2132,6 +2147,7 @@ fn base_view(m: &AppModel, root: &Path, s: &SetItem) -> SetView {
         }
         v.group = Some(Arc::new(GroupCard {
             group: group.clone(),
+            assigned: s.group_slots.clone(),
             titles,
         }));
         return v;

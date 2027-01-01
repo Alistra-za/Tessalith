@@ -381,6 +381,13 @@ fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameR
             .filter(|v| v.is_group());
         let suffix = |s: &str| {
             let v = group?;
+            if s == stem {
+                let end = v.group_suffix(v.incoming(m, it)?)?;
+                return s
+                    .get(s.len().saturating_sub(end.len())..)?
+                    .eq_ignore_ascii_case(end)
+                    .then_some(end);
+            }
             let id = v.shader.as_ref()?.shader.id();
             v.group_suffix(v.group_kind(m.target_rules.as_ref()?.group_slot(
                 id,

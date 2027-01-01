@@ -5517,3 +5517,90 @@ fn group_game_bulk_menu_keeps_two_slots_of_one_type_apart() {
         assert_eq!(members_of(&m, &keys, chip.kind), chip.members);
     }
 }
+
+#[test]
+fn groups_review_only_writers_can_claim_a_texture_set_id() {
+    let d = tempfile::tempdir().unwrap();
+    let root = crate::command_check::small(
+        d.path(),
+        "target='Trial'\n",
+        r#"
+[[sets]]
+id="textures/a/rock"
+shader="stone"
+[sets.cs_txst]
+edids=["Rock01"]
+[[sets]]
+id="textures/a/cliff"
+shader="pbr"
+[sets.cs_txst]
+edids=["Rock01"]
+"#,
+    );
+    for stem in [
+        "rock",
+        "rock_n",
+        "rock_detailp",
+        "cliff",
+        "cliff_n",
+        "cliff_rmaos",
+    ] {
+        support::flat(&root.join(format!("textures/a/{stem}.png")));
+    }
+    std::fs::write(d.path().join("Trial.toml"), GROUP_GAME).unwrap();
+    let m = crate::settings_tab::target_window(&root, d.path());
+    let pending = sdc_gui::model::cs_pbr_export::prepare(&m).unwrap();
+    assert!(pending.refused.is_empty(), "{:?}", pending.notes);
+    assert!(
+        pending
+            .files
+            .iter()
+            .any(|(path, _)| path.contains("Rock01")),
+        "{:?}",
+        pending.files
+    );
+    assert_eq!(
+        m.sets_doc
+            .as_ref()
+            .unwrap()
+            .text()
+            .matches("Rock01")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn groups_review_a_longer_ending_in_another_group_cannot_empty_a_card() {
+    use sdc_gui::model::sets::{editor_cells, set_views};
+    let d = tempfile::tempdir().unwrap();
+    let root = crate::command_check::small(
+        d.path(),
+        "target='Trial'\n",
+        "[[sets]]\nid='textures/a/rock_detail'\nshader='g2'\n",
+    );
+    for stem in ["rock_detail", "rock_detail_p", "rock_detail_x"] {
+        support::flat(&root.join(format!("textures/a/{stem}.png")));
+    }
+    std::fs::write(d.path().join("Trial.toml"),r#"schema_version=1
+name="Trial"
+based_on="cs"
+newest_format="bc6h"
+[[group]]
+id="g1"
+name="First"
+slots=[{suffix="_detail_p",type="normal",required=true}]
+[[group]]
+id="g2"
+name="Second"
+slots=[{suffix="",type="diffuse",required=true},{suffix="_p",type="gray",required=true},{suffix="_x",type="gray",required=true}]
+"#).unwrap();
+    let m = crate::settings_tab::target_window(&root, d.path());
+    let v = set_views(&m)
+        .into_iter()
+        .find(|v| v.id == "textures/a/rock_detail")
+        .unwrap();
+    let cells = editor_cells(&v);
+    assert_eq!(cells[1].fill.item(), Some("textures/a/rock_detail_p.png"));
+    assert_eq!(cells[0].fill.item(), Some("textures/a/rock_detail.png"));
+}
