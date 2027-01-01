@@ -158,6 +158,12 @@ fn filled(text: &str, env: &Env) -> Res<String> {
                 .to_string();
         }
         rest = after;
+        if out.len() > PATTERN_VALUE {
+            let most = PATTERN_VALUE >> 10;
+            return Err(format!(
+                "a value that the patterns fill in grows past {most} KB"
+            ));
+        }
     }
     Ok(out + rest)
 }
@@ -169,10 +175,20 @@ struct Writer<'a> {
     /// Where the physics file's lines end.
     ends: Vec<usize>,
     elements: usize,
+    work: usize,
     out: String,
 }
 
 impl<'a> Writer<'a> {
+    /// `bytes`: of what is looked at once more.
+    fn spend(&mut self, bytes: usize) -> Res<()> {
+        self.work = self.work.saturating_add(bytes + 1);
+        if self.work > PATTERN_WORK || self.out.len() > WRITTEN_BYTES {
+            return Err("the patterns repeat and use each other more than is taken on".into());
+        }
+        Ok(())
+    }
+
     fn collect(&mut self, inside: &'a Element, from: File<'a>) -> Res<()> {
         for e in inside.elements() {
             match &e.name[..] {
@@ -200,6 +216,12 @@ impl<'a> Writer<'a> {
                     return from.wrong(
                         c.at,
                         format!("pattern '{name}' has the <param> '{p}' twice"),
+                    )
+                }
+                ("param", _) if params.len() == ATTRIBUTES => {
+                    return from.wrong(
+                        c.at,
+                        format!("pattern '{name}' has more than {ATTRIBUTES} params"),
                     )
                 }
                 ("param", p) => params.push((p, c.attribute("default"))),
@@ -247,6 +269,14 @@ impl<'a> Writer<'a> {
         let fill =
             |at: usize, text: &str, env: &Env| filled(text, env).or_else(|e| from.wrong(at, e));
         for n in &inside.inside {
+            let bytes = match n {
+                Node::Comment(text) | Node::Text(text, _) => text.len(),
+                Node::Element(c) => {
+                    let values = c.attributes.iter().map(|a| a.0.len() + a.1.len());
+                    c.name.len() + values.sum::<usize>()
+                }
+            };
+            self.spend(bytes).map_err(|e| from.told(&e))?;
             match n {
                 Node::Comment(text) => self.put(format_args!("<!--{}-->", apart(text))),
                 Node::Text(text, at) => self.out += &escaped(&fill(*at, text, env)?),
@@ -279,6 +309,7 @@ impl<'a> Writer<'a> {
                         }
                         let first = whole("from", env)?.unwrap_or(0);
                         for k in 0..count {
+                            self.spend(0).map_err(|e| from.told(&e))?;
                             env.push((var, first.wrapping_add(k).to_string()));
                             self.write(c, env, around)?;
                             env.pop();
@@ -381,7 +412,10 @@ impl<'a> Writer<'a> {
                 .clone()
                 .or_else(|| Some(format!("{} (pattern {name})", self.line(e)))),
         };
-        self.write(def.body, &mut env, &inner)
+        let body = def.body;
+        let bytes = env.iter().map(|p| p.1.len() + 1).sum();
+        self.spend(bytes).map_err(|e| from.told(&e))?;
+        self.write(body, &mut env, &inner)
     }
 }
 
@@ -418,6 +452,7 @@ pub fn expand(text: &str, shared: &[Shared]) -> Res<(Option<String>, Vec<String>
         notes: vec![],
         ends: text.match_indices('\n').map(|(at, _)| at).collect(),
         elements: 0,
+        work: 0,
         out: String::new(),
     };
     for (from, whole) in &all {
