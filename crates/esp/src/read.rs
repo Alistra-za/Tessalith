@@ -1,6 +1,6 @@
 //! The walk (spec §2.1): TES4, then top-level groups; a group whose label is not a wanted type is skipped by its
-//! size, and so is every nested group inside a wanted one.
-use crate::{records, PluginFacts, Rec, FLAG_COMPRESSED};
+//! size, and so is every nested group inside a wanted one, except a CELL group's block and sub-block groups.
+use crate::{records, PluginFacts, Rec, FLAG_COMPRESSED, FLAG_DELETED};
 use std::borrow::Cow;
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::io::Read;
@@ -224,6 +224,8 @@ pub(crate) struct Room {
     refused: bool,
     bytes: usize,
     bytes_refused: bool,
+    /// Fixed-width fields of the record being read that had another width: (subrecord, its width).
+    pub(crate) widths: Vec<([u8; 4], usize)>,
 }
 
 impl Room {
@@ -313,6 +315,7 @@ fn parse_capped(name: &str, b: &[u8], caps: Caps) -> PluginFacts {
             refused: false,
             bytes: caps.bytes,
             bytes_refused: false,
+            widths: vec![],
         },
         records_full: false,
     };
@@ -371,7 +374,22 @@ fn read_record(b: &[u8], p: usize, rend: usize, f: &mut Out) {
         payload: Default::default(),
     };
     let (was_cut, bytes_were_cut) = (f.room.refused, f.room.bytes_refused);
-    if let Err(at) = records::read(&mut rec, &data, &mut f.room) {
+    // A deleted record keeps its place, so that the copy before it does not come back, and nothing else.
+    let read = match u32_at(b, p + 8) & FLAG_DELETED {
+        0 => records::read(&mut rec, &data, &mut f.room),
+        _ => {
+            rec.payload.deleted = true;
+            Ok(())
+        }
+    };
+    for (sub, n) in std::mem::take(&mut f.room.widths) {
+        f.fault(format!(
+            "offset {p:#x}: {} {formid:08X}: {} is {n} bytes, not 4",
+            sig_str(&sig),
+            sig_str(&sub)
+        ));
+    }
+    if let Err(at) = read {
         f.fault(format!(
             "offset {p:#x}: {} {formid:08X}: subrecord at +{at:#x} runs past the record",
             sig_str(&sig)
