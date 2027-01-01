@@ -4,7 +4,7 @@ use crate::files::{dds_inputs, image_dest, stem_of};
 use crate::not_written::{print, OVERWRITE_HINT};
 use clap::{Args, Subcommand, ValueEnum};
 use engine::api::EngineError;
-use engine::dds::{read_dds_header, DdsFile, DDS_HEADER_MAX};
+use engine::dds::{read_dds_header, DDS_HEADER_MAX};
 use engine::mip_edit::{self, Alpha, Content};
 use std::fs::File;
 use std::io::Read;
@@ -143,16 +143,7 @@ pub fn run(command: Mip) -> Result<i32, EngineError> {
     let mut pending = sources
         .found
         .into_iter()
-        .map(|(src, root)| {
-            let input = Input::open(&src);
-            let estimate = input.as_ref().map_or(0, |i| i.estimate(&command, content));
-            Job {
-                src,
-                root,
-                input,
-                estimate,
-            }
-        })
+        .map(|(src, root)| Job::new(src, root, &command, content))
         .peekable();
     let mut group = Group::default();
     while pending.len() > 0 {
@@ -187,8 +178,19 @@ const MEMORY: u64 = 1024 * 1024 * 1024;
 struct Job {
     src: PathBuf,
     root: PathBuf,
-    input: Result<Input, String>,
     estimate: u64,
+}
+
+impl Job {
+    fn new(src: PathBuf, root: PathBuf, command: &Mip, content: Option<Content>) -> Self {
+        // If the probe fails, run alone and let the worker report any read error.
+        let estimate = estimate(&src, command, content).unwrap_or(u64::MAX);
+        Self {
+            src,
+            root,
+            estimate,
+        }
+    }
 }
 
 impl Files {
@@ -205,71 +207,36 @@ impl Files {
     }
 }
 
-// Keep the handle and prefix that supplied the estimate. Only admitted
-// files allocate their payload, even when the next file is over budget.
-struct Input {
-    file: File,
-    bytes: Vec<u8>,
-    len: u64,
-    dds: DdsFile,
-}
-
-impl Input {
-    fn open(src: &Path) -> Result<Self, String> {
-        let mut file = File::open(src).map_err(|e| e.to_string())?;
-        let len = file.metadata().map_err(|e| e.to_string())?.len();
-        let mut bytes = Vec::with_capacity(DDS_HEADER_MAX);
-        file.by_ref()
-            .take(len.min(DDS_HEADER_MAX as u64))
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        let dds = read_dds_header(&bytes, len).map_err(|e| e.to_string())?;
-        Ok(Self {
-            file,
-            bytes,
-            len,
-            dds,
-        })
+// The file may change while queued. Only the memory estimate survives this probe.
+fn estimate(src: &Path, command: &Mip, content: Option<Content>) -> Option<u64> {
+    let mut file = File::open(src).ok()?;
+    let len = file.metadata().ok()?.len();
+    let buffers = len.saturating_mul(2);
+    if matches!(command, Mip::Resize { .. }) {
+        return Some(buffers);
     }
-
-    fn estimate(&self, command: &Mip, content: Option<Content>) -> u64 {
-        let buffers = self.len.saturating_mul(2);
-        let levels = &self.dds.levels;
-        let &(w, h, _) = match command {
-            Mip::Resize { .. } => return buffers,
-            Mip::Replace(_) => &levels[0],
-            Mip::Add(_) => &levels[levels.len() - 1],
-        };
-        // A 4K BC7 measured 163 MiB in strips. Allow 192 MiB including
-        // both DDS buffers, and budget for a full float image and scratch
-        // when the dimensions or a possible transparent fill require it.
-        let fill = matches!(
-            content,
-            Some(Content::Colour(Alpha::Blend | Alpha::Cutout { .. }))
-        );
-        let per_pixel = if fill || !w.is_multiple_of(2) || !h.is_multiple_of(2) || h <= 16 {
-            40
-        } else {
-            10
-        };
-        buffers.saturating_add((u64::from(w) * u64::from(h)).saturating_mul(per_pixel))
-    }
-
-    fn read(mut self) -> Result<(Vec<u8>, DdsFile), String> {
-        let rest = self.len - self.bytes.len() as u64;
-        self.bytes
-            .try_reserve_exact(rest as usize)
-            .map_err(|e| e.to_string())?;
-        self.file
-            .take(rest)
-            .read_to_end(&mut self.bytes)
-            .map_err(|e| e.to_string())?;
-        if self.bytes.len() as u64 != self.len {
-            self.dds =
-                read_dds_header(&self.bytes, self.bytes.len() as u64).map_err(|e| e.to_string())?;
-        }
-        Ok((self.bytes, self.dds))
-    }
+    let mut header = [0; DDS_HEADER_MAX];
+    let head = &mut header[..len.min(DDS_HEADER_MAX as u64) as usize];
+    file.read_exact(head).ok()?;
+    let dds = read_dds_header(head, len).ok()?;
+    let &(w, h, _) = if matches!(command, Mip::Add(_)) {
+        dds.levels.last()?
+    } else {
+        dds.levels.first()?
+    };
+    // A 4K BC7 measured 163 MiB in strips. Allow 192 MiB including
+    // both DDS buffers, and budget for a full float image and scratch
+    // when the dimensions or a possible transparent fill require it.
+    let fill = matches!(
+        content,
+        Some(Content::Colour(Alpha::Blend | Alpha::Cutout { .. }))
+    );
+    let per_pixel = if fill || !w.is_multiple_of(2) || !h.is_multiple_of(2) || h <= 16 {
+        40
+    } else {
+        10
+    };
+    Some(buffers.saturating_add((u64::from(w) * u64::from(h)).saturating_mul(per_pixel)))
 }
 
 #[derive(Default)]
@@ -338,7 +305,8 @@ fn edit(
 ) -> EditResult {
     let src = &job.src;
     let fail = |e: String| (1, format!("{}: {e}", src.display()));
-    let (bytes, dds) = job.input.and_then(Input::read).map_err(fail)?;
+    let bytes = std::fs::read(src).map_err(|e| fail(e.to_string()))?;
+    let dds = read_dds_header(&bytes, bytes.len() as u64).map_err(|e| fail(e.to_string()))?;
     let old = dds.levels.len();
     let (drop, count, unchanged) = match command {
         Mip::Resize { max, .. } => {
@@ -461,6 +429,71 @@ fn file_link_resolved_inside_out_stays_protected() {
     );
 }
 
+#[cfg(test)]
+fn check_rewritten_input(width: u32, height: u32) {
+    use engine::config::Effort;
+    use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
+    use std::fs;
+
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("stone.dds");
+    let command = Mip::Add(Build {
+        files: Files {
+            patterns: vec![],
+            recursive: false,
+            out: None,
+            overwrite: false,
+            dry_run: false,
+        },
+        kind: Kind::Data,
+        alpha: None,
+        threshold: None,
+        effort: Effort::Fast,
+    });
+    let Mip::Add(build) = &command else {
+        unreachable!()
+    };
+    let content = Content::Linear;
+    // A 148-byte probe of a legacy file includes the first 20 bytes of pixels.
+    let texture = |width, height, pixel: [u8; 4]| {
+        dds_bytes(
+            &DdsDesc {
+                width,
+                height,
+                format: Format::Rgba8,
+                srgb: false,
+                header: ResolvedHeader::Legacy,
+            },
+            &[pixel.repeat((width * height) as usize)],
+        )
+        .unwrap()
+    };
+    fs::write(&src, texture(8, 4, [12, 76, 140, 255])).unwrap();
+    let job = Job::new(src.clone(), d.path().to_path_buf(), &command, Some(content));
+    let replacement = texture(width, height, [239, 8, 93, 67]);
+    fs::write(&src, &replacement).unwrap();
+    let batch = Batch::new(false, [src].into(), None, 0);
+    edit(&command, Some(content), &build.files, "mips", job, &batch).unwrap();
+    let expected = mip_edit::add(&replacement, content, Effort::Fast).unwrap();
+    assert_eq!(fs::read(d.path().join("mips/stone.dds")).unwrap(), expected);
+}
+
+#[test]
+fn rewritten_input_same_length() {
+    check_rewritten_input(4, 8);
+    check_rewritten_input(8, 4);
+}
+
+#[test]
+fn rewritten_input_longer() {
+    check_rewritten_input(8, 8);
+}
+
+#[test]
+fn rewritten_input_shorter() {
+    check_rewritten_input(4, 4);
+}
+
 #[test]
 fn groups_stop_at_the_file_memory_and_output_limits() {
     let files = Files {
@@ -476,7 +509,6 @@ fn groups_stop_at_the_file_memory_and_output_limits() {
             .map(|&(name, estimate)| Job {
                 src: Path::new("src").join(name),
                 root: "src".into(),
-                input: Err(String::new()),
                 estimate,
             })
             .peekable();
