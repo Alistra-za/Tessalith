@@ -97,7 +97,8 @@ fn name_matches(text: &str, v: &SetView) -> bool {
 /// Filter ▾: the shader pick (chosen or auto) is the chosen shader; Any limits nothing.
 fn shader_matches(f: &SetsFilter, v: &SetView) -> bool {
     f.shader
-        .is_none_or(|s| v.shader.as_ref().map(|p| p.shader) == Some(s))
+        .as_ref()
+        .is_none_or(|s| v.shader.as_ref().map(|p| &p.shader) == Some(s))
 }
 
 /// `filter_matches` over every set, wanting the keyed sets `want` takes (Exceptions row: a set with no key passes
@@ -211,9 +212,10 @@ fn pills_match_counts(m: &AppModel) -> Result<Option<String>, String> {
     let c = m.set_counts();
     let (what, want) = match pills.iter().filter(|p| **p).count() {
         0 if !m.sets_filter_active() => ("no filter", sets::views(m).len()),
-        0 if f.search.trim().is_empty() => {
-            ("the shader", f.shader.map_or(0, |s| m.sets_with_shader(s)))
-        }
+        0 if f.search.trim().is_empty() => (
+            "the shader",
+            f.shader.clone().map_or(0, |s| m.sets_with_shader(s)),
+        ),
         0 => {
             return Ok(Some(
                 "not checked: a search with no pill on has no count".into(),

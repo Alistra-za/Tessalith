@@ -387,7 +387,7 @@ fn a_subsurface_conflict_is_ticked_and_either_type_solves_it() {
 fn a_pbr_grass_set_has_the_subsurface_tick() {
     let d = tempfile::tempdir().unwrap();
     let mut m = model(d.path(), &[]);
-    m.set_shader(SET, Some(engine::shader::Shader::PbrGrass));
+    m.set_shader(SET, Some(engine::shader::Shader::PbrGrass.into()));
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let mut h = panel(m);
     assert!(!has(&h, "Emissive"), "a grass panel");

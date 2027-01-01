@@ -1248,14 +1248,14 @@ pub fn set_is_advanced_skin(ctx: &ResolveCtx, set: &TextureSet, this: &InputFile
 }
 
 /// What a set's fuzz map (`_fuzz`/`_sheen`) is (Fuzz-1, Fuzz-2, Fuzz-5).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FuzzReading {
     /// The Advanced Skin mask: a packing input of the `_rfaos` G channel.
     Skin,
     /// The PBR fuzz texture (`pbr_fuzz`), written `<base>_f.dds`.
     Pbr,
     /// Nothing reads it under this shader.
-    Unused(crate::shader::Shader),
+    Unused(crate::shader::SetShader),
 }
 
 /// How the set reads its fuzz map `this` (Fuzz-2, Fuzz-3): not on cs it is never read. An explicit pick decides
@@ -1266,7 +1266,7 @@ pub enum FuzzReading {
 pub fn fuzz_reading(ctx: &ResolveCtx, set: &TextureSet, this: &InputFile) -> FuzzReading {
     use crate::shader::{Shader, ShaderOrigin};
     if ctx.target != Target::Cs {
-        return FuzzReading::Unused(Shader::Default);
+        return FuzzReading::Unused(Shader::Default.into());
     }
     if chosen_pbr(ctx, set) {
         return FuzzReading::Pbr;
@@ -1277,7 +1277,7 @@ pub fn fuzz_reading(ctx: &ResolveCtx, set: &TextureSet, this: &InputFile) -> Fuz
     let pick = ctx.shaders.get(&set.key);
     if let Some(p) = pick.filter(|p| p.provenance == ShaderOrigin::Set) {
         if p.shader != Shader::AdvancedSkin {
-            return FuzzReading::Unused(p.shader);
+            return FuzzReading::Unused(p.shader.clone());
         }
     }
     if set_is_advanced_skin(ctx, set, this) {
@@ -1286,7 +1286,7 @@ pub fn fuzz_reading(ctx: &ResolveCtx, set: &TextureSet, this: &InputFile) -> Fuz
     match pick.filter(|p| p.provenance != ShaderOrigin::Set) {
         Some(p) if p.shader.is_pbr_family() => FuzzReading::Pbr,
         Some(p) if p.shader == Shader::AdvancedSkin => FuzzReading::Skin,
-        Some(p) => FuzzReading::Unused(p.shader),
+        Some(p) => FuzzReading::Unused(p.shader.clone()),
         None => FuzzReading::Pbr,
     }
 }

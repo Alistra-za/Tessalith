@@ -1188,7 +1188,7 @@ fn an_explicit_shader_decides_which_sets_get_json() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_ready(d.path());
     let before: Vec<String> = json_entries(&m).into_iter().map(|(v, _)| v.id).collect();
-    m.set_shader("landscape/leaf", Some(Shader::Pbr));
+    m.set_shader("landscape/leaf", Some(Shader::Pbr.into()));
     idle(&mut m);
     let after: Vec<String> = json_entries(&m).into_iter().map(|(v, _)| v.id).collect();
     // Note HL5: an explicit PBR pick adds the set's entry.
@@ -1200,7 +1200,7 @@ fn an_explicit_shader_decides_which_sets_get_json() {
     assert_eq!(want, got);
     assert!(after.contains(&"landscape/rock01".to_string()));
     // Note PW: under Glow the albedo is a plain diffuse, so the set is no PBR set any more; Auto brings both back.
-    m.set_shader("landscape/rock01", Some(Shader::Glow));
+    m.set_shader("landscape/rock01", Some(Shader::Glow.into()));
     idle(&mut m);
     assert!(json_entries(&m)
         .iter()
@@ -1247,7 +1247,7 @@ fn a_pbr_grass_set_drops_the_keys_grass_ignores() {
     assert!(export_blocks(&m)
         .iter()
         .any(|i| i.text.contains("emissive is on")));
-    m.set_shader("landscape/rock01", Some(Shader::PbrGrass));
+    m.set_shader("landscape/rock01", Some(Shader::PbrGrass.into()));
     idle(&mut m);
     assert_eq!(*export_blocks(&m), vec![]);
     let rock = |m: &sdc_gui::model::AppModel| {
@@ -1268,7 +1268,7 @@ fn a_pbr_grass_set_drops_the_keys_grass_ignores() {
         !s.contains_key("subsurface"),
         "no _s, so no subsurface default"
     );
-    m.set_shader("landscape/rock01", Some(Shader::Pbr));
+    m.set_shader("landscape/rock01", Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(rock(&m).get("uv_scale"), Some(&json!(2.0)));
 }
@@ -1325,7 +1325,7 @@ fn a_pbr_grass_set_with_a_g_member_exports_no_emissive() {
         Some(&json!(true)),
         "pbr: the _g turns emissive on"
     );
-    m.set_shader(SET, Some(Shader::PbrGrass));
+    m.set_shader(SET, Some(Shader::PbrGrass.into()));
     idle(&mut m);
     let e = rock(&m);
     assert!(!e.settings.contains_key("emissive"), "{:?}", e.settings);
@@ -1366,7 +1366,7 @@ fn a_pbr_grass_set_with_a_g_member_exports_no_emissive() {
         "the form hides emissive"
     );
     let mut m = h.into_state();
-    m.set_shader(SET, Some(Shader::Pbr));
+    m.set_shader(SET, Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(rock(&m).settings.get("emissive"), Some(&json!(true)));
 }

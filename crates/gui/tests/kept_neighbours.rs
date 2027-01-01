@@ -374,7 +374,7 @@ fn a_project_with_odd_values_can_be_edited() {
         m.set_field(&key[0], "resize", json!("half"));
         m.set_field(&key[0], "mips.levels", json!(3));
         m.apply_bulk_edit(&key, "alpha.threshold", BulkOp::Set(json!(90)));
-        m.set_shader("g/a", Some(engine::shader::Shader::Glow));
+        m.set_shader("g/a", Some(engine::shader::Shader::Glow.into()));
         idle(&mut m);
         m.set_shader("g/a", None);
         m.rename_group("A", "B").unwrap();
@@ -457,7 +457,7 @@ fn a_shader_pick_leaves_a_record_table_it_cannot_read() {
         let before = docs(m);
         let steps = m.history.undo.len();
         m.messages.clear();
-        m.set_shader("m/rock", Some(s));
+        m.set_shader("m/rock", Some(s.into()));
         assert_eq!((docs(m), m.history.undo.len()), (before, steps), "{s:?}");
         let said: String = m.messages.entries().map(|e| e.text.clone()).collect();
         assert!(
@@ -469,7 +469,7 @@ fn a_shader_pick_leaves_a_record_table_it_cannot_read() {
     let theirs = "auto_skin = 7 # keep this\n";
     let mut m = rock(d.path(), &format!("[project]\n{theirs}"));
     refused(&mut m, Shader::AdvancedSkin, "auto_skin");
-    m.set_shader("m/rock", Some(Shader::Glow));
+    m.set_shader("m/rock", Some(Shader::Glow.into()));
     idle(&mut m);
     m.save().unwrap();
     let file = d.path().join("textures/sdc-project.toml");
@@ -540,7 +540,7 @@ fn a_shader_pick_leaves_an_entry_it_cannot_read() {
             let before = docs(&m);
             let steps = m.history.undo.len();
             m.messages.clear();
-            m.set_shader("m/rock", Some(s));
+            m.set_shader("m/rock", Some(s.into()));
             assert_eq!((docs(&m), m.history.undo.len()), (before, steps), "{s:?}");
             let said: String = m.messages.entries().map(|e| e.text.clone()).collect();
             let place = format!("\"project.{table}.m/rock.png\" in sdc-project.toml");

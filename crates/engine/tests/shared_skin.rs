@@ -44,7 +44,10 @@ fn plan_with(
     let mut r = BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), target);
     r.recursive = true;
     r.accept = AcceptSuggestions::High;
-    r.set_shaders = shaders.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+    r.set_shaders = shaders
+        .iter()
+        .map(|(k, s)| (k.to_string(), (*s).into()))
+        .collect();
     r.set_edits = edits;
     let sink = Arc::new(VecSink::default());
     let rep = Reporter::new(sink.clone(), "t");
@@ -83,7 +86,7 @@ fn resolved_of(events: &[EngineEvent], id: &str) -> (Option<Shader>, Vec<Code>) 
             EventKind::SetResolved {
                 shader, warnings, ..
             } if e.set.as_deref().is_some_and(|s| s.ends_with(id)) => Some((
-                shader.as_ref().map(|p| p.shader),
+                shader.as_ref().and_then(|p| p.shader.builtin()),
                 warnings.iter().map(|w| w.code).collect(),
             )),
             _ => None,

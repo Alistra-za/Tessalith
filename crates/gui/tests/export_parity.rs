@@ -42,6 +42,53 @@ pub(crate) fn sdc(at: &Path, app: &Path, args: &[&str]) -> Command {
 }
 
 #[test]
+fn unknown_shader_commands_name_the_target_and_its_choices() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = crate::command_check::small(&at, "target='Trial'", "");
+    let bin = at.join("bin");
+    std::fs::create_dir_all(bin.join("targets")).unwrap();
+    for exe in ["sdc.exe", "tessalith.exe"] {
+        std::fs::copy(support::exes::stage_exes().join(exe), bin.join(exe)).unwrap();
+    }
+    let target = format!("{}\n[[group]]\nid='detail'\nname='Detail'\nslots=[{{suffix='',type='diffuse',required=true}}]", include_str!("../../../targets/classic-skyrim.toml"));
+    std::fs::write(bin.join("targets/Trial.toml"), target).unwrap();
+    let file = root.join("sdc-project.toml");
+    for saved in [false, true] {
+        let text = if saved {
+            "[[sets]]\nid='textures/a/wall'\nshader='toon' # keep\n"
+        } else {
+            ""
+        };
+        std::fs::write(&file, text).unwrap();
+        for verb in ["export", "status", "inspect", "convert"] {
+            if saved && matches!(verb, "inspect" | "convert") {
+                continue;
+            }
+            let mut args = vec![verb, "."];
+            if matches!(verb, "convert" | "export") {
+                args.extend(["-o", "out"]);
+            }
+            if !saved {
+                args.extend(["--set", "set:wall.shader=toon"]);
+            }
+            let (code, out, err) = ended(
+                command(&bin.join("sdc.exe"), &root, &at.join("app"), &args)
+                    .output()
+                    .unwrap(),
+            );
+            let msg = format!("{out}{err}");
+            assert_eq!(code, 2, "{args:?}: {msg}");
+            for word in ["toon", "Trial", "detail", "hair"] {
+                assert!(msg.contains(word), "{args:?}: {msg}");
+            }
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+            assert!(!root.join("out").exists());
+        }
+    }
+}
+
+#[test]
 fn named_target_commands_use_the_installation_and_never_fall_back() {
     let d = tempfile::tempdir().unwrap();
     let at = long(d.path());

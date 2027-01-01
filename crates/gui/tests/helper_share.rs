@@ -1259,7 +1259,7 @@ fn a_borrowers_pick_finds_the_target_under_its_own_name() {
     let mut m = support::textures_fixture(d.path(), &files, toml);
     m.edit_docs("t", None, true, |_, s| s.add_share(B, ROUGH));
     idle(&mut m);
-    m.set_shader(B, Some(engine::shader::Shader::AdvancedSkin));
+    m.set_shader(B, Some(engine::shader::Shader::AdvancedSkin.into()));
     idle(&mut m);
     // The item's key follows its first source, so the output is found by its file.
     let packed = |m: &AppModel, file: &str| {
@@ -1553,7 +1553,7 @@ fn an_output_name_moves_only_the_file_of_a_moved_in_map() {
         let mut m = support::textures_fixture(d.path(), &files, "");
         m.edit_docs("t", None, true, |_, s| {
             s.add_member("a/rock", map);
-            s.set_shader("a/rock", Some(engine::shader::Shader::AdvancedSkin));
+            s.set_shader("a/rock", Some(engine::shader::Shader::AdvancedSkin.into()));
             s.set_output_name("a/rock", Some("wall"));
         });
         idle(&mut m);
@@ -1593,7 +1593,7 @@ fn the_ears_of_one_head_are_two_items() {
         for (set, map) in pairs {
             s.add_member(&at(set), &at(map));
             shared.iter().for_each(|f| s.add_share(&at(set), &at(f)));
-            s.set_shader(&at(set), Some(engine::shader::Shader::AdvancedSkin));
+            s.set_shader(&at(set), Some(engine::shader::Shader::AdvancedSkin.into()));
         }
     });
     idle(&mut m);
@@ -1647,7 +1647,7 @@ fn an_output_name_stays_in_the_folder_the_diffuse_is_read_in() {
             } else {
                 s.add_member("b/rock", "a/rock_roughness.png");
             }
-            s.set_shader("b/rock", Some(engine::shader::Shader::AdvancedSkin));
+            s.set_shader("b/rock", Some(engine::shader::Shader::AdvancedSkin.into()));
             s.set_output_name("b/rock", Some("wall"));
         });
         idle(&mut m);

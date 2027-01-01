@@ -920,7 +920,7 @@ pub fn key_less_json_sets(dir: &Path) -> AppModel {
 /// Landscape (Note BM); tests of plain-PBR cards, slots and the sphere/mesh preview use this.
 pub fn pbr_opened_plain(dir: &Path) -> AppModel {
     let mut m = pbr_opened(dir);
-    m.set_shader("landscape/rock01", Some(engine::shader::Shader::Pbr));
+    m.set_shader("landscape/rock01", Some(engine::shader::Shader::Pbr.into()));
     assert!(
         m.wait_idle(Duration::from_secs(60)),
         "planning did not finish"
@@ -1000,7 +1000,7 @@ pub fn no_albedo_pair_at(dir: &Path, below: &str, extra: &[(&str, [u8; 3], Subty
         .map(|v| v.id.clone())
         .collect::<Vec<_>>()
     {
-        m.set_shader(&id, Some(engine::shader::Shader::Pbr));
+        m.set_shader(&id, Some(engine::shader::Shader::Pbr.into()));
         assert!(m.wait_idle(Duration::from_secs(60)));
     }
     m
@@ -1016,7 +1016,7 @@ pub fn complex_material(m: &mut AppModel, key_end: &str) {
         .unwrap_or_else(|| panic!("no set {key_end}"))
         .id
         .clone();
-    m.set_shader(&id, Some(engine::shader::Shader::ComplexMaterial));
+    m.set_shader(&id, Some(engine::shader::Shader::ComplexMaterial.into()));
     assert!(m.wait_idle(Duration::from_secs(60)));
 }
 
@@ -1689,7 +1689,7 @@ pub fn pbr_wall(dir: &Path, albedo: u8, rmaos: [u8; 3]) -> AppModel {
         .expect("the set")
         .id
         .clone();
-    m.set_shader(&id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(&id, Some(engine::shader::Shader::Pbr.into()));
     assert!(m.wait_idle(Duration::from_secs(60)));
     m
 }
@@ -1960,7 +1960,7 @@ pub fn full_rows(dir: &Path, matches: u8) -> AppModel {
     let refs: Vec<&str> = files.iter().map(String::as_str).collect();
     let mut m = textures_fixture(dir, &refs, &toml);
     for id in [FULL, "architecture/plain"] {
-        m.set_shader(id, Some(engine::shader::Shader::Pbr));
+        m.set_shader(id, Some(engine::shader::Shader::Pbr.into()));
         idle(&mut m);
     }
     m.edit_docs("Borrow height", None, true, |_, s| {

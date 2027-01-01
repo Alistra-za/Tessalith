@@ -373,7 +373,7 @@ fn pbr_sets(dir: &Path, sets: &[(&str, bool)], flipped: bool) -> AppModel {
             .expect("the set")
             .id
             .clone();
-        m.set_shader(&id, Some(Shader::Pbr));
+        m.set_shader(&id, Some(Shader::Pbr.into()));
         assert!(m.wait_idle(Duration::from_secs(60)));
         let albedo = m.item(&format!("test/{stem}.png")).expect("albedo item");
         assert_eq!(
@@ -1061,7 +1061,7 @@ fn landscape_pair(dir: &Path) -> AppModel {
             .expect("the set")
             .id
             .clone();
-        m.set_shader(&id, Some(Shader::Landscape));
+        m.set_shader(&id, Some(Shader::Landscape.into()));
         if stem == "b" {
             m.set_json_value(&id, "displacement_scale", Some(json!(5.0)));
         }

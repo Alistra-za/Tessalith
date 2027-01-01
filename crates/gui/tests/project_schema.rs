@@ -59,6 +59,13 @@ fn faults(s: &Json, v: &Json, at: &str) -> Vec<String> {
                 },
                 &format!("not {x}"),
             ),
+            "pattern" => {
+                let re = regex::Regex::new(x.as_str().unwrap()).unwrap();
+                must(
+                    v.as_str().is_none_or(|s| re.is_match(s)),
+                    "does not match the pattern",
+                );
+            }
             "const" => must(v == x, &format!("not {x}")),
             "enum" => must(x.as_array().unwrap().contains(v), &format!("not in {x}")),
             "minimum" => must(v.as_f64() >= x.as_f64(), "too small"),
@@ -394,6 +401,7 @@ fn accepts_goes_by_the_reader_for_the_other_keys() {
         ("borrow", json!({ "slot9": "b" }), json!({ "slot9": 5 })),
         ("borrow", json!({ "slot02": "b" }), json!({ "slot02": 5 })),
         ("shader", json!("pbr_grass"), json!("PBR")),
+        ("shader", json!("detail-1"), json!("9map")),
         ("lock", slots("slot10"), slots("slot11")),
         ("lock", slots("slot02"), json!("slot2")),
         ("no_fill", slots("slot9"), slots("slot0")),
@@ -908,7 +916,7 @@ fn what_the_window_writes_validates() {
     let file = SlotSource::File("x/a_f.png".into());
     s.set_slot("a", 8, Some(r"textures\b_rmaos.dds"), Some(&pack));
     s.set_slot("a", 7, Some(r"textures\a_f.dds"), Some(&file));
-    s.set_shader("a", Some(Shader::PbrLandscape));
+    s.set_shader("a", Some(Shader::PbrLandscape.into()));
     s.set_lock("a", 9, true);
     s.set_no_fill("a", 2, true);
     s.set_output_name("a", Some("steel"));
@@ -1014,7 +1022,7 @@ fn every_support_fixture_validates() {
         ("a shader pick", |d| {
             // Note PW: `auto_type` and `auto_skin`.
             let mut m = pbr_opened(d);
-            m.set_shader("landscape/rock01", Some(Shader::AdvancedSkin));
+            m.set_shader("landscape/rock01", Some(Shader::AdvancedSkin.into()));
             idle(&mut m);
             m
         }),

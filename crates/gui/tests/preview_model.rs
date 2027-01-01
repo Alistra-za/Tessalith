@@ -1206,7 +1206,7 @@ fn a_shader_pick_leaves_the_a1_route_and_the_open_preview() {
     settle(&mut m);
     assert!(matches!(m.preview.encoded, EncodedState::Done(_)));
     m.set_live(true);
-    m.set_shader("landscape/rock01", Some(Shader::Landscape));
+    m.set_shader("landscape/rock01", Some(Shader::Landscape.into()));
     assert!(!m.partial_pending, "a set edit sends no partial");
     settle(&mut m);
     let now = job(&m);

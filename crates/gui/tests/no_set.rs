@@ -816,7 +816,7 @@ fn a_failed_no_set_pack_keeps_its_inputs_for_unrelated_shares() {
             s.set_borrow("a", 2, Some("b"));
             s.set_borrow("b", 2, Some("c"));
             s.set_no_set("skin_f.png", true);
-            s.set_shader("skin_f", Some(Shader::AdvancedSkin));
+            s.set_shader("skin_f", Some(Shader::AdvancedSkin.into()));
             s.add_share("skin_f", "raw_roughness.png");
         });
         idle(&mut m);

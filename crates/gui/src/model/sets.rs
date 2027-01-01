@@ -18,7 +18,7 @@ use engine::group::{base_of, split_vocab, VocabRole};
 use engine::overrides::path_key_matches;
 use engine::pack::RecipeKind;
 use engine::sets::{fold_id, same_id, set_id, OutputKey, SetEdit};
-use engine::shader::{Shader, ShaderPick};
+use engine::shader::{SetShader, Shader, ShaderPick};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -518,7 +518,7 @@ pub struct SetView {
     /// M6: the engine's shader pick (from the plan), the saved choice (from `sdc-project.toml`), and the set's
     /// SHADER-* warnings.
     pub shader: Option<ShaderPick>,
-    pub shader_choice: Option<Shader>,
+    pub shader_choice: Option<SetShader>,
     pub set_warnings: Vec<Warning>,
     /// F3a Task 8: the locked slot numbers (`SetEntry::lock`).
     pub locks: BTreeSet<u8>,
@@ -865,8 +865,15 @@ impl SetView {
     /// PBR Landscape, or the first member's path says landscape.
     fn landscape_host(&self) -> bool {
         let is = |s: Shader| matches!(s, Shader::Landscape | Shader::PbrLandscape);
-        self.shader.as_ref().is_some_and(|p| is(p.shader))
-            || self.shader_choice.is_some_and(is)
+        self.shader
+            .as_ref()
+            .and_then(|p| p.shader.builtin())
+            .is_some_and(is)
+            || self
+                .shader_choice
+                .as_ref()
+                .and_then(SetShader::builtin)
+                .is_some_and(is)
             || self.members.first().is_some_and(|k| {
                 engine::suggest::landscape_path(&k.replace('\\', "/").to_lowercase())
             })
@@ -953,8 +960,11 @@ impl SetView {
 
     /// Whose names this set's slots take (Note NZ5): its shader's, the saved choice on a card with no pick yet.
     pub fn slot_names(&self) -> SlotNames {
-        let pick = self.shader.as_ref().map(|p| p.shader);
-        SlotNames::of(pick.or(self.shader_choice), self.pbr)
+        let pick = self.shader.as_ref().and_then(|p| p.shader.builtin());
+        SlotNames::of(
+            pick.or_else(|| self.shader_choice.as_ref().and_then(SetShader::builtin)),
+            self.pbr,
+        )
     }
 
     /// The slot's name in this set: `SlotKind::label`, but the Rmaos slot of an RFAOS set says RFAOS (Note HE1) and a
@@ -1010,7 +1020,7 @@ impl SetView {
         if slot == SlotKind::Rmaos {
             return self.slot_text(slot);
         }
-        let shader = self.shader.as_ref().map(|p| p.shader);
+        let shader = self.shader.as_ref().and_then(|p| p.shader.builtin());
         card_title(slot, key, shader, self.slot_names())
     }
 
@@ -1216,7 +1226,7 @@ fn types_read(s: Shader, target: Target, slot: SlotKind) -> impl Iterator<Item =
 /// the shader reads the file, reads nothing in that slot or takes one of several types, and for a file whose type is
 /// not its entry's to set (a packed output, a kept DDS, a normal with a packed flow).
 pub(crate) fn expected_type(m: &AppModel, v: &SetView, item: &str) -> Option<Subtype> {
-    let shader = v.shader.as_ref()?.shader;
+    let shader = v.shader.as_ref()?.shader.builtin()?;
     let i = m.item(item).filter(|i| !i.kept_dds())?;
     let job = i.job.as_ref().filter(|j| j.pack.is_none())?;
     if super::helpers::packed_flow(job).is_some() {
@@ -1273,7 +1283,7 @@ pub struct SlotCell {
 /// are every slot the picked shader can use, filled or empty, plus every filled slot it cannot use. With no pick yet,
 /// only the filled slots show (F1 spec §5).
 pub fn slot_row(pick: Option<&ShaderPick>, slots: &BTreeMap<SlotKind, SlotFill>) -> Vec<SlotCell> {
-    let usable = pick.map(|p| usable_slots(p.shader));
+    let usable = pick.and_then(|p| p.shader.builtin()).map(usable_slots);
     let filled = |k: &SlotKind| slots.get(k).is_some_and(SlotFill::is_filled);
     let mut kinds: Vec<SlotKind> = SlotKind::ALL
         .into_iter()
@@ -1369,7 +1379,12 @@ pub fn view_row(v: &SetView) -> Vec<SlotCell> {
             kind: k,
             fill: v.slots.get(&k).cloned().unwrap_or(SlotFill::Empty),
             usable: usable
-                .get_or_insert_with(|| v.shader.as_ref().map(|p| usable_slots(p.shader)))
+                .get_or_insert_with(|| {
+                    v.shader
+                        .as_ref()
+                        .and_then(|p| p.shader.builtin())
+                        .map(usable_slots)
+                })
                 .as_ref()
                 .is_none_or(|u| u.contains(&k)),
             clash: None,
@@ -2064,7 +2079,12 @@ fn borrow_answers(m: &AppModel, v: &SetView, w: &Warning) -> bool {
     let Some(n) = missing_map_slot(w) else {
         return false;
     };
-    let Some(spec) = v.shader.as_ref().map(|p| p.shader.spec_for(m.target)) else {
+    let Some(spec) = v
+        .shader
+        .as_ref()
+        .and_then(|p| p.shader.builtin())
+        .map(|s| s.spec_for(m.target))
+    else {
         return false;
     };
     let Some(role) = spec
@@ -2117,7 +2137,7 @@ fn drop_supplied_missing_maps(m: &AppModel, v: &mut SetView) {
 /// a kept DDS, and the engine's slot assignment says which map that fills.
 fn drop_unreadable_maps(m: &AppModel, v: &mut SetView) {
     use engine::suggest::{suggest, SuggestContext};
-    let Some(pick) = v.shader.as_ref().map(|p| p.shader) else {
+    let Some(pick) = v.shader.as_ref().and_then(|p| p.shader.builtin()) else {
         return;
     };
     let mut unreadable = v
@@ -2275,7 +2295,7 @@ fn entry_view(
         .filter(|(n, r)| slot_string(&v.settings, **n) == Some(&r.path))
         .map(|(n, r)| (*n, r.clone()))
         .collect();
-    v.shader_choice = e.shader;
+    v.shader_choice.clone_from(&e.shader);
     v.locks.clone_from(&e.lock);
     v.txst.clone_from(&e.txst);
     v.output_name.clone_from(&e.output_name);
@@ -3326,16 +3346,16 @@ pub fn borrowed_normals(m: &AppModel) -> (BTreeMap<String, String>, BTreeMap<Str
 pub(super) use crate::sets_doc::first_entries;
 
 /// Entry id → the saved shader choice (M6, `BatchRequest::set_shaders`).
-pub fn set_shaders(m: &AppModel) -> BTreeMap<String, Shader> {
+pub fn set_shaders(m: &AppModel) -> BTreeMap<String, SetShader> {
     let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
-    let mut out: BTreeMap<String, Shader> = first_entries(&entries)
-        .filter_map(|e| Some((e.id.clone(), e.shader?)))
+    let mut out: BTreeMap<String, SetShader> = first_entries(&entries)
+        .filter_map(|e| Some((e.id.clone(), e.shader.clone()?)))
         .collect();
     // Note HG (R7): a set with no colour map, mapped to a record whose colour a skin set writes, is skin too. A
     // `shader` the user chose is in `out` already and wins.
     if entries.iter().any(|e| e.txst.is_some()) {
         for id in record_shared_sets(m, &views(m)) {
-            out.entry(id).or_insert(Shader::AdvancedSkin);
+            out.entry(id).or_insert(Shader::AdvancedSkin.into());
         }
     }
     out
@@ -3352,8 +3372,12 @@ pub fn cs_txst_sets(m: &AppModel) -> BTreeSet<String> {
 }
 
 /// The Shader dropdown's choices for `target` (after "Auto").
-pub fn shader_options(target: Target) -> Vec<Shader> {
-    Shader::available(target).to_vec()
+pub fn shader_options(target: Target) -> Vec<SetShader> {
+    Shader::available(target)
+        .iter()
+        .copied()
+        .map(SetShader::from)
+        .collect()
 }
 
 /// Every owned output's explicit path, sorted by its owner's display position: (owner id, key, path relative to
@@ -5508,7 +5532,9 @@ impl AppModel {
             return false;
         };
         let set = self.set_of_item(item);
-        let shader = set.as_ref().and_then(|v| Some(v.shader.as_ref()?.shader));
+        let shader = set
+            .as_ref()
+            .and_then(|v| v.shader.as_ref()?.shader.builtin());
         let (_, stale) = set.map(|v| self.stale_claims(&v.id)).unwrap_or_default();
         let held = self.own_type(item);
         self.untouched_subtype(item, shader)
@@ -6159,7 +6185,7 @@ impl AppModel {
     }
 
     /// Choose set `set`'s shader, or with `None` go back to Auto (M6 spec §7). Plans again.
-    pub fn set_shader(&mut self, set: &str, shader: Option<Shader>) {
+    pub fn set_shader(&mut self, set: &str, choice: Option<SetShader>) {
         if !self.sets_editable() {
             return;
         }
@@ -6168,11 +6194,12 @@ impl AppModel {
             d.entries()
                 .iter()
                 .find(|e| same_id(&e.id, set))
-                .and_then(|e| e.shader)
-        }) == shader
+                .and_then(|e| e.shader.clone())
+        }) == choice
         {
             return;
         }
+        let shader = choice.as_ref().and_then(SetShader::builtin);
         let id = set.to_string();
         // Before anything is planned: a claim on a type the user changed since must clear nothing.
         let stale = self.stale_claims(set);
@@ -6202,7 +6229,7 @@ impl AppModel {
             self.history.normal_followed.remove(k);
         }
         let pick = move |p: &mut crate::project::ProjectDoc, d: &mut crate::sets_doc::SetsDoc| {
-            d.set_shader(&id, shader);
+            d.set_shader(&id, choice);
             d.edit_lists(|l| {
                 stale.0.iter().for_each(|k| l.put_skin(k, None));
                 stale.1.iter().for_each(|k| l.put_pbr(k, false));
@@ -6325,7 +6352,7 @@ impl AppModel {
             v.shader
                 .as_ref()
                 .filter(|p| p.provenance != engine::shader::ShaderOrigin::Set)
-                .map(|p| p.shader)
+                .and_then(|p| p.shader.builtin())
         });
         let held = |k: &String| {
             self.project
@@ -7384,7 +7411,7 @@ mod badge_tests {
         let mut v = SetView::new("k".into(), "a/b".into(), vec![]);
         v.json = json;
         v.shader = Some(ShaderPick {
-            shader: Shader::Pbr,
+            shader: Shader::Pbr.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         });

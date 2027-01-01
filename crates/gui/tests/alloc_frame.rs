@@ -1080,8 +1080,9 @@ fn the_shader_popup_counts_every_shader_in_one_pass() {
     let _redirect = redirected_app_data(tmp.path());
     let mut m = pbr_landscape_sets(tmp.path(), SKIPPED_PBR_SETS, "");
     m.sets_filter.search = "landscape".into();
-    let (one_by_one, before, _) = counted(|| Shader::ALL.map(|s| m.sets_with_shader(s)).to_vec());
-    let (together, calls, _) = counted(|| m.sets_with_shaders(&Shader::ALL));
+    let (one_by_one, before, _) =
+        counted(|| Shader::ALL.map(|s| m.sets_with_shader(s.into())).to_vec());
+    let (together, calls, _) = counted(|| m.sets_with_shaders(&Shader::ALL.map(Into::into)));
     eprintln!(
         "15 shader counts over {SKIPPED_PBR_SETS} sets: one by one {before} calls, in one pass {calls}"
     );
@@ -2052,12 +2053,14 @@ fn the_sets_counts_and_a_no_json_list_look_exports_up_through_one_index() {
     m.invalidate_views();
     let _ = m.visible_sets();
     // The open shader popup asks every frame, with No JSON off: it reads no export.
-    let (_, popup_calls, _) = counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr]));
+    let (_, popup_calls, _) =
+        counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr.into()]));
     let (counts, count_calls, _) = counted(|| m.set_counts());
     m.sets_filter.no_json = true;
     let (list, list_calls, _) = counted(|| m.visible_sets());
     // The export set is read once per unchanged document: with No JSON on, the popup and the counts find it kept.
-    let (_, popup_on_calls, _) = counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr]));
+    let (_, popup_on_calls, _) =
+        counted(|| m.sets_with_shaders(&[engine::shader::Shader::Pbr.into()]));
     m.sets_filter.ready = false;
     m.sets_filter.attention = false;
     let (on_counts, on_calls, _) = counted(|| m.set_counts());
@@ -2861,7 +2864,10 @@ fn review_checks_grass_without_reading_all_groups_again() {
     let tmp = tempfile::tempdir().unwrap();
     let _redirect = redirected_app_data(tmp.path());
     let mut m = pbr_landscape_sets(tmp.path(), SKIPPED_PBR_SETS, "");
-    m.set_shader("landscape/p0000", Some(engine::shader::Shader::PbrGrass));
+    m.set_shader(
+        "landscape/p0000",
+        Some(engine::shader::Shader::PbrGrass.into()),
+    );
     support::idle(&mut m);
     assert!(m.also_grass());
     let ids: Vec<_> = sdc_gui::model::sets::views(&m)

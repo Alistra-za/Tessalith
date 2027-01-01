@@ -259,7 +259,10 @@ fn a_schema_version_that_is_a_table_opens_read_only() {
         "alpha.threshold",
         serde_json::json!(90),
     );
-    m.set_shader("landscape/rock01", Some(engine::shader::Shader::Glow));
+    m.set_shader(
+        "landscape/rock01",
+        Some(engine::shader::Shader::Glow.into()),
+    );
     assert!(!m.is_dirty(), "edits are refused");
     let _ = m.save();
     assert_eq!(std::fs::read_to_string(root.join("sdc.toml")).unwrap(), bad);

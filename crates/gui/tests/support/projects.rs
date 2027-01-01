@@ -212,7 +212,7 @@ pub mod xpmf {
             "pbr/landscape/rock01_normal.png",
             Answer::Green(GreenConvention::Directx),
         );
-        m.set_shader(PBR_ID, Some(engine::shader::Shader::PbrLandscape));
+        m.set_shader(PBR_ID, Some(engine::shader::Shader::PbrLandscape.into()));
         idle_long(&mut m);
         m.add_cs_block(PBR_ID, Kind::Mato);
         m.set_cs_edids(PBR_ID, Kind::Mato, &["MatoA".into(), "MatoB".into()]);

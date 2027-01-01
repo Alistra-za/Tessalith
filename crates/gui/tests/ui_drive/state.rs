@@ -103,7 +103,7 @@ pub fn state_json(m: &AppModel) -> Value {
             "attention": sf.attention,
             "ready": sf.ready,
             "no_json": sf.no_json,
-            "shader": sf.shader.map(|s| s.label()),
+            "shader": sf.shader.as_ref().map(|s| s.label()),
         },
         "textures_filter": {
             "search": m.search,

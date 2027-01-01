@@ -447,7 +447,7 @@ fn the_ears_of_one_head_keep_their_names_and_settings() {
     let skin = engine::shader::Shader::AdvancedSkin;
     // The folder above packs its fuzz map too: one its own set converts is no source of a borrower (`plan_packing`).
     r.set_shaders = ["ear", "south/ear", "north/ear"]
-        .map(|s| (at(s), skin))
+        .map(|s| (at(s), skin.into()))
         .into();
     let (p, ev) = plan_events(r);
     let got = names(&d, &p);
@@ -481,7 +481,11 @@ fn a_diffuse_marked_no_helper_names_its_set() {
     let d = project(&files, toml);
     let edits = [moved("north/ear_roughness.png", "south/old_ear")];
     let mut r = request(&d, Target::Cs, &edits);
-    r.set_shaders = [("south/old_ear".into(), engine::shader::Shader::AdvancedSkin)].into();
+    r.set_shaders = [(
+        "south/old_ear".into(),
+        engine::shader::Shader::AdvancedSkin.into(),
+    )]
+    .into();
     let (p, _) = plan_events(r);
     convert(p);
     let px = texel(&d, "south/old_ear_rfaos.dds");
@@ -904,7 +908,7 @@ fn a_refused_output_is_no_map_of_the_set_it_borrows_from() {
         shared("src/stone_x.png", "b/rock"),
     ];
     let mut r = request(&d, Target::Cs, &edits);
-    r.set_shaders = [("src/stone".into(), engine::shader::Shader::Pbr)].into();
+    r.set_shaders = [("src/stone".into(), engine::shader::Shader::Pbr.into())].into();
     let (p, ev) = plan_events(r);
     assert_eq!(refused(&d, &p).len(), 1, "premise");
     let missing = ev.iter().any(|e| match &e.kind {
@@ -1243,7 +1247,7 @@ fn a_lost_recipe_keeps_the_skin_f_input() {
     let rough = d.path().join("in/body_roughness.png");
     check_lost_keys(req.clone(), &rough, Some("body_rmaos.dds"), &["body_f.tga"]);
     req.set_shaders
-        .insert("body".into(), engine::shader::Shader::AdvancedSkin);
+        .insert("body".into(), engine::shader::Shader::AdvancedSkin.into());
     let (p, _) = plan_events(req.clone());
     let skin = packed(&p).next().unwrap().pack.as_ref().unwrap();
     assert!(skin.sources[1].path.ends_with("body_f.png"));

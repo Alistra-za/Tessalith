@@ -242,6 +242,44 @@ fn group_ids_and_names_point_to_the_group_at_fault() {
 }
 
 #[test]
+fn group_ids_are_plain_lowercase_shader_ids() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("game.toml");
+    let text = |name: &str| {
+        format!(
+            "{CLASSIC}{}",
+            DETAIL.replace("'detail'", &format!("'{name}'"))
+        )
+    };
+    for bad in [
+        "",
+        "9map",
+        "_map",
+        "-map",
+        "Map",
+        "PBR",
+        "é",
+        "a.B",
+        "a b",
+        "a=b",
+        "a/",
+        &"a".repeat(65),
+    ] {
+        broken(&text(bad), 6, &["id"]);
+    }
+    for good in ["a", "a-1_2", "auto", &"a".repeat(64)] {
+        fs::write(&file, text(good)).unwrap();
+        let t = Targets::load(Some(d.path()));
+        assert!(t.broken.is_empty(), "{good}: {t:?}");
+    }
+    broken(
+        &format!("{CLASSIC}{}", DETAIL.replace("_N'", "_'")),
+        10,
+        &["suffix"],
+    );
+}
+
+#[test]
 fn group_slot_errors_refuse_the_target_on_the_slot_line() {
     for bad in ["_n", "", "_ñ", "_a/b", "_a-b", "normal", "_a.b", "_a "] {
         let text = DETAIL.replace("_detail_N", bad);

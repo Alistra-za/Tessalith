@@ -612,8 +612,8 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
         // Note GI (R5): a landscape set's `_noise` is its projected noise, whatever origin the pick has. Note GW1:
         // likewise its `_detail`, `_detailnorm` and `_detail_n` are its detail normal.
         let landscape = matches!(
-            p.shader,
-            crate::shader::Shader::Landscape | crate::shader::Shader::PbrLandscape
+            p.shader.builtin(),
+            Some(crate::shader::Shader::Landscape | crate::shader::Shader::PbrLandscape)
         );
         let retyped = if !landscape {
             None
@@ -638,7 +638,7 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
         }
         if let Some((st, why)) = suggestions
             .first()
-            .and_then(|s| crate::shader::member_subtype(p.shader, s.subtype))
+            .and_then(|s| crate::shader::member_subtype(p.shader.builtin()?, s.subtype))
         {
             if p.provenance == crate::shader::ShaderOrigin::Set {
                 return SubtypeDecision {
@@ -1349,7 +1349,9 @@ fn layered_profile_with(
         );
     }
     if let Some(p) = ctx.shaders.get(&f.set.key) {
-        shader_layer(ctx, p.shader, st, &mut doc, &mut prov, &mut sources);
+        if let Some(shader) = p.shader.builtin() {
+            shader_layer(ctx, shader, st, &mut doc, &mut prov, &mut sources);
+        }
     }
     // Spec §4.4: `_normalgl`/`_normaldx` state the green convention, a fact at the analysis position (--set wins).
     if let Some(Vocab {
@@ -2128,10 +2130,12 @@ pub fn offered_for(t: Target, s: Subtype, grass: bool) -> bool {
 /// folder is above the file, so the GRAS auto-detect (which reads the game path, X10) can never tag it.
 pub fn grass_context(job: &ResolvedJob) -> bool {
     use crate::shader::Shader;
-    job.shader
-        .as_ref()
-        .is_some_and(|p| matches!(p.shader, Shader::ComplexGrass | Shader::PbrGrass))
-        || !job.game_path.starts_with("textures/")
+    job.shader.as_ref().is_some_and(|p| {
+        matches!(
+            p.shader.builtin(),
+            Some(Shader::ComplexGrass | Shader::PbrGrass)
+        )
+    }) || !job.game_path.starts_with("textures/")
 }
 
 /// What an unresolved job is waiting for (DECISIONS N9), so a GUI can offer the right control.

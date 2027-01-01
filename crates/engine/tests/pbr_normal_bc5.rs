@@ -149,7 +149,8 @@ fn an_advanced_skin_normal_converts_to_bc5() {
         .iter()
         .map(|s| parse_set(s).unwrap())
         .collect();
-        req.set_shaders.insert("textures/pbr/iron".into(), shader);
+        req.set_shaders
+            .insert("textures/pbr/iron".into(), shader.into());
         engine
             .plan(
                 req,
@@ -171,7 +172,11 @@ fn an_advanced_skin_normal_converts_to_bc5() {
     );
 
     let plan = plan_with(engine::shader::Shader::AdvancedSkin, "skin");
-    let picks: Vec<_> = plan.shaders.values().map(|p| p.shader).collect();
+    let picks: Vec<_> = plan
+        .shaders
+        .values()
+        .map(|p| p.shader.builtin().unwrap())
+        .collect();
     assert_eq!(picks, [engine::shader::Shader::AdvancedSkin]);
     let n = &plan.jobs[0];
     assert_eq!(n.profile.format, Format::Bc5, "{:?}", n.warnings);
@@ -248,7 +253,7 @@ fn the_default_is_bc5_for_a_pbr_family_set() {
         source_n(d.path());
         source_rmaos(d.path());
         let mut req = request(d.path(), "out", &[]);
-        req.set_shaders.insert(IRON.into(), shader);
+        req.set_shaders.insert(IRON.into(), shader.into());
         let plan = plan_of(req);
         let j = planned(&plan, "iron_n.png");
         assert_eq!(j.profile.format, Format::Bc5, "{shader:?}");
@@ -296,7 +301,7 @@ fn a_pbr_family_default_needs_textures_pbr_and_advanced_skin_does_not() {
         source_flat(d.path(), &format!("{rel}_n.png"), None);
         let typed = ["file:**/*_n.png.subtype=pbr_normal"];
         let mut req = request(d.path(), "out", &typed);
-        req.set_shaders.insert(set.into(), shader);
+        req.set_shaders.insert(set.into(), shader.into());
         let plan = plan_of(req);
         let name = format!("{}_n.png", rel.rsplit('/').next().unwrap());
         let j = planned(&plan, &name);
@@ -366,7 +371,7 @@ fn the_default_stays_bc7_where_bc5_would_lose_or_block_something() {
         }
         source_rmaos(d.path());
         let mut req = request(d.path(), "out", sets);
-        req.set_shaders.insert(IRON.into(), shader);
+        req.set_shaders.insert(IRON.into(), shader.into());
         // Blocks BC7 too unless allowed; BC5 has no `_SRGB` form, which no `--allow` lifts.
         req.allow.insert(engine::codes::Code::TagSrgbNonpbr);
         let plan = plan_of(req);
@@ -377,7 +382,7 @@ fn the_default_stays_bc7_where_bc5_would_lose_or_block_something() {
     let d = tempfile::tempdir().unwrap();
     source_n(d.path());
     let mut req = request(d.path(), "out", &["file:**/iron_n.png.subtype=normal"]);
-    req.set_shaders.insert(IRON.into(), Shader::Pbr);
+    req.set_shaders.insert(IRON.into(), Shader::Pbr.into());
     let plan = plan_of(req);
     assert_eq!(plan.jobs[0].profile.format, Format::Bc7);
 }
@@ -410,7 +415,7 @@ fn a_bc7_chosen_for_the_type_stays() {
         req.project_config_inline =
             project.map(|t| engine::presets::ConfigFile::parse(t, "sdc.toml").unwrap());
         req.set_shaders
-            .insert(IRON.into(), engine::shader::Shader::Pbr);
+            .insert(IRON.into(), engine::shader::Shader::Pbr.into());
         let plan = plan_of(req);
         let j = planned(&plan, "iron_n.png");
         assert_eq!(j.profile.format, Format::Bc7, "{name}");
@@ -425,9 +430,9 @@ fn lent(dir: &Path, sets: &[&str]) -> BatchRequest {
     source_flat(dir, "textures/pbr/07/cloak_d.png", None);
     let mut req = request(dir, "out", sets);
     req.set_shaders
-        .insert("textures/pbr/02/cloak".into(), Shader::Pbr);
+        .insert("textures/pbr/02/cloak".into(), Shader::Pbr.into());
     req.set_shaders
-        .insert("textures/pbr/07/cloak".into(), Shader::Default);
+        .insert("textures/pbr/07/cloak".into(), Shader::Default.into());
     req
 }
 
@@ -489,7 +494,7 @@ fn a_normal_read_with_its_stored_blue_keeps_bc7() {
         source_rmaos(d.path());
         let mut req = request(d.path(), "out", sets);
         req.set_shaders
-            .insert(IRON.into(), engine::shader::Shader::Pbr);
+            .insert(IRON.into(), engine::shader::Shader::Pbr.into());
         req.blue_read_normals.insert(input, None);
         let plan = plan_of(req);
         let j = (plan.jobs.iter())
@@ -515,7 +520,7 @@ fn a_chosen_two_channel_normal_read_with_its_stored_blue_blocks() {
         for allow in [false, true] {
             let mut req = request(d.path(), "out", &[&chosen]);
             req.set_shaders
-                .insert(IRON.into(), engine::shader::Shader::Pbr);
+                .insert(IRON.into(), engine::shader::Shader::Pbr.into());
             req.blue_read_normals.insert(input.clone(), None);
             if allow {
                 req.allow.insert(Code::FmtBc5Normal);
@@ -568,7 +573,7 @@ fn a_default_bc7_normal_is_written_anew_once() {
         let mut req = request(d.path(), "out", sets);
         req.on_existing = engine::api::OnExisting::IfChanged;
         req.set_shaders
-            .insert(IRON.into(), engine::shader::Shader::Pbr);
+            .insert(IRON.into(), engine::shader::Shader::Pbr.into());
         let engine = Engine::new().unwrap();
         let sink = || Reporter::new(Arc::new(NullSink), "sg");
         let plan = engine.plan(req, &sink(), &CancelToken::default()).unwrap();

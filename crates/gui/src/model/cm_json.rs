@@ -203,7 +203,10 @@ pub fn cm_members(m: &AppModel, v: &SetView) -> Vec<String> {
 pub(super) fn is_cm_member(v: &SetView, subtype: Subtype) -> bool {
     subtype == Subtype::ComplexMaterial
         || (subtype == Subtype::Envmask
-            && v.shader_choice.or(v.shader.as_ref().map(|p| p.shader))
+            && v.shader_choice
+                .as_ref()
+                .or_else(|| v.shader.as_ref().map(|p| &p.shader))
+                .and_then(|s| s.builtin())
                 == Some(Shader::ComplexMaterial))
 }
 

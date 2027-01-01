@@ -60,7 +60,7 @@ fn skyrim_shaped(dir: &Path) -> AppModel {
         .map(|v| v.id.clone())
         .collect();
     for id in ids {
-        m.set_shader(&id, Some(engine::shader::Shader::Pbr));
+        m.set_shader(&id, Some(engine::shader::Shader::Pbr.into()));
         idle(&mut m);
     }
     m
@@ -1379,7 +1379,7 @@ fn lonely_rooted(dir: &Path, rmaos: bool, mod_root: bool) -> (AppModel, String) 
         .expect("the lonely set")
         .id
         .clone();
-    m.set_shader(&id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(&id, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     (m, id)
 }
@@ -1474,7 +1474,7 @@ fn a_no_albedo_set_without_a_normal_locks_the_normal() {
         .expect("the lonely set")
         .id
         .clone();
-    m.set_shader(&id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(&id, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     let e = entry_of(&mut m, r"armor\lonely.dds");
     assert_eq!(e["lock_normal"], true, "{e}");

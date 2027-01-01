@@ -1809,11 +1809,11 @@ fn project_with_an_undoable_row(dir: &std::path::Path) -> AppModel {
         .find(|v| v.members.iter().any(|k| k == "plants/g.png"))
         .expect("the set")
         .id;
-    m.set_shader(&set, Some(Shader::ComplexGrass));
+    m.set_shader(&set, Some(Shader::ComplexGrass.into()));
     idle(&mut m);
     m.set_format("plants/g.png", Format::Bc7, ColorTag::Unorm);
     idle(&mut m);
-    m.set_shader(&set, Some(Shader::Pbr));
+    m.set_shader(&set, Some(Shader::Pbr.into()));
     idle(&mut m);
     m
 }

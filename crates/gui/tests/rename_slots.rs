@@ -1148,7 +1148,7 @@ fn a_fixed_target_under_the_other_name_keeps_slot6_on_the_written_file() {
     let mut m = textures_fixture(d.path(), &files, toml);
     let listed = |m: &AppModel| json_entries(m).iter().any(|(v, _)| v.id == "a/rock");
     assert!(listed(&m), "premise: a PBR set");
-    m.set_shader("a/rock", Some(engine::shader::Shader::AdvancedSkin));
+    m.set_shader("a/rock", Some(engine::shader::Shader::AdvancedSkin.into()));
     idle(&mut m);
     let packed = m.item("a/rock_rfaos").and_then(|i| i.job.as_ref());
     let r = &packed.unwrap().pack.as_ref().unwrap().channels[0];

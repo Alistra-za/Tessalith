@@ -903,7 +903,7 @@ fn an_excluded_grass_set_gives_also_no_grass() {
     let d = tempfile::tempdir().unwrap();
     let mut m = also_project(d.path());
     let steel = id_ending(&m, "arm/steel");
-    m.set_shader(&steel, Some(engine::shader::Shader::PbrGrass));
+    m.set_shader(&steel, Some(engine::shader::Shader::PbrGrass.into()));
     idle_long(&mut m);
     assert!(m.also_grass());
     m.set_skip_also(&steel, true);

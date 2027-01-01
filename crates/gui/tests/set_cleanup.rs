@@ -286,7 +286,7 @@ fn an_entry_left_empty_keeps_its_chip() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     m.edit_docs("t", None, true, |_, s| {
-        s.set_shader("mine/ghost", Some(Shader::Pbr))
+        s.set_shader("mine/ghost", Some(Shader::Pbr.into()))
     });
     idle(&mut m);
     assert_eq!(missing_of(&m, "mine/ghost"), vec![Missing::NoFilesLeft]);
@@ -550,7 +550,7 @@ fn advanced_skin_makes_the_diffuse_skin_albedo_in_one_step() {
     let mut m = skin_fixture(d.path());
     let before = texts(&m);
     let steps = m.history.undo.len();
-    m.set_shader(SET, Some(Shader::AdvancedSkin));
+    m.set_shader(SET, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert_eq!(resolved(&m), Subtype::SkinAlbedo);
     assert_eq!(subtype(&m), Some(json!(Subtype::SkinAlbedo)));
@@ -568,10 +568,10 @@ fn leaving_advanced_skin_for_pbr_gives_the_pbr_type() {
     let d = tempfile::tempdir().unwrap();
     let mut m = skin_fixture(d.path());
     let was = resolved(&m);
-    m.set_shader(SET, Some(Shader::AdvancedSkin));
+    m.set_shader(SET, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     let steps = m.history.undo.len();
-    m.set_shader(SET, Some(Shader::Pbr));
+    m.set_shader(SET, Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m), Some(json!(Subtype::PbrAlbedo)));
     assert_eq!(resolved(&m), was);
@@ -585,7 +585,7 @@ fn leaving_advanced_skin_for_pbr_gives_the_pbr_type() {
 fn auto_reverts_too() {
     let d = tempfile::tempdir().unwrap();
     let mut m = skin_fixture(d.path());
-    m.set_shader(SET, Some(Shader::AdvancedSkin));
+    m.set_shader(SET, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     m.set_shader(SET, None);
     idle(&mut m);
@@ -599,7 +599,7 @@ fn auto_reverts_too() {
 fn a_sub_type_the_user_set_since_is_not_reverted() {
     let d = tempfile::tempdir().unwrap();
     let mut m = skin_fixture(d.path());
-    m.set_shader(SET, Some(Shader::AdvancedSkin));
+    m.set_shader(SET, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     // The user picks it by hand (the same value): it is theirs now.
     m.set_field(DIFFUSE, "subtype", json!(Subtype::SkinAlbedo));
@@ -607,7 +607,7 @@ fn a_sub_type_the_user_set_since_is_not_reverted() {
     m.set_shader(SET, None);
     idle(&mut m);
     assert_eq!(subtype(&m), Some(json!(Subtype::SkinAlbedo)));
-    m.set_shader(SET, Some(Shader::Pbr));
+    m.set_shader(SET, Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m), Some(json!(Subtype::PbrAlbedo)));
 }
@@ -617,11 +617,11 @@ fn a_sub_type_the_user_set_since_is_not_reverted() {
 fn a_pinned_diffuse_is_not_reverted() {
     let d = tempfile::tempdir().unwrap();
     let mut m = skin_fixture(d.path());
-    m.set_shader(SET, Some(Shader::AdvancedSkin));
+    m.set_shader(SET, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     m.set_slot_lock(SET, 1, true).unwrap();
     idle(&mut m);
-    m.set_shader(SET, Some(Shader::Pbr));
+    m.set_shader(SET, Some(Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(subtype(&m), Some(json!(Subtype::SkinAlbedo)));
     assert!(m.item(RFAOS).is_some());
@@ -634,7 +634,7 @@ fn a_hand_set_landscape_type_comes_back() {
     let mut m = skin_fixture(d.path());
     m.set_field(DIFFUSE, "subtype", json!(Subtype::LandscapeDiffuse));
     idle(&mut m);
-    m.set_shader(SET, Some(Shader::AdvancedSkin));
+    m.set_shader(SET, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert_eq!(subtype(&m), Some(json!(Subtype::SkinAlbedo)));
     m.set_shader(SET, None);
@@ -649,7 +649,7 @@ fn a_hand_set_plain_diffuse_is_switched_and_restored() {
     let mut m = skin_fixture(d.path());
     m.set_field(DIFFUSE, "subtype", json!(Subtype::Diffuse));
     idle(&mut m);
-    m.set_shader(SET, Some(Shader::AdvancedSkin));
+    m.set_shader(SET, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert_eq!(subtype(&m), Some(json!(Subtype::SkinAlbedo)));
     m.set_shader(SET, None);
@@ -688,7 +688,8 @@ fn an_existing_advanced_skin_set_opens_with_rfaos() {
         "the packed row's title reads RFAOS"
     );
     // DU6 does not apply again: choosing Advanced Skin once more writes no sub-type.
-    h.state_mut().set_shader(SET, Some(Shader::AdvancedSkin));
+    h.state_mut()
+        .set_shader(SET, Some(Shader::AdvancedSkin.into()));
     settle(&mut h);
     assert_eq!(texts(h.state()), before);
 }
@@ -703,7 +704,7 @@ fn a_pinned_diffuse_keeps_its_reading_under_advanced_skin() {
     assert_ne!(was, Subtype::SkinAlbedo);
     m.set_slot_lock(SET, 1, true).unwrap();
     idle(&mut m);
-    m.set_shader(SET, Some(Shader::AdvancedSkin));
+    m.set_shader(SET, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     assert_eq!(subtype(&m), None, "nothing written into a pinned slot");
     assert_eq!(resolved(&m), was);

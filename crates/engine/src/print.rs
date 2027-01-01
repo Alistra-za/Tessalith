@@ -56,7 +56,7 @@ fn job_hash(job: &ResolvedJob) -> u64 {
     hash_of(&(
         (&job.input, &job.game_path, &job.status, &job.profile),
         (&job.source, &job.pack, &job.bake, &job.cube, &job.fill),
-        job.shader.as_ref().map(|s| s.shader),
+        job.shader.as_ref().map(|s| &s.shader),
     ))
 }
 

@@ -2417,7 +2417,7 @@ fn a_mixed_set_resolves_once_as_before() {
     // Measured on main 8e41d853 before the fix.
     assert!(*pbr);
     assert_eq!(
-        shader.as_ref().map(|p| p.shader),
+        shader.as_ref().map(|p| p.shader.builtin().unwrap()),
         Some(engine::shader::Shader::Pbr)
     );
 }

@@ -20,7 +20,7 @@ use crate::pgp::settings::feature_key;
 use crate::sets_doc::IntendedKey;
 use eframe::egui;
 use engine::codes::Code;
-use engine::shader::Shader;
+use engine::shader::SetShader;
 use serde_json::json;
 use std::sync::Arc;
 
@@ -396,7 +396,7 @@ enum Act {
     /// Note NS6: the keys of the shown rows still to mark (`bulk_markable`).
     MarkMany(Arc<Vec<IntendedKey>>),
     /// Review E10: Change shader…'s pick, for the set (by id).
-    Shader(String, Shader),
+    Shader(String, SetShader),
 }
 
 /// The pill's state and where a click takes the filter: on with a set keeps the set (review M2).
@@ -524,13 +524,14 @@ fn shader_menu(
     let r = ui.add_enabled_ui(off.is_none(), |ui| {
         ui.push_id(row_id(p), |ui| {
             crate::look::menu_button_036(ui, "Change shader…", |ui| {
-                let current = crate::model::sets::views(m)
+                let views = crate::model::sets::views(m);
+                let current = views
                     .iter()
                     .find(|v| v.id == id)
-                    .and_then(|v| v.shader_choice);
+                    .and_then(|v| v.shader_choice.as_ref());
                 let mut pick = None;
                 for s in shader_options(m.target) {
-                    let on = current == Some(s);
+                    let on = current == Some(&s);
                     if ui.selectable_label(on, s.label()).clicked() {
                         ui.close();
                         pick = (!on).then_some(s);

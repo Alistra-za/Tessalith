@@ -181,7 +181,7 @@ fn opened_extra(dir: &Path, extra: &[&str], f: impl FnOnce(&mut AppModel)) -> H 
     );
     m.set_shader(
         "architecture/stone/cobble",
-        Some(engine::shader::Shader::Pbr),
+        Some(engine::shader::Shader::Pbr.into()),
     );
     assert!(m.wait_idle(Duration::from_secs(60)));
     m.set_export_folder(EXPORT.into());
@@ -1323,7 +1323,7 @@ fn mo2_popup(dir: &Path) -> Frame {
 /// A set's Material tab after giving it `shader`.
 fn material_tab(dir: &Path, set: &'static str, shader: engine::shader::Shader) -> Frame {
     let mut h = opened_with(dir, |m| {
-        m.set_shader(set, Some(shader));
+        m.set_shader(set, Some(shader.into()));
         assert!(m.wait_idle(Duration::from_secs(60)));
     });
     let r = reveal(&mut h, |h| select_set(&mut h.state_mut().model, set));
@@ -1356,7 +1356,7 @@ fn main_window(dir: &Path) -> Frame {
     );
     m.set_shader(
         "architecture/stone/cobble",
-        Some(engine::shader::Shader::Pbr),
+        Some(engine::shader::Shader::Pbr.into()),
     );
     assert!(m.wait_idle(Duration::from_secs(60)));
     // Note FB1: the header names the export folder once one is chosen for the project.

@@ -53,7 +53,7 @@ fn project(dir: &Path) -> AppModel {
     m.open_folder(dir.to_path_buf());
     idle(&mut m);
     support::choose_export(&mut m, dir.join("export"));
-    m.set_shader("m/body", Some(Shader::AdvancedSkin));
+    m.set_shader("m/body", Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     m
 }
@@ -423,7 +423,7 @@ fn a_duplicated_noise_map_fills_the_same_slot() {
         "a/wall.png",
     ];
     let mut m = support::textures_fixture(d.path(), &files, "");
-    m.set_shader("a/rock", Some(engine::shader::Shader::Landscape));
+    m.set_shader("a/rock", Some(engine::shader::Shader::Landscape.into()));
     idle(&mut m);
     let noise =
         |m: &AppModel, set: &str| view(m, set).slots.get(&SlotKind::ProjectedNoise).cloned();

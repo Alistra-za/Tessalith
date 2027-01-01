@@ -2062,33 +2062,17 @@
       ],
       "type": "string"
     },
+    "SetShader": {
+      "description": "A set's choice is saved as one plain id. Only the selected target knows which groups exist.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "type": "string"
+    },
     "Severity": {
       "enum": [
         "info",
         "warning",
         "blocking",
         "error"
-      ],
-      "type": "string"
-    },
-    "Shader": {
-      "description": "A Skyrim shader a texture set is made for (spec §3).",
-      "enum": [
-        "pbr",
-        "pbr_grass",
-        "pbr_landscape",
-        "advanced_skin",
-        "default",
-        "envmap",
-        "complex_material",
-        "glow",
-        "parallax",
-        "skin",
-        "hair",
-        "eye",
-        "multilayer",
-        "landscape",
-        "complex_grass"
       ],
       "type": "string"
     },
@@ -2103,12 +2087,12 @@
           "$ref": "#/$defs/ShaderOrigin"
         },
         "shader": {
-          "$ref": "#/$defs/Shader"
+          "$ref": "#/$defs/SetShader"
         },
         "wanted": {
           "anyOf": [
             {
-              "$ref": "#/$defs/Shader"
+              "$ref": "#/$defs/SetShader"
             },
             {
               "type": "null"

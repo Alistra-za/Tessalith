@@ -357,7 +357,7 @@ fn own_normal(jobs: &[ResolvedJob], owner: &[usize], receiver: &[usize]) -> Opti
         .iter()
         .find_map(|&i| jobs[i].shader.as_ref())
         .filter(|p| p.bakes_any_tangent())
-        .map(|p| p.shader);
+        .and_then(|p| p.shader.builtin());
     let types: &[Subtype] = match shader {
         Some(crate::shader::Shader::AdvancedSkin) => &[PbrNormal, Normal],
         Some(_) => &[PbrNormal, Normal, LandscapeNormal],

@@ -301,7 +301,7 @@ fn every_subtype_combo_offers_complex_grass_only_in_a_grass_context() {
     assert!(!lists(&plain), "a plain texture under textures/");
     let mut grass_set = plain.clone();
     grass_set.shader = Some(ShaderPick {
-        shader: Shader::ComplexGrass,
+        shader: Shader::ComplexGrass.into(),
         provenance: ShaderOrigin::Set,
         wanted: None,
     });

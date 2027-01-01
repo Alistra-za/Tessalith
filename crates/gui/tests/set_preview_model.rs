@@ -760,7 +760,7 @@ fn a_shader_pick_leaves_the_a1_route_and_the_member() {
     enc.sync(&m, vec![normal(&m)], Instant::now(), true);
     settle(&mut enc, &m);
     let first = enc.members[&SlotKind::Normal].state.shown().unwrap().id;
-    m.set_shader(SET, Some(Shader::Landscape));
+    m.set_shader(SET, Some(Shader::Landscape.into()));
     assert!(!m.partial_pending, "a set edit sends no partial");
     // The pick makes the diffuse `landscape_diffuse` (Note PW), which moves the set out of `textures\pbr`: the PBR type
     // back by hand leaves the pick as the one change.
@@ -2891,7 +2891,7 @@ fn only_plain_stand_ins_for_two_channel_sets_need_blue_supplied() {
                     "arch/wall_n.png"
                 }
                 "advanced skin" => {
-                    m.set_shader("arch/wall", Some(Shader::AdvancedSkin));
+                    m.set_shader("arch/wall", Some(Shader::AdvancedSkin.into()));
                     "arch/wall_n.png"
                 }
                 _ => "arch/wall_n.png",
@@ -2947,7 +2947,10 @@ fn render_two_channel_set_normals() {
         let d = tempfile::tempdir().unwrap();
         let mut m = tilted_pair(d.path(), format);
         if skin {
-            m.set_shader("arch/wall", Some(engine::shader::Shader::AdvancedSkin));
+            m.set_shader(
+                "arch/wall",
+                Some(engine::shader::Shader::AdvancedSkin.into()),
+            );
             idle_for(&mut m);
         }
         select(&mut m, "arch/wall");
@@ -3062,7 +3065,7 @@ fn a_regular_set_reads_the_stored_blue_of_a_borrowed_pbr_normal() {
         "arch/wall.png",
         sdc_gui::model::Answer::Subtype(Subtype::Diffuse),
     );
-    m.set_shader("arch/wall", Some(Shader::Default));
+    m.set_shader("arch/wall", Some(Shader::Default.into()));
     m.edit_docs("t", None, true, |_, s| {
         s.set_borrow("arch/wall", 2, Some("arch/leaf"))
     });
@@ -3205,7 +3208,10 @@ fn a_format_change_drops_and_restores_the_rebuilt_copies() {
     for fast in [true, false] {
         let d = tempfile::tempdir().unwrap();
         let mut m = tilted_pair(d.path(), Format::Bc5);
-        m.set_shader("arch/wall", Some(engine::shader::Shader::AdvancedSkin));
+        m.set_shader(
+            "arch/wall",
+            Some(engine::shader::Shader::AdvancedSkin.into()),
+        );
         idle_for(&mut m);
         select(&mut m, "arch/wall");
         let mut s = SetPreview::from_settings(None);
@@ -3389,7 +3395,7 @@ fn an_edit_that_flips_data_alpha_moves_the_members_route_and_bytes() {
     .save(dir.join("wall_rmaos.png"))
     .unwrap();
     let mut m = opened_as_the_app(d.path().join("textures"), d.path().join("export"));
-    m.set_shader("test/wall", Some(engine::shader::Shader::Pbr));
+    m.set_shader("test/wall", Some(engine::shader::Shader::Pbr.into()));
     for (field, value) in [
         ("subtype", "rmaos"),
         ("encoder.effort", "max"),

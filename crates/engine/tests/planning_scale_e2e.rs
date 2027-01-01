@@ -59,7 +59,8 @@ fn a_whole_batch_plans_without_a_scan_or_an_index_per_set() {
     for i in 0..20 {
         let id = format!("dir/s{i:04}");
         assert!(!engine::sets::set_key(&probe, &id).is_empty());
-        req.set_shaders.insert(id, engine::shader::Shader::Default);
+        req.set_shaders
+            .insert(id, engine::shader::Shader::Default.into());
     }
     let session = Session::new().unwrap();
     let reporter = Reporter::new(Arc::new(VecSink::default()), "t");

@@ -46,7 +46,7 @@ fn word(st: Subtype) -> String {
 /// The shader the user chose for the set, as the sets document holds it now: the last plan's pick (`view.shader`)
 /// lags a pick until the plan it starts lands. The one read of "which shader did the user choose".
 pub(super) fn explicit_pick(v: &super::sets::SetView) -> Option<Shader> {
-    v.shader_choice
+    v.shader_choice.as_ref().and_then(|s| s.builtin())
 }
 
 /// N-17: the key has no `alpha.policy`, or only the `data` the share step wrote (a listed `auto_data` key still at

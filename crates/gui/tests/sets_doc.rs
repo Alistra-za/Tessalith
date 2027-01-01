@@ -359,14 +359,14 @@ fn shader_is_reserved_not_a_json_setting() {
     use engine::shader::Shader;
     let d = tempfile::tempdir().unwrap();
     let mut s = sdc_gui::sets_doc::SetsDoc::open(d.path());
-    s.set_shader("landscape/leaf", Some(Shader::Hair));
+    s.set_shader("landscape/leaf", Some(Shader::Hair.into()));
     let e = s
         .entries()
         .iter()
         .find(|&e| e.id == "landscape/leaf")
         .cloned()
         .unwrap();
-    assert_eq!(e.shader, Some(Shader::Hair));
+    assert_eq!(e.shader, Some(Shader::Hair.into()));
     assert!(!e.settings.contains_key("shader"), "{:?}", e.settings);
     assert!(s.text().contains("shader = \"hair\""), "{}", s.text());
     s.set_shader("landscape/leaf", None);
@@ -389,7 +389,7 @@ fn set_shader_is_a_no_op_while_read_only() {
     let (d, mut s) = doc(Some("[[sets]\nid = "));
     assert!(s.read_only());
     let before = s.text();
-    s.set_shader("landscape/leaf", Some(Shader::Hair));
+    s.set_shader("landscape/leaf", Some(Shader::Hair.into()));
     s.set_shader("landscape/leaf", None);
     assert_eq!(s.text(), before);
     assert!(!s.is_dirty());
@@ -400,19 +400,37 @@ fn set_shader_is_a_no_op_while_read_only() {
 }
 
 #[test]
-fn an_unknown_shader_id_reads_as_none_and_survives_a_save() {
+fn an_unknown_shader_id_survives_reading_and_a_save() {
     let (d, mut s) = doc(Some(
         "[[sets]]\nid = \"landscape/leaf\"\nshader = \"toon\"\n",
     ));
     assert!(!s.read_only());
     let e = s.entries().iter().next().cloned().unwrap();
-    assert_eq!(e.shader, None);
+    assert_eq!(serde_json::to_value(&e.shader).unwrap(), "toon");
     assert!(!e.settings.contains_key("shader"), "{:?}", e.settings);
     s.set_value("landscape/leaf", "hair", Some(json!(true)));
     s.save(false).unwrap();
     let text = std::fs::read_to_string(d.path().join("sdc-project.toml")).unwrap();
     assert!(text.contains("shader = \"toon\""), "{text}");
     assert!(text.contains("hair = true"), "{text}");
+}
+
+#[test]
+fn an_unknown_shader_holds_export_after_the_target_is_known() {
+    let d = tempfile::tempdir().unwrap();
+    let project = "# keep\n[[sets]]\nid='textures/a/wall'\nshader = 'toon' # mine\n";
+    let root = crate::command_check::small(d.path(), "target='vanilla'", project);
+    let m = crate::export_mode::window(&root);
+    let reason = m.export_hold().unwrap();
+    assert!(
+        reason.contains("toon") && reason.contains("vanilla"),
+        "{reason}"
+    );
+    assert_eq!(m.plan_exit_code, Some(2));
+    assert_eq!(
+        std::fs::read_to_string(root.join("sdc-project.toml")).unwrap(),
+        project
+    );
 }
 
 /// AG100: a file moved back into the set that removed it lifts the remove (an `add` beside it would leave it out).
@@ -531,10 +549,10 @@ fn the_split_remove_is_sorted_image_only_and_has_no_duplicates() {
 #[test]
 fn an_equal_shader_write_leaves_the_sets_document_clean() {
     let (_d, mut s) = doc(None);
-    s.set_shader("a/one", Some(engine::shader::Shader::Default));
+    s.set_shader("a/one", Some(engine::shader::Shader::Default.into()));
     assert!(s.is_dirty());
     s.save(false).unwrap();
-    s.set_shader("a/one", Some(engine::shader::Shader::Default));
+    s.set_shader("a/one", Some(engine::shader::Shader::Default.into()));
     assert!(!s.is_dirty(), "an equal write");
     s.set_shader("a/one", None);
     assert!(s.is_dirty(), "a change still dirties");
@@ -545,10 +563,10 @@ fn an_equal_shader_write_leaves_the_sets_document_clean() {
 fn an_equal_shader_write_keeps_the_text_byte_identical() {
     let (_d, mut s) = doc(Some("[[sets]]\nid = \"a/one\"\nshader = \"pbr\" # keep\n"));
     let before = s.text();
-    s.set_shader("a/one", Some(engine::shader::Shader::Pbr));
+    s.set_shader("a/one", Some(engine::shader::Shader::Pbr.into()));
     assert_eq!(s.text(), before);
     assert!(!s.is_dirty());
-    s.set_shader("a/one", Some(engine::shader::Shader::Parallax));
+    s.set_shader("a/one", Some(engine::shader::Shader::Parallax.into()));
     assert!(s.text().contains("shader = \"parallax\""), "{}", s.text());
     assert!(s.is_dirty(), "a different shader still writes");
 }
@@ -589,20 +607,20 @@ fn a_shared_add_key_is_kept_when_a_dds_sibling_exists() {
 #[test]
 fn restore_keeping_json_sha_back_to_the_saved_text_is_clean() {
     let (_d, mut s) = doc(Some("[[sets]]\nid = \"a/one\"\n"));
-    s.set_shader("a/one", Some(engine::shader::Shader::Parallax));
+    s.set_shader("a/one", Some(engine::shader::Shader::Parallax.into()));
     let step = s.text();
     s.save(false).unwrap();
     s.set_last_json_sha256("aa").unwrap();
     s.save(false).unwrap();
     assert!(!s.is_dirty());
-    s.set_shader("a/one", Some(engine::shader::Shader::Pbr));
+    s.set_shader("a/one", Some(engine::shader::Shader::Pbr.into()));
     assert!(s.is_dirty());
     // The step before the export has no hash; the live one is kept, which gives the saved text again.
     s.restore_keeping_json_sha(&step);
     assert_eq!(s.last_json_sha256().as_deref(), Some("aa"));
     assert!(!s.is_dirty(), "the text equals the saved text");
     // Redo to the edited text is dirty again.
-    s.set_shader("a/one", Some(engine::shader::Shader::Pbr));
+    s.set_shader("a/one", Some(engine::shader::Shader::Pbr.into()));
     assert!(s.is_dirty());
 }
 
@@ -1254,7 +1272,7 @@ fn auto_leaves_the_comments_of_the_last_record() {
     )
     .unwrap();
     let mut m = support::opened_as_the_app(root.clone(), d.path().join("export"));
-    m.set_shader("m/rock", Some(Shader::Glow));
+    m.set_shader("m/rock", Some(Shader::Glow.into()));
     support::idle(&mut m);
     m.save().unwrap();
     let file = root.join("sdc-project.toml");

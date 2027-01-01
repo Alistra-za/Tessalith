@@ -30,7 +30,7 @@ fn file(m: &AppModel, k: &str, f: &str) -> Option<serde_json::Value> {
 pub(crate) fn model(dir: &Path, shader: Option<Shader>, keep: bool) -> AppModel {
     let mut m = pbr_opened(dir);
     if let Some(s) = shader {
-        m.set_shader("landscape/rock01", Some(s));
+        m.set_shader("landscape/rock01", Some(s.into()));
         idle_long(&mut m);
     }
     if keep {
@@ -165,7 +165,7 @@ fn plain_normal(dir: &Path, shader: Shader, alpha: bool) -> AppModel {
         m.replan();
         idle_long(&mut m);
     }
-    m.set_shader(LENDER, Some(shader));
+    m.set_shader(LENDER, Some(shader.into()));
     idle_long(&mut m);
     m.decide(N, Answer::Subtype(Subtype::Normal));
     idle_long(&mut m);
@@ -310,7 +310,7 @@ fn a_two_channel_pick_waits_for_the_plan() {
         .clone();
     m.select_set(&set);
     m.hold_plan_results = true;
-    m.set_shader(LENDER, Some(Shader::Default));
+    m.set_shader(LENDER, Some(Shader::Default.into()));
     assert!(m.plan_wait());
     let text = m.project.as_ref().unwrap().text();
     m.set_format(N, Format::Bc5, ColorTag::Unorm);
@@ -353,7 +353,7 @@ fn a_two_channel_pick_waits_after_a_failed_plan() {
     let mut m = plain_normal(d.path(), Shader::AdvancedSkin, false);
     assert_eq!(m.retype_for(N), Retype::Yes);
     m.hold_plan_results = true;
-    m.set_shader(LENDER, Some(Shader::Default));
+    m.set_shader(LENDER, Some(Shader::Default.into()));
     m.handle_held(WorkerMsg::Planned {
         generation: m.generation(),
         result: Err(PlanFailure {
@@ -709,7 +709,7 @@ pub(crate) fn lend_to(m: &mut AppModel, shader: Shader, share: bool) {
     m.decide(LEAF, Answer::Subtype(Subtype::Diffuse));
     m.decide(LEAF, Answer::Alpha(AlphaPolicy::Cutout));
     idle_long(m);
-    m.set_shader(BORROWER, Some(shader));
+    m.set_shader(BORROWER, Some(shader.into()));
     idle_long(m);
     if share {
         m.edit_docs("Borrow the normal", None, true, |_, s| {
@@ -718,7 +718,11 @@ pub(crate) fn lend_to(m: &mut AppModel, shader: Shader, share: bool) {
         idle_long(m);
     }
     let pick = m.item(LEAF).unwrap().job.as_ref().unwrap().shader.as_ref();
-    assert_eq!(pick.map(|p| p.shader), Some(shader), "the borrower's pick");
+    assert_eq!(
+        pick.and_then(|p| p.shader.builtin()),
+        Some(shader),
+        "the borrower's pick"
+    );
 }
 
 /// The item the leaf set's Normal slot borrows, if any.
@@ -950,7 +954,7 @@ fn a_picked_bc7_is_stored_and_kept_wherever_it_is_picked() {
     let d = tempfile::tempdir().unwrap();
     let mut m = two_normals(d.path(), Shader::Pbr, false);
     // BC5 by default wherever the fixture's files lie.
-    m.set_shader(LENDER, Some(Shader::AdvancedSkin));
+    m.set_shader(LENDER, Some(Shader::AdvancedSkin.into()));
     idle_long(&mut m);
     let reopen = |m: &mut AppModel| {
         m.save().unwrap();
@@ -1014,7 +1018,7 @@ fn a_picked_bc7_is_stored_and_kept_wherever_it_is_picked() {
 /// An Advanced Skin lender, whose normals are BC5 by default at any path.
 fn skin_normals(dir: &Path) -> AppModel {
     let mut m = two_normals(dir, Shader::AdvancedSkin, false);
-    m.set_shader(LENDER, Some(Shader::AdvancedSkin));
+    m.set_shader(LENDER, Some(Shader::AdvancedSkin.into()));
     idle_long(&mut m);
     // `two_normals` chose BC5; the default is what is under test.
     for k in [N, SECOND] {
@@ -1055,7 +1059,7 @@ fn clicking_the_shown_format_stores_it() {
     assert_eq!(file(m, N, "format"), None, "undone");
     m.redo();
     idle_long(m);
-    m.set_shader(LENDER, Some(Shader::Default));
+    m.set_shader(LENDER, Some(Shader::Default.into()));
     idle_long(m);
     m.save().unwrap();
     m.reload_documents();

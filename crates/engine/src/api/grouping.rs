@@ -12,7 +12,7 @@ use crate::overrides::{FileScopes, GlobHits, Scope, SetOverride};
 use crate::pack;
 use crate::policy::*;
 use crate::presets::*;
-use crate::shader::Shader;
+use crate::shader::{SetShader, Shader};
 use crate::suggest::{is_pbr_set, SuggestContext};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -38,7 +38,7 @@ pub(crate) struct Grouping {
     pub(crate) grouped: Vec<TextureSet>,
     pub(crate) joined: Vec<TextureSet>,
     pub(crate) sets: Vec<TextureSet>,
-    pub(crate) explicit: BTreeMap<String, Shader>,
+    pub(crate) explicit: BTreeMap<String, SetShader>,
     pub(super) stale_shaders: Vec<String>,
     pub(crate) stale: Vec<crate::sets::StaleEdit>,
 }
@@ -401,7 +401,7 @@ pub(crate) fn join_members(
     aliases: &BTreeMap<String, String>,
     ctx: &ResolveCtx,
     hand: &[Option<crate::helper::HelperRole>],
-    explicit: &BTreeMap<String, Shader>,
+    explicit: &BTreeMap<String, SetShader>,
 ) {
     // Note DY: a hand-set helper with no recognised suffix (`x_mask`) joins set `x` when it exists.
     crate::group::join_helpers(sets, files, aliases, |i| {
@@ -431,7 +431,7 @@ pub(crate) fn join_members(
 pub(super) fn detail_host<'a>(
     ctx: &'a ResolveCtx<'a>,
     files: &'a [InputFile],
-    explicit: &'a BTreeMap<String, Shader>,
+    explicit: &'a BTreeMap<String, SetShader>,
 ) -> impl Fn(&TextureSet) -> bool + 'a {
     move |s| {
         let first = s.members.first().map(|&i| &files[i]);
@@ -439,7 +439,7 @@ pub(super) fn detail_host<'a>(
             (ctx.target == Target::Cs && pack::plan::set_is_advanced_skin(ctx, s, f))
                 || crate::suggest::landscape_path(&f.game_path)
         }) || matches!(
-            explicit.get(&s.key),
+            explicit.get(&s.key).and_then(SetShader::builtin),
             Some(Shader::Landscape | Shader::PbrLandscape)
         )
     }
@@ -519,7 +519,7 @@ const SHADER_INDEX_FROM: usize = 8;
 pub(crate) fn explicit_shaders(
     req: &BatchRequest,
     sets: &[TextureSet],
-) -> (BTreeMap<String, Shader>, Vec<String>) {
+) -> (BTreeMap<String, SetShader>, Vec<String>) {
     match_shaders(
         &req.output_root,
         sets.iter().map(|s| &s.key),
@@ -532,16 +532,12 @@ pub(crate) fn explicit_shaders(
 pub fn match_shaders<'a>(
     root: &Path,
     keys: impl ExactSizeIterator<Item = &'a String> + Clone,
-    saved: &BTreeMap<String, Shader>,
+    saved: &BTreeMap<String, SetShader>,
     overrides: &[SetOverride],
-) -> (BTreeMap<String, Shader>, Vec<String>) {
-    let gui = saved.iter().map(|(k, s)| (k, *s, false));
+) -> (BTreeMap<String, SetShader>, Vec<String>) {
+    let gui = saved.iter().map(|(k, s)| (k, s.clone(), false));
     let cli = overrides.iter().filter_map(|o| match &o.scope {
-        Scope::Set(id) => Some((
-            id,
-            serde_json::from_value::<Shader>(o.value.clone()).ok()?,
-            true,
-        )),
+        Scope::Set(id) => Some((id, o.value.as_str()?.parse::<SetShader>().ok()?, true)),
         _ => None,
     });
     let choices: Vec<_> = gui.chain(cli).collect();
@@ -568,7 +564,7 @@ pub fn match_shaders<'a>(
         let folded = crate::sets::fold_id(id);
         if let Some(by_id) = &by_id {
             for &key in by_id.get(&folded).into_iter().flatten() {
-                out.insert(key.clone(), shader);
+                out.insert(key.clone(), shader.clone());
                 hit = true;
             }
         } else {
@@ -576,7 +572,7 @@ pub fn match_shaders<'a>(
                 visit!(ExplicitShaders, 1);
                 let own = crate::sets::fold_id(&crate::sets::set_id(root, key));
                 if own == folded {
-                    out.insert(key.clone(), shader);
+                    out.insert(key.clone(), shader.clone());
                     hit = true;
                 }
             }
@@ -585,7 +581,7 @@ pub fn match_shaders<'a>(
             let tail = format!("/{}", crate::sets::fold_id(id));
             visit!(ExplicitShaders, keys.len());
             for key in keys.clone().filter(|k| k.ends_with(&tail)) {
-                out.insert(key.clone(), shader);
+                out.insert(key.clone(), shader.clone());
                 hit = true;
             }
         }
@@ -606,7 +602,7 @@ pub fn match_shaders<'a>(
 pub(crate) fn pre_edit_shaders(
     req: &BatchRequest,
     sets: &[TextureSet],
-) -> BTreeMap<String, Shader> {
+) -> BTreeMap<String, SetShader> {
     let (mut out, _) = explicit_shaders(req, sets);
     let root = &req.output_root;
     let renames: Vec<_> = req
@@ -639,8 +635,8 @@ pub(crate) fn pre_edit_shaders(
                 shares: vec![],
             };
             let (found, _) = explicit_shaders(req, std::slice::from_ref(&renamed));
-            if let Some(&shader) = found.get(&renamed.key) {
-                out.insert(s.key.clone(), shader);
+            if let Some(shader) = found.get(&renamed.key) {
+                out.insert(s.key.clone(), shader.clone());
             }
         }
     }
@@ -782,14 +778,10 @@ mod tests {
     fn scanning_explicit_shaders(
         req: &BatchRequest,
         sets: &[TextureSet],
-    ) -> (BTreeMap<String, Shader>, Vec<String>) {
-        let gui = req.set_shaders.iter().map(|(k, s)| (k, *s, false));
+    ) -> (BTreeMap<String, SetShader>, Vec<String>) {
+        let gui = req.set_shaders.iter().map(|(k, s)| (k, s.clone(), false));
         let cli = req.overrides.iter().filter_map(|o| match &o.scope {
-            Scope::Set(id) => Some((
-                id,
-                serde_json::from_value::<Shader>(o.value.clone()).ok()?,
-                true,
-            )),
+            Scope::Set(id) => Some((id, o.value.as_str()?.parse::<SetShader>().ok()?, true)),
             _ => None,
         });
         let mut out = BTreeMap::new();
@@ -801,7 +793,7 @@ mod tests {
                 if crate::sets::same_id(&crate::sets::set_id(&req.output_root, &s.key), id)
                     || (tail_match && !id.contains('/') && s.key.ends_with(&tail))
                 {
-                    out.insert(s.key.clone(), shader);
+                    out.insert(s.key.clone(), shader.clone());
                     hit = true;
                 }
             }
@@ -814,7 +806,10 @@ mod tests {
 
     fn shader_req(gui: &[(&str, Shader)], cli: &[&str]) -> BatchRequest {
         let mut req = BatchRequest::new(vec![], PathBuf::from("out"), Target::Cs);
-        req.set_shaders = gui.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+        req.set_shaders = gui
+            .iter()
+            .map(|(k, s)| (k.to_string(), (*s).into()))
+            .collect();
         req.overrides = cli
             .iter()
             .map(|s| crate::overrides::parse_set(s).unwrap())

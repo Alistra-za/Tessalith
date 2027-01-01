@@ -34,7 +34,10 @@ fn plan_with(
     req.recursive = true;
     req.accept = AcceptSuggestions::High;
     req.overrides = sets.iter().map(|s| parse_set(s).unwrap()).collect();
-    req.set_shaders = gui.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+    req.set_shaders = gui
+        .iter()
+        .map(|(k, s)| (k.to_string(), (*s).into()))
+        .collect();
     req.mesh_shaders = mesh
         .iter()
         .map(|(k, v)| (k.to_string(), v.clone()))
@@ -68,15 +71,35 @@ fn set_scope_parses_and_rejects_misuse() {
     let o = parse_set("set:textures/a/wall.v2.shader=hair").unwrap();
     assert_eq!(o.scope, Scope::Set("textures/a/wall.v2".into()));
     assert_eq!(o.field, "shader");
-    assert!(parse_set("set:wall.shader=nope")
-        .unwrap_err()
-        .contains("unknown shader"));
-    assert!(parse_set("set:wall.shader=auto").is_err());
+    for id in ["nope", "auto", "detail-1", "inf", "nan", "true"] {
+        let flag = format!("set:wall.shader={id}");
+        let choice = parse_set(&flag).unwrap();
+        assert_eq!(choice.value, id);
+        let mut req = BatchRequest::new(vec![], "out".into(), Target::Cs);
+        req.overrides.push(choice);
+        let Err(err) = Engine::new().unwrap().preflight(&req) else {
+            panic!("{flag}")
+        };
+        let why = err.to_string();
+        for word in ["unknown shader", id, "cs", "hair", "pbr"] {
+            assert!(why.contains(word), "{why}");
+        }
+    }
     assert!(parse_set("set:wall.format=bc7")
         .unwrap_err()
         .contains("only `shader`"));
     assert!(parse_set("shader=hair").is_err());
     assert!(parse_set("file:*.png.shader=hair").is_err());
+}
+
+#[test]
+fn shader_picks_keep_plain_ids_in_both_fields() {
+    use engine::shader::ShaderPick;
+    for id in Shader::ALL.iter().map(|s| s.id()).chain(["detail-1"]) {
+        let text = serde_json::json!({"shader":id,"provenance":"set","wanted":id});
+        let pick: ShaderPick = serde_json::from_value(text.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&pick).unwrap(), text);
+    }
 }
 
 #[test]
@@ -86,7 +109,10 @@ fn auto_pick_is_reported_on_the_set() {
     let (p, ev) = plan(d.path(), Target::Vanilla, &[], &[]);
     let pick = p.shaders.values().next().unwrap();
     assert_eq!(
-        (pick.shader, pick.provenance.to_string().as_str()),
+        (
+            pick.shader.builtin().unwrap(),
+            pick.provenance.to_string().as_str()
+        ),
         (Shader::Default, "auto:default")
     );
     let EventKind::SetResolved {
@@ -143,7 +169,11 @@ fn unavailable_falls_back_with_a_warning() {
     );
     let pick = p.shaders.values().next().unwrap();
     assert_eq!(
-        (pick.shader, &pick.provenance, pick.wanted),
+        (
+            pick.shader.builtin().unwrap(),
+            &pick.provenance,
+            pick.wanted.as_ref().and_then(|s| s.builtin())
+        ),
         (Shader::Default, &ShaderOrigin::Fallback, Some(Shader::Pbr))
     );
     let EventKind::SetResolved { warnings, .. } = set_event(&ev, "textures/a/wall") else {
@@ -228,7 +258,10 @@ fn meshes_pick_the_shader_unless_a_patchable_map_a_pbr_member_or_a_choice_says_o
     let (p, ev) = plan_with(d.path(), Target::Vanilla, &[], &[], &hair);
     let pick = p.shaders.values().next().unwrap();
     assert_eq!(
-        (pick.shader, pick.provenance.to_string().as_str()),
+        (
+            pick.shader.builtin().unwrap(),
+            pick.provenance.to_string().as_str()
+        ),
         (Shader::Hair, "auto:mesh")
     );
     let EventKind::SetResolved { warnings, .. } = set_event(&ev, "textures/a/wall") else {
@@ -566,6 +599,7 @@ fn a_bare_gui_id_names_only_its_own_set() {
             .unwrap()
             .1
             .shader
+            .clone()
     };
     assert_eq!(shader("/sub/wall"), Shader::Default);
     assert_eq!(shader("out/wall"), Shader::Glow);
@@ -582,7 +616,10 @@ fn landscape_is_auto_picked_by_its_folder_or_a_landscape_path_component() {
         let (p, ev) = plan(d.path(), Target::Vanilla, &[], &[]);
         let pick = p.shaders.values().next().unwrap();
         assert_eq!(
-            (pick.shader, pick.provenance.to_string().as_str()),
+            (
+                pick.shader.builtin().unwrap(),
+                pick.provenance.to_string().as_str()
+            ),
             (Shader::Landscape, "auto:landscape"),
             "{base}"
         );
@@ -735,7 +772,11 @@ fn pbr_landscape_is_auto_picked_and_resolves_like_pbr_but_its_n() {
     };
     let pick = |p: &Plan| {
         let s = p.shaders.values().next().unwrap();
-        (s.shader, s.provenance.to_string(), s.wanted)
+        (
+            s.shader.builtin().unwrap(),
+            s.provenance.to_string(),
+            s.wanted.as_ref().map(|s| s.builtin().unwrap()),
+        )
     };
     for (base, id, txst) in [
         ("textures/landscape/rock", "textures/landscape/rock", false),
@@ -750,7 +791,10 @@ fn pbr_landscape_is_auto_picked_and_resolves_like_pbr_but_its_n() {
                 BatchRequest::new(vec![d.path().join("in")], d.path().join("out"), Target::Cs);
             req.recursive = true;
             req.accept = AcceptSuggestions::High;
-            req.set_shaders = gui.iter().map(|(k, s)| (k.to_string(), *s)).collect();
+            req.set_shaders = gui
+                .iter()
+                .map(|(k, s)| (k.to_string(), (*s).into()))
+                .collect();
             if txst {
                 req.cs_txst_sets = [id.to_string()].into();
             }
@@ -801,7 +845,10 @@ fn pbr_landscape_is_auto_picked_and_resolves_like_pbr_but_its_n() {
     put_rgb(d.path(), "textures/landscape/rock.png", [110, 90, 70]);
     put_rgb(d.path(), "textures/landscape/rock_rmaos.png", [128, 0, 255]);
     let (p, _) = plan(d.path(), Target::Vanilla, &[], &[]);
-    assert_eq!(p.shaders.values().next().unwrap().wanted, Some(Shader::Pbr));
+    assert_eq!(
+        p.shaders.values().next().unwrap().wanted,
+        Some(Shader::Pbr.into())
+    );
 }
 
 fn put_dds(dir: &Path, rel: &str) {

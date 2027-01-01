@@ -84,7 +84,9 @@ impl Engine {
 
         let explicit = &p.explicit;
         for set in &mut sets {
-            let complex = explicit.get(&set.key) == Some(&Shader::ComplexMaterial);
+            let complex = explicit
+                .get(&set.key)
+                .is_some_and(|s| *s == Shader::ComplexMaterial);
             let skin_fuzz = skin_fuzz(&ctx, set, files);
             predict_suffixes(set, skin_fuzz, target, complex, files, typed, hand);
         }
@@ -492,7 +494,7 @@ impl Engine {
                     s,
                     files,
                     &index,
-                    explicit.get(&s.key).copied(),
+                    explicit.get(&s.key).and_then(|s| s.builtin()),
                     &req.mesh_shaders,
                     &req.gras_all_diffuses,
                     &p.own_names,
@@ -518,7 +520,7 @@ impl Engine {
                 picks.insert(
                     s.key.clone(),
                     ShaderPick {
-                        shader: crate::shader::Shader::PbrLandscape,
+                        shader: crate::shader::Shader::PbrLandscape.into(),
                         provenance: crate::shader::ShaderOrigin::Derived,
                         wanted: None,
                     },
@@ -542,9 +544,12 @@ impl Engine {
             files,
             registry.alias_table(),
             |s| {
-                picks
-                    .get(&s.key)
-                    .is_some_and(|p| matches!(p.shader, Shader::Landscape | Shader::PbrLandscape))
+                picks.get(&s.key).is_some_and(|p| {
+                    matches!(
+                        p.shader.builtin(),
+                        Some(Shader::Landscape | Shader::PbrLandscape)
+                    )
+                })
             },
             |f| f.kind != InputKind::Dds || reencodes(&ctx, f),
         );
@@ -1924,7 +1929,10 @@ impl Engine {
                     );
                     warnings.extend(crate::shader::check_maps(p, target, &maps));
                     let reads_fuzz = || {
-                        let spec = p.shader.spec_for(target);
+                        let Some(shader) = p.shader.builtin() else {
+                            return false;
+                        };
+                        let spec = shader.spec_for(target);
                         spec.required
                             .iter()
                             .chain(spec.optional)

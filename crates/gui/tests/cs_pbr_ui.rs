@@ -47,7 +47,7 @@ fn a_draw_keeps_an_out_of_range_template_value() {
     let d = tempfile::tempdir().unwrap();
     let mut model = pbr_opened(d.path());
     let id = "landscape/rock01";
-    model.set_shader(id, Some(engine::shader::Shader::Pbr));
+    model.set_shader(id, Some(engine::shader::Shader::Pbr.into()));
     model.add_cs_block(id, Kind::Txst);
     model
         .apply_cs_template(id, Kind::Txst, "LandscapeMountainSlab")
@@ -85,7 +85,7 @@ fn the_section_shows_the_block_template_refusals_and_checks() {
     let mut model = pbr_opened(d.path());
     let id = "landscape/rock01";
     // The fixture is a PBR landscape set (Note BM); as plain PBR it keeps the Advanced records panel.
-    model.set_shader(id, Some(engine::shader::Shader::Pbr));
+    model.set_shader(id, Some(engine::shader::Shader::Pbr.into()));
     model.add_cs_block(id, Kind::Txst);
     model
         .apply_cs_template(id, Kind::Txst, "LandscapeMountainSlab")
@@ -130,7 +130,7 @@ fn a_cs_pbr_number_box_writes_only_a_typed_number() {
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened(d.path());
     let id = "landscape/rock01";
-    m.set_shader(id, Some(engine::shader::Shader::Pbr));
+    m.set_shader(id, Some(engine::shader::Shader::Pbr.into()));
     m.add_cs_block(id, Kind::Txst);
     for (k, v) in [
         ("roughnessScale", serde_json::json!(0.123456789)),

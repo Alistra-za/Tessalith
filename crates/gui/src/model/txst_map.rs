@@ -582,7 +582,7 @@ fn written_outputs<'a>(m: &'a AppModel, views: &'a [SetView]) -> HashMap<String,
                     short: &v.short,
                     item,
                     kind: slot_of(it),
-                    shader: v.shader.as_ref().map(|p| p.shader),
+                    shader: v.shader.as_ref().and_then(|p| p.shader.builtin()),
                 });
             }
         }
@@ -714,7 +714,7 @@ fn set_links(
                                 short: &from.short,
                                 item: &it.key,
                                 kind: slot_of(it),
-                                shader: from.shader.as_ref().map(|p| p.shader),
+                                shader: from.shader.as_ref().and_then(|p| p.shader.builtin()),
                             })
                         }
                         Some(Err(why)) => {

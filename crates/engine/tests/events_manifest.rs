@@ -34,9 +34,9 @@ fn record(
         bc1_model: Some(engine::manifest::BC1_ENCODE_ID.into()),
         rdo: None,
         shader: Some(ShaderPick {
-            shader: Shader::Default,
+            shader: Shader::Default.into(),
             provenance: ShaderOrigin::Fallback,
-            wanted: Some(Shader::Pbr),
+            wanted: Some(Shader::Pbr.into()),
         }),
         output_stamp: None,
         output_sha256: None,

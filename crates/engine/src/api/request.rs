@@ -8,7 +8,7 @@ use crate::ev_scope::EvScope;
 use crate::overrides::SetOverride;
 use crate::policy::*;
 use crate::presets::*;
-use crate::shader::{MeshAlpha, Shader};
+use crate::shader::{MeshAlpha, SetShader, Shader};
 use crate::target_file::{Chosen, CommandTargets, TargetId, TargetProblem};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -165,7 +165,7 @@ pub struct BatchRequest {
     pub blue_read_normals: BTreeMap<PathBuf, Option<String>>,
     /// GUI (M6, DECISIONS Note S-shader-2): set id → explicit shader. Empty for the CLI; `--set set:<id>.shader`
     /// beats it.
-    pub set_shaders: BTreeMap<String, Shader>,
+    pub set_shaders: BTreeMap<String, SetShader>,
     /// GUI (Note DW): `[files]` keys of the files in a pinned slot of their own set. A set whose diffuse member is
     /// listed gets no Advanced Skin reading from its chosen shader (Note DV1). Empty for the CLI.
     pub pinned_files: BTreeSet<String>,

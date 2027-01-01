@@ -67,7 +67,7 @@ fn landscape_set_shows_noise_and_detail_slots() {
     assert!(new.iter().all(|k| k.slot_number().is_none()));
     // Two cards of their own (not one card with a clash), after the PGPatcher slots.
     let pick = ShaderPick {
-        shader: Shader::PbrLandscape,
+        shader: Shader::PbrLandscape.into(),
         provenance: ShaderOrigin::Fallback,
         wanted: None,
     };

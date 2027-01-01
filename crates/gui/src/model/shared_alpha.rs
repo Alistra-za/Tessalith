@@ -63,8 +63,9 @@ pub(super) fn facts(m: &AppModel) -> Facts {
             .shader
             .as_ref()
             .filter(|p| p.provenance != ShaderOrigin::Set)
+            .and_then(|p| p.shader.builtin())
         {
-            f.auto.insert(id.clone(), p.shader);
+            f.auto.insert(id.clone(), p);
         }
         // N8-b: the set's own file, not the displayed slot, which shows a borrow line in place of it.
         if let Some(SlotFill::Own { item }) = own_fills(m, &v.members).get(&SlotKind::Normal) {
@@ -130,7 +131,7 @@ pub(super) fn shared_into_regular(
 ) -> Share {
     let mut chosen = BTreeMap::new();
     for e in super::sets::first_entries(&s.entries()) {
-        if let Some(x) = e.shader {
+        if let Some(x) = e.shader.as_ref().and_then(|s| s.builtin()) {
             chosen.insert(fold_id(&e.id), x);
         }
     }

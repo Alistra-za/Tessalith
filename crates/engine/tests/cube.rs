@@ -914,7 +914,7 @@ fn six_face_cube_fills_envmap_e_role() {
             _ => None,
         })
         .unwrap();
-    assert_eq!(warnings.0, Some(Shader::Envmap));
+    assert_eq!(warnings.0, Some(Shader::Envmap.into()));
     let codes: Vec<Code> = warnings.1.iter().map(|w| w.code).collect();
     assert!(
         !codes.contains(&Code::ShaderExtraMap) && !codes.contains(&Code::ShaderMissingMap),

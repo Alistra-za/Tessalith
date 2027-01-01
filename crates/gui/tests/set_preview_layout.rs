@@ -250,7 +250,7 @@ fn selection_lifetime_a_second_folder_starts_its_borrowers_mesh_at_auto() {
     let id = "landscape/other";
     let project = |name| {
         let mut m = key_less_json_sets(&d.path().join(name));
-        m.set_shader(id, Some(engine::shader::Shader::Pbr));
+        m.set_shader(id, Some(engine::shader::Shader::Pbr.into()));
         assert!(m.wait_idle(std::time::Duration::from_secs(60)));
         m.save().unwrap();
         m

@@ -486,7 +486,7 @@ fn borrowing_from_a_set_that_is_not_pbr_moves_none_of_its_files() {
     let mut m = cape_project(d.path(), &sets);
     m.decide(&format!("{PLAIN}.png"), Answer::Subtype(Subtype::Diffuse));
     m.decide(&format!("{PLAIN}_n.png"), Answer::Subtype(Subtype::Normal));
-    m.set_shader(PLAIN, Some(Shader::Default));
+    m.set_shader(PLAIN, Some(Shader::Default.into()));
     settle(&mut m);
     assert!(view(&m, GATE).json && !view(&m, PLAIN).json, "premise");
     assert_eq!(planned(&m, GATE), [NEW[1]]);
@@ -1143,7 +1143,7 @@ fn a_stored_output_name_stays_under_pbr() {
     let mut m = textures_fixture(d.path(), &files, toml);
     accept_drop(&mut m, "b/gray_x.png", "a/wall", DropChoice::Move).unwrap();
     idle(&mut m);
-    m.set_shader("a/wall", Some(Shader::Pbr));
+    m.set_shader("a/wall", Some(Shader::Pbr.into()));
     settle(&mut m);
     let want = |stem: &str| vec![format!("textures/pbr/{stem}_rmaos.dds")];
     assert_eq!(planned(&m, "a/wall"), want("a/wall"), "premise");
@@ -1221,7 +1221,7 @@ fn a_stored_name_that_meets_another_output_blocks() {
         "textures/pbr/a/rip_n.png",
         Answer::Green(GreenConvention::Directx),
     );
-    m.set_shader("textures/pbr/a/rip", Some(Shader::Default));
+    m.set_shader("textures/pbr/a/rip", Some(Shader::Default.into()));
     settle(&mut m);
     seed_output_name(&mut m, GATE, "rip");
     let found = path_collisions(&m);
@@ -1325,7 +1325,7 @@ fn normal_clash(skip: bool, parts: &[&str]) {
     let mut m = cape_project(d.path(), &[(STONE, parts, "")]);
     m.decide(BRICK_N, Answer::Subtype(Subtype::Normal));
     m.decide(BRICK_N, Answer::Green(GreenConvention::Directx));
-    m.set_shader(BRICK, Some(Shader::Default));
+    m.set_shader(BRICK, Some(Shader::Default.into()));
     m.set_field(BRICK_N, "format", json!("bc5"));
     m.set_field(&format!("{STONE}_n.png"), "format", json!("bc5"));
     m.set_also_tick(AlsoTarget::Vanilla, true);
@@ -1398,7 +1398,7 @@ fn also_clash_cm_respects_plain_and_packed_materials() {
         if !packed {
             m.decide(&file, Answer::Subtype(Subtype::ComplexMaterial));
         }
-        m.set_shader(BRICK, Some(Shader::ComplexMaterial));
+        m.set_shader(BRICK, Some(Shader::ComplexMaterial.into()));
         m.set_also_tick(AlsoTarget::Cm, true);
         let name = "textures/wall/brick_m.dds";
         let out = tempfile::tempdir().unwrap();
@@ -1498,7 +1498,7 @@ fn a_stored_name_changes_the_name_alone() {
         m.decide(&fuzz, Answer::Subtype(Subtype::PbrFuzz));
         settle(&mut m);
         let id = format!("{}/lacq", dir.to_lowercase());
-        m.set_shader(&id, Some(Shader::Pbr));
+        m.set_shader(&id, Some(Shader::Pbr.into()));
         settle(&mut m);
         let renamed = |s: String| s.replace("lacq_", "maple_");
         let plain: Vec<String> = planned(&m, &id).into_iter().map(renamed).collect();
@@ -1543,7 +1543,7 @@ fn a_set_without_a_diffuse_takes_its_settings_along_under_a_new_input_name() {
         let e = doc.entries();
         assert_eq!(e.len(), 1, "{when}");
         assert!(e[0].id.eq_ignore_ascii_case(id), "{when}: {}", e[0].id);
-        assert_eq!(e[0].shader, Some(Shader::Pbr), "{when}");
+        assert_eq!(e[0].shader, Some(Shader::Pbr.into()), "{when}");
         assert!(doc.text().contains("slot1 = \"black.dds\""), "{when}");
         assert!(!view(m, id).members.is_empty(), "{when}");
         assert_eq!(views(m).len(), 1, "{when}: no empty card stays");

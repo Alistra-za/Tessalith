@@ -217,7 +217,7 @@ fn right_click_in_sets(h: &mut H, label: &str) {
 }
 /// A set's Material tab after giving it `shader`.
 fn material_tab(h: &mut H, set: &str, shader: engine::shader::Shader) {
-    model(h).set_shader(set, Some(shader));
+    model(h).set_shader(set, Some(shader.into()));
     idle(h);
     select_set(h, set);
 }

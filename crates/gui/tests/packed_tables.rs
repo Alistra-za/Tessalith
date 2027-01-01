@@ -627,13 +627,13 @@ fn a_shader_pick_does_not_read_a_packed_key_as_a_fuzz_map() {
             v.members.iter().any(packed)
         });
         let v = own.next().expect("premise: the packed member");
-        (v.id.clone(), v.shader_choice)
+        (v.id.clone(), v.shader_choice.clone())
     };
     let before = text(&m);
     let pbr = Some(engine::shader::Shader::Pbr);
-    m.set_shader(&set(&m).0, pbr);
+    m.set_shader(&set(&m).0, pbr.map(Into::into));
     idle(&mut m);
-    assert_eq!(set(&m).1, pbr, "premise: the pick was made");
+    assert_eq!(set(&m).1, pbr.map(Into::into), "premise: the pick was made");
     assert_eq!(text(&m), before);
 }
 
@@ -980,7 +980,7 @@ fn a_type_change_whose_recipe_cannot_follow_is_refused_as_a_whole() {
         v.expect("premise: a set").id.clone()
     };
     let logged = m.messages.entries().count();
-    m.set_shader(&set, Some(engine::shader::Shader::AdvancedSkin));
+    m.set_shader(&set, Some(engine::shader::Shader::AdvancedSkin.into()));
     idle(&mut m);
     check(&m, &mut failed, "the shader", logged);
     while m.history.undo.len() > steps {
@@ -1039,7 +1039,7 @@ fn auto_moves_the_packing_as_the_type_row_does() {
                 (None, Subtype::PbrAlbedo),
             ] {
                 if picks {
-                    m.set_shader(&set, s);
+                    m.set_shader(&set, s.map(Into::into));
                 } else {
                     m.set_field(ZINC, "subtype", json!(st));
                 }
@@ -1070,12 +1070,12 @@ fn a_quick_second_pick_moves_no_masked_fill() {
             let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
             v.expect("premise: a set").id.clone()
         };
-        m.set_shader(&set, Some(Shader::AdvancedSkin));
+        m.set_shader(&set, Some(Shader::AdvancedSkin.into()));
         if quick {
-            m.set_shader(&set, Some(Shader::Glow));
+            m.set_shader(&set, Some(Shader::Glow.into()));
         }
         idle(&mut m);
-        m.set_shader(&set, Some(Shader::Glow));
+        m.set_shader(&set, Some(Shader::Glow.into()));
         idle(&mut m);
         (
             text(&m),
@@ -1098,7 +1098,7 @@ fn change_type_is_off_where_the_recipe_cannot_follow() {
     };
     m.edit_docs("t", None, true, |p, s| {
         p.set_file_value("pbr/zinc_rmaos", "packing.recipe", &json!("rmaos"));
-        s.set_shader(&set, Some(engine::shader::Shader::AdvancedSkin));
+        s.set_shader(&set, Some(engine::shader::Shader::AdvancedSkin.into()));
     });
     idle(&mut m);
     let rows = problems(&m);
@@ -1295,7 +1295,7 @@ fn an_unread_fuzz_map_does_not_name_the_recipe() {
         let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
         v.expect("premise: a set").id.clone()
     };
-    m.set_shader(&set, Some(engine::shader::Shader::Default));
+    m.set_shader(&set, Some(engine::shader::Shader::Default.into()));
     idle(&mut m);
     let fuzz = m.item("pbr/zinc_fuzz.tga").and_then(|i| i.helper.clone());
     let fuzz = fuzz.expect("premise: listed as a helper");
@@ -1495,9 +1495,9 @@ fn a_fuzz_map_nobody_assigned_moves_fills_only_on_a_landed_switch() {
             taken,
             "",
             &|m, set| {
-                m.set_shader(set, Some(Shader::Pbr));
+                m.set_shader(set, Some(Shader::Pbr.into()));
                 idle(m);
-                m.set_shader(set, Some(Shader::AdvancedSkin));
+                m.set_shader(set, Some(Shader::AdvancedSkin.into()));
             },
             false,
         ),
@@ -1903,13 +1903,13 @@ fn a_shader_pick_that_changes_the_first_source_keeps_the_fill() {
         let v = views.iter().find(|v| v.members.iter().any(|k| k == ZINC));
         v.expect("premise: a set").id.clone()
     };
-    m.set_shader(&set, Some(Shader::Default));
+    m.set_shader(&set, Some(Shader::Default.into()));
     idle(&mut m);
     landed(&m, RMAOS, "specular");
-    m.set_shader(&set, Some(Shader::AdvancedSkin));
+    m.set_shader(&set, Some(Shader::AdvancedSkin.into()));
     idle(&mut m);
     landed(&m, RFAOS, "specular");
-    m.set_shader(&set, Some(Shader::Default));
+    m.set_shader(&set, Some(Shader::Default.into()));
     idle(&mut m);
     landed(&m, RMAOS, "specular");
 }
@@ -2163,7 +2163,7 @@ fn a_shader_pick_does_not_read_a_packed_key_as_an_f_map() {
     };
     // The recorder may have typed it already; the pick is what this test asks.
     m.clear_field(FUZZ, "subtype");
-    m.set_shader(&set, Some(engine::shader::Shader::Pbr));
+    m.set_shader(&set, Some(engine::shader::Shader::Pbr.into()));
     let own = m.project.as_ref().unwrap().file_value(FUZZ, "subtype");
     assert_eq!(own, Some(json!("pbr_fuzz")), "{}", text(&m));
 }
@@ -2569,7 +2569,7 @@ fn a_shader_pick_keeps_a_fixed_roughness_at_each_step() {
     .into_iter()
     .enumerate()
     {
-        m.set_shader(&set, Some(shader));
+        m.set_shader(&set, Some(shader.into()));
         idle(&mut m);
         check(&m, key, id, "the full plan");
         let invert = n % 2 == 0;
@@ -2871,7 +2871,7 @@ fn a_written_skin_recipe_survives_the_type_and_shader_round_trip() {
             (None, Subtype::PbrAlbedo),
         ] {
             if shader {
-                m.set_shader(&set, pick);
+                m.set_shader(&set, pick.map(Into::into));
                 idle(&mut m);
             } else {
                 retype(&mut m, st);

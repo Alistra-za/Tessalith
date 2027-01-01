@@ -1265,7 +1265,7 @@ fn a_borrow_asks_before_replacing_a_record_only_normal() {
     );
 
     m.set_target(engine::config::Target::Cs);
-    m.set_shader(RECORD_DEST, Some(engine::shader::Shader::Pbr));
+    m.set_shader(RECORD_DEST, Some(engine::shader::Shader::Pbr.into()));
     m.set_field("textures/v/a.png", "subtype", serde_json::json!("diffuse"));
     m.set_cs_statics(RECORD_DEST, sdc_gui::model::cs_pbr::Statics::Always);
     idle(&mut m);
@@ -1597,7 +1597,7 @@ fn a_shared_map_set_of_a_skin_set_is_skin() {
     // R7 is a request to the engine, not a line in the project file.
     assert_eq!(
         sdc_gui::model::sets::set_shaders(&m).get(X),
-        Some(&engine::shader::Shader::AdvancedSkin)
+        Some(&engine::shader::Shader::AdvancedSkin.into())
     );
 }
 
@@ -1608,7 +1608,7 @@ fn a_chosen_shader_on_it_wins() {
     assert!(!view(&m, X).shared);
     assert_eq!(
         sdc_gui::model::sets::set_shaders(&m).get(X),
-        Some(&engine::shader::Shader::Skin)
+        Some(&engine::shader::Shader::Skin.into())
     );
 }
 
@@ -1635,7 +1635,7 @@ fn keep_alpha_uses_the_planned_shader_of_a_shared_skin_host() {
     let pick = view(&m, X).shader.unwrap();
     assert_eq!(
         (pick.shader, pick.provenance),
-        (Shader::AdvancedSkin, ShaderOrigin::Set)
+        (Shader::AdvancedSkin.into(), ShaderOrigin::Set)
     );
     assert!(problems(&m)
         .iter()
@@ -2001,7 +2001,7 @@ fn a_created_host_mapped_beside_a_skin_set() {
     assert!(h.shared, "{:?}", h.slots);
     assert_eq!(
         sdc_gui::model::sets::set_shaders(&m).get(H),
-        Some(&engine::shader::Shader::AdvancedSkin),
+        Some(&engine::shader::Shader::AdvancedSkin.into()),
         "R7 gives the shader"
     );
     assert_eq!(
@@ -2241,7 +2241,7 @@ fn unmapping_leaves_no_bare_table() {
     s.set_txst("a/x", None);
     assert!(s.entries().iter().all(|e| e.id != "a/x"));
     s.set_txst("a/y", Some(&record(&[(1, "textures/a/b.dds")])));
-    s.set_shader("a/y", Some(engine::shader::Shader::Hair));
+    s.set_shader("a/y", Some(engine::shader::Shader::Hair.into()));
     s.set_txst("a/y", None);
     assert!(s
         .entries()

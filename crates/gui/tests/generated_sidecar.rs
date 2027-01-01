@@ -355,7 +355,7 @@ fn a_sidecar_repaired_by_overwrite_is_listed_by_the_next_review() {
     use sdc_gui::model::review::HOVER_GENERATED;
     let d = tempfile::tempdir().unwrap();
     let mut m = pbr_opened_chosen_decided(d.path());
-    m.set_shader(ROCK_SET, Some(engine::shader::Shader::Pbr));
+    m.set_shader(ROCK_SET, Some(engine::shader::Shader::Pbr.into()));
     m.save().unwrap();
     idle_long(&mut m);
     let side = m.sets_doc.as_ref().unwrap().sidecar_path();
@@ -415,7 +415,7 @@ fn a_sidecar_repaired_by_overwrite_is_listed_by_the_next_review() {
 fn cs_project(dir: &std::path::Path) -> AppModel {
     use sdc_gui::model::cs_pbr::Kind;
     let mut m = pbr_opened_chosen_decided(dir);
-    m.set_shader(ROCK_SET, Some(engine::shader::Shader::Pbr));
+    m.set_shader(ROCK_SET, Some(engine::shader::Shader::Pbr.into()));
     m.add_cs_block(ROCK_SET, Kind::Txst);
     m.set_cs_edids(ROCK_SET, Kind::Txst, &["LandscapeRock01".into()]);
     m.save().unwrap();

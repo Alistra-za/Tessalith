@@ -1076,7 +1076,7 @@ fn a_release_on_a_letter_cell_still_shares_into_the_strip_owner() {
         m.drop_choice(NORMAL, leaf, DropChoice::Share),
         DropOutcome::Joined
     );
-    m.set_shader(odd, Some(engine::shader::Shader::Pbr));
+    m.set_shader(odd, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     let mut h = harness(m);
     h.run();
@@ -1108,7 +1108,7 @@ fn borrow_across_strip_edge(released_inside: bool) {
         m.drop_choice(NORMAL, leaf, DropChoice::Share),
         DropOutcome::Joined
     );
-    m.set_shader(odd, Some(engine::shader::Shader::Pbr));
+    m.set_shader(odd, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     let before = documents(&m);
     let mut h = harness(m);
@@ -1785,7 +1785,7 @@ fn dragging_a_shared_normal_retargets_borrowers_and_keeps_alpha_in_one_step() {
         |_, s| {
             for (id, from) in [(CHIP, SOURCE), (FAR, DEST)] {
                 s.create_set(id);
-                s.set_shader(id, Some(engine::shader::Shader::Pbr));
+                s.set_shader(id, Some(engine::shader::Shader::Pbr.into()));
                 s.set_borrow(id, 2, Some(from));
             }
         },
@@ -2763,7 +2763,7 @@ fn shift_changed_after_release_up_still_shares() {
 
 fn drag_normal_to_odd(mut m: AppModel) -> H {
     let odd = "landscape/odd";
-    m.set_shader(odd, Some(engine::shader::Shader::Pbr));
+    m.set_shader(odd, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     assert_eq!(m.choice_refused(NORMAL, odd, DropChoice::Share), None);
     let mut h = harness(m);

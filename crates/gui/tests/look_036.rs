@@ -177,7 +177,7 @@ fn cobble_set_editor(d: &std::path::Path) -> Harness<'static, AppModel> {
     let mut m = project(d);
     m.set_shader(
         "architecture/stone/cobble",
-        Some(engine::shader::Shader::Pbr),
+        Some(engine::shader::Shader::Pbr.into()),
     );
     assert!(m.wait_idle(std::time::Duration::from_secs(60)));
     let key = m

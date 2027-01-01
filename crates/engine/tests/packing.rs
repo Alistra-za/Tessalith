@@ -700,7 +700,7 @@ fn a_vanilla_gloss_height_set_packs_the_complex_m_only_with_the_complex_material
     req.accept = AcceptSuggestions::High;
     req.set_shaders.insert(
         "textures/a/iron".into(),
-        engine::shader::Shader::ComplexMaterial,
+        engine::shader::Shader::ComplexMaterial.into(),
     );
     let rep = Reporter::new(Arc::new(VecSink::default()), "packing");
     let e = Engine::new().unwrap();

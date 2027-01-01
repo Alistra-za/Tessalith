@@ -32,7 +32,7 @@ fn flat(dir: &Path, name: &str) {
 fn plan(dir: &Path, target: Target, shader: Shader, sets: &[&str]) -> (Plan, Vec<EngineEvent>) {
     let mut req = BatchRequest::new(vec![dir.join("in")], dir.join("out"), target);
     req.accept = AcceptSuggestions::High;
-    req.set_shaders = [("foo".to_string(), shader)].into();
+    req.set_shaders = [("foo".to_string(), shader.into())].into();
     for s in sets {
         req.overrides.push(engine::overrides::parse_set(s).unwrap());
     }

@@ -2381,7 +2381,7 @@ fn extra_member(m: &AppModel, v: &sets::SetView, w: &engine::codes::Warning) -> 
         })
     };
     only(named()).or_else(|| {
-        let spec = v.shader.as_ref()?.shader.spec_for(m.target);
+        let spec = v.shader.as_ref()?.shader.builtin()?.spec_for(m.target);
         only(named().filter(|i| {
             let job;
             let map = if let Some(kept) = &i.kept_map {

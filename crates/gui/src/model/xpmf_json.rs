@@ -243,9 +243,12 @@ pub(super) fn normal_key(path: &str) -> String {
 
 /// The sets that can have a profile: Landscape and PBR Landscape, on either target.
 pub fn is_landscape(v: &SetView) -> bool {
-    v.shader
-        .as_ref()
-        .is_some_and(|p| matches!(p.shader, Shader::Landscape | Shader::PbrLandscape))
+    v.shader.as_ref().is_some_and(|p| {
+        matches!(
+            p.shader.builtin(),
+            Some(Shader::Landscape | Shader::PbrLandscape)
+        )
+    })
 }
 
 /// An empty value means XPMF's default (X7).

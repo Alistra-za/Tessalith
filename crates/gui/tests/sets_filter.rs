@@ -138,9 +138,9 @@ fn no_json_and_the_shader_filter() {
     let d = tempfile::tempdir().unwrap();
     let mut m = opened(d.path());
     // leaf and odd are vanilla Landscape sets (no JSON); rock01 is PBR Landscape with no JSON yet.
-    m.sets_filter.shader = Some(Shader::Landscape);
+    m.sets_filter.shader = Some(Shader::Landscape.into());
     assert_eq!(visible_ids(&m), ["landscape/leaf", "landscape/odd"]);
-    m.sets_filter.shader = Some(Shader::PbrLandscape);
+    m.sets_filter.shader = Some(Shader::PbrLandscape.into());
     assert_eq!(visible_ids(&m), ["landscape/rock01"]);
     m.sets_filter.no_json = true;
     assert_eq!(visible_ids(&m), ["landscape/rock01"], "AND with No JSON");
@@ -498,7 +498,7 @@ fn the_shader_persists_and_the_pills_and_search_do_not() {
             attention: false,
             ready: false,
             no_json: false,
-            shader: Some(Shader::PbrLandscape),
+            shader: Some(Shader::PbrLandscape.into()),
         },
         "the pills are not restored; the search is the model's own"
     );
@@ -533,7 +533,7 @@ fn the_shader_persists_and_the_pills_and_search_do_not() {
     );
     assert_eq!(fresh.sets_filter.search, "");
     assert!(!fresh.sets_filter.attention && !fresh.sets_filter.no_json);
-    assert_eq!(fresh.sets_filter.shader, Some(Shader::PbrLandscape));
+    assert_eq!(fresh.sets_filter.shader, Some(Shader::PbrLandscape.into()));
 }
 
 #[test]
@@ -595,7 +595,7 @@ fn the_pills_show_their_counts_and_the_shader_popup_filters() {
     let mut m = opened(d.path());
     // A9: a saved shader the Mode does not offer is still listed.
     m.target = engine::config::Target::Vanilla;
-    m.sets_filter.shader = Some(Shader::PbrLandscape);
+    m.sets_filter.shader = Some(Shader::PbrLandscape.into());
     let c = m.set_counts();
     let mut h = harness(m);
     h.run();
@@ -610,13 +610,13 @@ fn the_pills_show_their_counts_and_the_shader_popup_filters() {
     sets_filter_button(&h).click();
     h.run();
     // Each entry carries its set count (Note HN).
-    let n = h.state().sets_with_shader(Shader::PbrLandscape);
+    let n = h.state().sets_with_shader(Shader::PbrLandscape.into());
     h.get_by_label(&format!("{} {n}", Shader::PbrLandscape.label()));
-    let n = h.state().sets_with_shader(Shader::Landscape);
+    let n = h.state().sets_with_shader(Shader::Landscape.into());
     h.get_by_label(&format!("{} {n}", Shader::Landscape.label()))
         .click();
     h.run();
-    assert_eq!(h.state().sets_filter.shader, Some(Shader::Landscape));
+    assert_eq!(h.state().sets_filter.shader, Some(Shader::Landscape.into()));
     h.get_by_label(&format!("Ready {}", c.ready)).click();
     h.run();
     assert!(h.state().sets_filter.ready);
@@ -808,7 +808,7 @@ fn every_count_is_what_its_click_shows() {
             (c.no_json, Part::NoJson),
         ] {
             let was = m.sets_filter.clone();
-            m.sets_filter = with_part(&base, p);
+            m.sets_filter = with_part(&base, p.clone());
             assert_eq!(m.visible_sets().len(), n, "{p:?} with {base:?}");
             m.sets_filter = was;
         }
@@ -818,8 +818,8 @@ fn every_count_is_what_its_click_shows() {
             Shader::Landscape,
             Shader::Glow,
         ] {
-            let n = m.sets_with_shader(s);
-            m.sets_filter = with_part(&base, Part::Shader(s));
+            let n = m.sets_with_shader(s.into());
+            m.sets_filter = with_part(&base, Part::Shader(s.into()));
             assert_eq!(m.visible_sets().len(), n, "{s:?} with {base:?}");
             m.sets_filter = base.clone();
         }

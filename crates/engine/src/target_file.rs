@@ -450,22 +450,21 @@ fn read_groups(
     rules: &TargetRules,
 ) -> Result<Vec<Arc<Group>>, Problem> {
     use crate::policy::{availability_with, Availability};
-    use crate::shader::Shader;
 
     let at = |span: std::ops::Range<usize>, why| (Some(line(source, span.start)), why);
     let mut ids = BTreeSet::new();
     let mut result = Vec::with_capacity(groups.len());
     for group in groups {
-        let id: Arc<str> = group.id.get_ref().as_str().into();
-        if id.trim().is_empty() {
-            return Err(at(group.id.span(), "Give this group a nonempty id.".into()));
-        }
-        if Shader::ALL.iter().any(|s| s.id() == id.as_ref()) {
+        let id = group.id.get_ref();
+        let crate::shader::SetShader::Group(id) = id
+            .parse()
+            .map_err(|why: &str| at(group.id.span(), why.to_owned()))?
+        else {
             return Err(at(
                 group.id.span(),
                 format!("A built-in shader uses '{id}'. Choose another group id."),
             ));
-        }
+        };
         if !ids.insert(id.clone()) {
             return Err(at(
                 group.id.span(),
@@ -484,12 +483,13 @@ fn read_groups(
         for slot in group.slots.into_inner() {
             let suffix = slot.suffix.get_ref();
             if !suffix.is_empty()
-                && (!suffix.starts_with('_')
+                && (suffix.len() == 1
+                    || !suffix.starts_with('_')
                     || !suffix
                         .bytes()
                         .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
             {
-                let why = "Use suffix = \"\" for the bare file, or start with _ and use only A-Z, a-z, digits and _.";
+                let why = "Use suffix = \"\" for the bare file, or put one or more letters A-Z, a-z, digits or _ after the first _.";
                 return Err(at(slot.suffix.span(), why.into()));
             }
             if !endings.insert(suffix.to_ascii_lowercase()) {

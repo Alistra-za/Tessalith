@@ -4,7 +4,7 @@
 use crate::codes::Code;
 use crate::config::Subtype;
 use crate::discover::InputFile;
-use crate::shader::Shader;
+use crate::shader::SetShader;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -643,6 +643,26 @@ pub fn split_set(s: &str) -> Option<(&str, &str)> {
 pub fn parse_set(s: &str) -> Result<SetOverride, String> {
     let (key, raw) =
         split_set(s).ok_or_else(|| format!("--set '{s}': expected <field>=<value>"))?;
+    // Set shaders take the raw id, including names such as inf and nan that TOML would read as numbers.
+    if let Some(rest) = key.strip_prefix("set:") {
+        // Set ids may contain dots, so only the `.shader` suffix splits the key (DECISIONS Note S-shader-1).
+        let id = match rest.strip_suffix(".shader") {
+            Some(id) if !id.is_empty() => id,
+            _ if rest.contains('.') && !rest.starts_with('.') => {
+                return Err(format!("--set '{s}': a set scope sets only `shader`"))
+            }
+            _ => return Err(format!("--set '{s}': expected set:<id>.shader=<shader>")),
+        };
+        let raw = raw.trim();
+        if !SetShader::valid_id(raw) {
+            return Err(format!("--set '{s}': invalid shader id '{raw}'. Use 1 to 64 characters from a-z, 0-9, _ and -, starting with a letter."));
+        }
+        return Ok(SetOverride {
+            scope: Scope::Set(id.to_string()),
+            field: "shader".to_string(),
+            value: Value::String(raw.to_string()),
+        });
+    }
     let mut value = parse_value(raw.trim());
     if non_finite(&value) {
         return Err(format!("--set '{s}': not a finite number"));
@@ -674,28 +694,6 @@ pub fn parse_set(s: &str) -> Result<SetOverride, String> {
             return Err(format!("--set '{s}': unknown field '{field}'"));
         }
         (Scope::Subtype(st), field)
-    } else if let Some(rest) = key.strip_prefix("set:") {
-        // Set ids may contain dots, so only the `.shader` suffix splits the key (DECISIONS Note S-shader-1).
-        let id = match rest.strip_suffix(".shader") {
-            Some(id) if !id.is_empty() => id,
-            _ if rest.contains('.') && !rest.starts_with('.') => {
-                return Err(format!("--set '{s}': a set scope sets only `shader`"))
-            }
-            _ => return Err(format!("--set '{s}': expected set:<id>.shader=<shader>")),
-        };
-        let raw = raw.trim();
-        if serde_json::from_value::<Shader>(Value::String(raw.to_string())).is_err() {
-            let ids: Vec<&str> = Shader::ALL.iter().map(|s| s.id()).collect();
-            return Err(format!(
-                "--set '{s}': unknown shader '{raw}' (one of: {})",
-                ids.join(", ")
-            ));
-        }
-        return Ok(SetOverride {
-            scope: Scope::Set(id.to_string()),
-            field: "shader".to_string(),
-            value: Value::String(raw.to_string()),
-        });
     } else if let Some(rest) = key.strip_prefix("file:") {
         // The glob may itself contain dots, so take the longest known field the key ends with.
         let field = FIELD_PATHS

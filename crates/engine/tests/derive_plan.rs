@@ -181,7 +181,7 @@ fn a_pbr_set_becomes_diffuse_and_n_under_vanilla_and_its_pbr_jobs_are_gone() {
         assert!(j.provenance.contains_key("target"));
         let pick = j.shader.as_ref().unwrap();
         assert_eq!(
-            (pick.shader, &pick.provenance),
+            (pick.shader.builtin().unwrap(), &pick.provenance),
             (Shader::Default, &ShaderOrigin::Derived)
         );
         assert!(
@@ -797,7 +797,7 @@ fn a_derived_pick_skips_the_map_notes() {
         subtype: Some(Subtype::Height),
     }];
     let pick = |provenance| engine::shader::ShaderPick {
-        shader: Shader::Landscape,
+        shader: Shader::Landscape.into(),
         provenance,
         wanted: None,
     };
@@ -1137,7 +1137,8 @@ fn the_environment_vote_is_the_one_at_the_outputs_place() {
                 r.output_paths.insert(key, at.into());
             }
             let shader = Shader::Pbr;
-            r.set_shaders.insert("textures/raw/steel".into(), shader);
+            r.set_shaders
+                .insert("textures/raw/steel".into(), shader.into());
             r.mesh_shaders = [(voted.into(), vec![Shader::Envmap])].into();
             if let Some(d) = d {
                 d.scanned = true;
@@ -1193,7 +1194,8 @@ fn an_explicit_path_under_pbr_is_folded_wherever_its_source_is() {
                 r.output_paths.insert(key, at.into());
             }
             let shader = Shader::Pbr;
-            r.set_shaders.insert("textures/raw/steel".into(), shader);
+            r.set_shaders
+                .insert("textures/raw/steel".into(), shader.into());
         });
         let n = out_job(&p, "textures/arm/iron_n.dds").expect("the `_n`");
         assert!(n.derive.is_some(), "taken: {taken}");
@@ -1579,7 +1581,7 @@ fn landscape_puts_p_in_the_diffuse_alpha_and_uses_ao_0_3() {
     for j in &p.jobs {
         let pick = j.shader.as_ref().unwrap();
         assert_eq!(
-            (pick.shader, &pick.provenance),
+            (pick.shader.builtin().unwrap(), &pick.provenance),
             (Shader::Landscape, &ShaderOrigin::Derived)
         );
     }
@@ -1664,11 +1666,11 @@ fn landscape_noise_and_detail_stay_in_the_vanilla_folder() {
             assert_eq!(
                 with.shader
                     .as_ref()
-                    .map(|s| (s.shader, s.provenance.clone())),
+                    .map(|s| (s.shader.builtin().unwrap(), s.provenance.clone())),
                 without
                     .shader
                     .as_ref()
-                    .map(|s| (s.shader, s.provenance.clone())),
+                    .map(|s| (s.shader.builtin().unwrap(), s.provenance.clone())),
                 "{why}"
             );
             let (c, _) = cs_then(DeriveMode::Cm, &inputs, &d.path().join("cm"), no_tweak);
@@ -1812,7 +1814,7 @@ fn a_landscape_height_becomes_the_vanilla_p() {
     assert!(matches!(kept.status, JobStatus::Ready), "{kept:#?}");
     let pick = kept.shader.as_ref().unwrap();
     assert_eq!(
-        (pick.shader, &pick.provenance),
+        (pick.shader.builtin().unwrap(), &pick.provenance),
         (Shader::Landscape, &ShaderOrigin::Derived)
     );
     let dj = out_job(&p, "textures/landscape/dirt.dds")
@@ -2580,9 +2582,9 @@ fn also_clash_without_a_stored_name() {
         to: "textures/wall/stone".into(),
     });
     req.set_shaders
-        .insert("textures/wall/stone".into(), Shader::Pbr);
+        .insert("textures/wall/stone".into(), Shader::Pbr.into());
     req.set_shaders
-        .insert("textures/wall/brick".into(), Shader::Default);
+        .insert("textures/wall/brick".into(), Shader::Default.into());
     let (main, _) = plan(req.clone());
     assert_eq!(
         main.skipped
@@ -2620,7 +2622,7 @@ fn refused_unfolded_set_has_its_own_failure_key() {
     }
     let (summary, events) = plan_and_run(DeriveMode::Vanilla, &inputs, d.path(), |r, _| {
         r.set_shaders
-            .insert("textures/weapons/steel".into(), Shader::Pbr);
+            .insert("textures/weapons/steel".into(), Shader::Pbr.into());
     });
     let mut done = BTreeSet::new();
     let mut failed = BTreeSet::new();
@@ -2847,10 +2849,14 @@ fn height_clash(
     });
     let mut req = request(&inputs, &loc, Target::Cs);
     let mut spec = also_support::spec(&loc, &[engine::presets::AlsoTarget::Vanilla]);
-    req.set_shaders
-        .insert("textures/landscape/stone".into(), Shader::PbrLandscape);
-    req.set_shaders
-        .insert(format!("textures/landscape/{plain}"), Shader::Landscape);
+    req.set_shaders.insert(
+        "textures/landscape/stone".into(),
+        Shader::PbrLandscape.into(),
+    );
+    req.set_shaders.insert(
+        format!("textures/landscape/{plain}"),
+        Shader::Landscape.into(),
+    );
     let key = OutputKey::File("textures/landscape/stone_p.png".into());
     let output = format!("textures/landscape/{plain}_p.dds");
     req.output_paths.insert(

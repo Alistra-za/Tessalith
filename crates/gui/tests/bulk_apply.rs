@@ -323,7 +323,7 @@ fn the_shader_locked_sub_type_is_skipped_for_a_set_but_counted() {
         .id;
     // As a project from before Note PW has it: the shader without a written type.
     m.edit_docs("t", None, true, |_, s| {
-        s.set_shader(&set, Some(Shader::ComplexGrass))
+        s.set_shader(&set, Some(Shader::ComplexGrass.into()))
     });
     idle_long(&mut m);
     let ks = strings(&["plants/g.png", "plants/h.png"]);

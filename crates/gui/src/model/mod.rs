@@ -1032,7 +1032,7 @@ struct EngineInputs {
     // file. Today `output_paths` changes with it (a PBR lender names outputs by slot); this key does not rely on that.
     borrowed_normal_input: std::collections::BTreeMap<String, PathBuf>,
     blue_read_normals: std::collections::BTreeMap<PathBuf, Option<String>>,
-    set_shaders: std::collections::BTreeMap<String, engine::shader::Shader>,
+    set_shaders: std::collections::BTreeMap<String, engine::shader::SetShader>,
     pinned_files: std::collections::BTreeSet<String>,
     mesh_votes: std::collections::BTreeMap<String, Vec<engine::shader::Shader>>,
     mesh_alpha: std::collections::BTreeMap<String, Vec<engine::shader::MeshAlpha>>,
@@ -11514,7 +11514,10 @@ mod tests {
             .unwrap();
         m.replan();
         assert!(m.wait_idle(Duration::from_secs(60)));
-        m.set_shader("landscape/q", Some(engine::shader::Shader::AdvancedSkin));
+        m.set_shader(
+            "landscape/q",
+            Some(engine::shader::Shader::AdvancedSkin.into()),
+        );
         assert!(m.wait_idle(Duration::from_secs(60)));
         let rec = |slots: &[(u8, &str)]| TxstMap {
             slots: slots.iter().map(|(n, p)| (*n, p.to_string())).collect(),

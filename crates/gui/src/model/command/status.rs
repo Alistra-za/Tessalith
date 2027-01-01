@@ -237,8 +237,8 @@ fn project_status(m: &mut AppModel, req: &StatusRequest, cancel: &CancelToken) -
         let shader = v
             .shader
             .as_ref()
-            .map(|p| p.shader)
-            .or(v.shader_choice)
+            .map(|p| &p.shader)
+            .or(v.shader_choice.as_ref())
             .map_or("unknown", |s| s.id());
         sets.push(SetStatus {
             id: v.id.clone(),

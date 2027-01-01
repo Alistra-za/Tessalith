@@ -31,7 +31,7 @@ use crate::sets_doc::TxstMap;
 use eframe::egui;
 use engine::codes::Warning;
 use engine::sets::fold_id;
-use engine::shader::{Shader, ShaderOrigin};
+use engine::shader::ShaderOrigin;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -377,7 +377,7 @@ enum Act {
     /// Note DU1: the "?" chip's Remove from set.
     RemoveMissing(String, Missing),
     /// The Shader dropdown: `None` is Auto.
-    Shader(String, Option<Shader>),
+    Shader(String, Option<engine::shader::SetShader>),
     /// A pill click with its modifiers (F3a D1).
     Click(String, bool, bool),
     /// The card menu's Edit match…: select the set and focus the first match of its Match row.
@@ -1746,7 +1746,7 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
         if let Some(p) = turned_on {
             *f = with_part(f, p);
         }
-        let (text, name) = match f.shader {
+        let (text, name) = match &f.shader {
             None => ("Filter ▾", "Filter, Sets shader filter".to_string()),
             Some(s) => (
                 "Filter (1) ▾",
@@ -1755,8 +1755,8 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
         };
         // A9: a saved shader the Mode does not offer is listed too, so it is never invisible.
         let mut shaders = shader_options(model.target);
-        if let Some(s) = f.shader.filter(|s| !shaders.contains(s)) {
-            shaders.push(s);
+        if let Some(s) = f.shader.as_ref().filter(|s| !shaders.contains(s)) {
+            shaders.push(s.clone());
         }
         let r = crate::ui::path_picker::menu(ui, text, |ui| {
             if ui
@@ -1776,7 +1776,7 @@ fn filter_rows(ui: &mut egui::Ui, model: &mut AppModel) {
                     egui::RichText::new(label)
                 };
                 if ui
-                    .selectable_label(model.sets_filter.shader == Some(s), label)
+                    .selectable_label(model.sets_filter.shader.as_ref() == Some(&s), label)
                     .clicked()
                 {
                     model.sets_filter.shader = Some(s);
@@ -3915,7 +3915,7 @@ fn shader_combo(
                     }
                     for s in shader_options(model.target) {
                         if ui
-                            .selectable_label(v.shader_choice == Some(s), s.label())
+                            .selectable_label(v.shader_choice.as_ref() == Some(&s), s.label())
                             .clicked()
                         {
                             acts.push(Act::Shader(v.id.clone(), Some(s)));
@@ -5466,7 +5466,7 @@ mod tests {
         use egui_kittest::kittest::Queryable;
         let mut v = SetView::new("k/a".into(), "a".into(), vec![]);
         v.shader = Some(engine::shader::ShaderPick {
-            shader: Shader::Pbr,
+            shader: engine::shader::Shader::Pbr.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         });
@@ -5576,7 +5576,7 @@ mod tests {
     fn empty_slots_take_no_rows_in_the_height_estimate() {
         let mut v = SetView::new("k/a".into(), "a".into(), vec![]);
         v.shader = Some(engine::shader::ShaderPick {
-            shader: Shader::Pbr,
+            shader: engine::shader::Shader::Pbr.into(),
             provenance: ShaderOrigin::Set,
             wanted: None,
         });

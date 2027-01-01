@@ -21,7 +21,7 @@ use crate::policy::*;
 use crate::presets::*;
 use crate::profile::{self, Stage as Timing};
 use crate::session::AnalysisCache;
-use crate::shader::Shader;
+use crate::shader::SetShader;
 use crate::unmade::Unmade;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -52,7 +52,7 @@ pub(crate) struct Prepared {
     /// so every producer (grouping, set edits, scope filters) must keep that order.
     pub(crate) sets: Arc<Vec<TextureSet>>,
     // A skeleton patch changes suffixes, never set keys, shader choices or file identities (Note TN).
-    pub(super) explicit: Arc<BTreeMap<String, Shader>>,
+    pub(super) explicit: Arc<BTreeMap<String, SetShader>>,
     pub(super) stale_shaders: Arc<Vec<String>>,
     pub(super) no_set: Arc<BTreeSet<PathBuf>>,
     pub(crate) file_scopes: FileScopes,

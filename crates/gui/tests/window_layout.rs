@@ -462,7 +462,7 @@ fn a_new_app_starts_from_the_saved_layout() {
     assert!(!app.model.filter.failed && !app.model.filter.needs_decision);
     let s = &app.model.sets_filter;
     assert!(!s.attention && !s.no_json && !s.ready);
-    assert_eq!(s.shader, Some(engine::shader::Shader::PbrLandscape));
+    assert_eq!(s.shader, Some(engine::shader::Shader::PbrLandscape.into()));
     assert_eq!(app.model.view.channel, Channel::B);
     assert_eq!(
         app.meshes.v3.look,

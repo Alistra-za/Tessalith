@@ -287,7 +287,7 @@ fn a_shader_pick_records_the_member_type_it_re_types() {
     let mut m = support::opened_as_the_app(root.clone(), d.path().join("export"));
     assert_eq!(subtype(&m, "a/eye_n.png"), Some(json!("normal")));
     let id = set_id(&m, "eye");
-    m.set_shader(&id, Some(Shader::Eye));
+    m.set_shader(&id, Some(Shader::Eye.into()));
     assert!(m.wait_idle(WAIT));
     assert_eq!(subtype(&m, "a/eye_n.png"), Some(json!("msn")));
     let cli = cli_plan(&root, &text(&m));
@@ -318,7 +318,7 @@ fn advanced_skin_re_types_an_untouched_recorded_pbr_albedo() {
         Some(json!("pbr_albedo"))
     );
     let id = set_id(&m, "anna/body");
-    m.set_shader(&id, Some(Shader::AdvancedSkin));
+    m.set_shader(&id, Some(Shader::AdvancedSkin.into()));
     assert!(m.wait_idle(WAIT));
     assert_eq!(
         subtype(&m, "anna/body_albedo.png"),
@@ -364,7 +364,7 @@ fn advanced_skin_re_types_an_untouched_recorded_pbr_albedo() {
         Subtype::SkinAlbedo
     );
     // Note DU7: leaving Advanced Skin writes the recorded type back.
-    m.set_shader(&id, Some(Shader::Pbr));
+    m.set_shader(&id, Some(Shader::Pbr.into()));
     assert!(m.wait_idle(WAIT));
     assert_eq!(
         subtype(&m, "anna/body_albedo.png"),
@@ -384,7 +384,7 @@ fn advanced_skin_packs_an_untouched_recorded_fuzz_into_rfaos() {
     let mut m = support::opened_as_the_app(root.clone(), d.path().join("export"));
     assert_eq!(subtype(&m, "anna/body_f.png"), Some(json!("pbr_fuzz")));
     let id = set_id(&m, "anna/body");
-    m.set_shader(&id, Some(Shader::AdvancedSkin));
+    m.set_shader(&id, Some(Shader::AdvancedSkin.into()));
     assert!(m.wait_idle(WAIT));
     // The written `rfaos` recipe makes the set Advanced skin, so the `_wet` joins it (`join_skin_wet`).
     let views = sdc_gui::model::sets::views(&m);
@@ -403,7 +403,7 @@ fn advanced_skin_packs_an_untouched_recorded_fuzz_into_rfaos() {
         !cli.jobs.iter().any(|j| j.input.ends_with("body_f.png")),
         "sdc convert packs the _f too"
     );
-    m.set_shader(&id, Some(Shader::Pbr));
+    m.set_shader(&id, Some(Shader::Pbr.into()));
     assert!(m.wait_idle(WAIT));
     assert_eq!(subtype(&m, "anna/body_f.png"), Some(json!("pbr_fuzz")));
 }
@@ -425,7 +425,7 @@ fn advanced_skin_keeps_hand_types_and_a_pinned_diffuse() {
     m.set_field("anna/body_f.png", "subtype", json!("pbr_subsurface"));
     assert!(m.wait_idle(WAIT));
     let id = set_id(&m, "anna/body");
-    m.set_shader(&id, Some(Shader::AdvancedSkin));
+    m.set_shader(&id, Some(Shader::AdvancedSkin.into()));
     assert!(m.wait_idle(WAIT));
     assert_eq!(
         subtype(&m, "anna/body_albedo.png"),
@@ -444,7 +444,7 @@ fn advanced_skin_keeps_hand_types_and_a_pinned_diffuse() {
     m.set_slot_lock(&id, 1, true).unwrap();
     assert!(m.wait_idle(WAIT));
     let steps = m.history.undo.len();
-    m.set_shader(&id, Some(Shader::AdvancedSkin));
+    m.set_shader(&id, Some(Shader::AdvancedSkin.into()));
     assert!(m.wait_idle(WAIT));
     assert_eq!(
         subtype(&m, "anna/body_albedo.png"),
@@ -463,7 +463,7 @@ fn choosing_auto_re_types_an_untouched_member_after_a_reopen() {
     rgb(&root, "a/eye_n.png", [128, 128, 255]);
     let mut m = support::opened_as_the_app(root.clone(), d.path().join("export"));
     let id = set_id(&m, "eye");
-    m.set_shader(&id, Some(Shader::Eye));
+    m.set_shader(&id, Some(Shader::Eye.into()));
     assert!(m.wait_idle(WAIT));
     m.save().unwrap();
     m.open_folder(root.clone());
@@ -1450,7 +1450,7 @@ fn a_duplicate_leaves_the_types_of_a_shader_pick_behind() {
     use sdc_gui::model::sets::DropChoice;
     let d = tempfile::tempdir().unwrap();
     let mut m = iron_and_gold(d.path(), "");
-    m.set_shader("a/iron", Some(Shader::Pbr));
+    m.set_shader("a/iron", Some(Shader::Pbr.into()));
     assert!(m.wait_idle(WAIT));
     assert_eq!(subtype(&m, "a/iron_n.png"), Some(json!("pbr_normal")));
     duplicate_normal(&mut m);
@@ -1460,7 +1460,7 @@ fn a_duplicate_leaves_the_types_of_a_shader_pick_behind() {
 
     let d = tempfile::tempdir().unwrap();
     let mut m = iron_and_gold(d.path(), "");
-    m.set_shader("b/gold", Some(Shader::Landscape));
+    m.set_shader("b/gold", Some(Shader::Landscape.into()));
     assert!(m.wait_idle(WAIT));
     assert_eq!(subtype(&m, "a/iron.png"), Some(json!("diffuse")), "premise");
     support::accept_drop(&mut m, "a/iron.png", "b/gold", DropChoice::Duplicate).unwrap();
@@ -1510,7 +1510,7 @@ fn a_duplicate_keeps_a_type_set_by_hand_after_a_shader_pick() {
         rgb(m.root.as_ref().unwrap(), GLOW, [90, 60, 10]);
         m.reload_changed();
         assert!(m.wait_idle(WAIT));
-        m.set_shader("a/iron", Some(Shader::Pbr));
+        m.set_shader("a/iron", Some(Shader::Pbr.into()));
         assert!(m.wait_idle(WAIT));
         assert!(m
             .sets_doc

@@ -17,7 +17,7 @@ use crate::pack::plan::{key_clashes, key_refused, pack_keys, project_base, raw_r
 use crate::policy::{subtype_override, JobStatus, ResolveCtx};
 use crate::presets::ReadAs;
 use crate::sets::{set_id, SetEdit};
-use crate::shader::Shader;
+use crate::shader::SetShader;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
@@ -504,7 +504,9 @@ impl Skeleton {
         for &s in &hit_sets {
             let mut set = n.sets[s as usize].clone();
             let (explicit, _) = explicit_shaders(&n.req, std::slice::from_ref(&set));
-            let complex = explicit.get(&set.key) == Some(&crate::shader::Shader::ComplexMaterial);
+            let complex = explicit
+                .get(&set.key)
+                .is_some_and(|s| *s == crate::shader::Shader::ComplexMaterial);
             let skin_fuzz = skin_fuzz(&ctx, &set, &n.files);
             predict_suffixes(
                 &mut set, skin_fuzz, n.target, complex, &n.files, &n.typed, &n.hand,
@@ -536,7 +538,7 @@ impl Skeleton {
         &self,
         inputs: &BTreeMap<String, ReadAs>,
         set_edits: Vec<SetEdit>,
-        set_shaders: BTreeMap<String, Shader>,
+        set_shaders: BTreeMap<String, SetShader>,
     ) -> Result<Regrouped, EngineError> {
         let p = &self.prepared;
         let own = p.project_config.as_ref().map(|c| &c.inputs);
@@ -858,8 +860,10 @@ mod tests {
             from: "dir/cave".into(),
             to: "dir/grotto".into(),
         });
-        next.set_shaders
-            .insert("dir/grotto".into(), Shader::AdvancedSkin);
+        next.set_shaders.insert(
+            "dir/grotto".into(),
+            crate::shader::Shader::AdvancedSkin.into(),
+        );
         let other = regroups_as(&s, &next);
         let set = |id: &str| {
             let at = other.sets.iter().find(|(i, _)| i == id);
@@ -1130,7 +1134,7 @@ mod tests {
             .prepared
             .req
             .set_shaders
-            .insert("dir/w".into(), crate::shader::Shader::AdvancedSkin);
+            .insert("dir/w".into(), crate::shader::Shader::AdvancedSkin.into());
         assert_eq!(
             shaded
                 .patch(&[(
@@ -1163,7 +1167,7 @@ mod tests {
             }
             fx.req
                 .set_shaders
-                .insert("dir/y".into(), crate::shader::Shader::AdvancedSkin);
+                .insert("dir/y".into(), crate::shader::Shader::AdvancedSkin.into());
             fx.req.set_edits = edits;
             let s = skeleton(&fx.req);
             let (next, _) = s
@@ -1232,7 +1236,7 @@ mod tests {
                 r.file_allow.entry(k.into()).or_default().insert(c);
                 r.pinned_files.insert(k.into());
                 r.set_shaders
-                    .insert(format!("set{i}"), crate::shader::Shader::Pbr);
+                    .insert(format!("set{i}"), crate::shader::Shader::Pbr.into());
             }
             let text = if order[0] == 0 {
                 "[defaults]\nmips.filter = \"kaiser\"\nalpha.policy = \"cutout\"\n"

@@ -330,9 +330,9 @@ impl AppModel {
     fn shaders_by_member(&self) -> std::collections::HashMap<String, Shader> {
         let mut out = std::collections::HashMap::new();
         for v in super::sets::views(self).iter() {
-            if let Some(p) = &v.shader {
+            if let Some(shader) = v.shader.as_ref().and_then(|p| p.shader.builtin()) {
                 for m in &v.members {
-                    out.insert(m.clone(), p.shader);
+                    out.insert(m.clone(), shader);
                 }
             }
         }
@@ -420,7 +420,7 @@ impl AppModel {
                     .filter(|p| p.provenance == ShaderOrigin::Set)?;
                 matches!(j.provenance.get("subtype"), Some(Provenance::Shader(_)))
                     .then_some(j.profile.subtype)
-                    .filter(|st| self.auto_pick(key, Some(pick.shader)) == Some(*st))
+                    .filter(|st| self.auto_pick(key, pick.shader.builtin()) == Some(*st))
             })
             .map(|st| json!(st));
         let mesh = |f: &str| j.provenance.get(f) == Some(&Provenance::MeshAlpha);

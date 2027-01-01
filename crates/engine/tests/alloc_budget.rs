@@ -264,6 +264,18 @@ fn the_counter_counts_each_allocation() {
     );
 }
 
+#[test]
+fn builtin_shader_ids_read_from_manifest_text_do_not_allocate() {
+    use engine::shader::{SetShader, Shader};
+    let _x = exclusive();
+    for shader in Shader::ALL {
+        let text = serde_json::to_string(&shader).unwrap();
+        let (choice, calls, _) = counted_here(|| serde_json::from_str::<SetShader>(&text).unwrap());
+        assert_eq!(choice, SetShader::Builtin(shader));
+        assert_eq!(calls, 0, "{text}");
+    }
+}
+
 /// Note LH4: an enum id is a name, not a new string. Counted on this thread only: the ids run here, and the
 /// harness's own threads must not reach an exact-zero count.
 #[test]

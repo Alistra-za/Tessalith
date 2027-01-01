@@ -819,7 +819,7 @@ fn outputs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
                     item,
                     member_name,
                     v.rfaos,
-                    v.shader.as_ref().map(|s| s.shader),
+                    v.shader.as_ref().map(|s| &s.shader),
                 ));
                 let line = super::paint_cached(ui.ctx(), key, || {
                     #[cfg(feature = "test-hooks")]

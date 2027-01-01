@@ -566,7 +566,7 @@ fn no_open_group_scrolls_sideways() {
     for (shader, invalid) in runs.chain([(Shader::Pbr, true), (Shader::PbrLandscape, true)]) {
         let d = tempfile::tempdir().unwrap();
         let mut m = full_rows(d.path(), 3);
-        m.set_shader(FULL, Some(shader));
+        m.set_shader(FULL, Some(shader.into()));
         idle(&mut m);
         // Colours of the set's own, so their rows have a reset.
         for (k, v) in [
@@ -717,7 +717,7 @@ fn the_names_of_a_slot_clash_are_cut_in_the_middle() {
     let refs = [base.as_str(), &names[0], &names[1]];
     let toml = format!("[files.\"{base}\"]\nsubtype = \"pbr_albedo\"\n");
     let mut m = textures_fixture(d.path(), &refs, &toml);
-    m.set_shader(FULL, Some(engine::shader::Shader::Pbr));
+    m.set_shader(FULL, Some(engine::shader::Shader::Pbr.into()));
     idle(&mut m);
     (m.settings.textures_hidden, m.settings.sets_hidden) = (true, true);
     let mut h = harness(m, 560.0, 1600.0);
@@ -890,7 +890,7 @@ fn a_label_that_wraps_keeps_what_is_being_typed() {
     let name = "Vertex colour luminance ×";
     let d = tempfile::tempdir().unwrap();
     let mut m = full_rows(d.path(), 3);
-    m.set_shader(FULL, Some(engine::shader::Shader::PbrLandscape));
+    m.set_shader(FULL, Some(engine::shader::Shader::PbrLandscape.into()));
     idle(&mut m);
     let mut h = harness(m, 1280.0, 6000.0);
     select(&mut h, FULL);
