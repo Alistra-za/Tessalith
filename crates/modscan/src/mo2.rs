@@ -174,6 +174,23 @@ mod resolve_tests {
     }
 
     #[test]
+    fn empty_mod_and_overwrite_lines_are_the_default_folders() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("ModOrganizer.ini"),
+            "[General]\ngamePath=C:/game\nselected_profile=Default\n\
+             [Settings]\nmod_directory=\noverwrite_directory=\nprofiles_directory=\n",
+        )
+        .unwrap();
+        let profile = d.path().join("profiles").join("Default");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("modlist.txt"), "").unwrap();
+        let i = Instance::load(d.path(), None).unwrap();
+        assert_eq!(i.mods, d.path().join("mods"));
+        assert_eq!(i.overwrite, d.path().join("overwrite"));
+    }
+
+    #[test]
     fn a_relative_instance_is_joined_once() {
         let want = Path::new("inst").join("mods");
         assert_eq!(resolve(Path::new("inst"), None, "mods"), want);
