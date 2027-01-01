@@ -380,7 +380,7 @@ fn pack_flow(
     let hair = crate::config::HAIR_DUAL_VECTOR;
     for i in [&mut *img, &mut flow] {
         if (i.width, i.height) != to {
-            *i = crate::dual_vector::enlarge(i, to, edges, hair);
+            *i = crate::dual_vector::resize(i, to, edges, hair);
         }
     }
     for (o, q) in img.px.iter_mut().zip(&flow.px) {

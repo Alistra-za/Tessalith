@@ -95,9 +95,13 @@ impl Mode<'_> {
     // The engine's static lists cover only immutable built-in bases. Each custom
     // mode keeps the intersection for this id and directory revision.
     pub(super) fn encodings(self, st: Subtype) -> Vec<(Format, ColorTag)> {
-        let base = || engine::policy::allowed_encodings(st, self.base);
-        let Some(cache) = self.choices.get(st as usize) else {
-            return base();
+        let info = st.info();
+        let base = || info.encoding_pairs(self.base).to_vec();
+        let Some(cache) = info.builtin_index().and_then(|i| self.choices.get(i)) else {
+            return base()
+                .into_iter()
+                .filter(|(f, _)| self.allows(*f))
+                .collect();
         };
         cache
             .get_or_init(|| {
@@ -271,7 +275,46 @@ impl AppModel {
             let used = active.as_ref() == Some(e);
             (TargetProblem::Broken(e.clone()), used)
         });
-        broken.chain(missing)
+        let referenced = snap.map_or(&[][..], |s| s.type_problems());
+        let type_errors = files
+            .into_iter()
+            .flat_map(|f| &f.types.broken)
+            .map(move |e| {
+                let used = referenced
+                    .iter()
+                    .any(|p| matches!(p, TargetProblem::Broken(b) if b == e));
+                (TargetProblem::Broken(e.clone()), used)
+            });
+        let missing_type = referenced
+            .iter()
+            .filter(|e| matches!(e, TargetProblem::Missing(_)))
+            .cloned()
+            .map(|e| (e, true));
+        broken.chain(missing).chain(type_errors).chain(missing_type)
+    }
+
+    fn reviewed_types(&self) -> impl Iterator<Item = Subtype> + '_ {
+        self.items
+            .iter()
+            .filter_map(|item| item.job.as_ref().map(|j| j.profile.subtype))
+    }
+
+    pub(super) fn type_export_error(&self) -> Option<String> {
+        self.reviewed_types()
+            .find_map(engine::type_file::export_error)
+    }
+
+    pub(super) fn changed_type_message(&self) -> Option<String> {
+        let old = self.targets.active.as_ref()?.loaded()?;
+        let new = self.targets.pending.as_ref()?.loaded()?;
+        old.types
+            .changed(&new.types, self.reviewed_types())
+            .map(|path| {
+                format!(
+                    "{} changed. Review the new plan before exporting.",
+                    path.display()
+                )
+            })
     }
 
     // Preview requests reuse the plan's snapshot. A write resolves the effective target again,
@@ -298,16 +341,29 @@ impl AppModel {
         if let Some(doc) = inline {
             req.project_config_inline = doc;
         }
-        let why = match checked {
-            Ok(p)
+        let changed_type = self
+            .targets
+            .active
+            .as_ref()
+            .and_then(|s| s.loaded())
+            .zip(req.command_targets.as_ref().and_then(|s| s.loaded()))
+            .and_then(|(a, b)| a.types.changed(&b.types, self.reviewed_types()));
+        let why = match (checked, changed_type) {
+            (Ok(_), Some(path)) => format!(
+                "{} changed. Review the new plan before exporting.",
+                path.display()
+            ),
+            (Ok(p), None)
                 if p.target.base() == self.target
                     && p.target.rules() == self.target_rules.as_deref() =>
             {
-                // The snapshot keeps these rules. Setting req.target would change the recorded source.
+                if let Some(why) = self.type_export_error() {
+                    return Err(why);
+                }
                 return Ok(());
             }
-            Ok(p) => self.changed_mode_message(p.target.rules()),
-            Err(e) => e.to_string(),
+            (Ok(p), None) => self.changed_mode_message(p.target.rules()),
+            (Err(e), _) => e.to_string(),
         };
         self.drop_waiting_export();
         if changed {
@@ -355,6 +411,59 @@ mod tests {
         m.open_folder(root);
         assert!(m.wait_idle(WAIT));
         m
+    }
+
+    #[test]
+    fn all_missing_files_are_visible_and_unselected_types_do_not_hold_a_write() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("targets");
+        let types = d.path().join("types");
+        fs::create_dir_all(&types).unwrap();
+        let typo = window(&dir, "[files.'textures/wall_n.png']\nsubtype='difuse'");
+        assert!(typo
+            .target_problems()
+            .any(|(e, used)| used && e.to_string().contains("did you mean 'diffuse'")));
+        drop(typo);
+        let m = window(&dir, "[subtypes.first-map]\nformat='bc3'\n[files.'textures/wall_n.png']\nsubtype='second-map'");
+        assert_eq!(m.target_problems().filter(|(_, used)| *used).count(), 2);
+        drop(m);
+        let file = types.join("unused.toml");
+        fs::write(
+            &file,
+            "schema_version=1\nname='Unused'\nlayout='values'\nformat='bc7'\n[r]\nkind='data'",
+        )
+        .unwrap();
+        let mut m = window(&dir, "");
+        fs::remove_file(file).unwrap();
+        assert_eq!(m.write_refused(), None);
+    }
+
+    #[test]
+    fn type_files_join_problems_and_the_review_snapshot() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("targets");
+        let types = d.path().join("types");
+        fs::create_dir_all(&types).unwrap();
+        let file = types.join("stone.toml");
+        fs::write(&file, "bad=1").unwrap();
+        let mut m = window(&dir, "[files.'textures/wall_n.png']\nsubtype='stone'");
+        assert!(m
+            .target_problems()
+            .any(|(e, _)| e.to_string().contains("stone.toml")));
+        fs::remove_file(&file).unwrap();
+        m.replan();
+        assert!(m.wait_idle(WAIT));
+        assert!(m
+            .target_problems()
+            .any(|(e, used)| used && e.to_string().contains("stone.toml")));
+        let text =
+            "schema_version=1\nname='Stone'\nlayout='values'\nformat='bc7'\n[r]\nkind='data'\n";
+        fs::write(&file, text).unwrap();
+        m.replan();
+        assert!(m.wait_idle(WAIT));
+        assert!(m.target_problems().next().is_none());
+        fs::write(&file, format!("{text}# new")).unwrap();
+        assert!(m.write_refused().is_some_and(|s| s.contains("stone.toml")));
     }
 
     #[test]

@@ -633,7 +633,7 @@ pub fn blue_read_normals(m: &AppModel) -> BTreeMap<PathBuf, Option<String>> {
         // Only a `pbr_normal` has a default to keep: another file on the slot must not plan again.
         out.extend(items.into_iter().filter_map(|i| {
             let job = m.item(i)?.job.as_ref()?;
-            (job.profile.subtype == Subtype::PbrNormal).then(|| (job.input.clone(), None))
+            (job.profile.subtype.is_pbr_normal()).then(|| (job.input.clone(), None))
         }));
     }
     if !m.left_profiles.is_empty() || !m.left_jsons.is_empty() {
@@ -665,7 +665,7 @@ pub fn blue_read_normals(m: &AppModel) -> BTreeMap<PathBuf, Option<String>> {
                 let Some(job) = w.and_then(|w| m.item(w.item)?.job.as_ref()) else {
                     continue;
                 };
-                if job.profile.subtype == Subtype::PbrNormal {
+                if job.profile.subtype.is_pbr_normal() {
                     out.entry(job.input.clone())
                         .or_insert_with(|| Some(why.clone()));
                 }

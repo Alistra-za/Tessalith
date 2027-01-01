@@ -320,6 +320,10 @@ fn convert(a: ConvertArgs) -> Result<i32, EngineError> {
     let roots = [req.output_root.clone()];
     let planned = engine
         .plan_checked(checked, &rep, &cancel, &AnalysisCache::default())
+        .and_then(|p| {
+            p.check_export_types()?;
+            Ok(p)
+        })
         .map_err(Stopped::from);
     let accepted = planned.is_ok();
     let result = planned.and_then(|plan| {

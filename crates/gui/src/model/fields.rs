@@ -126,10 +126,7 @@ pub const GUARD_A_LOCK: &str = "this map keeps alpha 0 and 255 exact wherever th
 /// Why a Channel guard tick cannot be changed for `p`, or `None`. `channel` is the tick's letter: only A is ever
 /// locked, and only while it is on, on a `complex_material` or `envmask` written as BC7. Off, it stays editable.
 pub fn guard_channel_lock(p: &Profile, channel: char) -> Option<&'static str> {
-    (channel == 'A'
-        && p.format == Format::Bc7
-        && matches!(p.subtype, Subtype::ComplexMaterial | Subtype::Envmask)
-        && p.alpha.exact_opaque)
+    (channel == 'A' && p.format == Format::Bc7 && p.subtype.is_m_map() && p.alpha.exact_opaque)
         .then_some(GUARD_A_LOCK)
 }
 
@@ -271,7 +268,7 @@ pub fn landscape_bc1_lock(
     pick: Format,
 ) -> Option<&'static str> {
     let p = &job.profile;
-    if p.subtype != Subtype::LandscapeDiffuse
+    if !p.subtype.is_landscape_diffuse()
         || pick != Format::Bc1
         || p.alpha.policy == AlphaPolicy::Remove
         || analysis.is_some_and(|a| engine::policy::alpha_gone(p, a))
@@ -773,7 +770,7 @@ pub fn hides_format(job: &ResolvedJob, format: Format) -> bool {
         return false;
     }
     keeps_length(p, format)
-        || (p.subtype == Subtype::PbrNormal
+        || (p.subtype.is_pbr_normal()
             && stores_two_channels(format)
             && p.target == Target::Cs
             && (job.read_by_non_pbr
@@ -855,14 +852,16 @@ pub fn field_hidden(p: &Profile, field: &str) -> bool {
 /// Why `field_hidden` leaves `field` out, per field (bulk reports it as the skip reason), or `None`.
 pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
     match field {
-        "alpha.keep_hidden_color" if p.subtype == Subtype::Cubemap => {
+        "alpha.keep_hidden_color" if p.subtype.is_cubemap() => {
             Some("cubemaps always fill transparent areas before filtering")
         }
         "alpha.keep_hidden_color" if !p.alpha_weighted_mips() => {
             Some("used only by cutout, blend and cutout + blend")
         }
         "mips.coverage" if !is_cutout(p) => Some("used only by cutout and cutout + blend"),
-        MSN_SOURCE if p.subtype != Subtype::Msn => Some("model-space normal (msn) only"),
+        MSN_SOURCE if p.subtype.normal_family() != Some(NormalFamily::ModelSpace) => {
+            Some("model-space normal (msn) only")
+        }
         VARIANCE_BAKE | BAKE_LIMIT if !p.subtype.receives_variance() => {
             Some("roughness, coat and complex material textures only")
         }
@@ -885,9 +884,7 @@ pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
             Some("alpha is removed from the BC3 request")
         }
         "encoder.bc1_alpha" if p.format != Format::Bc1 => Some("BC1 only"),
-        "alpha.parallax" if p.subtype != Subtype::ComplexMaterial => {
-            Some("complex material _m only")
-        }
+        "alpha.parallax" if !p.subtype.is_complex_material() => Some("complex material _m only"),
         // DECISIONS AH2: an explicit `remove` writes 255, so parallax has nothing to switch.
         "alpha.parallax" if p.alpha.policy == AlphaPolicy::Remove => Some("alpha removed: 255"),
         _ => None,
@@ -906,7 +903,7 @@ pub const UNIT_BASE_LABEL: &str = "Renormalise to unit length";
 
 /// Whether `job`'s BC5 is the `pbr_normal` default (Note SG), not a format somebody chose.
 fn default_bc5(job: &ResolvedJob) -> bool {
-    job.profile.subtype == Subtype::PbrNormal
+    job.profile.subtype.is_pbr_normal()
         && job.profile.format == Format::Bc5
         && matches!(job.provenance.get("format"), Some(Provenance::Shader(_)))
 }
@@ -938,9 +935,11 @@ pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static s
         "alpha.threshold" | "alpha.compare" if !cutout => {
             Some("used only by cutout and cutout + blend")
         }
-        "mips.normal_base" if p.subtype == Subtype::HairNormalFlow => Some("fixed for this type"),
+        "mips.normal_base" if p.subtype.info().dual_vector().is_some() => {
+            Some("fixed for this type")
+        }
         "mips.normal_base" if p.subtype.category() != Category::Normal => Some("normal maps only"),
-        "mips.normal_base" if p.subtype == Subtype::SkinDetail => Some(UNIT_BASE_LOCKS[0]),
+        "mips.normal_base" if p.subtype.is_skin_detail() => Some(UNIT_BASE_LOCKS[0]),
         "mips.normal_base" if p.subtype.always_unit_base(p.format) => Some(UNIT_BASE_LOCKS[1]),
         "encoder.bc45_search_radius" if !matches!(p.format, Format::Bc4 | Format::Bc5) => {
             Some("BC4 and BC5 only")
@@ -963,7 +962,7 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
     match field {
         "alpha.keep_hidden_color" if p.bc1_one_bit_alpha() => Some(BC1_HIDDEN_REASON),
         "encoder.rdo" => engine::rdo::no_level_reason(p),
-        "resize" | "resize_relative_to" | "resize_floor" if p.subtype == Subtype::Cubemap => {
+        "resize" | "resize_relative_to" | "resize_floor" if p.subtype.is_cubemap() => {
             Some("no effect on a cubemap: Face size sizes it")
         }
         "resize_relative_to" | "resize_floor" if p.resize == ResizeMode::None => {
@@ -976,7 +975,7 @@ pub fn no_effect_reason(p: &Profile, field: &str) -> Option<&'static str> {
 /// Why the Mip filter and Edge change no pixel of a cubemap: it has its own face resampling and mip levels (Note LZ2).
 /// The rows stay editable.
 pub fn cube_idle(p: &Profile, field: &str) -> Option<&'static str> {
-    (p.subtype == Subtype::Cubemap && matches!(field, "mips.filter" | "mips.edge"))
+    (p.subtype.is_cubemap() && matches!(field, "mips.filter" | "mips.edge"))
         .then_some("no effect on a cubemap")
 }
 
@@ -1003,7 +1002,7 @@ pub fn bake_limit_idle(job: &ResolvedJob, field: &str, mips: Option<u32>) -> Opt
     if !p.bakes_variance() {
         return Some(BAKE_OFF);
     }
-    if p.subtype != Subtype::CoatNormal {
+    if !p.subtype.info().self_bakes() {
         let Some(b) = &job.bake else {
             return Some("no effect: no normal map bakes into this texture");
         };
@@ -1090,7 +1089,7 @@ pub fn packed_lock(job: &ResolvedJob, field: &str) -> Option<&'static str> {
 /// its Alpha row too while an entry's policy is not the type's Data, so that error can be fixed there.
 pub fn flow_lock(job: &ResolvedJob, field: &str) -> Option<&'static str> {
     let p = &job.profile;
-    packed_lock(job, field).or((p.subtype == Subtype::HairNormalFlow
+    packed_lock(job, field).or((p.subtype.info().requires_data_alpha()
         && FLOW_FIELDS[1..].contains(&field)
         && (field != "alpha.policy" || p.alpha.policy == AlphaPolicy::Data))
         .then_some(FLOW_ALPHA_LOCK))
@@ -1291,7 +1290,7 @@ pub const KAISER_ALPHA_NOTE: &str = "Sharper than Box on see-through colour. On 
 
 /// A note for an option [`filter_option_lock`] leaves open; only meaningful for such an option. Two field reads, no clone.
 pub fn filter_option_note(p: &Profile, f: MipFilter) -> Option<&'static str> {
-    (f == MipFilter::Kaiser && p.subtype != Subtype::Cubemap && p.alpha_weighted_mips())
+    (f == MipFilter::Kaiser && !p.subtype.is_cubemap() && p.alpha_weighted_mips())
         .then_some(KAISER_ALPHA_NOTE)
 }
 

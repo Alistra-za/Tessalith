@@ -27,6 +27,35 @@ pub(crate) fn working_flow(x: f32, y: f32) -> [f32; 2] {
     unit_flow(x * 2.0 - 1.0, y * 2.0 - 1.0).map_or(WORKING_NO_DIRECTION, |_| [x, y])
 }
 
+/// Decode the normal half for filtering or as a variance source.
+pub(crate) fn normal(x: f32, y: f32) -> [f32; 4] {
+    [x, y, (1.0 - x * x - y * y).max(0.0).sqrt(), 1.0]
+}
+
+/// A/G hold a single tangent normal. Keep XYZ through a reduction, as for
+/// the normal half of a dual vector. The other two lanes stay in scalar space.
+pub(crate) fn ag_normals(img: &Rgba32F) -> Rgba32F {
+    let pixels = img.px.iter().map(|p| {
+        let mut n = normal(p[3] * 2. - 1., p[1] * 2. - 1.);
+        mips::normalize_vector(&mut n, Domain::Normal);
+        n
+    });
+    Rgba32F {
+        width: img.width,
+        height: img.height,
+        px: pixels.collect(),
+    }
+}
+
+pub(crate) fn write_ag(img: &mut Rgba32F, normals: &Rgba32F) {
+    for (px, normal) in img.px.iter_mut().zip(&normals.px) {
+        let mut n = *normal;
+        mips::normalize_vector(&mut n, Domain::Normal);
+        px[3] = n[0] * 0.5 + 0.5;
+        px[1] = n[1] * 0.5 + 0.5;
+    }
+}
+
 /// The two vectors of an image as unnormalised accumulators: (X, Y, Z, 1) for a `RebuiltZ` half, (X, Y, 0, 1) for a
 /// `Flat` one.
 struct Vectors {
@@ -44,7 +73,7 @@ impl Vectors {
                 .map(|px| {
                     let [x, y] = [px[at], px[at + 1]].map(|c| c * 2.0 - 1.0);
                     match renorm {
-                        Renorm::RebuiltZ => [x, y, (1.0 - x * x - y * y).max(0.0).sqrt(), 1.0],
+                        Renorm::RebuiltZ => normal(x, y),
                         Renorm::Flat if unit_flow(x, y).is_some() => [x, y, 0.0, 1.0],
                         Renorm::Flat => [0.0, 0.0, 0.0, 1.0],
                     }
@@ -109,28 +138,26 @@ pub(crate) fn resize(
     edges: (AxisEdge, AxisEdge),
     dv: DualVector,
 ) -> Rgba32F {
-    let grown = (to.0.max(img.width), to.1.max(img.height));
-    if grown == to {
-        return enlarge(img, to, edges, dv);
-    }
-    let mut v = Vectors::decode(img, dv);
-    if grown != (img.width, img.height) {
-        v = v.map(|v| crate::resize::enlarge(v, grown, false, edges));
-    }
-    v.map(|v| mips::area_resample(v, to, false))
+    Vectors::decode(img, dv)
+        .map(|v| resize_vector(v, to, edges))
         .encode(WORKING_NO_DIRECTION)
 }
 
-/// [`resize`] where no axis shrinks: linear interpolation of both vectors.
-pub(crate) fn enlarge(
-    img: &Rgba32F,
-    to: (u32, u32),
-    edges: (AxisEdge, AxisEdge),
-    dv: DualVector,
-) -> Rgba32F {
-    Vectors::decode(img, dv)
-        .map(|v| crate::resize::enlarge(v, to, false, edges))
-        .encode(WORKING_NO_DIRECTION)
+/// Filter in XYZ (or XY for a direction) until both axes have reached their final size.
+pub(crate) fn resize_vector(img: &Rgba32F, to: (u32, u32), edges: (AxisEdge, AxisEdge)) -> Rgba32F {
+    let size = (img.width, img.height);
+    let grown = (to.0.max(img.width), to.1.max(img.height));
+    if grown == to {
+        return crate::resize::enlarge(img, to, false, edges);
+    }
+    let enlarged;
+    let src = if grown == size {
+        img
+    } else {
+        enlarged = crate::resize::enlarge(img, grown, false, edges);
+        &enlarged
+    };
+    mips::area_resample(src, to, false)
 }
 
 #[cfg(test)]
@@ -357,8 +384,8 @@ mod tests {
                 let want = swapped(&resize(img, to, wrap, HAIR));
                 assert_eq!(resize(&mirror, to, wrap, dv), want, "{w}x{h} to {to:?}");
             }
-            let want = swapped(&enlarge(img, (w * 2, h + 1), CLAMP, HAIR));
-            assert_eq!(enlarge(&mirror, (w * 2, h + 1), CLAMP, dv), want);
+            let want = swapped(&resize(img, (w * 2, h + 1), CLAMP, HAIR));
+            assert_eq!(resize(&mirror, (w * 2, h + 1), CLAMP, dv), want);
         }
     }
 }

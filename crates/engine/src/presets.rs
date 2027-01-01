@@ -956,7 +956,43 @@ pub struct PresetTable<'a> {
     pub patch: &'a Value,
 }
 
+/// A general quality choice reaches a file-defined map. Its storage comes from the
+/// definition and the tables, rules or overrides that address the map itself.
+pub(crate) fn general_settings(st: Subtype, patch: &Value) -> std::borrow::Cow<'_, Value> {
+    let mut kept = std::borrow::Cow::Borrowed(patch);
+    if st.is_custom() {
+        for (section, keys) in [
+            ("", &["format", "color", "alpha"][..]),
+            (
+                "/encoder",
+                &["bc1_weights", "bc7_weights", "perceptual", "channel_guard"][..],
+            ),
+            ("/mips", &["variance_bake"][..]),
+        ] {
+            if let Some(table) = patch.pointer(section).and_then(Value::as_object) {
+                if keys.iter().any(|k| table.contains_key(*k)) {
+                    kept.to_mut()
+                        .pointer_mut(section)
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .retain(|key, _| !keys.contains(&key.as_str()));
+                }
+            }
+        }
+    }
+    kept
+}
+
 impl PresetTable<'_> {
+    pub(crate) fn settings(&self, st: Subtype) -> std::borrow::Cow<'_, Value> {
+        if self.preset == BASE_ID || matches!(self.place, TablePlace::Subtype(_)) {
+            std::borrow::Cow::Borrowed(self.patch)
+        } else {
+            general_settings(st, self.patch)
+        }
+    }
+
     /// The hidden base is `Builtin`.
     pub fn provenance(&self) -> Provenance {
         match self.place {
@@ -1204,6 +1240,7 @@ impl RefusedPreset {
 
 #[derive(Debug, Clone, Default)]
 pub struct PresetRegistry {
+    pub(crate) types: std::sync::Arc<crate::type_file::Types>,
     presets: BTreeMap<String, PresetFile>,
     /// Alias → canonical suffix, over every loaded preset.
     aliases: BTreeMap<String, String>,
@@ -1837,7 +1874,7 @@ impl PresetRegistry {
     /// `layers` over an explicit chain (root base first), e.g. one from `alias_chain`.
     pub fn layers_of(chain: &[&PresetFile], subtype: Subtype) -> Vec<(Provenance, Value)> {
         Self::tables_of(chain, subtype)
-            .map(|t| (t.provenance(), t.patch.clone()))
+            .map(|t| (t.provenance(), t.settings(subtype).into_owned()))
             .collect()
     }
 
@@ -1857,7 +1894,7 @@ impl PresetRegistry {
                 let patch = match place {
                     TablePlace::Defaults => (!p.defaults.is_null()).then_some(&p.defaults),
                     TablePlace::Category(c) => p.categories.get(&c),
-                    TablePlace::Subtype(st) => p.subtypes.get(&st),
+                    TablePlace::Subtype(st) => p.subtypes.get(&st.text_key()),
                 }?;
                 let preset = &p.id;
                 Some(PresetTable {
@@ -1876,6 +1913,11 @@ impl PresetRegistry {
         root.into_iter()
             .chain(chain.iter().filter_map(of(TablePlace::Defaults)))
             .chain(chain.iter().filter_map(of(TablePlace::Category(category))))
+            .chain(subtype.definition().map(|d| PresetTable {
+                preset: BASE_ID,
+                place: TablePlace::Subtype(subtype),
+                patch: &d.defaults,
+            }))
             .chain(chain.iter().filter_map(of(TablePlace::Subtype(subtype))))
     }
 
@@ -1888,7 +1930,10 @@ impl PresetRegistry {
         let category = PresetCategory::of(subtype);
         let sets = |key: &str| {
             chain.iter().any(|p| {
-                let tables = [p.categories.get(&category), p.subtypes.get(&subtype)];
+                let tables = [
+                    p.categories.get(&category),
+                    p.subtypes.get(&subtype.text_key()),
+                ];
                 let mut values = tables.into_iter().flatten().map(|t| &t["mips"][key]);
                 values.any(|v| !v.is_null())
             })
@@ -1907,7 +1952,7 @@ impl PresetRegistry {
     ) -> Result<Profile, PresetError> {
         let mut doc = Value::Object(Map::new());
         for t in Self::tables_of(&self.chain(id)?, subtype) {
-            merge_json(&mut doc, t.patch);
+            merge_json(&mut doc, &t.settings(subtype));
         }
         finish_profile(doc, target, subtype)
     }
@@ -1918,11 +1963,11 @@ impl PresetRegistry {
 pub fn chain_doc(chain: &[&PresetFile], configs: &[&ConfigFile], st: Subtype) -> Value {
     let mut doc = Value::Object(Map::new());
     for t in PresetRegistry::tables_of(chain, st) {
-        merge_json(&mut doc, t.patch);
+        merge_json(&mut doc, &t.settings(st));
     }
     for c in configs {
-        merge_json(&mut doc, &c.defaults);
-        if let Some(s) = c.subtypes.get(&st) {
+        merge_json(&mut doc, &general_settings(st, &c.defaults));
+        if let Some(s) = c.subtypes.get(&st.text_key()) {
             merge_json(&mut doc, s);
         }
     }
@@ -1931,7 +1976,8 @@ pub fn chain_doc(chain: &[&PresetFile], configs: &[&ConfigFile], st: Subtype) ->
 
 /// The profile fields a defaults table can't set, and why (backlog T10/T11): `finish_profile` overwrites `subtype`,
 /// `target` and `category`, and the planner sets the others in memory.
-pub(crate) const PLANNER_KEYS: [(&str, &str); 7] = [
+pub(crate) const PLANNER_KEYS: [(&str, &str); 8] = [
+    ("type_sha256", "the type file supplies its hash"),
     ("subtype", "it has no effect there"),
     ("target", "it has no effect there"),
     ("category", "it has no effect there"),
@@ -1979,6 +2025,15 @@ pub fn check_chain(
     chain: &[&PresetFile],
     configs: &[&ConfigFile],
     target: Target,
+) -> Result<(), PresetError> {
+    check_chain_for(chain, configs, target, Subtype::ALL)
+}
+
+pub(crate) fn check_chain_for(
+    chain: &[&PresetFile],
+    configs: &[&ConfigFile],
+    target: Target,
+    types: impl IntoIterator<Item = Subtype>,
 ) -> Result<(), PresetError> {
     let invalid = PresetError::Invalid;
     let none = BTreeMap::new();
@@ -2034,7 +2089,7 @@ pub fn check_chain(
         }
     }
     let id = chain.last().map_or("", |p| p.id.as_str());
-    for st in Subtype::ALL {
+    for st in types {
         let doc = chain_doc(chain, configs, st);
         finish_profile(doc.clone(), target, st)
             .map_err(|e| invalid(format!("preset '{id}', {} under {target:?}: {e}", st.id())))?;
@@ -2058,5 +2113,10 @@ pub fn finish_profile(
         &mut doc,
         &serde_json::json!({ "target": target, "subtype": subtype, "category": subtype.category() }),
     );
-    serde_json::from_value(doc).map_err(|e| PresetError::Invalid(e.to_string()))
+    let mut profile: Profile =
+        serde_json::from_value(doc).map_err(|e| PresetError::Invalid(e.to_string()))?;
+    // JSON carries only the id. Keep the immutable handle that built these layers.
+    profile.subtype = subtype;
+    profile.type_sha256 = subtype.definition().map(|d| d.sha256.clone());
+    Ok(profile)
 }

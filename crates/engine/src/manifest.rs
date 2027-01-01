@@ -39,87 +39,95 @@ pub const RELEASED_ENGINE_VERSION: &str = "3.8.0";
 /// because every Kaiser level and resize is footprint-clamped and Kaiser reaches alpha-weighted colour (Note NQ), and `complex_grass` moves because the colour under alpha 0 is filled smoothly (Note NQ11). Also in 3.5 every sub-type but the cubemap moves, because a non-power-of-two source rounded up is enlarged with the resolved mip edge, wrap by default (Note NS17); a mesh edge hint under `mips.edge = auto` needs no arm of its own, because the hint is part of the profile and changes its hash (Note NR9). The cubemap moves with its GGX blur (Note NU6), so every sub-type that shipped before 3.7 was on 3.5.0. 3.6 moves no arm (Note PB2). 3.7 moves the types that bake a normal's variance into roughness (`rmaos`, `skin_rfaos`, `coat_normal` and `complex_material`), which adds 1/κ (Note PS); `coat_normal`'s coat roughness mips also average r² (Note PR7), and its new `hair_normal_flow` starts on 3.7.0 (Note PP). `ui_sky` and `hdr_sky` move too: menu and sky art has no mips, and in a block format its sides are now multiples of 4 (Note RM1). 3.8 moves no arm (Note TI). No `_` arm: a new `Subtype` fails to compile until it gets one.
 /// An output whose record names an older arm is kept by `if-changed` unless the run's `--ev` covers it (Note JA).
 pub const fn encode_version(st: Subtype) -> &'static str {
-    match st {
-        // 3.5: `cubemap.blur` is a GGX lobe (Note NU6), and a cube mirror or quarter-turn yaw is an exact texel
-        // permutation (Note NU7). The cube chain never reaches `enlarge` (its faces are sized by `face_size`).
-        Subtype::Cubemap => "3.5.0",
-        // 3.5: a non-power-of-two source rounded up to the next power of two is enlarged with the resolved edge, wrap
-        // by default (Note NS17). Also 3.5: `encoder.bc1_weights = channel` applies only to `rmaos`, `skin_rfaos`,
-        // `complex_material` and `generic_data` (Note NR4).
-        Subtype::GenericData
-        | Subtype::Envmask
-        | Subtype::Flow
-        | Subtype::Height
-        | Subtype::MsnSpecular
-        | Subtype::GenericTwoChannel
-        | Subtype::SkinSk
-        | Subtype::ProjectedNoise
-        | Subtype::Gray => "3.5.0",
-        // New in 3.7 (Note PP).
-        Subtype::HairNormalFlow => "3.7.0",
-        // The built-in BC6H types: ISPC TC patch 0004 changed BC6H bytes (Note LO) and patch 0007 changes them again
-        // (Note LT), so they followed the version until 3.2.0 named it. A pbr_emissive written as BC7 is reported as an
-        // older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
-        // Every sub-type that can write BC6H is on the 3.5.0 arm or a later one (Notes NS17, NU6, RM1), so a
-        // format = "bc6h_uf16" from before 3.5 reads as an older encode on all of them.
-        // 3.3: MaxPeak uses the L5 base plus Rust peak refinement for HDR sky (Note NG).
-        // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3).
-        // 3.7: one without mips is written at a multiple of 4 (Note RM1).
-        Subtype::HdrSky => "3.7.0",
-        // 3.3: BC6H on a colour map needs a 16-bit or deeper source without alpha (FMT-BC6H-SOURCE, Note NC2), which
-        // changes the validation verdict of every colour sub-type but the cubemap, whose BC6H stays refused.
-        // BC6H Max also uses Rust refinement on these types, with L7 for in-range sRGB mips and L5 otherwise (Note NG).
-        // Before that, `pbr_emissive` was on 3.2.0 with `hdr_sky` (above), and the other ten were on 3.2.0 because
-        // Kaiser's taps became the kernel's mean over each source texel (Note LX8): each can reach Kaiser (sRGB colour
-        // through the polyphase chain or a down-resize; `ui_sky` through a resize even with mips off). The cubemap's
-        // faces use their own area resize, and complex grass falls back or is rejected before Kaiser. `diffuse`,
-        // `pbr_albedo`, `ui_sky` and `skin_albedo` were on 3.0.0 before that, where a resized cutout began to be
-        // fitted to its source's coverage (Note HR6): the sub-types a built-in layer can make a cutout (the mesh
-        // layer and alpha suggestion, `alpha_from_mesh`; the hair shader).
-        // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3), and Kaiser on
-        // alpha-weighted sRGB colour changes their verdict (Note NQ1).
-        Subtype::PbrEmissive
-        | Subtype::Diffuse
-        | Subtype::PbrAlbedo
-        | Subtype::SkinAlbedo
-        | Subtype::LandscapeDiffuse
-        | Subtype::Glow
-        | Subtype::SubsurfaceTint
-        | Subtype::BacklightTint
-        | Subtype::PbrSubsurface
-        | Subtype::PbrFuzz => "3.5.0",
-        // As the other colour types until 3.5. 3.7: BC7 without mips, its own default, is written at a multiple of 4
-        // (Note RM1).
-        Subtype::UiSky => "3.7.0",
-        // 3.5: a varying-alpha complex grass is a built-in cutout (X12), and the alpha-0 fill became smooth (Note
-        // NQ11).
-        Subtype::ComplexGrass => "3.5.0",
-        // 3.5: the enlarge move above (Note NS17) reaches these too.
-        // 3.2: `sdc-base` gives `msn` and `skin_wet` the per-type BC7 flat tolerance (Note LR, LR8), which changes their
-        // profile hash and may change their BC7 bytes. Every other type it sets that for moved in 3.2 as well.
-        Subtype::Msn | Subtype::SkinWet => "3.5.0",
-        // 3.2: XY-only normal outputs need unit directions even with Keep (Note LA7).
-        Subtype::DetailNormal => "3.5.0",
-        // 3.2: Advanced Skin detail needs a unit base even with Keep (Note LA6).
-        Subtype::SkinDetail => "3.5.0",
-        // 3.5: a Vanilla `normal` with alpha removed takes the direction weights (Note NR3b).
-        Subtype::Normal => "3.5.0",
-        // 3.2: Keep carries authored normal length and bakes angular spread (Note LA), and it gets the per-type BC7
-        // settings (Note LR, LR8).
-        Subtype::LandscapeNormal => "3.5.0",
-        // 3.2: `skin_rfaos` and the complex `_m` get the per-type BC7 settings too (Note LR, LR8).
-        // 3.5: with RDO on, an opaque BC1 `rmaos` gains an RDO level (Note NR2).
-        // 3.7: the normal-variance bake adds 1/κ (Note PS1).
-        Subtype::Rmaos | Subtype::SkinRfaos | Subtype::ComplexMaterial => "3.7.0",
-        // 3.5: with RDO on, it takes the stock route instead of the weighted one (Note NR2).
-        // 3.7: the mips of coat roughness (data alpha) average r², as `_rmaos` R does (Note PR7), and its self-bake
-        // adds 1/κ (Note PS1).
-        Subtype::CoatNormal => "3.7.0",
-        // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
-        // 3.5: a PBR Landscape `pbr_normal` takes the direction weights (Note NR3b), and RG8 is allowed as BC5 is
-        // (Note NZ1).
-        // 3.7 moves its default format to BC5 (Note SG) and leaves this arm: no profile's bytes or verdict moved.
-        Subtype::PbrNormal => "3.5.0",
+    st.info().encode_version()
+}
+
+impl crate::config::TypeInfo {
+    const fn encode_version(self) -> &'static str {
+        match self.subtype {
+            // Set with the XE18 arms at the 4.0.0 version change (XI6).
+            Subtype::Custom(_) => "3.8.0",
+            // 3.5: `cubemap.blur` is a GGX lobe (Note NU6), and a cube mirror or quarter-turn yaw is an exact texel
+            // permutation (Note NU7). The cube chain never reaches `enlarge` (its faces are sized by `face_size`).
+            Subtype::Cubemap => "3.5.0",
+            // 3.5: a non-power-of-two source rounded up to the next power of two is enlarged with the resolved edge, wrap
+            // by default (Note NS17). Also 3.5: `encoder.bc1_weights = channel` applies only to `rmaos`, `skin_rfaos`,
+            // `complex_material` and `generic_data` (Note NR4).
+            Subtype::GenericData
+            | Subtype::Envmask
+            | Subtype::Flow
+            | Subtype::Height
+            | Subtype::MsnSpecular
+            | Subtype::GenericTwoChannel
+            | Subtype::SkinSk
+            | Subtype::ProjectedNoise
+            | Subtype::Gray => "3.5.0",
+            // New in 3.7 (Note PP).
+            Subtype::HairNormalFlow => "3.7.0",
+            // The built-in BC6H types: ISPC TC patch 0004 changed BC6H bytes (Note LO) and patch 0007 changes them again
+            // (Note LT), so they followed the version until 3.2.0 named it. A pbr_emissive written as BC7 is reported as an
+            // older encode too (ruling BC6H-Q1); `--ev --property bc6h_uf16` re-encodes only the BC6H outputs.
+            // Every sub-type that can write BC6H is on the 3.5.0 arm or a later one (Notes NS17, NU6, RM1), so a
+            // format = "bc6h_uf16" from before 3.5 reads as an older encode on all of them.
+            // 3.3: MaxPeak uses the L5 base plus Rust peak refinement for HDR sky (Note NG).
+            // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3).
+            // 3.7: one without mips is written at a multiple of 4 (Note RM1).
+            Subtype::HdrSky => "3.7.0",
+            // 3.3: BC6H on a colour map needs a 16-bit or deeper source without alpha (FMT-BC6H-SOURCE, Note NC2), which
+            // changes the validation verdict of every colour sub-type but the cubemap, whose BC6H stays refused.
+            // BC6H Max also uses Rust refinement on these types, with L7 for in-range sRGB mips and L5 otherwise (Note NG).
+            // Before that, `pbr_emissive` was on 3.2.0 with `hdr_sky` (above), and the other ten were on 3.2.0 because
+            // Kaiser's taps became the kernel's mean over each source texel (Note LX8): each can reach Kaiser (sRGB colour
+            // through the polyphase chain or a down-resize; `ui_sky` through a resize even with mips off). The cubemap's
+            // faces use their own area resize, and complex grass falls back or is rejected before Kaiser. `diffuse`,
+            // `pbr_albedo`, `ui_sky` and `skin_albedo` were on 3.0.0 before that, where a resized cutout began to be
+            // fitted to its source's coverage (Note HR6): the sub-types a built-in layer can make a cutout (the mesh
+            // layer and alpha suggestion, `alpha_from_mesh`; the hair shader).
+            // 3.5: every Kaiser level and resize is footprint-clamped, Mitchell's never (Note NQ3), and Kaiser on
+            // alpha-weighted sRGB colour changes their verdict (Note NQ1).
+            Subtype::PbrEmissive
+            | Subtype::Diffuse
+            | Subtype::PbrAlbedo
+            | Subtype::SkinAlbedo
+            | Subtype::LandscapeDiffuse
+            | Subtype::Glow
+            | Subtype::SubsurfaceTint
+            | Subtype::BacklightTint
+            | Subtype::PbrSubsurface
+            | Subtype::PbrFuzz => "3.5.0",
+            // As the other colour types until 3.5. 3.7: BC7 without mips, its own default, is written at a multiple of 4
+            // (Note RM1).
+            Subtype::UiSky => "3.7.0",
+            // 3.5: a varying-alpha complex grass is a built-in cutout (X12), and the alpha-0 fill became smooth (Note
+            // NQ11).
+            Subtype::ComplexGrass => "3.5.0",
+            // 3.5: the enlarge move above (Note NS17) reaches these too.
+            // 3.2: `sdc-base` gives `msn` and `skin_wet` the per-type BC7 flat tolerance (Note LR, LR8), which changes their
+            // profile hash and may change their BC7 bytes. Every other type it sets that for moved in 3.2 as well.
+            Subtype::Msn | Subtype::SkinWet => "3.5.0",
+            // 3.2: XY-only normal outputs need unit directions even with Keep (Note LA7).
+            Subtype::DetailNormal => "3.5.0",
+            // 3.2: Advanced Skin detail needs a unit base even with Keep (Note LA6).
+            Subtype::SkinDetail => "3.5.0",
+            // 3.5: a Vanilla `normal` with alpha removed takes the direction weights (Note NR3b).
+            Subtype::Normal => "3.5.0",
+            // 3.2: Keep carries authored normal length and bakes angular spread (Note LA), and it gets the per-type BC7
+            // settings (Note LR, LR8).
+            Subtype::LandscapeNormal => "3.5.0",
+            // 3.2: `skin_rfaos` and the complex `_m` get the per-type BC7 settings too (Note LR, LR8).
+            // 3.5: with RDO on, an opaque BC1 `rmaos` gains an RDO level (Note NR2).
+            // 3.7: the normal-variance bake adds 1/κ (Note PS1).
+            Subtype::Rmaos | Subtype::SkinRfaos | Subtype::ComplexMaterial => "3.7.0",
+            // 3.5: with RDO on, it takes the stock route instead of the weighted one (Note NR2).
+            // 3.7: the mips of coat roughness (data alpha) average r², as `_rmaos` R does (Note PR7), and its self-bake
+            // adds 1/κ (Note PS1).
+            Subtype::CoatNormal => "3.7.0",
+            // 3.4: BC5 is allowed for `pbr_normal` under cs, which changes its verdict (Note IP).
+            // 3.5: a PBR Landscape `pbr_normal` takes the direction weights (Note NR3b), and RG8 is allowed as BC5 is
+            // (Note NZ1).
+            // 3.7 moves its default format to BC5 (Note SG) and leaves this arm: no profile's bytes or verdict moved.
+            Subtype::PbrNormal => "3.5.0",
+        }
     }
 }
 
@@ -550,9 +558,9 @@ impl ManifestEntry {
         self.schema > MANIFEST_SCHEMA
     }
 
-    /// The recorded `profile.subtype`; `None` when absent or not one this version knows.
+    /// The recorded `profile.subtype` as an id, independent of the current installation.
     pub fn subtype(&self) -> Option<Subtype> {
-        Subtype::from_id(self.raw.get("profile")?.get("subtype")?.as_str()?)
+        Subtype::parse_id(self.raw.get("profile")?.get("subtype")?.as_str()?)
     }
 
     /// Not known to be of an encode by 3.7.0 or later: a version that can't be read counts too.
@@ -1151,7 +1159,7 @@ pub fn profile_sha256(p: &Profile) -> Result<String, serde_json::Error> {
 /// that bakes: a bake from another file is told by the record's bake source, but a coat bakes into itself, so its hash
 /// says it, as `renormalize_bake`.
 pub(crate) fn profile_json(p: &Profile) -> Result<String, serde_json::Error> {
-    let normal = if p.subtype == Subtype::CoatNormal && p.bakes_variance() {
+    let normal = if p.subtype.info().self_bakes() && p.bakes_variance() {
         NormalMips::RenormalizeBake
     } else {
         NormalMips::Renormalize
@@ -1167,6 +1175,18 @@ pub(crate) fn profile_json(p: &Profile) -> Result<String, serde_json::Error> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unknown_type_keeps_ownership() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("test.dds");
+        std::fs::write(&out, b"test").unwrap();
+        let hash = crate::publish::sha256_hex(b"test");
+        let raw = serde_json::json!({"schema":1,"output":"test.dds","profile":{"subtype":"lost-pack"},"output_sha256":hash});
+        let entry = super::ManifestEntry::from_value(raw, b"").unwrap();
+        assert_eq!(entry.subtype().unwrap().id(), "lost-pack");
+        assert!(entry.wrote(&out, &hash));
+    }
+
     use super::*;
     use crate::config::Target;
 
@@ -1597,7 +1617,10 @@ mod tests {
             ("hair/edited_n.dds", None),
             ("hair/gone_n.dds", None),
             ("hair/nohash_n.dds", None),
-            ("hair/newer_n.dds", None),
+            (
+                "hair/newer_n.dds",
+                Some(Subtype::parse_id("not_a_type_yet").unwrap()),
+            ),
             ("hair/unrecorded_n.dds", None),
         ] {
             let got = written_subtype(&entries, root, &root.join(output)).unwrap();

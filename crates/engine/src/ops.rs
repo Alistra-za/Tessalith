@@ -60,7 +60,7 @@ impl Domain {
 /// A colour sub-type CS samples as stored (sRGB-coded) values: `Category::Color` but not PBR colour (Note NC3). The
 /// cubemap is left out: its content is the game's 1.6 gamma, which `cube::run` decodes and encodes (Note DS11).
 pub fn encoded_colour(st: Subtype) -> bool {
-    st.category() == Category::Color && !st.is_pbr_color() && st != Subtype::Cubemap
+    st.category() == Category::Color && !st.is_pbr_color() && !st.is_cubemap()
 }
 
 /// Output of [`preprocess`]: the image in its working domain plus what later stages need to know.
@@ -70,9 +70,8 @@ pub struct Work {
     /// False when the alpha channel was dropped (`remove`); A is 1.0 in `img` and 255 is synthesised at quantise.
     pub alpha_present: bool,
     pub domain: Domain,
-    /// The channel mips and resize filter in r² space, from the output's kinds
-    /// ([`crate::config::Subtype::squared_roughness_channel`]): R of `_rmaos`/`_rfaos`.
-    pub squared_roughness: Option<usize>,
+    /// Per-lane accumulation rules shared by resize and the mip chain.
+    pub squared_roughness: Option<[MipRule; 4]>,
     /// Source samples (any channel) that were NaN or infinite and were replaced before processing.
     /// Task 37 surfaces a non-zero count as a warning.
     pub nonfinite_samples: u64,
@@ -89,9 +88,9 @@ pub fn domain_for(p: &Profile) -> Domain {
         Domain::Msn
     } else if let Some(dv) = p.subtype.dual_vector() {
         Domain::DualVector(dv)
-    } else if p.category == Category::Normal {
+    } else if p.category == Category::Normal && !p.subtype.info().normal_ag() {
         Domain::Normal
-    } else if p.subtype == Subtype::Flow {
+    } else if p.subtype.info().signed_rg() {
         Domain::SignedRg
     } else if p.color.content == ColorContent::Srgb {
         Domain::LinearLight
@@ -224,7 +223,7 @@ impl SourceTransfer {
 /// DECISIONS AH1/AH2: a `complex_material` writes alpha 0 (complex material on, parallax off) when parallax is off
 /// or the source has no alpha channel. CS runs parallax only for 4/255 < alpha < 251/255 (Spike S8).
 pub fn complex_alpha_zero(p: &Profile, source_has_alpha: bool) -> bool {
-    p.subtype == Subtype::ComplexMaterial
+    p.subtype.is_complex_material()
         && p.alpha.policy != AlphaPolicy::Remove
         && (p.alpha.parallax == Some(false) || !source_has_alpha)
 }
@@ -260,8 +259,7 @@ fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool
     // data alone (mip_edit uses it for signed halves), and keep the ranges used by cubes,
     // heights and the roughness/gloss filters.
     let clip_sdr = (transfer == SourceTransfer::Linear || encoded_colour(p.subtype))
-        && !matches!(p.subtype, Subtype::Cubemap | Subtype::Height)
-        && !p.subtype.receives_variance();
+        && p.subtype.info().clips_sdr();
     let keep_a = reads_source_alpha(p);
     let nonfinite_samples = sanitize_non_finite(&mut img, domain.is_hdr(), keep_a);
     for px in &mut img.px {
@@ -316,16 +314,40 @@ fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool
                 }
             }
             // The codes stay stored; a float source's values outside [0, 1] are no vector.
-            Domain::DualVector(_) => {
+            Domain::DualVector(pair) => {
                 *px = px.map(|c| c.clamp(0.0, 1.0));
                 if p.channels.flip_green {
-                    px[1] = 1.0 - px[1];
+                    if pair.first == Renorm::RebuiltZ {
+                        px[1] = 1.0 - px[1];
+                    }
+                    if pair.second == Renorm::RebuiltZ {
+                        px[3] = 1.0 - px[3];
+                    }
                 }
             }
             Domain::LinearLight | Domain::Stored if clip_sdr => {
                 *px = px.map(|c| c.clamp(0.0, 1.0));
             }
             _ => {}
+        }
+    }
+    if p.subtype.info().normal_ag() && p.channels.flip_green {
+        for px in &mut img.px {
+            px[1] = 1. - px[1];
+        }
+    }
+    if let Some(def) = p
+        .subtype
+        .definition()
+        .filter(|d| d.channels.contains(&None))
+    {
+        let missing = def.channels.map(|lane| lane.is_none());
+        for px in &mut img.px {
+            for c in 0..4 {
+                if missing[c] {
+                    px[c] = if c == 3 { 1.0 } else { 0.0 };
+                }
+            }
         }
     }
     if !unorm8 && p.dilates_under_zero_alpha() && !dilate_skipped_for_test() {
@@ -378,7 +400,7 @@ fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool
         img,
         alpha_present,
         domain,
-        squared_roughness: p.subtype.squared_roughness_channel(),
+        squared_roughness: p.subtype.info().scalar_rules(),
         nonfinite_samples,
         source_coverage,
     };
@@ -582,7 +604,7 @@ pub(crate) mod tests {
         assert_eq!(
             preprocess(Rgba32F::new(1, 1, [0.5; 4]), &profile(Subtype::SkinRfaos))
                 .squared_roughness,
-            Some(0)
+            Some(Subtype::SkinRfaos.mip_rules())
         );
     }
 

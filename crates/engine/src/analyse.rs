@@ -129,6 +129,8 @@ pub struct AnalyseHints {
     pub bands: bool,
     /// The normal map's curl, as stored and flipped.
     pub curl: bool,
+    /// Read tangent X from alpha for a packed A/G normal.
+    pub normal_ag: bool,
     /// The steep-step share of this channel.
     pub steps: Option<usize>,
     /// The planner reads an OpenEXR as stored, its colours not divided by alpha (Note PP): another image, so another
@@ -335,7 +337,9 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
     }
     let mut checks = codes.map(|h| CheckStats::from_hist(info.channels == 2, &h));
     if let Some(s) = &mut checks {
-        s.curl = hints.curl.then(|| crate::checks::curl(img));
+        s.curl = hints
+            .curl
+            .then(|| crate::checks::curl_xy(img, if hints.normal_ag { 3 } else { 0 }));
         s.steep = hints.steps.map(|c| crate::checks::steep_share(img, c));
     }
     let ln = len_n.max(1) as f64;

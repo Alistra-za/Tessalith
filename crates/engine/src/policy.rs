@@ -152,12 +152,9 @@ pub fn vocab_for(f: &FileFacts) -> Option<&'static Vocab> {
 }
 
 /// Sub-types that read `channels.green_convention` (spec §3.2): the tangent and dual families, not model space. A
-/// dual-vector normal flips its first vector's G alone (Note PP).
+/// dual-vector map flips Y on each normal half (Note XI11).
 pub fn takes_green(st: Subtype) -> bool {
-    matches!(
-        st.normal_family(),
-        Some(NormalFamily::Tangent(_) | NormalFamily::Dual(_))
-    )
+    st.info().takes_green()
 }
 
 /// Case-insensitive glob (Unicode simple lower-casing of the pattern and both paths) over the game path or the
@@ -287,7 +284,7 @@ pub fn rule_matches(
             .is_none_or(|s| alpha.is_some() && s.matches(f.info, f.analysis))
         && m.min_bit_depth
             .is_none_or(|d| alpha.is_some() && f.info.bit_depth >= d)
-        && (m.subtypes.is_empty() || st.is_some_and(|s| m.subtypes.contains(&s)))
+        && (m.subtypes.is_empty() || st.is_some_and(|s| m.subtypes.contains(&s.text_key())))
 }
 
 /// Rule sources in precedence order: the file's preset chain (base first; `preset_chain`), user config,
@@ -320,7 +317,7 @@ fn matching<'a>(
         .iter()
         .enumerate()
         .filter(move |(_, r)| {
-            st.is_none_or(|s| r.subtype.is_none_or(|x| x == s))
+            st.is_none_or(|s| r.subtype.is_none_or(|x| x == s.text_key()))
                 && rule_matches(&r.matcher, f, st, alpha)
         })
         .map(|(i, r)| (r.at.unwrap_or(i), r))
@@ -366,7 +363,7 @@ fn override_applies<'a>(
 ) -> bool {
     match &o.scope {
         Scope::All => true,
-        Scope::Subtype(s) => Some(*s) == st,
+        Scope::Subtype(s) => Some(*s) == st.map(Subtype::text_key),
         Scope::File(g) => glob_match(g, f),
         Scope::Path(k) => path_matches(ctx, forms, f.input, k),
         Scope::Set(_) => false,
@@ -430,7 +427,9 @@ pub fn reencode_requested(ctx: &ResolveCtx, input: &InputFile) -> bool {
 /// The sub-type the highest-precedence `[files]` entry or `--set` gives this input, if any (Note FC13: the analysis
 /// hints follow it).
 pub fn subtype_override(ctx: &ResolveCtx, input: &InputFile) -> Option<crate::config::Subtype> {
-    selector_value(ctx, input, "subtype").and_then(|v| serde_json::from_value(v.clone()).ok())
+    selector_value(ctx, input, "subtype")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.registry.types.resolve(id).ok())
 }
 /// Whether a `[files]` entry or file-scoped `--set` names this input's sub-type (any value). Trace-debug 2026-10-16
 /// #4: a raw map given one is an ordinary file (spec §4.4) and names no packing role.
@@ -562,7 +561,11 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
         .rev()
         .find(|o| o.field == "subtype" && override_applies(ctx, o, None, f, &forms));
     if let Some(o) = set_subtype {
-        if let Ok(st) = serde_json::from_value::<Subtype>(o.value.clone()) {
+        if let Some(st) = o
+            .value
+            .as_str()
+            .and_then(|id| ctx.registry.types.resolve(id).ok())
+        {
             let (subtype, provenance) = skin(st, override_provenance(o));
             return SubtypeDecision {
                 subtype,
@@ -578,7 +581,7 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
     let type_chain = if slot.is_some() { &[][..] } else { &chain };
     for (src, rules) in rule_sources(ctx, type_chain).into_iter().rev() {
         if let Some((i, r)) = matching(rules, f, None, Some(f.analysis.alpha)).next() {
-            if let Some(st) = r.subtype {
+            if let Some(st) = r.subtype.and_then(|s| ctx.registry.types.bind(s)) {
                 let (subtype, provenance) = skin(st, Provenance::Rule(format!("{src}#{i}")));
                 return SubtypeDecision {
                     subtype,
@@ -613,7 +616,7 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
     if skin_set
         && suggestions
             .first()
-            .is_some_and(|s| matches!(s.subtype, Subtype::Diffuse | Subtype::PbrAlbedo))
+            .is_some_and(|s| s.subtype.is_plain_diffuse())
     {
         return SubtypeDecision {
             subtype: Subtype::SkinAlbedo,
@@ -636,7 +639,7 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
             None
         } else if suggestions
             .first()
-            .is_some_and(|s| s.subtype == Subtype::ProjectedNoise)
+            .is_some_and(|s| s.subtype.is_projected_noise())
         {
             Some(Subtype::ProjectedNoise)
         } else {
@@ -941,7 +944,7 @@ pub fn preset_filter<'a>(
 
 fn config_patches(c: &ConfigFile, st: Subtype) -> Vec<(Reach, &Value)> {
     let mut v = vec![(GENERIC, &c.defaults)];
-    if let Some(s) = c.subtypes.get(&st) {
+    if let Some(s) = c.subtypes.get(&st.text_key()) {
         v.push((SUBTYPE_TABLE, s));
     }
     v
@@ -1026,7 +1029,7 @@ type Layered = (
 pub fn resolve_bc3_storage(profile: &mut Profile) -> Option<bool> {
     if profile.format != Format::Bc3
         || profile.alpha.policy != AlphaPolicy::Remove
-        || matches!(profile.subtype, Subtype::ComplexGrass | Subtype::Gray)
+        || !profile.subtype.info().can_substitute_bc1()
     {
         return None;
     }
@@ -1188,10 +1191,11 @@ fn layered_profile_with(
             let id = source.preset_id();
             id.is_some_and(|id| !ctx.registry.is_builtin(id))
         });
+        let settings = table.settings(st);
         let patch = without_refused(
             foreign,
             (ctx.target, st),
-            table.patch,
+            &settings,
             &source,
             &mut dropped_inherited,
         );
@@ -1204,10 +1208,15 @@ fn layered_profile_with(
     ] {
         if let Some(c) = cfg {
             for (reach, patch) in config_patches(c, st) {
+                let settings = if reach.level == 0 {
+                    crate::presets::general_settings(st, patch)
+                } else {
+                    std::borrow::Cow::Borrowed(patch)
+                };
                 let patch = without_refused(
                     own,
                     (ctx.target, st),
-                    patch,
+                    &settings,
                     &source,
                     &mut dropped_inherited,
                 );
@@ -1287,7 +1296,7 @@ fn layered_profile_with(
         }
     }
     sources.preset_layer = false;
-    if !alpha_policy_explicit(ctx, &prov) {
+    if !st.is_custom() && !alpha_policy_explicit(ctx, &prov) {
         if let Some((policy, Confidence::High, _)) =
             suggest_alpha(st, f.analysis.alpha, near_binary(f.analysis))
         {
@@ -1304,7 +1313,7 @@ fn layered_profile_with(
     }
     // DECISIONS AH2: complex material parallax defaults on only for an alpha that really varies (a height map). Any
     // constant alpha (0, 128, 255) and Note L's near-opaque noise (classed Constant255) is off.
-    if st == Subtype::ComplexMaterial && !field_explicit(ctx, &prov, "alpha.parallax") {
+    if st.is_complex_material() && !field_explicit(ctx, &prov, "alpha.parallax") {
         let a = &f.analysis;
         let (on, fact) = match a.alpha {
             AlphaContent::None => (false, "no-alpha"),
@@ -1322,7 +1331,7 @@ fn layered_profile_with(
             GENERIC,
         );
     }
-    if st == Subtype::SkinDetail {
+    if st.is_skin_detail() {
         skin_detail_form(ctx, f, &mut doc, &mut prov, &mut sources);
     }
     // M6 Track E (spec §4.3, DECISIONS Note U7): the mesh evidence, only where no explicit layer and no analysis fact
@@ -1351,7 +1360,7 @@ fn layered_profile_with(
     }
     // X12: complex grass is cutout (owner's mods: 159 of 193 loose grass diffuses); the bottom half stays data
     // (grass::half_profile). Mesh evidence and any explicit layer above already chose the policy.
-    if st == Subtype::ComplexGrass
+    if st.is_complex_grass()
         && f.analysis.alpha == AlphaContent::Varying
         && !alpha_policy_explicit(ctx, &prov)
     {
@@ -1463,7 +1472,7 @@ fn layered_profile_with(
             apply(&mut doc, &mut prov, &mut sources, &patch, source, reach);
         }
     }
-    if st == Subtype::Cubemap {
+    if st.is_cubemap() {
         cube_style_layer(ctx, &mut doc, &mut prov, &mut sources);
     }
     HdrTag::restore(sources.hdr_rule.take(), &mut doc, |owner| {
@@ -1479,11 +1488,18 @@ fn layered_profile_with(
     profile.category = st.category();
     // Note PP: alpha is flow Y, so un-premultiplying an EXR would divide both vectors by it. `sdc-base` sets the field, so
     // only a layer above it can have cleared it. First, because the checks below read how the source loads.
-    if st == Subtype::HairNormalFlow && !profile.alpha.exr_straight {
+    if st.info().requires_straight_exr() && !profile.alpha.exr_straight {
         const FIELD: &str = "alpha.exr_straight";
         profile.alpha.exr_straight = true;
         if let Some(from) = prov.insert(FIELD.into(), Provenance::Builtin) {
             dropped_inherited.push((FIELD.into(), json!(false), from));
+        }
+    }
+    if st.info().normal_ag() && profile.alpha.exact_opaque {
+        profile.alpha.exact_opaque = false;
+        let field = "alpha.exact_opaque";
+        if let Some(from) = prov.insert(field.into(), Provenance::Builtin) {
+            dropped_inherited.push((field.into(), json!(true), from));
         }
     }
     if own.is_some() {
@@ -1555,7 +1571,7 @@ fn layered_profile_with(
         );
     }
     // DECISIONS DS4: only a cubemap reads `cubemap`, so another sub-type keeps the default (and its hash).
-    if st != Subtype::Cubemap && !profile.cubemap.is_default() {
+    if !st.is_cubemap() && !profile.cubemap.is_default() {
         profile.cubemap = CubemapSpec::default();
         prov.retain(|k, _| !k.starts_with("cubemap."));
     }
@@ -1974,7 +1990,7 @@ fn emissive_hdr_choice(
     prov: &mut BTreeMap<String, Provenance>,
     f: &FileFacts,
 ) {
-    if p.subtype != Subtype::PbrEmissive {
+    if !p.subtype.is_pbr_emissive() {
         return;
     }
     let fact = || Provenance::AnalysisFact("hdr-source".into());
@@ -2115,18 +2131,27 @@ pub enum Availability {
 
 /// The "—" cells of spec §4.2, with the fallback offered to the user.
 pub fn availability(t: Target, s: Subtype) -> Availability {
-    use Subtype::*;
-    let un = |f: Option<Subtype>| Availability::Unavailable { fallback: f };
-    match (t, s) {
-        (Target::Cs, _) => Availability::Available,
-        (_, PbrAlbedo) => un(Some(Diffuse)),
-        (_, PbrEmissive) => un(Some(Glow)),
-        (_, PbrNormal) => un(Some(Normal)),
-        (_, PbrSubsurface | PbrFuzz | CoatNormal | Rmaos | SkinRfaos | Flow | HdrSky) => un(None),
-        // Note PP: no fallback; an ordinary normal would read the flow in blue as Z.
-        (_, HairNormalFlow) => un(None),
-        (_, SkinAlbedo | SkinSk | SkinWet | SkinDetail) => un(None),
-        _ => Availability::Available,
+    s.info().availability(t)
+}
+
+impl TypeInfo {
+    pub fn availability(self, t: Target) -> Availability {
+        use Subtype::*;
+        let un = |f: Option<Subtype>| Availability::Unavailable { fallback: f };
+        match (t, self.subtype) {
+            (_, Custom(c)) if c.definition().is_none() => un(None),
+            (Target::Cs, _) => Availability::Available,
+            (_, PbrAlbedo) => un(Some(Diffuse)),
+            (_, PbrEmissive) => un(Some(Glow)),
+            (_, PbrNormal) => un(Some(Normal)),
+            (_, PbrSubsurface | PbrFuzz | CoatNormal | Rmaos | SkinRfaos | Flow | HdrSky) => {
+                un(None)
+            }
+            // Note PP: no fallback; an ordinary normal would read the flow in blue as Z.
+            (_, HairNormalFlow) => un(None),
+            (_, SkinAlbedo | SkinSk | SkinWet | SkinDetail) => un(None),
+            _ => Availability::Available,
+        }
     }
 }
 
@@ -2139,7 +2164,7 @@ pub fn offered(t: Target, s: Subtype) -> bool {
 /// `offered`, with `complex_grass` offered too where `grass` holds ([`grass_context`]; Note FC10, supersedes X3's
 /// hidden picker).
 pub fn offered_for(t: Target, s: Subtype, grass: bool) -> bool {
-    availability(t, s) == Availability::Available && (s != Subtype::ComplexGrass || grass)
+    availability(t, s) == Availability::Available && (!s.is_complex_grass() || grass)
 }
 
 /// Where a picker offers `complex_grass` for `job` (Note FC10): its set's shader is a grass shader, or no `textures`
@@ -2376,6 +2401,10 @@ impl ResolvedJob {
         profile: Profile,
         status: JobStatus,
     ) -> ResolvedJob {
+        assert!(
+            !profile.subtype.is_custom() || profile.subtype.definition().is_some(),
+            "unresolved map type in job"
+        );
         ResolvedJob {
             input,
             output,
@@ -2469,11 +2498,11 @@ fn contradictions(p: &Profile, f: &FileFacts) -> Vec<String> {
     let mut v = vec![];
     // Not-unit normals are CHAN-NORMAL-LENGTH's alone (Note DP4). A dual-vector normal's blue is its second vector, so
     // a flat normal with a +Y flow reads grey (Note PQ3).
-    if p.category == Category::Normal && st.dual_vector().is_none() && a.grayscale {
+    if p.category == Category::Normal && !st.info().packed_vectors() && a.grayscale {
         v.push(format!("{} source is grayscale (R = G = B)", st.id()));
     }
     // DECISIONS AH1/AH2: only a written solid 255 reads as a plain envmask; a 0 fill keeps complex material on.
-    if st == Subtype::ComplexMaterial
+    if st.is_complex_material()
         && a.alpha == AlphaContent::Constant255
         && !crate::ops::complex_alpha_zero(p, f.info.has_alpha)
     {
@@ -2507,9 +2536,7 @@ fn grass_encoding_bad(f: Format, tag: ColorTag) -> bool {
 fn takes_hdr(st: Subtype, format: Format) -> bool {
     match st.category() {
         Category::Normal | Category::Grayscale | Category::MixedPacked => false,
-        Category::Color => {
-            !st.is_pbr_color() || st == Subtype::PbrEmissive || format == Format::Bc6hUf16
-        }
+        Category::Color => !st.is_pbr_color() || st.is_pbr_emissive() || format == Format::Bc6hUf16,
         Category::Hdr => true,
     }
 }
@@ -2546,7 +2573,7 @@ pub fn bc6h_source_fault(
 ) -> Option<Bc6hSourceFault> {
     if format != Format::Bc6hUf16
         || st.category() != Category::Color
-        || st == Subtype::Cubemap
+        || st.is_cubemap()
         || target != Target::Cs
         || info.is_float
     {
@@ -2572,10 +2599,7 @@ pub fn alpha_gone(p: &Profile, a: &Analysis) -> bool {
 fn written_alpha_gone(p: &Profile, written: &WrittenAlpha) -> bool {
     p.alpha.policy == AlphaPolicy::Remove
         || (p.alpha.policy == AlphaPolicy::Data
-            && !matches!(
-                p.subtype,
-                Subtype::ComplexMaterial | Subtype::HairNormalFlow
-            )
+            && p.subtype.info().can_drop_white_alpha()
             && written.empty)
 }
 
@@ -2596,7 +2620,7 @@ fn written_alpha(p: &Profile, a: &Analysis) -> WrittenAlpha {
     // shortcut: the statistics of a cross-layout cube cover its unused cells, which are never written, so its swizzled
     // alpha is not judged: only the source's alpha is, and a swizzled one can be lost without a word. Keep statistics of
     // the faces alone when a user meets it. (A cross imports only at a cross's own aspect ratio, `cube::layout::cells`.)
-    let cross = p.subtype == Subtype::Cubemap
+    let cross = p.subtype.is_cubemap()
         && matches!(
             crate::cube::layout::detect(a.width, a.height),
             Some(CubeLayout::Hcross | CubeLayout::Vcross)
@@ -2649,7 +2673,7 @@ fn drops_swizzled_alpha(p: &Profile, a: &Analysis) -> bool {
     };
     // A cross's unused cells are never written.
     let (min, nonfinite) = match a.cross_min {
-        Some(min) if p.subtype == Subtype::Cubemap => (min[lane], 0),
+        Some(min) if p.subtype.is_cubemap() => (min[lane], 0),
         _ => {
             let (min, _, nonfinite) = colour_lane(p, a, lane);
             (min, nonfinite)
@@ -2686,7 +2710,7 @@ pub fn alpha_surely_opaque(p: &Profile, a: &Analysis) -> bool {
     }
     // Note PP: mip 0 writes the flow at unit length, which moves an alpha of 1.0.
     if crate::ops::complex_alpha_zero(p, a.alpha != AlphaContent::None)
-        || p.subtype == Subtype::HairNormalFlow
+        || p.subtype.info().packed_vectors()
     {
         return false;
     }
@@ -2728,6 +2752,12 @@ fn encoding_warnings(
     use Code::*;
     let mut w = vec![];
     let mut add = |c: Code, m: String| w.push(Warning::new(c, m));
+    if st.is_custom() {
+        if !st.info().encoding_pairs(target).contains(&(format, tag)) {
+            add(CfgInvalid, format!("{} cannot hold every declared lane of {} as linear data. Choose a compatible UNORM format.",format.id(),st.id()));
+        }
+        return w;
+    }
     // An HDR format (BC6H, RGBA16F) has no _SRGB or UNORM form, and every other format needs one (spec §3.2, §4.2).
     let hdr = format.is_hdr();
     if hdr != (tag == ColorTag::NotApplicable) {
@@ -2818,10 +2848,10 @@ fn encoding_warnings(
     // not cover coat, projected-material or model-space normals; `resolve_decided_inheriting` keeps the pair blocked
     // where the set's shader does not rebuild Z (`Shader::rebuilds_bc5_normal_z`, Note IR).
     // A dual-vector normal stores no Z; its own CFG-INVALID refuses these formats (Note PQ3).
-    let rebuilt = st == Subtype::PbrNormal && stores_two_channels(format) && target == Target::Cs;
+    let rebuilt = st.is_pbr_normal() && stores_two_channels(format) && target == Target::Cs;
     if category == Category::Normal
         && st.dual_vector().is_none()
-        && st != Subtype::SkinDetail
+        && !st.is_skin_detail()
         && !stores_xyz(format)
         && !rebuilt
     {
@@ -2837,13 +2867,13 @@ fn encoding_warnings(
             ),
         );
     }
-    if st == Subtype::LandscapeDiffuse && format == Format::Bc1 && !alpha_removed {
+    if st.is_landscape_diffuse() && format == Format::Bc1 && !alpha_removed {
         add(
             FmtLandscapeBc1,
             "BC1 destroys the landscape snow mask / height alpha; set alpha.policy = remove to drop it".into(),
         );
     }
-    if st == Subtype::ComplexGrass && grass_encoding_bad(format, tag) {
+    if st.is_complex_grass() && grass_encoding_bad(format, tag) {
         add(
             CfgInvalid,
             "complex_grass is written as BC7 UNORM at its own size (resize would have to run on each half)"
@@ -2852,7 +2882,7 @@ fn encoding_warnings(
     }
     if !cs_skin_loader_ok(st, format) {
         // Only the formats Tessalith writes that CS reads (not BGRA8 or BC2).
-        let reads = if st == Subtype::SkinDetail {
+        let reads = if st.is_skin_detail() {
             "BC1, BC3, BC5, BC7 or RGBA8"
         } else {
             "BC1, BC3, BC7 or RGBA8"
@@ -2867,11 +2897,13 @@ fn encoding_warnings(
         );
     }
     // Note FM37: a Gray map is one channel, so only the one-channel formats fit.
-    if st == Subtype::Gray && !matches!(format, Format::Bc4 | Format::R8 | Format::L16) {
+    if st.channel_of(ChannelKind::Gray).is_some()
+        && !matches!(format, Format::Bc4 | Format::R8 | Format::L16)
+    {
         add(CfgInvalid, "gray is written as BC4, R8 or L16".into());
     }
     // Note PP: four channels of vector data.
-    if st == Subtype::HairNormalFlow
+    if st.info().dual_vector().is_some()
         && !(matches!(format, Format::Bc7 | Format::Rgba8) && tag == ColorTag::Unorm)
     {
         add(
@@ -2879,7 +2911,7 @@ fn encoding_warnings(
             "hair_normal_flow is written as BC7 or RGBA8".into(),
         );
     }
-    if st == Subtype::Cubemap
+    if st.is_cubemap()
         && !(matches!(
             format,
             Format::Bc1 | Format::Bc3 | Format::Bc7 | Format::Rgba8 | Format::Rgb8
@@ -3069,37 +3101,46 @@ pub fn cs_skin_loader_ok(st: Subtype, f: Format) -> bool {
 /// `check_profile` raises nothing blocking or worse for from the format and tag alone. Empty for a sub-type
 /// unavailable under `target` (CFG-UNAVAILABLE: nothing is written).
 pub fn allowed_encodings(st: Subtype, target: Target) -> Vec<(Format, ColorTag)> {
-    encoding_pairs(st, target).to_vec()
+    st.info().encoding_pairs(target).to_vec()
 }
 
-fn encoding_pairs(st: Subtype, target: Target) -> &'static [(Format, ColorTag)] {
-    if availability(target, st) != Availability::Available {
-        return &[];
+impl TypeInfo {
+    pub fn encoding_pairs(self, target: Target) -> &'static [(Format, ColorTag)] {
+        let st = self.subtype;
+        if availability(target, st) != Availability::Available {
+            return &[];
+        }
+        // Pickers ask per texture and per option, and a list depends on (type, target) alone: a rule that reads anything
+        // else ends this table.
+        type List = OnceLock<Vec<(Format, ColorTag)>>;
+        static LISTS: [[List; Subtype::ALL.len()]; 2] =
+            [const { [const { OnceLock::new() }; Subtype::ALL.len()] }; 2];
+        let of_target = match target {
+            Target::Cs => &LISTS[0],
+            Target::Vanilla => &LISTS[1],
+        };
+        let Some(i) = self.builtin_index() else {
+            return st.definition().map_or(&[], |d| &d.encodings);
+        };
+        of_target[i]
+            .get_or_init(|| {
+                let tags = [ColorTag::Srgb, ColorTag::Unorm, ColorTag::NotApplicable];
+                Format::ALL
+                    .into_iter()
+                    .flat_map(|f| tags.map(|t| (f, t)))
+                    .filter(|&(f, t)| pair_allowed(st, target, f, t, true))
+                    .collect()
+            })
+            .as_slice()
     }
-    // Pickers ask per texture and per option, and a list depends on (type, target) alone: a rule that reads anything
-    // else ends this table.
-    type List = OnceLock<Vec<(Format, ColorTag)>>;
-    static LISTS: [[List; Subtype::ALL.len()]; 2] =
-        [const { [const { OnceLock::new() }; Subtype::ALL.len()] }; 2];
-    let of_target = match target {
-        Target::Cs => &LISTS[0],
-        Target::Vanilla => &LISTS[1],
-    };
-    of_target[st as usize]
-        .get_or_init(|| {
-            let tags = [ColorTag::Srgb, ColorTag::Unorm, ColorTag::NotApplicable];
-            Format::ALL
-                .into_iter()
-                .flat_map(|f| tags.map(|t| (f, t)))
-                .filter(|&(f, t)| pair_allowed(st, target, f, t, true))
-                .collect()
-        })
-        .as_slice()
 }
 
 /// Whether `allowed_encodings` lists `(f, t)` for an available `st`. `alpha_removed` is whether the texture's alpha is
 /// gone by the time it is encoded (Note NR5): the picker's list assumes it, IP2's inheritance test cannot.
 fn pair_allowed(st: Subtype, target: Target, f: Format, t: ColorTag, alpha_removed: bool) -> bool {
+    if st.is_custom() {
+        return st.info().encoding_pairs(target).contains(&(f, t));
+    }
     availability(target, st) == Availability::Available
         && !hdr_outside_cs(f, target)
         && encoding_warnings(st, st.category(), target, f, t, alpha_removed)
@@ -3164,14 +3205,14 @@ fn check_profile_with(
             format!("{} cannot keep normal length in {}. Choose XYZ storage or set mips.normal_base=renormalize.", st.id(), p.format.id()),
         );
     }
-    if a.dds_cube && st != Subtype::Cubemap {
+    if a.dds_cube && !st.is_cubemap() {
         add(
             CfgInvalid,
             "a cube DDS can only be re-encoded as a cubemap".into(),
         );
     }
     if a.dds_cube
-        && st == Subtype::Cubemap
+        && st.is_cubemap()
         && p.cubemap
             .layout
             .is_some_and(|l| l != crate::config::CubeLayout::Hstrip)
@@ -3193,9 +3234,7 @@ fn check_profile_with(
     // M2.5 (spec §6.4): the neutral roughness (0..=1) of the sub-types whose recipe reads it: `_rmaos`/`_rfaos` and
     // complex `_m`. The check also fires for a pre-packed file of that sub-type, which never reads the value; that is
     // harmless (the value is a profile-wide setting, so a bad one is worth flagging wherever it shows up).
-    if (st.packs_roughness() || st == Subtype::ComplexMaterial)
-        && !(0.0..=1.0).contains(&p.packing.roughness_default)
-    {
+    if st.info().uses_roughness_default() && !(0.0..=1.0).contains(&p.packing.roughness_default) {
         add(
             CfgInvalid,
             format!(
@@ -3249,7 +3288,59 @@ fn check_profile_with(
             );
         }
     }
-    if st == Subtype::HairNormalFlow {
+    if let Some(def) = st.definition() {
+        if p.alpha.policy != AlphaPolicy::Data
+            || p.color.content != ColorContent::Linear
+            || p.encoder.perceptual
+        {
+            add(
+                CfgInvalid,
+                format!(
+                    "{} needs linear data, alpha.policy = data and encoder.perceptual = false.",
+                    def.id
+                ),
+            );
+        }
+        if def.channels.contains(&None) {
+            let mut message = String::new();
+            for (i, name) in ["R", "G", "B", "A"].into_iter().enumerate() {
+                if def.channels[i].is_some() {
+                    continue;
+                }
+                let (lo, hi) = if i == 3 {
+                    (a.channels[i].min, a.channels[i].max)
+                } else {
+                    let (lo, hi, _) = colour_lane(p, a, i);
+                    (lo, hi)
+                };
+                let fill: u8 = if i == 3 { 255 } else { 0 };
+                if lo != hi || lo != f32::from(fill) / 255. {
+                    use std::fmt::Write;
+                    if message.is_empty() {
+                        message.push_str("Fill undeclared lanes:");
+                    }
+                    let _ = write!(message, " {name}={fill}");
+                    if lo != hi {
+                        message.push_str(" (replaces varying data)");
+                    }
+                }
+            }
+            if !message.is_empty() {
+                add(CfgKeyIgnored, message);
+            }
+        }
+        if def.weights.is_some() && matches!(p.format, Format::Bc1 | Format::Bc3) {
+            add(
+                EncWeightsIgnored,
+                format!(
+                    "{} cannot use the four BC7 weights of {}.",
+                    p.format.id(),
+                    def.id
+                ),
+            );
+        }
+    }
+    if !st.is_custom() && st.info().requires_data_alpha() {
         if p.channels.swizzle.is_some() {
             add(
                 CfgInvalid,
@@ -3281,7 +3372,11 @@ fn check_profile_with(
     let hdr = p.format.is_hdr();
     // Note FM39: the profile stays `data`; only the refusal is skipped, and the encode ignores the alpha as `remove` does.
     let written = written_alpha(p, a);
-    let alpha_gone = written_alpha_gone(p, &written);
+    let alpha_gone = if st.is_custom() {
+        !st.info().requires_data_alpha()
+    } else {
+        written_alpha_gone(p, &written)
+    };
     // Note NR5: a landscape diffuse's alpha is its snow mask, so BC1 needs it gone (or none to begin with).
     let encoding = encoding_warnings(st, p.category, p.target, p.format, p.color.tag, alpha_gone);
     w.extend(encoding);
@@ -3330,7 +3425,7 @@ fn check_profile_with(
             } else {
                 "set encoder.bc1_alpha for 1-bit alpha, choose BC7/BC3, or remove the alpha"
             };
-            let msg = if st == Subtype::ComplexMaterial
+            let msg = if st.is_complex_material()
                 && p.alpha.policy == AlphaPolicy::Data
                 && alpha_empty(a)
             {
@@ -3437,6 +3532,7 @@ fn check_profile_with(
     // Note NC2 (P6): FMT-BC6H-SOURCE names a source alpha too, so one cause raises one code; it does not speak for an
     // alpha a swizzle makes (Note PB1).
     if written.varying
+        && !st.is_custom()
         && !explicit_remove
         && !alpha_is_data
         && !bc6h_fault.as_ref().is_some_and(|f| f.alpha)
@@ -3445,7 +3541,7 @@ fn check_profile_with(
         // A PBR normal's vanilla specular alpha is dropped silently (no code), except an explicit `data` that BC5
         // or RG8 cannot keep (Notes IP4, NZ1); anything else blocks.
         let lost_data = stores_two_channels(p.format) && p.alpha.policy == AlphaPolicy::Data;
-        if st != Subtype::PbrNormal || lost_data {
+        if !st.is_pbr_normal() || lost_data {
             add(
                 LossAlphaData,
                 "alpha that is not fully opaque would be discarded".into(),
@@ -3453,8 +3549,7 @@ fn check_profile_with(
         }
     }
     // Note SD4: `written` above reads the source's alpha under `remove`, so the one a swizzle makes is asked about here.
-    if !explicit_remove && !alpha_is_data && st != Subtype::PbrNormal && drops_swizzled_alpha(p, a)
-    {
+    if !explicit_remove && !alpha_is_data && !st.is_pbr_normal() && drops_swizzled_alpha(p, a) {
         add(
             LossAlphaSwizzle,
             "the alpha made by channels.swizzle is not written (alpha is removed)".into(),
@@ -3462,7 +3557,7 @@ fn check_profile_with(
     }
     // S1, XE18: report the source range before Preprocess or Quantise clips it.
     // Values outside that range are lost: a warning, never a block.
-    if st == Subtype::Cubemap {
+    if st.is_cubemap() {
         // A cube's own check (DECISIONS DS7): `cubemap.highlight_clamp` is the way to keep or tame highlights.
         if f.info.is_float && a.peak_luminance > 1.0 && p.cubemap.highlight_clamp.is_none() {
             add(
@@ -3500,10 +3595,8 @@ fn check_profile_with(
     // A dual-vector normal's blue is its second vector, and both vectors are renormalised at export, the reason
     // `reconstruct_z` skips it too (Note PQ3).
     if p.category == Category::Normal
-        && !matches!(
-            st.normal_family(),
-            Some(NormalFamily::ModelSpace | NormalFamily::Dual(_))
-        )
+        && !st.info().packed_vectors()
+        && st.normal_family() != Some(NormalFamily::ModelSpace)
         && a.normal_len_err > NORMAL_LEN_TOL
         && !p.channels.reconstruct_z
     {
@@ -3515,7 +3608,7 @@ fn check_profile_with(
             ),
         );
     }
-    if matches!(st, Subtype::Envmask | Subtype::ComplexMaterial)
+    if st.is_m_map()
         && p.format == Format::Bc7
         && !p.alpha.exact_opaque
         // An alpha-0 complex `_m` (DECISIONS AH1/AH2) has no opaque block to round to 254.
@@ -3531,7 +3624,7 @@ fn check_profile_with(
                 .into(),
         );
     }
-    if st == Subtype::ComplexMaterial
+    if st.is_complex_material()
         && p.alpha.parallax == Some(true)
         && p.alpha.policy != AlphaPolicy::Remove
         && !f.info.has_alpha
@@ -3548,13 +3641,13 @@ fn check_profile_with(
     let mut resized = resized_warning((a.width, a.height), (ow, oh), p);
     // A cube's source size is not its face size: its checks read the face (DECISIONS DS7). With no layout the
     // planner marks the file unclear, so no DIM-* here. Only a `mips.levels = "none"` texture keeps an odd size.
-    if st != Subtype::Cubemap && !(ow.is_power_of_two() && oh.is_power_of_two()) {
+    if !st.is_cubemap() && !(ow.is_power_of_two() && oh.is_power_of_two()) {
         add(DimNpot, format!("{ow}x{oh} is not a power of two"));
     }
-    if st != Subtype::Cubemap && ow.min(oh) < 4 {
+    if !st.is_cubemap() && ow.min(oh) < 4 {
         add(DimSmall, "base dimension below 4 px".into());
     }
-    if st == Subtype::Cubemap {
+    if st.is_cubemap() {
         resized = None;
         if let Some(layout) = cube_layout(p, f, group) {
             use crate::cube::layout::{face_size, source_cell};
@@ -3580,14 +3673,14 @@ fn check_profile_with(
         }
         cube_checks(p, &mut add);
     }
-    if st == Subtype::Flow && ow.min(oh) <= 32 {
+    if st.is_hair_flow() && ow.min(oh) <= 32 {
         add(
             DimFlowSmall,
             "CS ignores _flow maps of 32 px or less".into(),
         );
     }
     // Complex grass (design §3.5, §3.7, §4; rulings R1, R4, R7, R9).
-    if st == Subtype::ComplexGrass {
+    if st.is_complex_grass() {
         // The format and tag half is `encoding_warnings`'s; one CFG-INVALID either way.
         if !grass_encoding_bad(p.format, p.color.tag) {
             if let Some(why) = resize_refusal(p, (a.width, a.height), p.resize) {
@@ -3709,7 +3802,7 @@ pub(crate) fn refresh_coverage_notice(
         "mips.coverage_target has no effect because no level is fitted for alpha coverage";
     warnings.retain(|w| w.code != Code::CfgKeyIgnored || w.message != MESSAGE);
     if !p.coverage_enabled()
-        || p.subtype == Subtype::Cubemap
+        || p.subtype.is_cubemap()
         || (from == to && crate::mips::level_count(to.0, to.1, &p.mips.levels) == 1)
     {
         warnings.push(Warning::new(Code::CfgKeyIgnored, MESSAGE));
@@ -4053,6 +4146,7 @@ pub fn resolve_decided_inheriting(
 /// `resolve_edges` and the plan-time fill all read it.
 fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
     if !ctx.edge_evidence.is_empty()
+        && !job.profile.subtype.is_custom()
         && ctx.files.group(&job.set_key).is_none()
         && crate::edge_evidence::qualifies(job)
     {
@@ -4080,7 +4174,7 @@ fn default_bc5_normal(
     p: &mut Profile,
     prov: &mut BTreeMap<String, Provenance>,
 ) -> bool {
-    if p.subtype != Subtype::PbrNormal
+    if !p.subtype.is_pbr_normal()
         || p.target != Target::Cs
         || p.format != Format::Bc7
         || field_explicit(ctx, prov, "format")
@@ -4105,10 +4199,13 @@ fn default_bc5_normal(
 fn resolve_unhinted(
     ctx: &ResolveCtx,
     f: &FileFacts,
-    d: SubtypeDecision,
+    mut d: SubtypeDecision,
     inherit: Inherit,
     read_by_non_pbr: bool,
 ) -> ResolvedJob {
+    if d.subtype.is_custom() {
+        d.suggestions.clear();
+    }
     let suffix_alias = alias_use(ctx, f);
     let mut reasons = vec![];
     let mut needs = vec![];
@@ -4202,6 +4299,23 @@ fn resolve_unhinted(
     // The category follows the sub-type.
     provenance.insert("subtype".into(), subtype_prov.clone());
     provenance.insert("category".into(), subtype_prov);
+    if let Some(message) = crate::type_file::export_error(subtype) {
+        return ResolvedJob {
+            provenance,
+            target_replacement,
+            format_from_preset: preset_fields.format,
+            warnings: vec![Warning::new(Code::CfgUnavailable, message)],
+            data_alpha: true,
+            ..ResolvedJob::from_input(
+                f.input,
+                &f.set.key,
+                profile,
+                JobStatus::Blocked {
+                    codes: vec![Code::CfgUnavailable],
+                },
+            )
+        };
+    }
     // An unavailable sub-type is blocked by CFG-UNAVAILABLE alone (`check_profile`); the alpha meaning and green
     // convention of a profile that is never written are not asked for.
     let type_availability = availability_with(profile.target, profile.subtype, ctx.rules);
@@ -4210,7 +4324,7 @@ fn resolve_unhinted(
     // preset, a config, a rule or --set) chose the policy; built-in defaults do not count.
     if available
         && profile.subtype.alpha_from_mesh()
-        && profile.subtype != Subtype::ComplexGrass
+        && !profile.subtype.is_complex_grass()
         && f.analysis.alpha == AlphaContent::Varying
         && !alpha_policy_explicit(ctx, &provenance)
     {
@@ -4250,6 +4364,18 @@ fn resolve_unhinted(
         }
     }
     let mut warnings: Vec<Warning> = fallback_note.into_iter().collect();
+    if subtype.is_custom()
+        && profile.encoder.rdo != RdoLevel::Off
+        && field_explicit(ctx, &provenance, "encoder.rdo")
+    {
+        warnings.push(Warning::new(
+            Code::RdoNoLevel,
+            format!(
+                "{} has no RDO level. encoder.rdo has no effect.",
+                subtype.id()
+            ),
+        ));
+    }
     warnings.extend(dropped_filter.map(|d| filter_ignored_notice(&profile, f, d, filter_key)));
     warnings.extend(dropped_inherited.into_iter().map(inherit_dropped_notice));
     if profile.stores_bc3_colour_as_bc1() {
@@ -4286,7 +4412,7 @@ fn resolve_unhinted(
     }
     // Notes IP1, IR: CS rebuilds a two-channel normal's Z only under a shader for which `rebuilds_bc5_normal_z` holds,
     // so a `pbr_normal` of any other pick keeps the block. No pick is no evidence: the type's own rule holds.
-    if profile.subtype == Subtype::PbrNormal
+    if profile.subtype.is_pbr_normal()
         && stores_two_channels(profile.format)
         && profile.target == Target::Cs
         && ctx
@@ -4303,7 +4429,7 @@ fn resolve_unhinted(
         ));
     }
     warnings.extend(green_conflict(ctx, &profile, &provenance));
-    if available && profile.subtype == Subtype::PbrEmissive {
+    if available && profile.subtype.is_pbr_emissive() {
         warnings.push(hdr_source_notice(ctx, &profile, f, &provenance));
     }
     if !reasons.is_empty() {
@@ -4395,7 +4521,7 @@ pub fn block_bc5_read_as_stored(
 
 fn block_two_channel(ctx: &ResolveCtx, f: &FileFacts, job: &mut ResolvedJob, reader: &str) {
     let p = &job.profile;
-    if p.subtype != Subtype::PbrNormal
+    if !p.subtype.is_pbr_normal()
         || !stores_two_channels(p.format)
         || p.target != Target::Cs
         || job.warnings.iter().any(|w| w.code == Code::FmtBc5Normal)
@@ -4444,7 +4570,7 @@ pub fn resize_refusal(
     src: (u32, u32),
     mode: crate::config::ResizeMode,
 ) -> Option<&'static str> {
-    (p.subtype == Subtype::ComplexGrass
+    (p.subtype.is_complex_grass()
         && crate::resize::shrink(src, mode, p.resize_floor) != src)
         .then_some("complex_grass is written as BC7 UNORM at its own size (resize would have to run on each half)")
 }

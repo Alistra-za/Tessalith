@@ -188,7 +188,7 @@ fn a_file_that_loads_today_is_untouched() {
 #[test]
 fn a_refused_file_plans_without_the_bad_parts() {
     let good = "[subtypes.diffuse]\nresize = \"half\"\n[[rules]]\nmatch.suffix = \"n\"\noverrides.mips.levels = 2\n";
-    let bad = "bogus = 1\n[defaults]\nmips.bake_clmp = 0.3\nalpha.threshold = 300\npacking.fill.metallic = 255\n[subtypes.difuse]\nformat = \"bc1\"\n[subtypes.diffuse]\nresize = \"half\"\n[[rules]]\nmatch.suffix = \"n\"\noverrides.mips.levels = 2\noverrides.format = \"bc9\"\n[[rules]]\nmatch.sufix = \"n\"\noverrides.resize = \"half\"\n";
+    let bad = "bogus = 1\n[defaults]\nmips.bake_clmp = 0.3\nalpha.threshold = 300\npacking.fill.metallic = 255\n[subtypes.Diffuse]\nformat = \"bc1\"\n[subtypes.diffuse]\nresize = \"half\"\n[[rules]]\nmatch.suffix = \"n\"\noverrides.mips.levels = 2\noverrides.format = \"bc9\"\n[[rules]]\nmatch.sufix = \"n\"\noverrides.resize = \"half\"\n";
     let says = |file: &str| {
         [
             ": skipped \"bogus\": unknown setting",
@@ -197,7 +197,7 @@ fn a_refused_file_plans_without_the_bad_parts() {
             ": skipped \"packing.fill\": fills are set per set; delete the [defaults] packing.fill line by hand, then set each fill on its packed output's card",
             " [[rules]] #0: skipped \"overrides.format = bc9\": not a value for this setting; using the default",
             " [[rules]] #1: skipped the whole rule: \"match.sufix\": unknown setting; did you mean \"suffix\"?",
-            " [subtypes]: skipped \"difuse\": unknown type; did you mean \"diffuse\"?",
+            " [subtypes]: skipped \"Diffuse\": unknown type; did you mean \"diffuse\"?",
         ]
         .map(|s| format!("{file}{s}"))
         .to_vec()
@@ -287,7 +287,7 @@ const CHOICES: &[(&str, &str)] = &[
         "validation.mips = \"all\"",
     ),
     (
-        "[subtypes.difuse]\nvalidation.mips = \"all\"\n",
+        "[subtypes.Diffuse]\nvalidation.mips = \"all\"\n",
         "validation.mips = \"all\"",
     ),
     (
@@ -898,6 +898,12 @@ fn files_of_each_old_version_open() {
         put(&preset, old.preset);
         let mut r = req(&d);
         r.user_presets = Some(d.path().join("presets"));
+        if old.project.contains("rfaos") {
+            let engine = Engine::new().unwrap();
+            let why = engine.preflight(&r).err().unwrap().to_string();
+            assert!(why.contains("rfaos") && why.contains("rules[1]"), "{why}");
+            r.targets_dir = Some(old_files::installation(d.path()));
+        }
         let (ran, said) = run(r);
         let file = preset
             .components()

@@ -1,5 +1,5 @@
 //! Mip and resize filters (spec §5.5, DECISIONS S-mips-2).
-use crate::config::{Category, MipEdge, MipFilter, Profile, Subtype, DEFAULT_KAISER_WIDTH};
+use crate::config::{Category, MipEdge, MipFilter, Profile, DEFAULT_KAISER_WIDTH};
 use crate::image::Rgba32F;
 use crate::profile::{self, Stage as Timing};
 use rayon::prelude::*;
@@ -32,7 +32,7 @@ pub fn filter_allowed(p: &Profile) -> Result<(), &'static str> {
             return Err(HDR_NOT_COLOUR);
         }
         // Its faces get their own area resize and a direction-space chain with no tap tables.
-        if f == MipFilter::Kaiser && p.subtype == Subtype::Cubemap {
+        if f == MipFilter::Kaiser && p.subtype.is_cubemap() {
             return Err(CUBE_KAISER);
         }
     } else if p.category != Category::Color || domain != Domain::LinearLight {
@@ -882,7 +882,7 @@ pub(crate) mod tests {
     /// at 1 missing (the overshoot above 1 differs from sRGB's 1).
     #[test]
     fn hdr_and_srgb_kaiser_chains_agree() {
-        use crate::config::{AlphaPolicy, ColorTag, Format, Target};
+        use crate::config::{AlphaPolicy, ColorTag, Format, Subtype, Target};
         use crate::ops::{preprocess_with, SourceTransfer};
         let mut img = Rgba32F::new(64, 32, [0.0, 0.0, 0.0, 1.0]);
         for (i, px) in img.px.iter_mut().enumerate() {

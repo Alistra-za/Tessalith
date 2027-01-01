@@ -1748,6 +1748,12 @@
         "target": {
           "$ref": "#/$defs/Target"
         },
+        "type_sha256": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "validation": {
           "$ref": "#/$defs/ValidationSpec",
           "default": {}
@@ -2205,43 +2211,7 @@
     },
     "Subtype": {
       "description": "A texture sub-type.",
-      "enum": [
-        "diffuse",
-        "landscape_diffuse",
-        "pbr_albedo",
-        "pbr_emissive",
-        "glow",
-        "pbr_subsurface",
-        "pbr_fuzz",
-        "subsurface_tint",
-        "backlight_tint",
-        "ui_sky",
-        "normal",
-        "landscape_normal",
-        "pbr_normal",
-        "msn",
-        "coat_normal",
-        "envmask",
-        "complex_material",
-        "rmaos",
-        "skin_rfaos",
-        "flow",
-        "height",
-        "msn_specular",
-        "generic_two_channel",
-        "generic_data",
-        "hdr_sky",
-        "skin_albedo",
-        "skin_sk",
-        "skin_wet",
-        "skin_detail",
-        "complex_grass",
-        "cubemap",
-        "projected_noise",
-        "detail_normal",
-        "gray",
-        "hair_normal_flow"
-      ],
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
     "Suggestion": {

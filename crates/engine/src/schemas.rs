@@ -264,6 +264,7 @@ pub fn partial_profile_schema(gen: &mut schemars::SchemaGenerator) -> schemars::
             props.remove("format_requested");
             props.remove("edge_evidence");
             props.remove("source_reread");
+            props.remove("type_sha256");
         }
     }
     // Only `edge_evidence` referred to it.
@@ -351,7 +352,8 @@ pub fn rule_overrides_schema(gen: &mut schemars::SchemaGenerator) -> schemars::S
 
 /// `subtypes`: sub-type id → partial profile.
 pub fn subtypes_schema(gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
-    partial_profiles_by::<crate::config::Subtype>(gen)
+    let profile = partial_profile_schema(gen);
+    schemars::json_schema!({"type":"object","propertyNames":{"pattern":crate::shader::SetShader::ID_PATTERN},"additionalProperties":profile})
 }
 
 /// `categories`: category id → partial profile.

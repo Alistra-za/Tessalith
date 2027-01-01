@@ -362,10 +362,10 @@ fn each_unusable_part_is_one_entry() {
             " [files.\"a.png\"]: skipped the whole entry: \"5\": not a value for this setting; using the default",
         ),
         (
-            "[subtypes.rfaos]\nformat = \"bc7\"\nresize = \"half\"\n",
+            "[subtypes.Rmaos]\nformat = \"bc7\"\nresize = \"half\"\n",
             "",
-            vec!["subtypes", "rfaos"],
-            " [subtypes]: skipped \"rfaos\": unknown type; did you mean \"rmaos\"?",
+            vec!["subtypes", "Rmaos"],
+            " [subtypes]: skipped \"Rmaos\": unknown type; did you mean \"rmaos\"?",
         ),
         (
             "[defaults]\nmips = 5\nformat = \"bc7\"\n",
@@ -444,10 +444,10 @@ fn each_unusable_part_is_one_entry() {
             " [files.\"a.png\"]: skipped \"reencode = yes\": not a value for this setting; using the default",
         ),
         (
-            &format!("{file}subtype = \"nrmal\"\n"),
+            &format!("{file}subtype = \"Normal\"\n"),
             file,
             vec!["files", "a.png", "subtype"],
-            " [files.\"a.png\"]: skipped \"subtype = nrmal\": not a value for this setting; did you mean \"normal\"?",
+            " [files.\"a.png\"]: skipped \"subtype = Normal\": not a value for this setting; did you mean \"normal\"?",
         ),
         (
             &format!("{file}allow = \"DIM-NPOT\"\n"),
@@ -686,8 +686,8 @@ fn a_quoted_dotted_setting_is_a_choice_and_never_a_guess() {
         ),
         (
             &[Project, User, Preset],
-            "[subtypes.unknown]\n\"valid.ation\".mips = \"all\"\n",
-            "subtypes/unknown/valid.ation",
+            "[subtypes.Unknown]\n\"valid.ation\".mips = \"all\"\n",
+            "subtypes/Unknown/valid.ation",
         ),
         (
             &[Project],
@@ -857,18 +857,18 @@ fn a_misspelt_table_beside_the_right_one_is_compared_by_its_settings() {
         ),
         (
             Project,
-            &format!("[subtypes.nrmal]\n{mips}"),
+            &format!("[subtypes.Normal]\n{mips}"),
             "[subtypes.normal]\nformat = \"bc7\"\n",
             mips,
-            "subtypes/nrmal",
+            "subtypes/Normal",
             Checks,
         ),
         (
             Preset,
-            &format!("[subtypes.nrmal]\n{mips}"),
+            &format!("[subtypes.Normal]\n{mips}"),
             "[subtypes.normal]\nformat = \"bc7\"\n",
             mips,
-            "subtypes/nrmal",
+            "subtypes/Normal",
             Checks,
         ),
         // Another category's check is no cover for the one the name means.
@@ -1177,7 +1177,7 @@ fn nothing_that_is_dropped_hides_a_choice_inside_it() {
     let text = "[subtypes.validation]\nmips = \"all\"\n";
     assert_eq!(
         choices(text, Origin::Project),
-        [("subtypes/validation".to_string(), Some(Checks))]
+        [("subtypes/validation/mips".to_string(), None)]
     );
 }
 
@@ -1186,17 +1186,17 @@ fn nothing_that_is_dropped_hides_a_choice_inside_it() {
 fn an_underscore_in_a_dropped_table_does_not_hide_the_choice() {
     for (text, path) in [
         (
-            "[subtypes.unknown]\nvalidation_mips = \"all\"\n",
-            "subtypes/unknown",
+            "[subtypes.Unknown]\nvalidation_mips = \"all\"\n",
+            "subtypes/Unknown",
         ),
         ("[filez.\"a.png\"]\nvalidation_mips = \"all\"\n", "filez"),
         (
-            "[subtypes.nrmal]\nvalidation_mips = \"all\"\n",
-            "subtypes/nrmal",
+            "[subtypes.Normal]\nvalidation_mips = \"all\"\n",
+            "subtypes/Normal",
         ),
         (
-            "[subtypes.nrmal]\nvalidation_mips = \"all\"\n[subtypes.normal]\nformat = \"bc7\"\n",
-            "subtypes/nrmal",
+            "[subtypes.Normal]\nvalidation_mips = \"all\"\n[subtypes.normal]\nformat = \"bc7\"\n",
+            "subtypes/Normal",
         ),
         (
             "[defalts]\nvalidation_mips = \"all\"\n[defaults]\nformat = \"bc7\"\n",
@@ -1484,7 +1484,7 @@ fn each_choice_is_marked() {
             None,
         ),
         ("helper.role = \"bump\"", "helper/role", None),
-        ("subtype = \"rfaos\"", "subtype", None),
+        ("subtype = \"Rmaos\"", "subtype", None),
         ("reencode = 1", "reencode", None),
     ] {
         let at = format!("files/a.png/{path}");
@@ -1519,13 +1519,13 @@ fn each_choice_is_marked() {
             None,
         ),
         (
-            "[subtypes.nope]\nvalidation.mips = \"all\"\n".into(),
-            "subtypes/nope",
+            "[subtypes.Nope]\nvalidation.mips = \"all\"\n".into(),
+            "subtypes/Nope",
             Some(Checks),
         ),
         (
-            "[subtypes.nope]\nformat = \"bc7\"\n".into(),
-            "subtypes/nope",
+            "[subtypes.Nope]\nformat = \"bc7\"\n".into(),
+            "subtypes/Nope",
             None,
         ),
         (
@@ -1545,8 +1545,8 @@ fn each_choice_is_marked() {
         ),
         // Both listed settings go with one entry: less checking is the stronger choice.
         (
-            "[subtypes.unknown]\nhelper.fills = []\nvalidation.mips = \"all\"\n".into(),
-            "subtypes/unknown",
+            "[subtypes.Unknown]\nhelper.fills = []\nvalidation.mips = \"all\"\n".into(),
+            "subtypes/Unknown",
             Some(Checks),
         ),
         (
@@ -1594,8 +1594,8 @@ fn each_choice_is_marked() {
         ("exprt = 3", "exprt", None),
         ("bse = { helper.fills = [] }", "bse", Some(PresetBase)),
         (
-            "[subtypes.unknown]\nhelper.fills = []\nvalidation.mips = \"all\"",
-            "subtypes/unknown",
+            "[subtypes.Unknown]\nhelper.fills = []\nvalidation.mips = \"all\"",
+            "subtypes/Unknown",
             Some(Checks),
         ),
     ] {
@@ -1687,9 +1687,9 @@ fn a_rule_that_lost_a_condition_is_gone() {
             "\"match.min_bit_depth = 300\": not a value for this setting",
         ),
         (
-            format!("match = {{ subtypes = [\"diffuse\", \"rfaos\"] }}\n{good}"),
+            format!("match = {{ subtypes = [\"diffuse\", \"Rmaos\"] }}\n{good}"),
             &["match", "subtypes"],
-            "\"match.subtypes = [\"diffuse\", \"rfaos\"]\": not a value for this setting",
+            "\"match.subtypes = [\"diffuse\", \"Rmaos\"]\": not a value for this setting",
         ),
         (
             format!("match = {{}}\n\"match.glob\" = \"armor/**\"\n{good}"),
@@ -1708,9 +1708,9 @@ fn a_rule_that_lost_a_condition_is_gone() {
         ),
         (
             // The condition is named, not the override that comes before it in key order.
-            format!("match = {{}}\nsubtype = \"rfaos\"\noverrides.bogus = 1\n{good}"),
+            format!("match = {{}}\nsubtype = \"Rmaos\"\noverrides.bogus = 1\n{good}"),
             &["subtype"],
-            "\"subtype = rfaos\": not a value for this setting; did you mean \"rmaos\"?",
+            "\"subtype = Rmaos\": not a value for this setting; did you mean \"rmaos\"?",
         ),
         (
             "match = {}\noverrides.mips = { bake_clmp = 0.3 }\n".into(),

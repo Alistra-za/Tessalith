@@ -15,6 +15,8 @@ A target id in a config or a batch event is a string. The built-ins are `cs` and
 
 A shader id in a project, event or manifest is a string. A group uses the same field and automatic picks use the existing provenance string with the value `auto:group`. The optional `shader_name` in set events and status is for display. Keep event schema 2 and result schema 1. Move the private command protocol and the executable resource to 4 together because the older reader rejects the new provenance. Neither the profile nor any existing type's encoding or validation changes.
 
+Map type ids are strings in projects, presets, profiles, manifests and events. Schemas check spelling and the installation supplies the definitions. Only a custom profile carries `type_sha256`, the SHA-256 of the original type file bytes. Built-in profile hashes and encode versions stay unchanged. Keep event schema 2 and result schema 1. The private command protocol and executable resource move together to 5 because older readers accept only built-in type ids.
+
 ## The release commit
 1. Pick the version by semantic versioning (Note DM8): MAJOR breaks existing use, MINOR adds a backward-compatible feature, PATCH fixes a bug.
 2. Set `RELEASED_ENGINE_VERSION` to the released version.

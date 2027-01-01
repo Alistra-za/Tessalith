@@ -1489,7 +1489,9 @@ fn unusable_settings_are_listed_and_every_config_is_really_read() {
     fx.project_config(
         "[[rules]]\nmatch = { glob = \"**/*.png\" }\nsubtype = \"no_such_subtype\"\n",
     );
-    skips("no_such_subtype");
+    let unavailable = fx.convert(&args);
+    assert_eq!(code(&unavailable), 2);
+    assert!(text(&unavailable.stdout).contains("no_such_subtype"));
     fx.project_config("[subtypes.diffuse]\nformat = \"bc9\"\n");
     skips("bc9");
     let missing = fx.p("missing.toml").to_string_lossy().to_string();

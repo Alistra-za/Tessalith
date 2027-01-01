@@ -8,7 +8,7 @@ use crate::settings::ChecksSettings;
 use engine::analyse::{Analysis, ChannelStats};
 use engine::checks::{BandCounts, CheckStats};
 use engine::codes::{Code, Warning};
-use engine::config::{ChannelKind, NormalFamily, Subtype};
+use engine::config::{ChannelKind, NormalFamily};
 use engine::policy::ResolvedJob;
 use engine::presets::AlphaContent;
 use engine::shader::Shader;
@@ -123,7 +123,8 @@ pub fn texture_checks(
     let mut out = vec![];
     if on.green && green_checked(job) {
         // Review E10: Rebuild Z (`reconstruct_z`) writes a blue that points out of the surface, so the check is done.
-        if st != Subtype::Msn
+        if !st.info().normal_ag()
+            && st.normal_family() != Some(NormalFamily::ModelSpace)
             && !s.two_channel
             && s.texels > 0
             && a.channels[2].mean < 0.5
@@ -172,20 +173,18 @@ fn parallax_checks(
     neutral: HeightNeutral,
 ) -> Vec<Warning> {
     let st = job.profile.subtype;
-    let cpm = st == Subtype::ComplexMaterial;
-    let what = match st {
-        Subtype::Height => "_p",
-        // CL1 (review M2): without source alpha A reads 1.0 everywhere, so its bands say nothing; the engine's
-        // ALPHA-PARALLAX-NO-ALPHA already names that case.
-        Subtype::ComplexMaterial
-            if job.profile.alpha.parallax == Some(true) && a.alpha != AlphaContent::None =>
-        {
-            "_m alpha"
-        }
-        _ => return vec![],
-    };
-    let Some(h) = st.channel_of(ChannelKind::Height) else {
+    let Some(h) = st.info().channel_of(ChannelKind::Height) else {
         return vec![];
+    };
+    let cpm = st.is_complex_material();
+    let what = if cpm {
+        // CL1 (review M2): without source alpha A reads 1.0 everywhere, so its bands say nothing.
+        if job.profile.alpha.parallax != Some(true) || a.alpha == AlphaContent::None {
+            return vec![];
+        }
+        "_m alpha"
+    } else {
+        "_p"
     };
     let (c, b): (&ChannelStats, &BandCounts) = (&a.channels[h], &s.bands[h]);
     if neutral == HeightNeutral::NotHeight || s.texels == 0 {

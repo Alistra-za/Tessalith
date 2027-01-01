@@ -17,7 +17,7 @@ fn an_edit_takes_only_its_own_setting() {
     let cases: [(&str, String, Edit, &str); 3] = [
         (
             "Reset all of a texture whose type is its stem's",
-            format!("[files.\"g/a\"]\nsubtype = \"diffuse\"\n\n[files.\"g/a.png\"]\nsubtype = \"difuse\"\nformt = 1\n{normal}"),
+            format!("[files.\"g/a\"]\nsubtype = \"diffuse\"\n\n[files.\"g/a.png\"]\nsubtype = \"Difuse\"\nformt = 1\n{normal}"),
             |m| m.reset_all_settings(&[A.into()]),
             "",
         ),

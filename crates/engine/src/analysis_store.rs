@@ -153,11 +153,18 @@ impl AnalysisStore {
         let AnalyseHints {
             bands,
             curl,
+            normal_ag,
             steps,
             exr_straight,
         } = hints;
         // Spelled out: a hint that is off leaves the names of the entries already on disk as they are.
-        let read = if exr_straight { "|stored" } else { "" };
+        let read = if normal_ag {
+            "|ag"
+        } else if exr_straight {
+            "|stored"
+        } else {
+            ""
+        };
         format!(
             "{}|AnalyseHints {{ bands: {bands}, curl: {curl}, steps: {steps:?} }}{read}|{what}",
             self.version

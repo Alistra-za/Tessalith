@@ -5,15 +5,16 @@ use super::sets::{SetView, SlotKind};
 use engine::config::Subtype;
 use engine::shader::Shader;
 
-pub struct TypeInfo {
+pub struct TypeLabel {
     pub label: &'static str,
     pub description: &'static str,
     pub suffix: &'static str,
 }
 
-pub fn type_info(st: Subtype) -> TypeInfo {
+pub fn type_info(st: Subtype) -> TypeLabel {
     use Subtype::*;
     let (label, description, suffix) = match st {
+        Custom(c)=>(c.id(), c.definition().map_or("Missing map type",|d|d.name.as_str()),"none"),
         Diffuse => ("Diffuse", "The colour map of an ordinary (non-PBR) material.", "none, or _d"),
         LandscapeDiffuse => ("Landscape diffuse", "A landscape colour map; its alpha is the snow or height mask.", "none, under a landscape folder"),
         PbrAlbedo => ("PBR albedo", "The base colour of a Community Shaders PBR material.", "none, in a PBR set"),
@@ -50,7 +51,7 @@ pub fn type_info(st: Subtype) -> TypeInfo {
         GenericData => ("Other data", "A data map Tessalith has no type for. Stored as it is.", "none (picked by hand)"),
         HdrSky => ("HDR sky", "A sky image brighter than white, written as BC6H.", "none, a float source under sky"),
     };
-    TypeInfo {
+    TypeLabel {
         label,
         description,
         suffix,

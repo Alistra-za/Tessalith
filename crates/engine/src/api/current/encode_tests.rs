@@ -112,6 +112,20 @@ mod tests {
 
         row("matching record", same, same, as_is, [Current, Current]);
         row(
+            "unknown historical type",
+            same,
+            same,
+            &|e| e.raw["profile"]["subtype"] = "missing-map".into(),
+            [Stale, Stale],
+        );
+        row(
+            "type digest on a built-in",
+            same,
+            same,
+            &|e| e.raw["profile"]["type_sha256"] = "foreign".into(),
+            [Stale, Stale],
+        );
+        row(
             "other engine_version",
             same,
             same,

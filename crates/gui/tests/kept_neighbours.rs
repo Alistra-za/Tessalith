@@ -24,7 +24,7 @@ fn saved(m: &mut AppModel, dir: &Path) -> String {
 #[test]
 fn reset_all_leaves_an_unusable_type_under_another_spelling() {
     let d = tempfile::tempdir().unwrap();
-    let theirs = "[files.\"g/A.png\"]\nsubtype = \"difuse\" # mine\n";
+    let theirs = "[files.\"g/A.png\"]\nsubtype = \"Difuse\" # mine\n";
     let more = "\n[files.\"g/a.png\"]\nsubtype = \"diffuse\"\nmips.levels = 3\n\n[files.\"g/a_n.png\"]\nsubtype = \"normal\"\n";
     let mut m = project(d.path(), &format!("{theirs}{more}"));
     m.reset_all_settings(&["g/a.png".into()]);

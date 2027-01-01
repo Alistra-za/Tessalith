@@ -785,7 +785,7 @@ fn picking_or_resetting_clears_the_row() {
             "subtype = \"diffuse\"\n\n",
         ),
         (
-            TYPED.replace("\"diffuse\"", "\"difuse\" # why"),
+            TYPED.replace("\"diffuse\"", "\"Diffuse\" # why"),
             |m| m.set_field("g/a.png", "subtype", serde_json::json!("diffuse")),
             "subtype = \"diffuse\" # why\n",
         ),
@@ -1013,7 +1013,7 @@ fn planning_settles_over_unusable_text() {
         "files = 5\n".to_string(),
         "[files]\n\"g/a.png\" = 5\n\"g/a_n.png\" = 5\n\"g/a_rmaos.png\" = 5\n".into(),
         format!("{pbr}{normal}subtype = {{ a = 1 }}\n"),
-        format!("{pbr}{normal}subtype = \"nrmal\"\n"),
+        format!("{pbr}{normal}subtype = \"Normal\"\n"),
         // The normal of a PBR set, which the recorder would write as `pbr_normal`.
         format!("{pbr}{normal}formt = \"bc7\"\n"),
         format!("{pbr}{normal}alpha = 5\n"),
@@ -1213,7 +1213,7 @@ fn a_skipped_value_is_not_copied_or_counted() {
     assert!(!m.row_owns("g/a.png").alpha);
 
     // A type that can't be used is no answer yet: the suggestion fills it.
-    let text = types.replacen("\"diffuse\"", "\"difuse\"", 1);
+    let text = types.replacen("\"diffuse\"", "\"Diffuse\"", 1);
     let mut m = AppModel::new(m.settings.clone(), None, support::session());
     std::fs::write(d.path().join("textures/sdc.toml"), &text).unwrap();
     m.accept = engine::policy::AcceptSuggestions::None;
@@ -1262,8 +1262,8 @@ fn a_bad_code_number_or_type_is_a_warning_row() {
             "\"alpha.threshold = 300\": not a value",
         ),
         (
-            TYPED.replace("\"normal\"", "\"nrmal\""),
-            "\"subtype = nrmal\": not a value",
+            TYPED.replace("\"normal\"", "\"Normal\""),
+            "\"subtype = Normal\": not a value",
         ),
     ] {
         project_text(&mut m, d.path(), &text);
@@ -1348,6 +1348,9 @@ fn files_of_each_old_version_open() {
         let preset = presets.join("old.toml");
         std::fs::write(&preset, old.preset).unwrap();
         m.user_presets = Some(presets);
+        if old.project.contains("rfaos") {
+            m.targets_dir = Some(old_files::installation(d.path()));
+        }
         project_text(&mut m, d.path(), old.project);
         let v = old.version;
         assert!(blocks(&m).is_empty(), "{v} {:?}", blocks(&m));

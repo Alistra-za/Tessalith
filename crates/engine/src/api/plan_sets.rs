@@ -676,7 +676,7 @@ impl Engine {
             }
             if let Some(group) = file_scopes.group(&set.key) {
                 // The cube planner needs the pick before the final pass attaches it to every job.
-                if old.profile.subtype == Subtype::Cubemap {
+                if old.profile.subtype.is_cubemap() {
                     old.shader = Some(group.pick.clone());
                 }
                 jobs.push(old);
@@ -692,7 +692,7 @@ impl Engine {
                 (own_split.suffix.as_deref()).is_some_and(crate::group::is_detail_suffix)
                     || old.suggestions.first().is_some_and(|s| {
                         let landscape = crate::shader::Shader::PbrLandscape;
-                        s.subtype == Subtype::ProjectedNoise
+                        s.subtype.is_projected_noise()
                             || crate::shader::member_subtype(landscape, s.subtype).is_some()
                     })
             };
@@ -713,7 +713,7 @@ impl Engine {
                 || blue_read
                 || unpicked_sets.contains(&old.set_key)
                 || unpicked_inputs.contains(old.input.as_path());
-            let bc5_depends_on_picks = old.profile.subtype == Subtype::PbrNormal
+            let bc5_depends_on_picks = old.profile.subtype.is_pbr_normal()
                 && picks.get(&old.set_key).is_some_and(|p| {
                     let rebuilds = p.shader.rebuilds_bc5_normal_z();
                     if stores_two_channels(old.profile.format) {
@@ -1149,9 +1149,9 @@ impl Engine {
                 drop(admitted);
                 let refused = match job.profile.subtype {
                     // Note PB1: cubes are planned before the fills, so this job would be written as a flat 2D texture.
-                    Subtype::Cubemap => Some("a cubemap, and a helper cannot fill a cubemap"),
+                    st if st.is_cubemap() => Some("a cubemap, and a helper cannot fill a cubemap"),
                     // Note PP: a one-channel fill leaves the normal's Z in B, which would be read as flow X.
-                    Subtype::HairNormalFlow if !hair_flow => {
+                    st if st.is_packed_hair() && !hair_flow => {
                         Some("hair_normal_flow, and a one-channel helper cannot fill a flow")
                     }
                     _ => None,
@@ -1564,7 +1564,7 @@ impl Engine {
                 }
             } else if !p.resize.is_none()
                 && p.resize_relative_to.slot() == Some(1)
-                && p.subtype != crate::config::Subtype::Cubemap
+                && !p.subtype.is_cubemap()
             {
                 wants.insert(j.set_key.clone());
             }

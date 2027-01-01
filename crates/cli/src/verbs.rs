@@ -4,7 +4,6 @@
 //! JSON (`inspect`: the plan's events and one `dds_info` object per DDS; `validate`: one `dds_validation`
 //! object per file) and `validate`'s human report moves to stderr.
 use crate::args::*;
-use crate::errors::unknown_subtype;
 use crate::human::{skip_line, warning_line, TeeSink};
 use crate::summary::{dds_files_text, Outcome, Progress, Summary, LIST_MAX};
 use engine::api::{unmatched_key_line, BatchRequest, CancelToken, Engine, EngineError, Plan};
@@ -29,7 +28,8 @@ use engine::reports::{
 };
 use engine::schemas::SchemaKind;
 use engine::suggest::{suggest, SuggestContext};
-use engine::target_file::{Chosen, NewestFormat, TargetId, TargetRules};
+use engine::target_file::{Chosen, NewestFormat, TargetId, TargetRules, Targets};
+use engine::type_file::Types;
 use engine::validate::alpha::alpha_stats;
 use engine::validate::{validate, ValidationReport, ValidationSummary};
 use serde_json::{json, Value};
@@ -653,7 +653,7 @@ fn inferred_alpha(
     subtype: Option<Subtype>,
     policy: Option<AlphaPolicy>,
 ) -> Option<Mip0Alpha> {
-    if subtype.is_some() && policy.is_some() {
+    if subtype.is_some_and(|st| st.is_custom() || policy.is_some()) {
         return None;
     }
     mip0_alpha(file)
@@ -826,7 +826,9 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
             p.display()
         )));
     }
-    let chosen = standalone_target(a.target.as_ref())?.unwrap_or(Chosen::Builtin(Target::Cs));
+    let files = installation()?;
+    let chosen =
+        standalone_target(a.target.as_ref(), &files)?.unwrap_or(Chosen::Builtin(Target::Cs));
     let (target, rules) = (chosen.base(), chosen.rules());
     let json = a.json;
     // When the limit adds no restriction, the base decides which third-party files it can judge.
@@ -841,9 +843,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
     let explicit: Option<Subtype> = a
         .subtype
         .as_ref()
-        .map(|id| {
-            serde_json::from_value(Value::String(id.clone())).map_err(|_| unknown_subtype(id))
-        })
+        .map(|id| explicit_type(id, &files.types))
         .transpose()?;
     if let Some(st) = explicit.filter(|&st| {
         !matches!(
@@ -924,7 +924,20 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
         };
         let mut policy = None;
         let mut judged = true;
-        let mut report = match file.format.as_format() {
+        let mut report = match engine::validate::validation_format(file.format, st) {
+            None if st.is_custom() => {
+                let mut report = header_only_report(&file);
+                report.summary.passed = false;
+                report.warnings.push(Warning::new(
+                    Code::ValHeader,
+                    format!(
+                        "{} cannot be used for {}. Choose a compatible UNORM format.",
+                        format_name(file.format).0,
+                        st.id()
+                    ),
+                ));
+                report
+            }
             None => {
                 judged = false;
                 let (name, _) = format_name(file.format);
@@ -943,8 +956,13 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                     (_, true) => ColorTag::Srgb,
                     (_, false) => ColorTag::Unorm,
                 };
-                p.alpha.policy = explicit_policy
-                    .unwrap_or_else(|| infer_alpha_policy(alpha_min, p.alpha.policy));
+                p.alpha.policy = explicit_policy.unwrap_or_else(|| {
+                    if st.is_custom() {
+                        AlphaPolicy::Data
+                    } else {
+                        infer_alpha_policy(alpha_min, p.alpha.policy)
+                    }
+                });
                 // Codex-CLI 3: exact-opaque is a promise of sdc's own encoder (on by default for `envmask` and
                 // `complex_material`), not of the file, so it is not inherited from the sub-type's preset.
                 p.alpha.exact_opaque = a.exact_opaque;
@@ -1083,23 +1101,34 @@ fn policy_id(p: AlphaPolicy) -> String {
     }
 }
 
-/// The types that `presets show` prints.
-fn shown_types(subtype: Option<&str>) -> Result<Vec<Subtype>, EngineError> {
+fn installation() -> Result<Targets, EngineError> {
+    let dir = crate::targets_dir().map_err(EngineError::Config)?;
+    Ok(Targets::load(Some(&dir)))
+}
+
+fn explicit_type(id: &str, types: &Types) -> Result<Subtype, EngineError> {
+    types
+        .resolve(id)
+        .map_err(|why| EngineError::Usage(format!("--subtype {id}: {why}")))
+}
+
+fn shown_types(subtype: Option<&str>, types: &Types) -> Result<Vec<Subtype>, EngineError> {
     match subtype {
-        Some(s) => serde_json::from_value(Value::String(s.to_string()))
-            .map(|st| vec![st])
-            .map_err(|_| unknown_subtype(s)),
-        None => Ok(Subtype::ALL.to_vec()),
+        Some(id) => Ok(vec![explicit_type(id, types)?]),
+        None => Ok(types.all().collect()),
     }
 }
 
-/// Standalone commands have no project. Only an explicit flag selects a target file.
-fn standalone_target(id: Option<&TargetId>) -> Result<Option<Chosen>, EngineError> {
-    let Some(id) = id else { return Ok(None) };
-    let dir = crate::targets_dir().map_err(EngineError::Config)?;
-    id.resolve(Some(&dir))
-        .map(Some)
-        .map_err(|e| EngineError::Config(format!("--target {}: {e}", id.as_str())))
+fn standalone_target(
+    id: Option<&TargetId>,
+    files: &Targets,
+) -> Result<Option<Chosen>, EngineError> {
+    id.map(|id| {
+        files
+            .choose(id)
+            .map_err(|e| EngineError::Config(format!("--target {}: {e}", id.as_str())))
+    })
+    .transpose()
 }
 
 fn shown_target(given: Option<&Chosen>, chain: &[&PresetFile]) -> Target {
@@ -1112,6 +1141,7 @@ fn shown_target(given: Option<&Chosen>, chain: &[&PresetFile]) -> Target {
 /// `sdc presets …`. Result verb: the report goes to stdout (DECISIONS Note J); skipped user presets go to stderr.
 pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
     let engine = Engine::new()?;
+    let files = installation()?;
     let mut reg = engine.registry().clone();
     let config = |e: engine::presets::PresetError| EngineError::Config(e.to_string());
     let dir = engine::presets::user_presets_dir();
@@ -1126,10 +1156,12 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
         target,
     } = &args.cmd
     {
-        chosen = standalone_target(target.as_ref())?;
+        chosen = standalone_target(target.as_ref(), &files)?;
         if let Some(lost) = reg.missing_from(id) {
             warnings = reg.warnings_without(&reg.said_of(lost));
-        } else if let (Ok(chain), Ok(types)) = (reg.chain(id), shown_types(subtype.as_deref())) {
+        } else if let (Ok(chain), Ok(types)) =
+            (reg.chain(id), shown_types(subtype.as_deref(), &files.types))
+        {
             // A `--preset-file` with a fault that only its use finds, as `convert` reads it.
             let target = shown_target(chosen.as_ref(), &chain);
             let ids = chain.iter().map(|p| p.id.clone()).collect();
@@ -1197,7 +1229,14 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
             if let Some(r) = rules {
                 r.check_preset(&id, &chain).map_err(EngineError::Config)?;
             }
-            let subtypes = shown_types(subtype.as_deref())?;
+            for preset in &chain {
+                engine::type_file::check_references(&preset.subtypes, &preset.rules, |st, at| {
+                    files.types.resolve(st.id()).map(|_| ()).map_err(|why| {
+                        EngineError::Config(format!("preset '{}' {at}: {why}", preset.id))
+                    })
+                })?;
+            }
+            let subtypes = shown_types(subtype.as_deref(), &files.types)?;
             let mut profiles = Vec::with_capacity(subtypes.len());
             for st in subtypes {
                 let mut profile = reg.profile(&id, target, st).map_err(usage)?;
@@ -1297,7 +1336,7 @@ fn alias_list(aliases: &BTreeMap<String, String>) -> Option<String> {
 /// `sdc cubemap-marker`: 0 written, 1 kept (a file Tessalith did not write), 2 usage, 3 write failed.
 pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
     use engine::cube::marker::{alpha_of, write_marker, MarkerOverwrite};
-    if let Some(Chosen::Custom(r)) = standalone_target(a.target.as_ref())? {
+    if let Some(Chosen::Custom(r)) = standalone_target(a.target.as_ref(), &installation()?)? {
         out!("Target {} ({})", r.name, r.id.as_str());
     }
     let alpha = alpha_of(a.roughness).map_err(EngineError::Usage)?;
@@ -1321,6 +1360,41 @@ pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_type_flag_uses_the_command_snapshot() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("types");
+        std::fs::create_dir(&dir).unwrap();
+        for file in [
+            None,
+            Some("bad=1"),
+            Some("schema_version=1\nname='Trial'\nlayout='values'\nformat='bc7'\n[r]\nkind='data'"),
+        ] {
+            if let Some(s) = file {
+                std::fs::write(dir.join("trial.toml"), s).unwrap();
+            }
+            let files = engine::target_file::Targets::load(Some(&d.path().join("targets")));
+            match shown_types(Some("trial"), &files.types) {
+                Ok(list) => {
+                    assert!(file.unwrap().contains("bc7"));
+                    assert_eq!(list[0].id(), "trial");
+                }
+                Err(e) => {
+                    let why = e.to_string();
+                    assert!(
+                        why.contains("--subtype")
+                            && why.contains("trial")
+                            && why.contains("diffuse"),
+                        "{why}"
+                    );
+                    if file.is_some() {
+                        assert!(why.contains("bad"));
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn named_target_inspect_keeps_the_preflight_rules_through_discovery() {

@@ -421,7 +421,7 @@ pub(super) fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
         ) {
             let reduced = (u64::from(to.0) / 2).max(1) * (u64::from(to.1) / 2).max(1);
             // Kept coat alpha also holds the unit base while reducing it into the first direction level.
-            let directions = if crate::mips::coat_self_bake(p, domain, true).is_some() {
+            let directions = if crate::mips::self_bake(p, domain, true).is_some() {
                 (u64::from(to.0) * u64::from(to.1) + reduced) * 16
             } else {
                 0
@@ -485,7 +485,7 @@ pub(super) fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
         } else {
             0
         };
-        let grass = if p.subtype == Subtype::ComplexGrass {
+        let grass = if p.subtype.is_complex_grass() {
             texels * 16 * 134 / 100
         } else {
             0
@@ -512,7 +512,7 @@ pub(super) fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
         // Note PS3: two rolling float levels, 16 + 8 B a texel of mip 1 when one axis is already 1. The smallest level
         // reads them only for a bake.
         let levels = crate::mips::level_count(to.0, to.1, &p.mips.levels);
-        let gloss = if p.subtype == Subtype::ComplexMaterial
+        let gloss = if p.subtype.is_complex_material()
             && domain == crate::ops::Domain::Stored
             && (levels > 2 || (levels == 2 && job.bake.is_some()))
         {
@@ -521,11 +521,14 @@ pub(super) fn job_bytes(job: &ResolvedJob, search_workers: usize) -> u64 {
             0
         };
         // Note PP: the two vector images `dual_vector` decodes the map into, for the resize or the chain.
-        let vectors = if matches!(domain, crate::ops::Domain::DualVector(_)) {
-            32 * texels.max(u64::from(to.0) * u64::from(to.1))
+        let vector_bytes = if matches!(domain, crate::ops::Domain::DualVector(_)) {
+            32
+        } else if p.subtype.info().normal_ag() {
+            16
         } else {
             0
         };
+        let vectors = vector_bytes * texels.max(u64::from(to.0) * u64::from(to.1));
         texels * (filter + resize)
             + vectors
             + gloss

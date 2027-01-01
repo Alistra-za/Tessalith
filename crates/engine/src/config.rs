@@ -11,32 +11,55 @@ macro_rules! cfg_enum {
     };
 }
 
-/// Declares `Subtype` or `PresetCategory` with its serde names (`snake_case`, the variants' own names), `ALL` in
-/// declaration order, `id` and `from_id`, so the list is written once. Variant comments stay `//`: a `///` doc on a
-/// variant turns the schema into `oneOf` (Note JT4).
+pub use crate::type_file::CustomType;
+
 macro_rules! subtype_enum {
-    ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $v:ident = $id:literal),+ $(,)? }) => {
-        #[derive(
-            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-        )]
-        #[serde(rename_all = "snake_case")]
+    ($(#[$m:meta])* Subtype { $($v:ident = $id:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, JsonSchema)]
+        #[schemars(with = "String", extend("pattern" = crate::shader::SetShader::ID_PATTERN))]
         $(#[$m])*
-        pub enum $name { $($(#[$vm])* $v),+ }
+        pub enum Subtype { $($v),+, Custom(CustomType) }
 
-        impl $name {
-            pub const ALL: [$name; [$($name::$v),+].len()] = [$($name::$v),+];
+        impl Subtype {
+            pub const ALL: [Self; [$(Self::$v),+].len()] = [$(Self::$v),+];
 
-            /// The name serde writes for this variant (Note LH4).
             pub fn id(self) -> &'static str {
-                match self { $($name::$v => $id),+ }
+                match self { $(Self::$v => $id,)+ Self::Custom(c) => c.id() }
             }
 
-            /// The variant whose [`id`](Self::id) is `s`, as `--set subtype=` and `--property` take a sub-type.
-            pub fn from_id(s: &str) -> Option<$name> {
-                match s { $($id => Some($name::$v),)+ _ => None }
+            /// Built-in lookup only. File readers defer installation checks to the command.
+            pub fn from_id(id: &str) -> Option<Self> {
+                match id { $($id => Some(Self::$v),)+ _ => None }
+            }
+
+            fn index(self) -> Option<usize> {
+                #[repr(usize)]
+                enum Index { $($v),+ }
+                match self { $(Self::$v => Some(Index::$v as usize),)+ Self::Custom(_) => None }
             }
         }
     };
+}
+
+impl Serialize for Subtype {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.id())
+    }
+}
+impl<'de> Deserialize<'de> for Subtype {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Id;
+        impl serde::de::Visitor<'_> for Id {
+            type Value = Subtype;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map type id")
+            }
+            fn visit_str<E: serde::de::Error>(self, id: &str) -> Result<Subtype, E> {
+                Subtype::parse_id(id).ok_or_else(|| E::custom(format!("invalid type id '{id}'")))
+            }
+        }
+        d.deserialize_str(Id)
+    }
 }
 
 cfg_enum!(Target, "lowercase" { Cs, Vanilla });
@@ -89,15 +112,21 @@ Subtype {
     // only. Picked by hand or made by the Hair flow helper: no suffix or suggestion.
     HairNormalFlow = "hair_normal_flow",
 });
-subtype_enum!(
-/// The types that one table of a preset's `[categories]` is for (Note RC).
-PresetCategory {
-    Color = "color",
-    Normal = "normal",
-    Data = "data",
-});
+cfg_enum!(PresetCategory, "snake_case" {Color, Normal, Data});
 
 impl PresetCategory {
+    pub const ALL: [Self; 3] = [Self::Color, Self::Normal, Self::Data];
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Color => "color",
+            Self::Normal => "normal",
+            Self::Data => "data",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.id() == s)
+    }
+
     pub fn of(st: Subtype) -> PresetCategory {
         match st.category() {
             Category::Color | Category::Hdr => PresetCategory::Color,
@@ -122,8 +151,8 @@ pub enum NormalFamily {
 /// [`Profile::stored_layout`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TangentGroup {
-    /// Z never stored.
-    Xy,
+    /// X in alpha, Y in green. Z is rebuilt.
+    Ag,
     /// Alpha carries nothing.
     Xyz,
     /// Alpha holds a scalar of this kind.
@@ -136,7 +165,6 @@ pub enum ChannelKind {
     /// A tangent-space normal's X, Y or Z, DirectX convention, stored code = v * 0.5 + 0.5. A vector's channels are
     /// filtered together by the normal family's domain, never one by one, so these have no mip or bake rule of their
     /// own.
-    // shortcut: components are only read where the family already puts them (RGB); a mixed pack that places them elsewhere (issue #14's G and A) needs a renormalise-by-layout path; build it with the first such type.
     TangentX,
     TangentY,
     TangentZ,
@@ -240,6 +268,7 @@ impl ChannelKind {
 /// What a tangent normal's output stores, from its format and alpha policy (Note PR2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StoredLayout {
+    Ag,
     Xy,
     Xyz,
     XyzA,
@@ -722,87 +751,100 @@ pub enum MipLevels {
     Count(u32),
 }
 
+/// Immutable, allocation-free map treatment. Only the type is needed, even before a profile exists.
+#[derive(Clone, Copy)]
+pub struct TypeInfo {
+    pub(crate) subtype: Subtype,
+}
+
 impl Subtype {
-    /// Whether this normal output uses unit directions at mip 0 even under Keep. A dual-vector normal is renormalised
-    /// by its own path (Note PQ3). `skin_detail` is a named exception on every format: CS normalises its RGB (HB4).
-    pub fn always_unit_base(self, format: Format) -> bool {
-        self == Self::SkinDetail
-            || (matches!(self.normal_family(), Some(NormalFamily::Tangent(_)))
-                && !stores_xyz(format))
+    pub fn parse_id(id: &str) -> Option<Self> {
+        Self::from_id(id).or_else(|| {
+            crate::shader::SetShader::valid_id(id).then(|| Self::Custom(CustomType::unresolved(id)))
+        })
     }
 
-    /// Only these base profiles reject Keep at Resolve (LA1); the GUI's format pick reads it (Note IP3). An explicit
-    /// list, not the tangent family: the other tangent types are renormalised by `always_unit_base` instead (Note PR3).
-    pub fn needs_unit_base(self, format: Format) -> bool {
-        matches!(self, Self::Normal | Self::LandscapeNormal | Self::PbrNormal)
-            && !stores_xyz(format)
-    }
-
-    pub fn category(self) -> Category {
-        use Subtype::*;
+    pub const fn definition(self) -> Option<&'static crate::type_file::TypeDef> {
         match self {
-            Diffuse | LandscapeDiffuse | PbrAlbedo | PbrEmissive | Glow | PbrSubsurface
-            | PbrFuzz | SubsurfaceTint | BacklightTint | UiSky | SkinAlbedo | Cubemap => {
-                Category::Color
-            }
-            Normal | LandscapeNormal | PbrNormal | Msn | CoatNormal | SkinWet | SkinDetail
-            | DetailNormal | HairNormalFlow => Category::Normal,
-            Envmask | Height | MsnSpecular | SkinSk | ProjectedNoise | Gray => Category::Grayscale,
-            ComplexMaterial | Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData
-            | ComplexGrass => Category::MixedPacked,
-            HdrSky => Category::Hdr,
-        }
-    }
-
-    /// The family of a `Category::Normal` sub-type (Notes PQ1, PR1); `None` outside that class.
-    pub const fn normal_family(self) -> Option<NormalFamily> {
-        use ChannelKind::*;
-        use NormalFamily::*;
-        use TangentGroup::*;
-        match self {
-            Self::PbrNormal => Some(Tangent(Xyz)),
-            Self::Normal | Self::LandscapeNormal => Some(Tangent(XyzA(Specular))),
-            Self::DetailNormal => Some(Tangent(XyzA(Data))),
-            Self::CoatNormal => Some(Tangent(XyzA(Roughness))),
-            Self::SkinWet => Some(Tangent(XyzA(WetMask))),
-            Self::SkinDetail => Some(Tangent(XyzA(DetailStrength))),
-            Self::Msn => Some(ModelSpace),
-            Self::HairNormalFlow => Some(Dual(HAIR_DUAL_VECTOR)),
-            Self::Diffuse
-            | Self::LandscapeDiffuse
-            | Self::PbrAlbedo
-            | Self::PbrEmissive
-            | Self::Glow
-            | Self::PbrSubsurface
-            | Self::PbrFuzz
-            | Self::SubsurfaceTint
-            | Self::BacklightTint
-            | Self::UiSky
-            | Self::SkinAlbedo
-            | Self::Cubemap
-            | Self::Envmask
-            | Self::Height
-            | Self::MsnSpecular
-            | Self::SkinSk
-            | Self::ProjectedNoise
-            | Self::Gray
-            | Self::ComplexMaterial
-            | Self::Rmaos
-            | Self::SkinRfaos
-            | Self::Flow
-            | Self::GenericTwoChannel
-            | Self::GenericData
-            | Self::ComplexGrass
-            | Self::HdrSky => None,
-        }
-    }
-
-    /// The two vectors of a dual-vector normal; `None` for every other sub-type.
-    pub fn dual_vector(self) -> Option<DualVector> {
-        match self.normal_family() {
-            Some(NormalFamily::Dual(dv)) => Some(dv),
+            Self::Custom(c) => c.definition(),
             _ => None,
         }
+    }
+
+    pub const fn is_custom(self) -> bool {
+        matches!(self, Self::Custom(_))
+    }
+
+    pub(crate) fn text_key(self) -> Self {
+        match self {
+            Self::Custom(c) if c.definition().is_some() => c.text_key(),
+            _ => self,
+        }
+    }
+
+    pub const fn info(self) -> TypeInfo {
+        TypeInfo { subtype: self }
+    }
+
+    pub fn is_cubemap(self) -> bool {
+        self == Self::Cubemap
+    }
+
+    pub fn is_complex_grass(self) -> bool {
+        self == Self::ComplexGrass
+    }
+
+    pub fn is_landscape_diffuse(self) -> bool {
+        self == Self::LandscapeDiffuse
+    }
+
+    pub fn is_envmask(self) -> bool {
+        self == Self::Envmask
+    }
+
+    pub fn is_m_map(self) -> bool {
+        self.is_envmask() || self.is_complex_material()
+    }
+
+    pub fn is_hair_flow(self) -> bool {
+        self == Self::Flow
+    }
+
+    pub(crate) fn is_plain_diffuse(self) -> bool {
+        matches!(self, Self::Diffuse | Self::PbrAlbedo)
+    }
+
+    pub(crate) fn is_projected_noise(self) -> bool {
+        self == Self::ProjectedNoise
+    }
+
+    pub(crate) fn is_pbr_emissive(self) -> bool {
+        self == Self::PbrEmissive
+    }
+
+    pub fn is_complex_material(self) -> bool {
+        self == Self::ComplexMaterial
+    }
+
+    pub fn is_skin_detail(self) -> bool {
+        self == Self::SkinDetail
+    }
+
+    pub fn is_packed_hair(self) -> bool {
+        self == Self::HairNormalFlow
+    }
+
+    pub fn is_pbr_normal(self) -> bool {
+        self == Self::PbrNormal
+    }
+
+    /// Skyrim's ordinary _n maps (including landscape and PBR).
+    pub fn is_base_normal(self) -> bool {
+        matches!(self, Self::Normal | Self::LandscapeNormal | Self::PbrNormal)
+    }
+
+    pub fn is_pbr_map(self) -> bool {
+        self.is_pbr_color() || matches!(self, Self::PbrNormal | Self::Rmaos | Self::CoatNormal)
     }
 
     /// The 1-based texture-set slot this sub-type fills (Note FM44): the set editor's slot card where it has one
@@ -820,7 +862,7 @@ impl Subtype {
             CoatNormal | PbrFuzz => Some(7),
             PbrSubsurface | BacklightTint | MsnSpecular => Some(8),
             UiSky | Flow | GenericTwoChannel | GenericData | HdrSky | SkinWet | SkinDetail
-            | ProjectedNoise | DetailNormal | Gray => None,
+            | ProjectedNoise | DetailNormal | Gray | Custom(_) => None,
         }
     }
 
@@ -869,6 +911,145 @@ impl Subtype {
         )
     }
 
+    pub fn category(self) -> Category {
+        self.info().category()
+    }
+
+    pub const fn normal_family(self) -> Option<NormalFamily> {
+        self.info().normal_family()
+    }
+
+    pub const fn channel_layout(self) -> [Option<ChannelKind>; 4] {
+        self.info().channel_layout()
+    }
+
+    pub fn always_unit_base(self, format: Format) -> bool {
+        self.info().always_unit_base(format)
+    }
+
+    pub fn needs_unit_base(self, format: Format) -> bool {
+        self.info().needs_unit_base(format)
+    }
+
+    pub fn dual_vector(self) -> Option<DualVector> {
+        self.info().dual_vector()
+    }
+
+    pub const fn mip_rules(self) -> [MipRule; 4] {
+        self.info().mip_rules()
+    }
+
+    pub const fn packs_roughness(self) -> bool {
+        self.info().packs_roughness()
+    }
+
+    pub const fn channel_of(self, kind: ChannelKind) -> Option<usize> {
+        self.info().channel_of(kind)
+    }
+
+    pub const fn receives_variance(self) -> bool {
+        self.info().receives_variance()
+    }
+}
+
+impl TypeInfo {
+    /// Position in the built-in format tables.
+    pub fn builtin_index(self) -> Option<usize> {
+        self.subtype.index()
+    }
+
+    /// Whether this normal output uses unit directions at mip 0 even under Keep. A dual-vector normal is renormalised
+    /// by its own path (Note PQ3). `skin_detail` is a named exception on every format: CS normalises its RGB (HB4).
+    pub fn always_unit_base(self, format: Format) -> bool {
+        self.subtype.is_skin_detail()
+            || (matches!(self.normal_family(), Some(NormalFamily::Tangent(_)))
+                && (self.subtype.is_custom() || !stores_xyz(format)))
+    }
+
+    /// Only these base profiles reject Keep at Resolve (LA1); the GUI's format pick reads it (Note IP3). An explicit
+    /// list, not the tangent family: the other tangent types are renormalised by `always_unit_base` instead (Note PR3).
+    pub fn needs_unit_base(self, format: Format) -> bool {
+        self.subtype.is_base_normal() && !stores_xyz(format)
+    }
+
+    pub fn category(self) -> Category {
+        use Subtype::*;
+        match self.subtype {
+            Diffuse | LandscapeDiffuse | PbrAlbedo | PbrEmissive | Glow | PbrSubsurface
+            | PbrFuzz | SubsurfaceTint | BacklightTint | UiSky | SkinAlbedo | Cubemap => {
+                Category::Color
+            }
+            Normal | LandscapeNormal | PbrNormal | Msn | CoatNormal | SkinWet | SkinDetail
+            | DetailNormal | HairNormalFlow => Category::Normal,
+            Envmask | Height | MsnSpecular | SkinSk | ProjectedNoise | Gray => Category::Grayscale,
+            ComplexMaterial | Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData
+            | ComplexGrass => Category::MixedPacked,
+            HdrSky => Category::Hdr,
+            Custom(c) => c.definition().map_or(Category::MixedPacked, |d| {
+                if d.normal_family.is_some() {
+                    Category::Normal
+                } else {
+                    Category::MixedPacked
+                }
+            }),
+        }
+    }
+
+    /// The family of a `Category::Normal` sub-type (Notes PQ1, PR1); `None` outside that class.
+    pub const fn normal_family(self) -> Option<NormalFamily> {
+        use ChannelKind::*;
+        use NormalFamily::*;
+        use TangentGroup::*;
+        match self.subtype {
+            Subtype::Custom(c) => match c.definition() {
+                Some(d) => d.normal_family,
+                None => None,
+            },
+            Subtype::PbrNormal => Some(Tangent(Xyz)),
+            Subtype::Normal | Subtype::LandscapeNormal => Some(Tangent(XyzA(Specular))),
+            Subtype::DetailNormal => Some(Tangent(XyzA(Data))),
+            Subtype::CoatNormal => Some(Tangent(XyzA(Roughness))),
+            Subtype::SkinWet => Some(Tangent(XyzA(WetMask))),
+            Subtype::SkinDetail => Some(Tangent(XyzA(DetailStrength))),
+            Subtype::Msn => Some(ModelSpace),
+            Subtype::HairNormalFlow => Some(Dual(HAIR_DUAL_VECTOR)),
+            Subtype::Diffuse
+            | Subtype::LandscapeDiffuse
+            | Subtype::PbrAlbedo
+            | Subtype::PbrEmissive
+            | Subtype::Glow
+            | Subtype::PbrSubsurface
+            | Subtype::PbrFuzz
+            | Subtype::SubsurfaceTint
+            | Subtype::BacklightTint
+            | Subtype::UiSky
+            | Subtype::SkinAlbedo
+            | Subtype::Cubemap
+            | Subtype::Envmask
+            | Subtype::Height
+            | Subtype::MsnSpecular
+            | Subtype::SkinSk
+            | Subtype::ProjectedNoise
+            | Subtype::Gray
+            | Subtype::ComplexMaterial
+            | Subtype::Rmaos
+            | Subtype::SkinRfaos
+            | Subtype::Flow
+            | Subtype::GenericTwoChannel
+            | Subtype::GenericData
+            | Subtype::ComplexGrass
+            | Subtype::HdrSky => None,
+        }
+    }
+
+    /// The two vectors of a dual-vector normal; `None` for every other sub-type.
+    pub fn dual_vector(self) -> Option<DualVector> {
+        match self.normal_family() {
+            Some(NormalFamily::Dual(dv)) => Some(dv),
+            _ => None,
+        }
+    }
+
     /// The sub-type's declared mapping of channels to kinds, R, G, B, A (Notes PR4, PR6), not what a file stores: a BC5
     /// normal declares X, Y and Z and stores X and Y ([`Profile::stored_layout`]). `None` for colour, model-space and
     /// dual-vector normals, and unused or mirrored channels. A tangent normal names X, Y, Z in R, G, B. A colour alpha
@@ -884,52 +1065,56 @@ impl Subtype {
         const fn xyz(k: ChannelKind) -> [Option<ChannelKind>; 4] {
             [Some(TangentX), Some(TangentY), Some(TangentZ), Some(k)]
         }
-        match self {
-            Self::Rmaos => [Some(Roughness), Some(Metallic), Some(Ao), Some(Specular)],
-            Self::SkinRfaos => [Some(Roughness), Some(FuzzMask), Some(Ao), Some(Specular)],
-            Self::ComplexMaterial => [
+        match self.subtype {
+            Subtype::Custom(c) => match c.definition() {
+                Some(d) => d.channels,
+                None => [None; 4],
+            },
+            Subtype::Rmaos => [Some(Roughness), Some(Metallic), Some(Ao), Some(Specular)],
+            Subtype::SkinRfaos => [Some(Roughness), Some(FuzzMask), Some(Ao), Some(Specular)],
+            Subtype::ComplexMaterial => [
                 Some(EnvMask),
                 Some(Glossiness),
                 Some(Metallic),
                 Some(Height),
             ],
             // `pbr_normal` declares no alpha; a data alpha it keeps is the shared vanilla specular (JS8).
-            Self::Normal | Self::LandscapeNormal | Self::PbrNormal => xyz(Specular),
-            Self::DetailNormal => xyz(Data),
-            Self::LandscapeDiffuse => a(Data),
-            Self::CoatNormal => xyz(Roughness),
-            Self::SkinWet => xyz(WetMask),
-            Self::SkinDetail => xyz(DetailStrength),
-            Self::PbrFuzz => a(FuzzWeight),
+            Subtype::Normal | Subtype::LandscapeNormal | Subtype::PbrNormal => xyz(Specular),
+            Subtype::DetailNormal => xyz(Data),
+            Subtype::LandscapeDiffuse => a(Data),
+            Subtype::CoatNormal => xyz(Roughness),
+            Subtype::SkinWet => xyz(WetMask),
+            Subtype::SkinDetail => xyz(DetailStrength),
+            Subtype::PbrFuzz => a(FuzzWeight),
             // A `_coat` output is a `pbr_subsurface` with coat strength in A (Note PR4).
-            Self::PbrSubsurface => a(SubsurfaceWeight),
-            Self::Envmask => r(EnvMask),
-            Self::MsnSpecular => r(Specular),
-            Self::Height => r(Height),
-            Self::SkinSk => r(SubsurfaceMask),
-            Self::ProjectedNoise => r(Noise),
-            Self::Gray => r(Gray),
-            Self::GenericTwoChannel => [Some(Data), Some(Data), None, None],
-            Self::GenericData => [Some(Data); 4],
-            Self::Diffuse
-            | Self::PbrAlbedo
-            | Self::PbrEmissive
-            | Self::Glow
-            | Self::SubsurfaceTint
-            | Self::BacklightTint
-            | Self::UiSky
-            | Self::SkinAlbedo
-            | Self::Cubemap
-            | Self::HdrSky
-            | Self::Msn
-            | Self::Flow
-            | Self::HairNormalFlow
-            | Self::ComplexGrass => [None; 4],
+            Subtype::PbrSubsurface => a(SubsurfaceWeight),
+            Subtype::Envmask => r(EnvMask),
+            Subtype::MsnSpecular => r(Specular),
+            Subtype::Height => r(Height),
+            Subtype::SkinSk => r(SubsurfaceMask),
+            Subtype::ProjectedNoise => r(Noise),
+            Subtype::Gray => r(Gray),
+            Subtype::GenericTwoChannel => [Some(Data), Some(Data), None, None],
+            Subtype::GenericData => [Some(Data); 4],
+            Subtype::Diffuse
+            | Subtype::PbrAlbedo
+            | Subtype::PbrEmissive
+            | Subtype::Glow
+            | Subtype::SubsurfaceTint
+            | Subtype::BacklightTint
+            | Subtype::UiSky
+            | Subtype::SkinAlbedo
+            | Subtype::Cubemap
+            | Subtype::HdrSky
+            | Subtype::Msn
+            | Subtype::Flow
+            | Subtype::HairNormalFlow
+            | Subtype::ComplexGrass => [None; 4],
         }
     }
 
     /// The mip rule each channel of this output takes: its kind's [`ChannelKind::mip_rule`]. `complex_material` G takes
-    /// it in every level but the smallest written one, in the stored domain (`mips::gloss_alpha_channel`, Note PS3).
+    /// it in every level but the smallest written one, in the stored domain (`mips::complex_gloss_channel`, Note PS3).
     pub const fn mip_rules(self) -> [MipRule; 4] {
         let layout = self.channel_layout();
         let mut rules = [MipRule::Plain; 4];
@@ -943,21 +1128,23 @@ impl Subtype {
         rules
     }
 
-    /// The channel mips and resize both filter in r² space: R of `rmaos` and `skin_rfaos`. A `coat_normal`'s mips
-    /// average r² too (`mips::averages_coat_roughness`), as do a complex `_m`'s for G (`mips::gloss_alpha_channel`), but
-    /// their resize averages the stored value (Notes PR7, PS3).
-    pub const fn squared_roughness_channel(self) -> Option<usize> {
-        if self.packs_roughness() {
-            Some(0)
-        } else {
-            None
+    /// Lanes accumulated in squared space in both resize and mips. Skyrim coat
+    /// alpha and complex gloss have mip-only rules (PR7, PS3).
+    pub fn scalar_rules(self) -> Option<[MipRule; 4]> {
+        if self.subtype.is_custom() || self.packs_roughness() {
+            let rules = self.mip_rules();
+            if rules != [MipRule::Plain; 4] {
+                return Some(rules);
+            }
         }
+        None
     }
 
     /// R holds packed roughness (`rmaos`, `skin_rfaos`): the `_n`'s bake companion, constant-255 alpha removal and
     /// R10 read this (Note PR4).
     pub const fn packs_roughness(self) -> bool {
-        matches!(self.channel_layout()[0], Some(ChannelKind::Roughness))
+        !self.subtype.is_custom()
+            && matches!(self.channel_layout()[0], Some(ChannelKind::Roughness))
     }
 
     /// A normal's variance bake can write into one of its channels ([`ChannelKind::bake`]): `rmaos`, `skin_rfaos`,
@@ -989,6 +1176,139 @@ impl Subtype {
             c += 1;
         }
         None
+    }
+
+    pub fn normal_ag(self) -> bool {
+        matches!(
+            self.normal_family(),
+            Some(NormalFamily::Tangent(TangentGroup::Ag))
+        )
+    }
+
+    /// RGB spans independent data, so RGB normal checks cannot read it.
+    pub(crate) fn packed_vectors(self) -> bool {
+        self.normal_ag() || self.dual_vector().is_some()
+    }
+
+    /// The two stored components of a unique normal with implicit Z.
+    pub(crate) fn normal_pair(self) -> Option<[usize; 2]> {
+        use Renorm::{Flat, RebuiltZ};
+        if self.normal_ag() {
+            return Some([3, 1]);
+        }
+        let pair = self.dual_vector()?;
+        match (pair.first, pair.second) {
+            (RebuiltZ, Flat) => Some([0, 1]),
+            (Flat, RebuiltZ) => Some([2, 3]),
+            _ => None,
+        }
+    }
+
+    /// The inspector can read RGB as one normal, including the usual RG export with rebuilt blue.
+    pub fn rgb_normal(self) -> bool {
+        matches!(
+            self.normal_family(),
+            Some(
+                NormalFamily::Tangent(TangentGroup::Xyz | TangentGroup::XyzA(_))
+                    | NormalFamily::ModelSpace
+            )
+        )
+    }
+
+    pub(crate) fn normal_count(self) -> usize {
+        match self.normal_family() {
+            Some(NormalFamily::Dual(pair)) => {
+                usize::from(pair.first == Renorm::RebuiltZ)
+                    + usize::from(pair.second == Renorm::RebuiltZ)
+            }
+            Some(_) => 1,
+            None => 0,
+        }
+    }
+
+    pub fn takes_green(self) -> bool {
+        self.normal_count() != 0 && self.normal_family() != Some(NormalFamily::ModelSpace)
+    }
+
+    pub fn self_bakes(self) -> bool {
+        self.normal_count() == 1 && self.receives_variance()
+    }
+
+    pub(crate) fn variance_default(self) -> bool {
+        self.subtype.definition().map_or_else(
+            || self.receives_variance() && !self.subtype.is_complex_material(),
+            |d| d.variance_bake,
+        )
+    }
+
+    /// Detail and wet normals renormalise every level even under Keep (Note PR3).
+    pub(crate) fn retains_lengths(self) -> bool {
+        self.subtype.is_base_normal() || (!self.subtype.is_custom() && self.self_bakes())
+    }
+
+    pub(crate) fn uses_roughness_default(self) -> bool {
+        self.packs_roughness() || self.channel_of(ChannelKind::Glossiness).is_some()
+    }
+
+    pub(crate) fn clips_sdr(self) -> bool {
+        !self.subtype.is_cubemap()
+            && self.channel_of(ChannelKind::Height).is_none()
+            && !self.receives_variance()
+    }
+
+    /// Flow Y is part of a vector even for opaque input (Note PP).
+    pub fn requires_data_alpha(self) -> bool {
+        if self.subtype.is_custom() {
+            return self.channel_layout()[3].is_some();
+        }
+        self.dual_vector().is_some()
+    }
+
+    pub(crate) fn requires_straight_exr(self) -> bool {
+        self.subtype.is_custom() || self.requires_data_alpha()
+    }
+
+    pub(crate) fn can_drop_white_alpha(self) -> bool {
+        !self.subtype.is_custom()
+            && !self.subtype.is_complex_material()
+            && !self.requires_data_alpha()
+    }
+
+    pub(crate) fn can_substitute_bc1(self) -> bool {
+        !self.subtype.is_custom()
+            && !self.subtype.is_complex_grass()
+            && self.subtype != Subtype::Gray
+    }
+
+    /// BC1 channel weights and BC7 signed partitions both cover the packed RGB maps (NR4, PC4).
+    pub(crate) fn packed_rgb(self) -> bool {
+        !self.subtype.is_custom()
+            && self.category() == Category::MixedPacked
+            && self.channel_layout()[2].is_some()
+    }
+
+    /// Generic data takes Std unless the signed estimate applies (PC4).
+    pub(crate) fn bc7_pdm(self) -> bool {
+        self.packed_rgb() && self.subtype != Subtype::GenericData
+    }
+
+    pub(crate) fn signed_rg(self) -> bool {
+        self.subtype.is_hair_flow()
+    }
+
+    pub(crate) fn checks_detail(self) -> bool {
+        !self.packed_vectors() && !self.subtype.is_complex_grass() && !self.subtype.is_cubemap()
+    }
+
+    pub(crate) fn checked_height(self) -> Option<usize> {
+        // Both _m types share the analysis hint even though envmask declares no height (PR4).
+        if self.subtype.is_envmask() {
+            Subtype::ComplexMaterial
+                .info()
+                .channel_of(ChannelKind::Height)
+        } else {
+            self.channel_of(ChannelKind::Height)
+        }
     }
 }
 
@@ -1299,6 +1619,8 @@ pub struct Profile {
     pub target: Target,
     pub category: Category,
     pub subtype: Subtype,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_sha256: Option<String>,
     pub color: ColorSpec,
     pub alpha: AlphaSpec,
     pub channels: ChannelSpec,
@@ -1359,7 +1681,7 @@ impl Profile {
     /// index 3 decodes as alpha 0 into the alpha the landscape shader reads.
     pub fn bc1_four_colour_only(&self) -> bool {
         self.stores_bc3_colour_as_bc1()
-            || (self.subtype == Subtype::LandscapeDiffuse
+            || (self.subtype.is_landscape_diffuse()
                 && self.format == Format::Bc1
                 && !self.encoder.bc1_alpha)
     }
@@ -1377,20 +1699,17 @@ impl Profile {
 
     /// Note NR4: a packed map of three or more channels.
     pub fn bc1_channel_subtype(&self) -> bool {
-        matches!(
-            self.subtype,
-            Subtype::Rmaos | Subtype::SkinRfaos | Subtype::ComplexMaterial | Subtype::GenericData
-        )
+        self.subtype.info().packed_rgb()
     }
 
     /// The normal-variance bake is on for this texture (`mips.variance_bake`, Note PU): unset, every type that can
     /// receive it but `complex_material`. The one reader of the field, because its default depends on the type.
     pub fn bakes_variance(&self) -> bool {
-        self.subtype.receives_variance()
-            && self
-                .mips
-                .variance_bake
-                .unwrap_or(self.subtype != Subtype::ComplexMaterial)
+        let info = self.subtype.info();
+        match self.mips.variance_bake {
+            Some(on) => on && info.receives_variance(),
+            None => info.variance_default(),
+        }
     }
 
     /// Coverage preservation: on for `cutout` and `cutout_blend` unless `mips.coverage = off` (DECISIONS Note E).
@@ -1415,6 +1734,8 @@ impl Profile {
             || matches!(self.format, Format::Bc4 | Format::R8 | Format::L16)
         {
             None
+        } else if self.subtype.info().normal_ag() {
+            Some(StoredLayout::Ag)
         } else if stores_two_channels(self.format) {
             Some(StoredLayout::Xy)
         } else if self.alpha.policy == AlphaPolicy::Data && crate::policy::stores_alpha(self) {
@@ -1428,8 +1749,7 @@ impl Profile {
         self.format == Format::Bc1 && self.encoder.bc1_alpha
     }
     pub(crate) fn dilates_under_zero_alpha(&self) -> bool {
-        self.alpha_weighted_mips()
-            && (self.subtype == Subtype::Cubemap || !self.alpha.keep_hidden_color)
+        self.alpha_weighted_mips() && (self.subtype.is_cubemap() || !self.alpha.keep_hidden_color)
     }
     pub fn alpha_weighted_mips(&self) -> bool {
         matches!(
@@ -1464,7 +1784,17 @@ mod tests {
             }
         }
         check::<RawMap>(RawMap::id);
-        check::<Subtype>(Subtype::id);
+        let schema = schemars::schema_for!(Subtype);
+        assert_eq!(
+            schema.get("pattern").unwrap(),
+            crate::shader::SetShader::ID_PATTERN
+        );
+        for st in Subtype::ALL {
+            assert!(crate::shader::SetShader::valid_id(st.id()));
+            let json = serde_json::to_value(st).unwrap();
+            assert_eq!(json, st.id());
+            assert_eq!(serde_json::from_value::<Subtype>(json).unwrap(), st);
+        }
         check::<Format>(Format::id);
     }
 
@@ -1735,7 +2065,6 @@ mod tests {
                 vector_channels += 1;
                 assert!(tangent && c < 3, "{st:?} channel {c} holds {k:?}");
                 assert_eq!(st.mip_rules()[c], MipRule::Plain, "{st:?} {c}");
-                assert_ne!(st.squared_roughness_channel(), Some(c), "{st:?}");
                 assert_eq!(
                     (k.bake(), k.inverse(), k.keeps_extremes()),
                     (None, None, false),
@@ -1814,8 +2143,8 @@ mod tests {
             let baked = packed || matches!(st, Subtype::CoatNormal | Subtype::ComplexMaterial);
             assert_eq!(st.receives_variance(), baked, "{st:?}");
             assert_eq!(
-                st.squared_roughness_channel(),
-                packed.then_some(0),
+                st.info().scalar_rules(),
+                packed.then_some(crate::mips::RED_ROUGHNESS),
                 "{st:?}"
             );
             let want = std::array::from_fn(|c| match (st, c) {

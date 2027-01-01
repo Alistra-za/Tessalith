@@ -493,6 +493,7 @@ impl Engine {
         cancel: &CancelToken,
     ) -> Result<BatchSummary, Stopped> {
         refuse_preview(plan.preview || plan.request.plan_only)?;
+        plan.check_export_types()?;
         let mut timing = ProfileCall::begin(&plan.request, profile::CallKind::Run);
         let _batch = timing.as_ref().map(|t| t.recorder.enter_batch(t.id));
         let _span = profile::span(Timing::Run);

@@ -4,7 +4,7 @@
 use super::file_tables::{FileTables, Off};
 use crate::model::AppModel;
 use crate::project::ProjectDoc;
-use engine::config::{Format, Profile, ResizeMode, ResizeRelativeTo, Subtype};
+use engine::config::{Format, Profile, ResizeMode, ResizeRelativeTo};
 use engine::dds::{resolve_header, ResolvedHeader};
 use engine::policy::ResolvedJob;
 use std::collections::HashMap;
@@ -299,7 +299,7 @@ impl AppModel {
     pub(super) fn floor_stop(&self, job: &ResolvedJob) -> Option<FloorStop> {
         let p = &job.profile;
         let from_slot = matches!(p.resize_reference, Some((w, h)) if w > 0 && h > 0);
-        if p.resize.is_none() || p.subtype == Subtype::Cubemap || from_slot {
+        if p.resize.is_none() || p.subtype.is_cubemap() || from_slot {
             return None;
         }
         // The planner's own analysis has the size before anything here asked for it.

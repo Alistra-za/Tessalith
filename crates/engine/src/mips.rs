@@ -81,6 +81,39 @@ pub(crate) fn square_channel(mut k: [f32; 4], c: usize, rule: BakeRule) -> [f32;
     k
 }
 
+// Keep the common packed-map loop specialised, including a file copy.
+pub(crate) const RED_ROUGHNESS: [MipRule; 4] = [
+    MipRule::SquaredRoughness,
+    MipRule::Plain,
+    MipRule::Plain,
+    MipRule::Plain,
+];
+
+/// Convert to the accumulation domain once, before either resize or the first box.
+#[inline]
+pub(crate) fn square_lanes(mut px: [f32; 4], rules: [MipRule; 4]) -> [f32; 4] {
+    for (c, rule) in rules.into_iter().enumerate() {
+        let bake = match rule {
+            MipRule::Plain => continue,
+            MipRule::SquaredRoughness => BakeRule::Roughness,
+            MipRule::InverseSquaredRoughness => BakeRule::Gloss,
+        };
+        px = square_channel(px, c, bake);
+    }
+    px
+}
+
+#[inline]
+pub(crate) fn restore_lanes(px: &mut [f32; 4], rules: [MipRule; 4], add: f32) {
+    for (value, rule) in px.iter_mut().zip(rules) {
+        match rule {
+            MipRule::Plain => {}
+            MipRule::SquaredRoughness => *value = baked_roughness(*value, add),
+            MipRule::InverseSquaredRoughness => *value = 1.0 - baked_roughness(*value, add),
+        }
+    }
+}
+
 pub(crate) fn downsample_read(
     prev: &Rgba32F,
     weighted: bool,
@@ -372,7 +405,7 @@ pub(crate) fn resolve_edges(img: &Rgba32F, p: &Profile) -> (AxisEdge, AxisEdge) 
         MipEdge::Clamp => return (AxisEdge::Clamp, AxisEdge::Clamp),
         MipEdge::Auto => {}
     }
-    if p.subtype == Subtype::LandscapeDiffuse {
+    if p.subtype.is_landscape_diffuse() {
         return (AxisEdge::Wrap, AxisEdge::Wrap);
     }
     let (u, v) = p
@@ -540,11 +573,40 @@ pub(crate) fn clamp_to_footprint(px: &mut [f32; 4], lo: &[f32; 4], hi: &[f32; 4]
     }
 }
 
-/// Turn an accumulation level (>= 1) into its stored form: roughness √, then the domain's
-/// vector renormalisation or clamp. `SignedRg` (`_flow`) is deliberately left alone.
-pub(crate) fn finalize(acc: &Rgba32F, work: &Work) -> Rgba32F {
+/// The accumulator stays unbaked. Only the copy written to this level takes
+/// the variance, once per texel regardless of the number of receivers.
+fn finalize(
+    acc: &Rgba32F,
+    work: &Work,
+    index: usize,
+    bake: Option<&NormalVariance>,
+    own: Option<(&Rgba32F, f64)>,
+) -> Rgba32F {
     let mut img = acc.clone();
-    finalize_in_place(&mut img, work.domain, work.squared_roughness);
+    let Some(rules) = work.squared_roughness else {
+        finalize_in_place(&mut img, work.domain, None);
+        return img;
+    };
+    if rules == RED_ROUGHNESS && bake.is_none() && own.is_none() {
+        finalize_in_place(&mut img, work.domain, Some(0));
+        return img;
+    }
+    let domain = work.domain;
+    let width = img.width;
+    rows(&mut img.px, width, |y, row| {
+        for (x, px) in row.iter_mut().enumerate() {
+            let add = if let Some((normals, t)) = own {
+                variance_add(vector_length(&normals.px[y * width as usize + x]), t)
+            } else {
+                bake.map_or(0., |b| b.add_at(index, x as u32, y as u32))
+            };
+            restore_lanes(px, rules, add);
+            match domain {
+                Domain::Normal | Domain::Msn => normalize_vector(px, domain),
+                d => clamp_rgb(px, d),
+            }
+        }
+    });
     img
 }
 
@@ -588,11 +650,7 @@ pub(crate) fn keeps_normal_lengths(
     p.mips.normal_base == NormalBase::Keep
         && levels > 1
         && domain == Domain::Normal
-        // An explicit list, not the tangent family: detail and wet normals renormalise per level (Note PR3).
-        && matches!(
-            output,
-            Subtype::Normal | Subtype::LandscapeNormal | Subtype::PbrNormal | Subtype::CoatNormal
-        )
+        && output.info().retains_lengths()
         && stores_xyz(p.format)
 }
 
@@ -632,21 +690,19 @@ fn footprint_mean(
 /// Whether an output's alpha is a coat roughness, whose levels below mip 0 average α = r² (Note PR7): a `coat_normal`
 /// that keeps a data alpha. Resolved once per output.
 pub(crate) fn averages_coat_roughness(p: &Profile, alpha_present: bool) -> bool {
-    p.subtype.mip_rules()[3] == MipRule::SquaredRoughness
+    !p.subtype.is_custom()
+        && p.subtype.mip_rules()[3] == MipRule::SquaredRoughness
         && alpha_present
         && p.alpha.policy == AlphaPolicy::Data
 }
 
 /// The glossiness channel whose levels average α = (1 − g)² (Note PS3): `complex_material` G in the stored domain; an
 /// `_m` stored as sRGB is filtered in linear light, where 1 − g is no roughness. Resolved once per output.
-pub(crate) fn gloss_alpha_channel(work: &Work, p: &Profile) -> Option<usize> {
-    if work.domain != Domain::Stored {
+pub(crate) fn complex_gloss_channel(work: &Work, p: &Profile) -> Option<usize> {
+    if !p.subtype.is_complex_material() || work.domain != Domain::Stored {
         return None;
     }
-    p.subtype
-        .mip_rules()
-        .iter()
-        .position(|r| *r == MipRule::InverseSquaredRoughness)
+    p.subtype.info().channel_of(ChannelKind::Glossiness)
 }
 
 fn kept_normal_chain(
@@ -731,26 +787,30 @@ pub(crate) fn build_chain_for_output(
     if let Domain::DualVector(dv) = work.domain {
         return crate::dual_vector::chain(&work.img, n, dv);
     }
-    let coat = coat_self_bake(p, work.domain, work.alpha_present);
+    let coat = self_bake(p, work.domain, work.alpha_present);
     let coat_roughness = averages_coat_roughness(p, work.alpha_present);
     if keeps_normal_lengths(p, output, work.domain, n) {
         return kept_normal_chain(&work.img, n, coat, coat_roughness);
     }
     let weighted = weighted_rgb(work, p);
-    let baked = bake.and_then(|b| bake_target(work, p).map(|(c, rule)| (c, rule, b)));
-    let gloss = gloss_alpha_channel(work, p);
-    let gloss_bake = match baked {
-        Some((_, BakeRule::Gloss, b)) => Some(b),
-        _ => None,
-    };
+    let gloss = complex_gloss_channel(work, p);
+    let gloss_bake = bake.filter(|_| gloss.is_some());
     let filt = effective_filter(work, p);
     let ringing = anti_ringing(filt);
     let mut out = Vec::with_capacity(n as usize);
     // Mip 0 stays as authored (Note HD1).
     out.push(base_level(work, p, output));
+    let mut ag = p
+        .subtype
+        .info()
+        .normal_ag()
+        .then(|| crate::dual_vector::ag_normals(&work.img));
+    if let Some(n) = &ag {
+        crate::dual_vector::write_ag(&mut out[0], n);
+    }
     // The polyphase edges, resolved once per output from mip 0 (Note LX5); box reads none.
     let edges = (filt != MipFilter::Box).then(|| resolve_edges(&out[0], p));
-    let square = work.squared_roughness.or(coat_roughness.then_some(3));
+    let square = coat_roughness.then_some(3);
     // `acc` is the unnormalised accumulation level; the first step reads the base directly, so the base is not cloned
     // a second time.
     let mut acc: Option<Rgba32F> = None;
@@ -759,16 +819,28 @@ pub(crate) fn build_chain_for_output(
     for level in 1..n as usize {
         let next = match &acc {
             Some(prev) => downsample(prev, weighted),
-            // A vector chain accumulates from mip 0 as written (unit length unless `normal_base = keep`).
-            // Packed roughness reduces the authored values in any domain.
-            None if work.squared_roughness.is_none()
-                && matches!(work.domain, Domain::Normal | Domain::Msn) =>
-            {
-                downsample_base(&out[0], weighted, square)
+            None => {
+                let src = if matches!(work.domain, Domain::Normal | Domain::Msn) {
+                    &out[0]
+                } else {
+                    &work.img
+                };
+                match work.squared_roughness {
+                    // Packed R is authored data even if the profile forces a vector domain.
+                    Some(RED_ROUGHNESS) => downsample_base(&work.img, weighted, Some(0)),
+                    Some(rules) => downsample_read(src, weighted, |k| square_lanes(k, rules)),
+                    None => downsample_base(src, weighted, square),
+                }
             }
-            None => downsample_base(&work.img, weighted, square),
         };
-        let mut fin = finalize(&next, work);
+        if let Some(prev) = &mut ag {
+            *prev = box_down(prev);
+        }
+        let own = coat.map(|t| (ag.as_ref().unwrap_or(&next), t));
+        let mut fin = finalize(&next, work, level, bake, own);
+        if let Some(n) = &ag {
+            crate::dual_vector::write_ag(&mut fin, n);
+        }
         if let Some(edges) = edges {
             // S-mips-3: RGB straight from mip 0 at this level's size; alpha keeps the box value above.
             let size = (next.width, next.height);
@@ -788,9 +860,6 @@ pub(crate) fn build_chain_for_output(
                     clamp_rgb_filtered(px, work.domain, filt);
                 }
             }
-        }
-        if let Some((c, BakeRule::Roughness, b)) = baked {
-            bake_roughness(&mut fin, level, b, c, |i| next.px[i][c]);
         }
         // Community Shaders decides "complex" from the smallest written level alone, so that level keeps the plain
         // chain's gloss and the smaller add (Notes PS1, PS3).
@@ -818,34 +887,6 @@ pub(crate) fn build_chain_for_output(
         acc = Some(next);
     }
     out
-}
-
-/// The channel a job's normal-variance bake writes and the rule its kind names (Note PR4): the roughness channel the
-/// chain filters in r² space, else the glossiness channel. `coat_normal` A bakes by its own path ([`coat_self_bake`]).
-fn bake_target(work: &Work, p: &Profile) -> Option<(usize, BakeRule)> {
-    let c = work
-        .squared_roughness
-        .or_else(|| p.subtype.channel_of(ChannelKind::Glossiness))?;
-    Some((c, p.subtype.channel_layout()[c]?.bake()?))
-}
-
-/// Spec §6.2 step 4 on the roughness channel `c` ([`BakeRule::Roughness`]): a texel whose `_n` footprint adds variance
-/// gets `(min(α² + add, 1))^¼`, α = `alpha(i)` (the footprint mean of r²); the rest keep the plain chain's value bit
-/// for bit.
-fn bake_roughness(
-    level: &mut Rgba32F,
-    index: usize,
-    b: &NormalVariance,
-    c: usize,
-    alpha: impl Fn(usize) -> f32,
-) {
-    let w = level.width;
-    for (i, px) in level.px.iter_mut().enumerate() {
-        let add = b.add_at(index, i as u32 % w, i as u32 / w);
-        if add > 0.0 {
-            px[c] = baked_roughness(alpha(i), add);
-        }
-    }
 }
 
 /// Gloss channel `c` of a level that is not the smallest (Note PS3): `1 − baked_roughness(alpha(i), add(x, y))`.
@@ -880,15 +921,10 @@ pub(crate) fn bake_smallest_gloss(
     }
 }
 
-/// `_cnr` self-bake (owner 2026-10-11, DECISIONS R2): the clamp `t` when a tangent normal whose alpha is declared
-/// Roughness (`coat_normal`) has its switch on ([`Profile::bakes_variance`]) and keeps that data alpha, else `None`.
-pub(crate) fn coat_self_bake(p: &Profile, domain: Domain, alpha_present: bool) -> Option<f64> {
-    (matches!(
-        p.subtype.normal_family(),
-        Some(NormalFamily::Tangent(TangentGroup::XyzA(
-            ChannelKind::Roughness
-        )))
-    ) && domain == Domain::Normal
+/// Clamp for roughness or gloss widened from the texture's own tangent normal (R2, XI9).
+pub(crate) fn self_bake(p: &Profile, domain: Domain, alpha_present: bool) -> Option<f64> {
+    (p.subtype.info().self_bakes()
+        && (domain == Domain::Normal || p.subtype.info().normal_ag())
         && p.bakes_variance()
         && alpha_present
         && p.alpha.policy == AlphaPolicy::Data)
@@ -1215,7 +1251,7 @@ pub(crate) mod tests {
             let p = profile(Subtype::Rmaos);
             // Not through `preprocess`, which resizes an odd size to a power of two and averages coat alpha plainly there.
             let mut rmaos = work(image(|r| [r, 0.5, 0.5, 1.0]), Domain::Stored, false);
-            rmaos.squared_roughness = p.subtype.squared_roughness_channel();
+            rmaos.squared_roughness = p.subtype.info().scalar_rules();
             let packed = build_chain(&rmaos, &p);
             for base in [NormalBase::Renormalize, NormalBase::Keep] {
                 let cnr = work(image(|r| [0.0, 0.0, 1.0, r]), Domain::Normal, true);
@@ -1586,7 +1622,7 @@ pub(crate) mod tests {
             img,
             alpha_present: true,
             domain: Domain::Stored,
-            squared_roughness: Some(0),
+            squared_roughness: Some(Subtype::Rmaos.mip_rules()),
             nonfinite_samples: 0,
             source_coverage: None,
         };

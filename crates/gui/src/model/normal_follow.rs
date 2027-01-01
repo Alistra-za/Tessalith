@@ -19,10 +19,7 @@ use std::collections::BTreeMap;
 
 /// A tangent-space normal type, the three the automatic typing moves between (`msn` is never one).
 pub(crate) fn tangent(st: Subtype) -> bool {
-    matches!(
-        st,
-        Subtype::Normal | Subtype::LandscapeNormal | Subtype::PbrNormal
-    )
+    st.is_base_normal()
 }
 
 /// A shader pick's resolved writes (`AppModel::normal_plan`): each key has one final value.
@@ -175,7 +172,7 @@ impl AppModel {
             plan.off_auto_pbr.push(k.clone());
             let keeps = r5_of(&k).is_some_and(|v| new_of(&v).is_some_and(|st| !tangent(st)));
             if keeps {
-                if held == Subtype::PbrNormal {
+                if held.is_pbr_normal() {
                     plan.marker_off.push(k);
                 }
             } else {
@@ -183,11 +180,11 @@ impl AppModel {
                 let write = match shader {
                     Some(sh) => self.normal_for(&k, sh).map(Some),
                     None => (chosen.is_some_and(Shader::is_pbr_or_advanced_skin)
-                        && held == Subtype::PbrNormal)
-                        .then_some(None),
+                        && held.is_pbr_normal())
+                    .then_some(None),
                 };
                 if let Some(w) = write {
-                    if held == Subtype::PbrNormal && w != Some(Subtype::PbrNormal) {
+                    if held.is_pbr_normal() && w != Some(Subtype::PbrNormal) {
                         plan.marker_off.push(k.clone());
                     }
                     plan.writes.push((k, w));

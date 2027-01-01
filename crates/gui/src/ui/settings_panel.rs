@@ -154,9 +154,7 @@ pub fn subtype_groups(keep: impl Fn(Subtype) -> bool) -> Vec<(&'static str, Vec<
     use engine::config::Category;
     #[cfg(feature = "test-hooks")]
     GROUP_BUILDS.set(GROUP_BUILDS.get() + 1);
-    let is_pbr = |s: Subtype| {
-        s.id().starts_with("pbr_") || matches!(s, Subtype::Rmaos | Subtype::CoatNormal)
-    };
+    let is_pbr = Subtype::is_pbr_map;
     // The skin group reads in the order a set uses them, not in `Subtype::ALL`'s.
     let skin = [
         Subtype::SkinAlbedo,
@@ -437,12 +435,7 @@ pub(super) fn picker_options<'a>(
             .collect(),
         // Note FM44: own size, or a texture-set slot by the set editor's name for it (PBR names for a PBR map).
         "resize_relative_to" => {
-            let pbr = target.base == Target::Cs
-                && (p.subtype.is_pbr_color()
-                    || matches!(
-                        p.subtype,
-                        Subtype::PbrNormal | Subtype::Rmaos | Subtype::CoatNormal
-                    ));
+            let pbr = target.base == Target::Cs && p.subtype.is_pbr_map();
             // A profile does not know its set's shader, so slot 3 names both its maps.
             let names = pbr.then_some(crate::model::sets::SlotNames::PbrUnpicked);
             std::iter::once(opt(json!("self"), "Own size"))
@@ -1510,7 +1503,7 @@ fn guard_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Actio
 pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Action>) {
     let mut edit = None;
     let help = if f.field == VARIANCE_BAKE {
-        let own_bumps = cx.job.profile.subtype == Subtype::CoatNormal;
+        let own_bumps = cx.job.profile.subtype.info().self_bakes();
         Some(variance_bake_help(own_bumps))
     } else if f.field == "alpha.keep_hidden_color" {
         Some(crate::model::fields::keep_hidden_hover(&cx.job.profile))

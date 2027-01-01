@@ -15,6 +15,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+/// Standalone validation of file-defined maps cares about the stored lanes.
+/// RGBA and BGRA both carry four, although export always writes BGRA.
+pub fn validation_format(
+    format: crate::dds::DdsPixelFormat,
+    st: Subtype,
+) -> Option<(Format, bool)> {
+    match format {
+        crate::dds::DdsPixelFormat::Rgba8 { srgb } if st.is_custom() => Some((Format::Rgba8, srgb)),
+        other => other.as_format(),
+    }
+}
+
 /// Levels with fewer texels than this are not coverage-checked: a 1x1 level is 0 % or 100 %, and at 8x8 one
 /// texel flipped by a one-code BC7 alpha error is already 1.6 points (the solver puts the boundary texel exactly
 /// on the lowest passing code). At 16x16 one flip is 0.4 points.
@@ -126,7 +138,7 @@ impl ValidationSummary {
 
 /// Note LG9: these types are validated whatever BatchRequest::validate says.
 pub fn always_validated(st: Subtype) -> bool {
-    matches!(st, Subtype::ComplexMaterial | Subtype::ComplexGrass)
+    st.is_complex_material() || st.is_complex_grass()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -211,7 +223,7 @@ pub(crate) fn validate_with_edges(
         w.push(Warning::new(Code::ValHeader, msg));
     }
     s.levels = file.mip_count;
-    if file.format.as_format() != Some((p.format, p.srgb_tag())) {
+    if validation_format(file.format, p.subtype) != Some((p.format, p.srgb_tag())) {
         w.push(Warning::new(
             Code::ValHeader,
             format!(
@@ -222,6 +234,33 @@ pub(crate) fn validate_with_edges(
             ),
         ));
         // Every later check reads the decoded data as the profile's format.
+        return finish(s, w);
+    }
+    if p.subtype.is_custom() && (file.is_cubemap || p.alpha.policy != AlphaPolicy::Data) {
+        w.push(Warning::new(
+            Code::ValHeader,
+            format!(
+                "{} needs a 2D texture with alpha policy data.",
+                p.subtype.id()
+            ),
+        ));
+        return finish(s, w);
+    }
+    if p.subtype.is_custom()
+        && !p
+            .subtype
+            .info()
+            .encoding_pairs(p.target)
+            .contains(&(p.format, p.color.tag))
+    {
+        w.push(Warning::new(
+            Code::ValHeader,
+            format!(
+                "{} cannot store all channels of {} as linear data. Choose a compatible format.",
+                p.format.id(),
+                p.subtype.id()
+            ),
+        ));
         return finish(s, w);
     }
     if inp.expected_levels.is_some_and(|n| n != file.mip_count) {
@@ -279,6 +318,13 @@ pub(crate) fn validate_with_edges(
             w.push(Warning::new(Code::ValHeader, msg));
         }
         let ch: Vec<usize> = match p.format {
+            _ if p.subtype.is_custom() => p
+                .subtype
+                .channel_layout()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, lane)| lane.is_some().then_some(i))
+                .collect(),
             Format::Bc4 | Format::R8 | Format::L16 => vec![0],
             Format::Bc5 | Format::Rg8 => vec![0, 1],
             Format::Bc1 | Format::Rgb8 => vec![0, 1, 2],
@@ -365,7 +411,7 @@ pub(crate) fn validate_with_edges(
     }
 
     // CS and ENB use the decoded bottom-left texel of mip 0 to detect complex grass (Design §3.6, ruling R8).
-    if p.subtype == Subtype::ComplexGrass {
+    if p.subtype.is_complex_grass() {
         if let Some((lw, lh, Decoded::Ldr(px))) = decoded.first() {
             let q = px[((lh - 1) * lw) as usize];
             let e = crate::grass::unit_err([q[0], q[1], q[2]].map(|c| f32::from(c) / 255.0));
@@ -464,7 +510,7 @@ pub(crate) fn validate_with_edges(
             }
         }
 
-        if p.subtype == Subtype::ComplexMaterial {
+        if p.subtype.is_complex_material() {
             if let Some((_, _, px)) = ldr.last() {
                 let gate = CsComplexGate::of(px);
                 if gate.grey && !gate.black {
@@ -525,7 +571,7 @@ pub(crate) fn validate_with_edges(
             }
         }
 
-        if p.subtype == Subtype::Envmask && alpha_present {
+        if p.subtype.is_envmask() && alpha_present {
             if let Some(a0) = s.alpha.first() {
                 if a0.share_not_255() >= PGPATCHER_NON_WHITE_SHARE {
                     w.push(Warning::new(

@@ -6730,9 +6730,13 @@ impl AppModel {
         // An export waiting for a source replan still belongs to the rules on screen at the click.
         if self.export_mode.is_none()
             && self.export_queued()
-            && (self.target != view.target || self.target_rules != view.rules)
+            && (self.target != view.target
+                || self.target_rules != view.rules
+                || self.changed_type_message().is_some())
         {
-            let why = self.changed_mode_message(view.rules.as_deref());
+            let why = self
+                .changed_type_message()
+                .unwrap_or_else(|| self.changed_mode_message(view.rules.as_deref()));
             self.drop_waiting_export();
             self.raise_error(why);
         }
@@ -8947,7 +8951,7 @@ impl AppModel {
         if self
             .item(item)
             .and_then(|i| i.job.as_ref())
-            .is_some_and(|j| j.profile.subtype == Subtype::ComplexMaterial)
+            .is_some_and(|j| j.profile.subtype.is_complex_material())
         {
             own.parallax = state("alpha.parallax");
             own.parallax_pick = tables

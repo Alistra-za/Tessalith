@@ -237,6 +237,13 @@ impl BakeJob {
     pub(crate) fn identity_and_fill(&self) -> Result<(String, Option<&FillJob>), String> {
         let np = &self.normal_profile;
         let mut shaping = serde_json::Map::new();
+        // Only the way we read directions affects a receiver. Editing weights,
+        // scalar lanes or a comment must not rewrite a different type's jobs.
+        if let Some(pair) = np.subtype.info().normal_pair() {
+            shaping.insert("normal_layout".into(), serde_json::json!(pair));
+        } else if np.subtype.normal_family() == Some(crate::config::NormalFamily::ModelSpace) {
+            shaping.insert("normal_layout".into(), serde_json::json!(np.subtype));
+        }
         if np.mips.filter != crate::config::MipFilter::Box {
             shaping.insert("filter".into(), serde_json::json!(np.mips.filter));
         }
@@ -389,6 +396,12 @@ pub fn lengths_from(
     fit: Option<(u32, u32)>,
 ) -> LengthPyramid {
     let mut work = crate::ops::preprocess_with(img, normal_profile, transfer);
+    if let Some([x, y]) = normal_profile.subtype.info().normal_pair() {
+        for px in &mut work.img.px {
+            *px = crate::dual_vector::normal(px[x] * 2. - 1., px[y] * 2. - 1.);
+        }
+        work.domain = crate::ops::Domain::Normal;
+    }
     for px in &mut work.img.px {
         crate::mips::normalize_base_direction(px, work.domain, normal_profile.mips.normal_base);
     }

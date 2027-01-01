@@ -296,7 +296,7 @@ pub fn plan_fills(
                         .flat_map(|m| jobs_of(&m.path))
                         .map(|i| &jobs[i])
                         // In any status: a source without its own four channels is an error, and still the wrong target.
-                        .find(|j| j.profile.subtype == Subtype::HairNormalFlow);
+                        .find(|j| j.profile.subtype.is_packed_hair());
                     if let Some(j) = packed {
                         let stem = j.input.file_stem().unwrap_or_default().to_string_lossy();
                         why.push((t, format!("{stem} already holds a flow")));

@@ -9,6 +9,18 @@ pub struct Old {
     pub skipped: &'static [&'static str],
 }
 
+// The retired spelling in the 1.1 project now names a file. Its rule matches neither input.
+pub fn installation(root: &std::path::Path) -> std::path::PathBuf {
+    let types = root.join("types");
+    std::fs::create_dir_all(&types).unwrap();
+    std::fs::write(
+        types.join("rfaos.toml"),
+        "schema_version=1\nname='RFAOS'\nlayout='values'\nformat='bc7'\n[r]\nkind='roughness'",
+    )
+    .unwrap();
+    root.join("targets")
+}
+
 pub const OLD: [Old; 5] = [
     Old {
         version: "1.1.0",
@@ -74,7 +86,6 @@ overrides = { alpha = { policy = "blend" } }
             r#"sdc.toml [files."g/a.png"]: skipped "allow = ALPHA-254": unknown code"#,
             r#"sdc.toml [files."g/a_n.png"]: skipped "rnm": unknown setting"#,
             r##"sdc.toml [[rules]] #0: skipped "overrides.encoder.rgbcx_level": unknown setting"##,
-            r##"sdc.toml [[rules]] #1: skipped the whole rule: "match.subtypes = ["rfaos"]": not a value for this setting"##,
             r#"sdc.toml [subtypes.normal]: skipped "encoder.backend": unknown setting"#,
         ],
     },

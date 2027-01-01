@@ -3,7 +3,7 @@
 use super::{CubeJob, CubeSource, FACES};
 use crate::api::SkippedFile;
 use crate::codes::{Code, Warning};
-use crate::config::{CubeLayout, Subtype};
+use crate::config::CubeLayout;
 use crate::group::fold;
 use crate::policy::{cube_layout_of, JobStatus, ResolvedJob};
 use std::collections::{BTreeMap, BTreeSet};
@@ -138,7 +138,7 @@ pub fn plan_cubes(
     let mut groups: BTreeMap<(String, String), Vec<(usize, usize)>> = BTreeMap::new();
     let mut singles = vec![];
     for (i, j) in jobs.iter().enumerate() {
-        if j.profile.subtype != Subtype::Cubemap {
+        if !j.profile.subtype.is_cubemap() {
             continue;
         }
         let (w, h, dds_cube) = size(j);

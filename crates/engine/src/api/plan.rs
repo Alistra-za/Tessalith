@@ -244,6 +244,17 @@ impl Plan {
         self.groups.as_ref()?.slots(key)
     }
 
+    pub fn check_export_types(&self) -> Result<(), EngineError> {
+        if let Some(message) = self
+            .jobs
+            .iter()
+            .find_map(|j| crate::type_file::export_error(j.profile.subtype))
+        {
+            return Err(EngineError::Config(message));
+        }
+        Ok(())
+    }
+
     pub fn target_id(&self) -> crate::target_file::TargetId {
         self.rules
             .as_ref()

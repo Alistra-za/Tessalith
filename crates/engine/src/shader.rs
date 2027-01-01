@@ -1114,7 +1114,7 @@ pub fn pick_notes(pick: &ShaderPick, target: Target) -> Vec<Warning> {
 pub fn pbr_grass_albedo_note(pick: &ShaderPick, st: Subtype, corner_err: f32) -> Option<Warning> {
     use crate::grass::{CS_GRASS_THRESHOLD, GRASS_GUARD_MARGIN};
     (pick.shader == Shader::PbrGrass
-        && matches!(st, Subtype::PbrAlbedo | Subtype::Diffuse)
+        && st.is_plain_diffuse()
         && corner_err < CS_GRASS_THRESHOLD + GRASS_GUARD_MARGIN)
         .then(|| {
             Warning::new(

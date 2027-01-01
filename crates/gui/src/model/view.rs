@@ -249,10 +249,9 @@ pub fn channels_of(format: Format, subtype: Option<Subtype>) -> Channels {
             f => [true, true, true, f.has_alpha()],
         },
         rebuilt_blue: two
-            && matches!(
-                subtype.and_then(Subtype::normal_family),
-                Some(NormalFamily::Tangent(_))
-            ),
+            && subtype.is_some_and(|st| {
+                st.info().rgb_normal() && st.normal_family() != Some(NormalFamily::ModelSpace)
+            }),
     }
 }
 

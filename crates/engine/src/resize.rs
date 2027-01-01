@@ -7,7 +7,7 @@
 //! Mitchell one never does (Note NQ3). Roughness is resized on r², alpha-weighted colour on area × alpha,
 //! exactly as the box chain does. Normals are not renormalised here (that is `base_level`'s job). A dual-vector normal
 //! (`Domain::DualVector`) takes its own path, [`crate::dual_vector::resize`].
-use crate::config::{MipFilter, MipKeyword, MipLevels, Profile, ResizeMode, Subtype};
+use crate::config::{MipFilter, MipKeyword, MipLevels, Profile, ResizeMode};
 use crate::filter::AxisEdge;
 use crate::image::Rgba32F;
 use crate::mips;
@@ -59,11 +59,13 @@ pub(crate) fn target_dims_with(dims: (u32, u32), p: &Profile, exempt: bool) -> (
     if !exempt || !p.format.is_block() {
         return (w, h);
     }
-    match p.subtype {
-        Subtype::Cubemap => (w, h),
+    if p.subtype.is_cubemap() {
+        (w, h)
+    } else if p.subtype.is_complex_grass() {
         // `grass::build` sizes each half on its own.
-        Subtype::ComplexGrass => (up(w), 2 * up(h.div_ceil(2))),
-        _ => (up(w), up(h)),
+        (up(w), 2 * up(h.div_ceil(2)))
+    } else {
+        (up(w), up(h))
     }
 }
 
@@ -78,7 +80,7 @@ pub(crate) fn is_block_aligned(dims: (u32, u32), p: &Profile) -> bool {
 }
 
 fn unaligned_dims(dims: (u32, u32), p: &Profile, exempt: bool) -> (u32, u32) {
-    if p.subtype == Subtype::Cubemap {
+    if p.subtype.is_cubemap() {
         return dims;
     }
     let pot = |d| if exempt { d } else { pot_dims(d) };
@@ -112,7 +114,7 @@ pub(crate) fn plan_references(
     // A cube is sized by `cubemap.face_size`, as `target_dims` says (ruling FR-c).
     let slot_of = |p: &Profile| {
         p.resize_relative_to.slot().filter(|&n| {
-            !p.resize.is_none() && p.subtype != Subtype::Cubemap && p.subtype.txst_slot() != Some(n)
+            !p.resize.is_none() && !p.subtype.is_cubemap() && p.subtype.txst_slot() != Some(n)
         })
     };
     let mut in_slot: HashMap<(&str, u8), Vec<&crate::policy::ResolvedJob>> = HashMap::new();
@@ -278,12 +280,31 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         work.img = crate::dual_vector::resize(&work.img, to, edges, dv);
         return;
     }
+    // Resolve auto edges separately. The scalar pair must not see the normal's
+    // seam, and the normal must see XYZ, including its reconstructed Z.
+    let normal = p.subtype.info().normal_ag().then(|| {
+        let normals = crate::dual_vector::ag_normals(&work.img);
+        for px in &mut work.img.px {
+            px[1] = 0.;
+            px[3] = 1.;
+        }
+        let edges = mips::resolve_edges(&normals, p);
+        crate::dual_vector::resize_vector(&normals, to, edges)
+    });
     let weighted = mips::weighted_rgb(work, p);
     let filt = mips::effective_filter(work, p);
-    if let Some(c) = work.squared_roughness {
-        for px in &mut work.img.px {
-            px[c] *= px[c];
+    match work.squared_roughness {
+        Some(mips::RED_ROUGHNESS) => {
+            for px in &mut work.img.px {
+                px[0] *= px[0];
+            }
         }
+        Some(rules) => {
+            for px in &mut work.img.px {
+                *px = mips::square_lanes(*px, rules);
+            }
+        }
+        None => {}
     }
     let grown = (to.0.max(w), to.1.max(h));
     if grown != (w, h) {
@@ -315,14 +336,27 @@ pub fn resize_work(work: &mut Work, p: &Profile) {
         }
         work.img = out;
     }
-    for px in &mut work.img.px {
-        if let Some(c) = work.squared_roughness {
-            px[c] = px[c].max(0.0).sqrt();
+    match work.squared_roughness {
+        Some(mips::RED_ROUGHNESS) => {
+            for px in &mut work.img.px {
+                px[0] = px[0].max(0.).sqrt();
+            }
         }
-        // Only the polyphase pass overshoots (M8). Box and linear interpolation stay within the input range.
-        if down && filt != MipFilter::Box {
+        Some(rules) => {
+            for px in &mut work.img.px {
+                mips::restore_lanes(px, rules, 0.);
+            }
+        }
+        None => {}
+    }
+    // Only the polyphase pass overshoots (M8).
+    if down && filt != MipFilter::Box {
+        for px in &mut work.img.px {
             mips::clamp_rgb_filtered(px, work.domain, filt);
         }
+    }
+    if let Some(n) = normal {
+        crate::dual_vector::write_ag(&mut work.img, &n);
     }
 }
 
@@ -1198,7 +1232,7 @@ mod tests {
         let mut img = Rgba32F::new(3, 1, [0.0, 0.0, 0.0, 1.0]);
         img.px[1][0] = 1.0;
         let w = preprocess(img, &profile(Subtype::Rmaos));
-        assert_eq!(w.squared_roughness, Some(0));
+        assert_eq!(w.squared_roughness, Some(Subtype::Rmaos.mip_rules()));
         assert_eq!((w.img.width, w.img.height), (2, 1));
         // mean r² = (1 * 0 + 0.5 * 1) / 1.5 = 1/3, R = √(1/3); the area mean of r would be 1/3.
         let want = (1.0f64 / 3.0).sqrt();

@@ -1232,6 +1232,7 @@ pub fn is_pbr_diffuse(st: Subtype) -> bool {
 /// `msn_specular`, backlight, …). Complex grass is one file in the Diffuse card.
 pub fn slot_kind(st: Subtype) -> Option<SlotKind> {
     Some(match st {
+        Subtype::Custom(_) => return None,
         Subtype::PbrAlbedo
         | Subtype::Diffuse
         | Subtype::LandscapeDiffuse
@@ -1253,7 +1254,18 @@ pub fn slot_kind(st: Subtype) -> Option<SlotKind> {
         Subtype::DetailNormal => SlotKind::DetailNormal,
         Subtype::SkinWet => SlotKind::SkinWet,
         Subtype::SkinDetail => SlotKind::SkinDetail,
-        _ => return None,
+        Subtype::SubsurfaceTint
+        | Subtype::BacklightTint
+        | Subtype::UiSky
+        | Subtype::Envmask
+        | Subtype::ComplexMaterial
+        | Subtype::Flow
+        | Subtype::MsnSpecular
+        | Subtype::GenericTwoChannel
+        | Subtype::GenericData
+        | Subtype::HdrSky
+        | Subtype::Cubemap
+        | Subtype::Gray => return None,
     })
 }
 
@@ -2227,10 +2239,11 @@ pub(crate) fn missing_map_slot(w: &Warning) -> Option<u8> {
 /// A tangent-space normal (HH8's name for it): the tangent family (Note PR1). Not a packed hair normal, whose blue
 /// holds flow: only CS hair's own role reads one (Note PP).
 fn tangent_space_normal(st: Subtype) -> bool {
-    matches!(
-        st.normal_family(),
-        Some(engine::config::NormalFamily::Tangent(_))
-    )
+    !st.is_custom()
+        && matches!(
+            st.normal_family(),
+            Some(engine::config::NormalFamily::Tangent(_))
+        )
 }
 
 /// Note HH8: whether a resolved borrow fills the slot of the missing map `w` names with a file whose sub-type answers
