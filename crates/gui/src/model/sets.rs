@@ -852,13 +852,26 @@ pub enum Tails {
 
 impl SetView {
     pub fn is_group(&self) -> bool {
-        self.shader
-            .as_ref()
-            .map(|p| &p.shader)
-            .or(self.shader_choice.as_ref())
-            .is_some_and(|s| s.builtin().is_none())
+        self.group_id().is_some()
+    }
+    pub(crate) fn group_id(&self) -> Option<&str> {
+        group_pick(self.shader.as_ref(), self.shader_choice.as_ref())
     }
 
+    /// A group is named by its bare file, or the first filled slot if it has none.
+    pub(super) fn name_slot(&self) -> Option<SlotKind> {
+        if !self.is_group() {
+            return Some(SlotKind::Diffuse);
+        }
+        self.slots
+            .keys()
+            .copied()
+            .find(|&k| self.group_suffix(k) == Some(""))
+            .or_else(|| self.slots.keys().next().copied())
+    }
+    pub(super) fn name_fill(&self) -> Option<&SlotFill> {
+        self.slots.get(&self.name_slot()?)
+    }
     pub(crate) fn group_title(&self, kind: SlotKind) -> Option<&str> {
         let SlotKind::Group(_, i) = kind else {
             return None;
@@ -885,8 +898,8 @@ impl SetView {
         let name = read_name(m, item);
         let stem = Path::new(&name).file_stem()?.to_str()?;
         let i = m
-            .target_rules
-            .as_ref()?
+            .type_mode()
+            .rules?
             .group_slot(&group.id, stem, &m.suffix_aliases)?;
         Some(SlotKind::Group(group.order, i))
     }
@@ -1149,7 +1162,9 @@ pub const BADGE_PBR_NOTHING_TO_WRITE: &str = "PBR set (no texture to write, so n
 /// The Sets column badge. A PBR Landscape set's says what it writes (Note BM, review I2): CS records when a block
 /// has an EDID, the PGPatcher entry when the set is a PGPatcher JSON set its statics rule keeps.
 pub fn badge_text(m: &AppModel, v: &SetView) -> &'static str {
-    if v.shared {
+    if v.is_group() {
+        "Shader group"
+    } else if v.shared {
         "shared skin maps (no JSON)"
     } else if v.skin {
         "Advanced skin"
@@ -1176,7 +1191,9 @@ pub fn badge_text(m: &AppModel, v: &SetView) -> &'static str {
 
 /// Layout v2 A5: the short kind on the set card's pill (`badge_text` is its hover).
 pub fn kind_text(m: &AppModel, v: &SetView) -> &'static str {
-    if v.shared {
+    if v.is_group() {
+        "Shader group"
+    } else if v.shared {
         "shared"
     } else if v.skin {
         "skin"
@@ -1434,7 +1451,10 @@ fn finish_empty(views: &mut [SetView]) {
 /// a link takes the link's kind. `slot_row` keeps the first kind of a shared card when neither is filled, so a link
 /// to the other kind (a `_f` on slot 7) would read empty.
 pub fn view_row(v: &SetView) -> Vec<SlotCell> {
-    if let Some(card) = &v.group {
+    if v.is_group() {
+        let Some(card) = &v.group else {
+            return vec![];
+        };
         return (0..card.group.slots.len())
             .map(|i| {
                 let kind = SlotKind::Group(card.group.order, i);
@@ -1865,7 +1885,7 @@ fn build_views(m: &AppModel) -> Vec<SetView> {
     #[cfg(feature = "test-hooks")]
     m.view_builds.set(m.view_builds.get() + 1);
     let root = m.sets_root();
-    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    let entries = m.active_entries();
     // The first entry of each folded id, as `entry_of` finds it (a duplicate id never wins).
     let first_of = share_entries(&entries);
     // A set whose rename waits for its plan has its entry under the new id.
@@ -2096,11 +2116,8 @@ fn base_view(m: &AppModel, root: &Path, s: &SetItem) -> SetView {
     v.set_warnings.clone_from(&s.warnings);
     v.recipes.clone_from(&s.recipes);
     v.rfaos_inherited = s.rfaos_inherited;
-    if let Some(group) = v
-        .shader
-        .as_ref()
-        .filter(|_| v.is_group())
-        .and_then(|p| m.target_rules.as_ref()?.group(p.shader.id()))
+    if let Some(group) =
+        group_pick(v.shader.as_ref(), None).and_then(|id| m.type_mode().rules?.group(id))
     {
         for key in &v.members {
             let Some(item) = m.item(key) else { continue };
@@ -2443,9 +2460,8 @@ fn entry_view(
 ) {
     v.created = e.created;
     v.shader_choice.clone_from(&e.shader);
-    // Saved Skyrim settings stay in the document for a later switch back.
-    if v.is_group() {
-        return;
+    if v.is_group() && v.group.is_none() {
+        v.slots.clear();
     }
     v.settings = e.settings.clone();
     v.slot_refs = (e.slot_links.iter())
@@ -2650,7 +2666,7 @@ fn finish_view(m: &AppModel, v: &mut SetView, diffuse_pick: Option<Subtype>) {
     // AG90: everything that reads `pbr` is PGPatcher JSON.
     v.pbr = !v.is_group() && st == Some(Subtype::PbrAlbedo);
     v.skin = !v.is_group() && st == Some(Subtype::SkinAlbedo);
-    v.shared = is_shared(v, &m.suffix_aliases);
+    v.shared = !v.is_group() && is_shared(v, &m.suffix_aliases);
     // Note HL5: a PBR pick with no `pbr_albedo` is a JSON set too (the mesh keeps its own diffuse).
     // A set with no texture filled (all kept DDS, no job) writes none.
     v.json = v.pbr
@@ -2753,7 +2769,7 @@ pub(crate) fn splice_views(m: &AppModel, views: &mut Vec<SetView>, scope: &BTree
         *views = build_views(m);
         return;
     }
-    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    let entries = m.active_entries();
     let root = m.sets_root();
     let mut by_key = HashMap::with_capacity(m.sets.len());
     for s in &m.sets {
@@ -3510,7 +3526,7 @@ pub(super) use crate::sets_doc::first_entries;
 
 /// Entry id → the saved shader choice (M6, `BatchRequest::set_shaders`).
 pub fn set_shaders(m: &AppModel) -> BTreeMap<String, SetShader> {
-    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    let entries = m.active_entries();
     let mut out: BTreeMap<String, SetShader> = first_entries(&entries)
         .filter_map(|e| Some((e.id.clone(), e.shader.clone()?)))
         .collect();
@@ -3526,7 +3542,7 @@ pub fn set_shaders(m: &AppModel) -> BTreeMap<String, SetShader> {
 
 /// Note BM: the ids of the sets with a `[sets.cs_txst]` block (sent as `BatchRequest::cs_txst_sets`).
 pub fn cs_txst_sets(m: &AppModel) -> BTreeSet<String> {
-    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    let entries = m.active_entries();
     entries
         .iter()
         .filter(|e| e.cs_txst.is_some())
@@ -3534,11 +3550,117 @@ pub fn cs_txst_sets(m: &AppModel) -> BTreeSet<String> {
         .collect()
 }
 
-/// The Shader dropdown's choices for `target` (after "Auto").
 pub const GROUP_SLOTS: &str = "This group uses file endings instead of numbered game slots.";
+/// The project keeps its Skyrim blocks when a group takes over a set. Only membership,
+/// the shader and the output name still apply. Build this before the views, since record
+/// fills and borrow chains already need the answer while building them.
+#[derive(Clone, Default)]
+pub(crate) struct ActiveSets {
+    entries: Arc<Vec<SetEntry>>,
+    groups: Option<Arc<HashSet<String>>>,
+}
+
+impl AppModel {
+    fn active_sets(&self) -> ActiveSets {
+        // A bulk edit changes sdc.toml once per texture. Output folders (part of ViewKey)
+        // would parse it each time, but only the planned sets and saved picks matter here.
+        let key = (
+            self.items_rev,
+            self.inputs_rev,
+            self.doc_rev(),
+            self.mode_key(),
+        );
+        if let Some((prev, sets)) = &self.view_cache().borrow().active_sets {
+            if *prev == key {
+                return sets.clone();
+            }
+        }
+        let sets = self.build_active_sets();
+        self.view_cache().borrow_mut().active_sets = Some((key, sets.clone()));
+        sets
+    }
+
+    fn build_active_sets(&self) -> ActiveSets {
+        let entries = self
+            .sets_doc
+            .as_ref()
+            .map(|d| d.entries())
+            .unwrap_or_default();
+        let mut groups = HashSet::new();
+        let root = std::cell::OnceCell::new();
+        if self.has_shader_groups() {
+            for s in &self.sets {
+                if group_pick(s.shader.as_ref(), None).is_some() {
+                    let id = set_id(root.get_or_init(|| self.sets_root()), &s.key);
+                    groups.insert(fold_id(self.doc_id(&id)));
+                }
+            }
+        }
+        for e in entries.iter() {
+            if group_pick(None, e.shader.as_ref()).is_some() {
+                groups.insert(fold_id(&e.id));
+            }
+        }
+        if groups.is_empty() {
+            return ActiveSets {
+                entries,
+                groups: None,
+            };
+        }
+        let active = entries
+            .iter()
+            .map(|e| {
+                if groups.contains(&fold_id(&e.id)) {
+                    SetEntry {
+                        id: e.id.clone(),
+                        created: e.created,
+                        renamed_from: e.renamed_from.clone(),
+                        add: e.add.clone(),
+                        remove: e.remove.clone(),
+                        share: e.share.clone(),
+                        shader: e.shader.clone(),
+                        output_name: e.output_name.clone(),
+                        ..Default::default()
+                    }
+                } else {
+                    e.clone()
+                }
+            })
+            .collect();
+        ActiveSets {
+            entries: Arc::new(active),
+            groups: Some(Arc::new(groups)),
+        }
+    }
+
+    pub(crate) fn active_entries(&self) -> Arc<Vec<SetEntry>> {
+        self.active_sets().entries
+    }
+
+    pub(crate) fn skyrim_active(&self, set: &str) -> bool {
+        let groups = || self.active_sets().groups;
+        let ids = match &self.batch_once {
+            Some(batch) => batch.group_ids.get_or_init(groups).clone(),
+            None => groups(),
+        };
+        !ids.is_some_and(|ids| ids.contains(&fold_id(self.doc_id(set))))
+    }
+}
+
+fn group_pick<'a>(
+    planned: Option<&'a ShaderPick>,
+    saved: Option<&'a SetShader>,
+) -> Option<&'a str> {
+    saved
+        .into_iter()
+        .chain(planned.map(|p| &p.shader))
+        .find(|s| s.builtin().is_none())
+        .map(SetShader::id)
+}
+
 impl AppModel {
     pub(crate) fn group_selected(&self) -> bool {
-        self.has_shader_groups()
+        self.active_sets().groups.is_some()
             && self
                 .resolved_selection()
                 .view()
@@ -3550,6 +3672,7 @@ impl AppModel {
             .is_some_and(|r| !r.groups.is_empty())
     }
 }
+/// The Shader dropdown's choices for `target` (after "Auto").
 pub fn shader_options(target: Target) -> Vec<SetShader> {
     Shader::available(target)
         .iter()
@@ -4344,6 +4467,9 @@ impl AppModel {
             return Err(format!("slot{n}: there are slots 1 to {LAST_SLOT}"));
         }
         let id = self.view_of(set).ok_or_else(|| format!("no set {set}"))?.id;
+        if !self.skyrim_active(set) {
+            return Err(GROUP_SLOTS.into());
+        }
         let label = if on { "Lock" } else { "Unlock" };
         self.edit_docs(
             &format!("{label} slot {n} of {id}"),
@@ -4499,7 +4625,7 @@ impl AppModel {
     pub(super) fn slot_follow(&self, item: &str, new: Option<Subtype>) -> Option<SlotFollow> {
         let kind = slot_kind(new?)?;
         let to = kind.slot_number()?;
-        let entries = self.sets_doc.as_ref()?.entries();
+        let entries = self.active_entries();
         // A bulk change asks for every file it types: nothing is built where no set shares, and the views are the
         // batch's own, not one build per file.
         if entries.iter().all(|e| e.borrow.is_empty()) {
@@ -4602,7 +4728,7 @@ impl AppModel {
 
     /// Note TE4: the explicit shares that read a file now, for `note_vanished_shares` once a plan has landed.
     fn shares_now(&self) -> Option<ShareSnapshot> {
-        let entries = self.sets_doc.as_ref()?.entries();
+        let entries = self.active_entries();
         if entries.iter().all(|e| e.borrow.is_empty()) {
             return None;
         }
@@ -4642,14 +4768,14 @@ impl AppModel {
     // closed can miss the comparison. The line stays and its card shows a red ? when visible. Problems lists
     // the missing share only for sets in the run. Persist share evidence if a user misses such a loss.
     fn note_vanished_shares(&mut self, before: Option<ShareSnapshot>) {
-        let (Some(before), Some(doc)) = (before, &self.sets_doc) else {
+        let (Some(before), Some(_)) = (before, &self.sets_doc) else {
             self.uncertain_shares.clear();
             return;
         };
         if before.shares.is_empty() && self.uncertain_shares.is_empty() {
             return;
         }
-        let entries = doc.entries();
+        let entries = self.active_entries();
         let first = if Arc::ptr_eq(&before.entries, &entries) {
             before.first
         } else {
@@ -4719,10 +4845,7 @@ impl AppModel {
     /// to rewrite. The edit asks this before it reads `lent_slot` or `handoff`.
     fn share_wait(&self) -> Result<(), String> {
         self.landed_wait().or_else(|why| {
-            let shares = self
-                .sets_doc
-                .as_ref()
-                .is_some_and(|d| d.entries().iter().any(|e| !e.borrow.is_empty()));
+            let shares = self.active_entries().iter().any(|e| !e.borrow.is_empty());
             if shares {
                 Err(why)
             } else {
@@ -4832,10 +4955,7 @@ impl AppModel {
         owner: &str,
         except: &str,
     ) -> bool {
-        let Some(doc) = self.sets_doc.as_ref() else {
-            return false;
-        };
-        let entries = doc.entries();
+        let entries = self.active_entries();
         let line = |id: &str| entry_of(&entries, id).and_then(|e| e.borrow.get(&n).cloned());
         let mut seen = vec![fold_id(&v.id)];
         let mut cur = line(&v.id);
@@ -4908,7 +5028,7 @@ impl AppModel {
         {
             return None;
         }
-        let entries = self.sets_doc.as_ref()?.entries();
+        let entries = self.active_entries();
         let sharing: Vec<&str> = entries
             .iter()
             .filter(|e| !same_id(&e.id, &lender))
@@ -4964,7 +5084,8 @@ impl AppModel {
     /// them on there. `None` when `v` owns a file in that slot number or has no such line.
     fn passed_on(&self, v: &SetView, n: u8) -> Result<Option<String>, String> {
         if self.plan_failed {
-            let entries = self.sets_doc.as_ref().ok_or(CHAIN_WAIT)?.entries();
+            self.sets_doc.as_ref().ok_or(CHAIN_WAIT)?;
+            let entries = self.active_entries();
             if !first_entries(&entries).any(|e| {
                 !same_id(&e.id, &v.id) && e.borrow.get(&n).is_some_and(|id| same_id(id, &v.id))
             }) {
@@ -5021,7 +5142,7 @@ impl AppModel {
 
     /// The set that set `id`'s own share line for slot `n` names.
     fn borrow_line(&self, id: &str, n: u8) -> Option<String> {
-        entry_of(&self.sets_doc.as_ref()?.entries(), id)?
+        entry_of(&self.active_entries(), id)?
             .borrow
             .get(&n)
             .cloned()
@@ -5138,6 +5259,9 @@ impl AppModel {
             return Err(self.sets_refusal());
         }
         if matches!(kind, SlotKind::Group(..)) {
+            if self.set_of_item(item).is_some_and(|v| self.is_real_set(&v)) {
+                return Err("Drag the file here to choose Move or Duplicate.".into());
+            }
             let v = self.drop_target(set)?;
             if self.item(item).and_then(|i| v.incoming(self, i)) != Some(kind) {
                 return Err("The slot changed. Choose a matching file again.".into());
@@ -5652,7 +5776,7 @@ impl AppModel {
         };
         let kept = (target.members.iter())
             .filter(|k| Some(*k) != left && k.as_str() < new && !self.is_no_set(k))
-            .find(|k| self.item(k).and_then(slot_of) == Some(slot))?;
+            .find(|k| self.item(k).and_then(|i| target.incoming(self, i)) == Some(slot))?;
         Some(format!(
             "{kept} still fills the {} slot of {}, not {new}. Take it out of the set to use the new file.",
             target.slot_label(slot),
@@ -5861,7 +5985,11 @@ impl AppModel {
                     | SlotKind::ProjectedNoise
             )
         );
-        let typed = self.copied_type(item, joined);
+        let typed = if matches!(slot, Some(SlotKind::Group(..))) {
+            None
+        } else {
+            self.copied_type(item, joined)
+        };
         // A DDS that isn't converted fills no slot.
         let reencode = self.item(item).is_some_and(|i| i.job.is_some()) && self.reencode_on(item);
         let stem = Path::new(&read)
@@ -5905,6 +6033,30 @@ impl AppModel {
         while !self.name_is_free(&root, &key, &taken) {
             key = name(&format!("{set_base}-{n}"));
             n += 1;
+        }
+        if let Some(SlotKind::Group(_, intended)) = slot {
+            let base = Path::new(&key)
+                .file_stem()
+                .unwrap_or_default()
+                .to_string_lossy();
+            let read = target.group_id().and_then(|id| {
+                self.type_mode()
+                    .rules?
+                    .group_slot(id, &base, &self.suffix_aliases)
+            });
+            if read != Some(intended) {
+                let ending = read
+                    .and_then(|i| target.group_suffix(target.group_kind(i)?))
+                    .unwrap_or("a different ending");
+                let want = if tail.is_empty() {
+                    "the bare file"
+                } else {
+                    tail
+                };
+                return Err(format!(
+                    "{base} would match {ending} instead of {want}. Rename the set first."
+                ));
+            }
         }
         let dst = dir.join(Path::new(&key).file_name().unwrap_or_default());
         let sha256 = std::fs::File::open(&src)
@@ -6403,11 +6555,25 @@ impl AppModel {
             return;
         }
         let id = set.to_string();
-        if choice.as_ref().is_some_and(|s| s.builtin().is_none())
-            || current.is_some_and(|s| s.builtin().is_none())
-            || (self.has_shader_groups() && self.view_of(set).is_some_and(|v| v.is_group()))
-        {
-            self.edit_docs("Shader", None, true, move |_, d| d.set_shader(&id, choice));
+        if choice.as_ref().is_some_and(|s| s.builtin().is_none()) {
+            let changes = self.release_shader_types(set);
+            for key in &changes {
+                self.history.normal_followed.remove(key);
+            }
+            self.edit_docs("Shader", None, true, move |p, d| {
+                d.set_shader(&id, choice);
+                if changes.is_empty() {
+                    return;
+                }
+                d.edit_lists(|l| {
+                    for key in changes {
+                        p.clear_file_value(&key, "subtype");
+                        l.put_pbr(&key, false);
+                        l.put_skin(&key, None);
+                        l.put_normal(&key, None);
+                    }
+                });
+            });
             return;
         }
         let shader = choice.as_ref().and_then(SetShader::builtin);
@@ -6502,6 +6668,27 @@ impl AppModel {
     /// The members of set `set` whose entry of a shader pick (`auto_skin`), and whose claim in `auto_pbr`, no longer
     /// counts, whatever slot the file fills now: `[files]` holds another type than the pick wrote, or one no automatic
     /// step writes there. `pbr_albedo` is a PBR pick's alone, so its claim ends with that pick.
+    /// Only a matching record proves the previous shader wrote a type. A matching
+    /// suggestion alone could just as well be the modder's choice.
+    fn release_shader_types(&self, set: &str) -> Vec<String> {
+        let (Some(view), Some(d)) = (self.view_of(set), self.sets_doc.as_ref()) else {
+            return vec![];
+        };
+        let previous = d.auto_skin();
+        let pbr = d.auto_pbr();
+        let stale = self.stale_claims(set).1;
+        let safe = super::shared_alpha::safe_subtype_write(self);
+        view.members
+            .iter()
+            .filter_map(|key| {
+                let st = self.own_type(key)?;
+                let recorded = previous.get(key).is_some_and(|r| r.now == st)
+                    || self.untouched_normal(key).is_some()
+                    || (pbr.contains(key) && !stale.contains(key));
+                (recorded && safe(key)).then(|| key.clone())
+            })
+            .collect()
+    }
     fn stale_claims(&self, set: &str) -> (Vec<String>, Vec<String>) {
         let (Some(v), Some(s)) = (self.view_of(set), self.sets_doc.as_ref()) else {
             return Default::default();
@@ -6714,7 +6901,14 @@ impl AppModel {
     ) -> Option<DiffuseFollow> {
         let views = views(self);
         let v = views.iter().find(|v| same_id(&v.id, set))?;
-        let SlotFill::Own { item } = v.slots.get(&SlotKind::Diffuse)? else {
+        let diffuse;
+        let source = if v.is_group() {
+            diffuse = own_fills(self, &v.members);
+            diffuse.get(&SlotKind::Diffuse)
+        } else {
+            v.slots.get(&SlotKind::Diffuse)
+        };
+        let SlotFill::Own { item } = source? else {
             return None;
         };
         if shader.is_some_and(|s| !s.is_available(self.target))
@@ -6797,7 +6991,14 @@ impl AppModel {
         };
         let name = name.map(strip_lead).filter(|n| !n.is_empty());
         let id = v.id.clone();
-        if self.renames_outputs(&v) {
+        if v.is_group() {
+            if let Some(n) = name {
+                check_output_name(n)?;
+            }
+            self.edit_docs("Rename outputs", None, true, move |_, d| {
+                d.set_output_name(&id, name)
+            });
+        } else if self.renames_outputs(&v) {
             let value = name
                 .map(|n| rename_value(&v, n).map(Value::String))
                 .transpose()?;
@@ -6848,6 +7049,9 @@ impl AppModel {
         mut edits: Vec<(String, Option<Value>)>,
         fills: Vec<(String, Option<Value>)>,
     ) {
+        if !self.skyrim_active(set) {
+            return;
+        }
         let own = edits.len();
         edits.extend(fills);
         if let [(k, v)] = edits.as_slice() {
@@ -7010,6 +7214,9 @@ impl AppModel {
         merge: Option<String>,
         replan: bool,
     ) -> Result<(), String> {
+        if !self.skyrim_active(set) {
+            return Err(GROUP_SLOTS.into());
+        }
         let named = path.as_deref().filter(|p| !p.is_empty());
         let now = named.and_then(|_| self.view_of(set)).and_then(|v| {
             let whole = v.linked.get(&n).is_none_or(|l| l.broken.is_none());
@@ -7040,7 +7247,7 @@ impl AppModel {
 
     /// Q116: the × of a key Tessalith does not know.
     pub fn remove_unknown_key(&mut self, set: &str, key: &str) {
-        if !self.sets_editable() {
+        if !self.sets_editable() || !self.skyrim_active(set) {
             return;
         }
         let doc = self.sets_doc.as_ref();
@@ -7084,6 +7291,9 @@ impl AppModel {
 
     /// `set_json_value`; with `fill`, for a companion value a tick brings along (`SetsDoc::fill_value`).
     fn write_json_value(&mut self, set: &str, key: &str, v: Option<Value>, fill: bool) {
+        if !self.skyrim_active(set) {
+            return;
+        }
         if !self.sets_editable() {
             return;
         }
@@ -7132,7 +7342,7 @@ impl AppModel {
         if !self.sets_editable() {
             return Err(self.sets_refusal());
         }
-        if self.has_shader_groups() && self.view_of(set).is_some_and(|v| v.is_group()) {
+        if !self.skyrim_active(set) {
             return Err(GROUP_SLOTS.into());
         }
         if !(1..=8).contains(&slot) {

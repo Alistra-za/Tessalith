@@ -3895,12 +3895,13 @@ fn shader_combo(
     editing: &Editing,
     acts: &mut Vec<Act>,
 ) -> egui::Rect {
-    let text = v.shader.as_ref().map_or_else(
-        || match &v.shader_choice {
-            Some(engine::shader::SetShader::Group(id)) => format!("{id} (unavailable)"),
-            _ => String::new(),
-        },
-        |p| {
+    let unavailable = v
+        .group_id()
+        .filter(|id| model.type_mode().rules.and_then(|r| r.group(id)).is_none());
+    let text = if let Some(id) = unavailable {
+        format!("{id} (unavailable)")
+    } else {
+        v.shader.as_ref().map_or_else(String::new, |p| {
             let tag = match p.provenance {
                 ShaderOrigin::Set => "",
                 ShaderOrigin::Auto(_) => " (auto)",
@@ -3912,8 +3913,8 @@ fn shader_combo(
             shown.push_str(name);
             shown.push_str(tag);
             shown
-        },
-    );
+        })
+    };
     // Note HP: its own row under the title, right-aligned and as wide as its value (capped at the card's inner width
     // less COMBO_FREE). The row's free left part allocates nothing, so a click there reaches the card.
     let (w, natural) = combo_w(ui, &text);
@@ -4164,7 +4165,9 @@ fn menu(
         .sets_doc
         .as_ref()
         .is_some_and(|d| d.target_mod().is_some());
-    let why_not = if model.known.records.is_empty() && !has_target {
+    let why_not = if v.is_group() {
+        Some(crate::model::sets::GROUP_SLOTS)
+    } else if model.known.records.is_empty() && !has_target {
         Some("Scan your mods first")
     } else if model.record_ignored(v) && !has_target {
         Some("PGPatcher PBR sets name their outputs in the JSON; use Rename outputs")

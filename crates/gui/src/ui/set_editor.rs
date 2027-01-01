@@ -827,6 +827,7 @@ fn outputs(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView) {
                     kind,
                     item,
                     member_name,
+                    kind.and_then(|k| v.group_title(k)),
                     v.rfaos,
                     v.shader.as_ref().map(|s| &s.shader),
                 ));
@@ -2590,7 +2591,7 @@ fn slot_menu(
     acts: &mut Vec<Act>,
 ) {
     // The XPMF maps have no slot commands, lock or borrow: no menu.
-    if slot.slot_number().is_none() {
+    if !matches!(slot, SlotKind::Group(..)) && slot.slot_number().is_none() {
         return;
     }
     resp.context_menu(|ui| {

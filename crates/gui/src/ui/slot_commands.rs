@@ -39,9 +39,10 @@ const CHOICES: [&str; 3] = ["From this set", "Path", "Clear"];
 pub fn draw(ctx: &egui::Context, model: &mut AppModel, st: &mut SlotCmdState) {
     let Some(set) = st.open.clone() else { return };
     let entry = model
-        .sets_doc
-        .as_ref()
-        .and_then(|d| d.entries().iter().find(|e| same_id(&e.id, &set)).cloned())
+        .active_entries()
+        .iter()
+        .find(|e| same_id(&e.id, &set))
+        .cloned()
         .unwrap_or_default();
     let locks = entry.lock;
     let all = views(model);

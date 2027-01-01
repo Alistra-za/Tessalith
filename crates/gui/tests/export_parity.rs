@@ -5281,7 +5281,7 @@ fn group_game_commands_name_the_group_and_export_the_window_bytes() {
     }
 }
 
-fn group_window(d: &Path, saved: &str) -> AppModel {
+pub(crate) fn group_window(d: &Path, saved: &str) -> AppModel {
     let root = crate::command_check::small(d, "target='Trial'\n", saved);
     for file in [
         "wall.png",
@@ -5437,7 +5437,7 @@ fn group_game_an_edit_never_follows_the_pbr_shader() {
 }
 
 #[test]
-fn group_game_rename_input_preserves_the_slot() {
+fn group_game_rename_input_leaving_the_group_uses_the_ordinary_output() {
     use sdc_gui::model::{bulk::MenuAction, rename::plan_rename, Dialog};
     let d = tempfile::tempdir().unwrap();
     let mut m = group_window(d.path(), "");
@@ -5452,7 +5452,18 @@ fn group_game_rename_input_preserves_the_slot() {
     };
     let plan = plan_rename(&m, r);
     assert_eq!(plan.rows[0].new, "textures/a/wall_big_detailp.png");
-    assert_eq!(plan.rows[0].output, "textures/a/wall_big_DetailP.dds");
+    // Moving just this member leaves its required _n behind.
+    assert_eq!(plan.rows[0].output, "textures/a/wall_big_detailp.dds");
+    assert!(m.apply_rename());
+    idle_long(&mut m);
+    assert!(m
+        .item("textures/a/wall_detailp.png")
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .output
+        .ends_with(&plan.rows[0].output));
 }
 
 #[test]
@@ -5637,4 +5648,389 @@ fn round2_set_shader_repairs_the_saved_pick_for_this_export() {
         };
         assert_eq!(std::fs::read_to_string(&file).unwrap(), expected);
     }
+}
+
+const STONE: &str = "[[sets]]\nid='textures/a/wall'\nshader='stone'\n";
+
+#[test]
+fn round16_a_group_holds_its_record_without_reading_or_redirecting_it() {
+    use sdc_gui::model::{sets, txst_map};
+    let d = tempfile::tempdir().unwrap();
+    let text = format!("{STONE}[sets.txst]\nplugin='a.esp'\nformid='1'\nedid='Wall'\nslot1='textures/s/redirect.dds'\nslot2='textures/a/other_n.dds'\n");
+    let mut m = group_window(d.path(), &text);
+    let v = wall(&m);
+    assert!(v.is_group());
+    assert!(m.record_ignored(&v));
+    assert!(v
+        .slots
+        .keys()
+        .all(|s| matches!(s, sets::SlotKind::Group(..))));
+    assert!(txst_map::record_paths(&m, &sets::views(&m)).is_empty());
+    assert!(m.sets_doc.as_ref().unwrap().text().starts_with(&text));
+    m.set_shader(WALL, Some("default".parse().unwrap()));
+    idle_long(&mut m);
+    assert!(wall(&m).txst.is_some());
+    assert!(!txst_map::record_paths(&m, &sets::views(&m)).is_empty());
+}
+
+#[test]
+fn round16_only_untouched_shader_writes_give_way_to_group_slots() {
+    for (shader, diffuse) in [("pbr", "pbr_albedo"), ("advanced_skin", "skin_albedo")] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = group_window(
+            d.path(),
+            "[[sets]]\nid='textures/a/wall'\nshader='default'\n",
+        );
+        let get = |m: &AppModel, key| m.project.as_ref().unwrap().file_value(key, "subtype");
+        let bare = "textures/a/wall.png";
+        let n = "textures/a/wall_n.png";
+        m.set_shader(WALL, Some(shader.parse().unwrap()));
+        idle_long(&mut m);
+        assert_eq!(get(&m, bare), Some(json!(diffuse)));
+        let before = get(&m, n);
+        m.set_shader(WALL, Some("stone".parse().unwrap()));
+        idle_long(&mut m);
+        assert_eq!(get(&m, bare), None);
+        assert_eq!(get(&m, n), None);
+        assert_eq!(
+            m.item(n).unwrap().job.as_ref().unwrap().profile.subtype,
+            engine::config::Subtype::Gray
+        );
+        m.undo();
+        idle_long(&mut m);
+        assert_eq!(get(&m, bare), Some(json!(diffuse)));
+        assert_eq!(get(&m, n), before);
+        m.redo();
+        idle_long(&mut m);
+        m.set_shader(WALL, Some(shader.parse().unwrap()));
+        idle_long(&mut m);
+        assert_eq!(get(&m, bare), Some(json!(diffuse)));
+        assert_eq!(get(&m, n), before);
+        m.undo();
+        idle_long(&mut m);
+        assert_eq!(get(&m, bare), None);
+        assert!(wall(&m).is_group());
+        m.redo();
+        idle_long(&mut m);
+        m.set_field(n, "subtype", json!("diffuse"));
+        idle_long(&mut m);
+        m.set_shader(WALL, Some("stone".parse().unwrap()));
+        idle_long(&mut m);
+        assert_eq!(get(&m, n), Some(json!("diffuse")));
+    }
+}
+
+#[test]
+fn round16_output_name_missing_and_shared_files_survive_on_group_cards() {
+    let d = tempfile::tempdir().unwrap();
+    let text = format!(
+        "{STONE}output_name='custom'\nadd=['textures/a/notes.txt']\nshare=['textures/a/other_ao.png']\n"
+    );
+    // A file present on disk but absent from the plan stays missing (HE2).
+    let root = crate::command_check::small(d.path(), "target='Trial'\n", &text);
+    std::fs::write(root.join("textures/a/notes.txt"), "x").unwrap();
+    for f in ["wall.png", "wall_detailp.png", "other_ao.png"] {
+        support::flat(&root.join("textures/a").join(f));
+    }
+    std::fs::write(d.path().join("Trial.toml"), GROUP_GAME).unwrap();
+    let mut m = crate::settings_tab::target_window(&root, d.path());
+    let v = wall(&m);
+    assert!(!v.missing.is_empty());
+    assert!(v.shared_helpers.iter().any(|f| f.ends_with("other_ao.png")));
+    assert_eq!(m.output_name_of(WALL).as_deref(), Some("custom"));
+    assert!(sdc_gui::model::sets::output_name_paths(&m, &[v])
+        .iter()
+        .any(|(_, p)| p.ends_with("custom_n.dds")));
+    m.stop_sharing(WALL, "textures/a/other_ao.png").unwrap();
+    m.set_output_name(WALL, Some("second")).unwrap();
+    idle_long(&mut m);
+    assert!(wall(&m).shared_helpers.is_empty());
+    assert_eq!(m.output_name_of(WALL).as_deref(), Some("second"));
+}
+
+#[test]
+fn round16_cm_neither_warns_nor_hides_a_group_in_no_json() {
+    use sdc_gui::model::{cm_json, sets_filter};
+    let d = tempfile::tempdir().unwrap();
+    let m = group_window(d.path(), &format!("{STONE}[sets.cm]\nexport=true\n"));
+    let cm = cm_json::prepare(&m).unwrap();
+    assert!(cm.notes.is_empty(), "{:?}", cm.notes);
+    assert!(!sets_filter::writes_json(&m, &wall(&m)));
+}
+
+#[test]
+fn round16_dormant_blocks_are_neither_source_nor_destination_for_copy() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), &format!("{STONE}[sets.cm]\nglossiness=80\nexport=true\n[sets.cs_txst]\nedids=['Wall']\n[[sets]]\nid='textures/a/other'\n[sets.cm]\nglossiness=20\nexport=false\n"));
+    let before = m.sets_doc.as_ref().unwrap().text();
+    let rows = m.json_rows("textures/a/other");
+    assert!(!rows.is_empty());
+    assert!(m.json_rows(WALL).is_empty());
+    m.apply_copy_set_json("textures/a/other", true, &[WALL.into()], &rows);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+    assert!(sdc_gui::model::sets::cs_txst_sets(&m).is_empty());
+}
+
+#[test]
+fn round16_duplicate_leaves_the_type_to_the_group() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), "[[sets]]\nid='textures/a/wall'\nshader='wood'\n");
+    m.set_field("textures/a/wood_grain.png", "subtype", json!("normal"));
+    idle_long(&mut m);
+    let out = m.drop_choice("textures/a/wood_grain.png", WALL, DropChoice::Duplicate);
+    assert!(matches!(out, DropOutcome::Joined), "{out:?}");
+    idle_long(&mut m);
+    let k = "textures/a/wall_grain.png";
+    assert_eq!(m.project.as_ref().unwrap().file_value(k, "subtype"), None);
+    assert_eq!(
+        m.item(k).unwrap().job.as_ref().unwrap().profile.subtype,
+        engine::config::Subtype::Gray
+    );
+}
+
+#[test]
+fn round16_a_bare_duplicate_must_really_fill_the_bare_slot() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), STONE);
+    m.rename_set(WALL, "textures/a/rock_n").unwrap();
+    idle_long(&mut m);
+    let item = "textures/a/wood_grain.png";
+    let out = m.drop_choice(item, "textures/a/rock_n", DropChoice::Duplicate);
+    let result = match out {
+        DropOutcome::AskReplace { kind, existing } => m.drop_replace(
+            item,
+            "textures/a/rock_n",
+            DropChoice::Duplicate,
+            kind,
+            &existing,
+        ),
+        DropOutcome::Refused(s) => Err(s),
+        other => panic!("{other:?}"),
+    };
+    let why = result.unwrap_err();
+    assert!(why.contains("bare") && why.contains("_n"), "{why}");
+    assert!(!m
+        .root
+        .as_ref()
+        .unwrap()
+        .join("textures/a/rock_n.png")
+        .exists());
+}
+
+#[test]
+fn round16_assign_cannot_take_a_real_sets_member_without_asking() {
+    use sdc_gui::model::sets::editor_cells;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), "[[sets]]\nid='textures/a/wall'\nshader='wood'\n[[sets]]\nid='textures/a/wood'\nshader='wood'\n");
+    let slot = editor_cells(&wall(&m))[1].kind;
+    let item = "textures/a/wood_grain.png";
+    assert!(!m
+        .slot_menu(WALL, slot)
+        .iter()
+        .any(|i| i.label.contains("wood_grain") && i.disabled.is_none()));
+    assert!(m.move_into_slot(item, WALL, slot).is_err());
+}
+
+#[test]
+fn round16_rename_predictions_agree_with_a_fresh_plan() {
+    use sdc_gui::model::{bulk::MenuAction, rename::plan_rename, Dialog};
+    for end in ["normal", "y"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = group_window(d.path(), "");
+        let old = "textures/a/wall_detailp.png";
+        let new = format!("textures/a/wall_{end}.png");
+        m.click_item(old, false, false);
+        m.run_menu(MenuAction::RenameInputs);
+        let Some(Dialog::Rename(r)) = &mut m.dialog else {
+            panic!()
+        };
+        r.typed.insert(old.into(), new.clone());
+        let Some(Dialog::Rename(r)) = &m.dialog else {
+            panic!()
+        };
+        let row = &plan_rename(&m, r).rows[0];
+        assert!(!row
+            .warning
+            .as_deref()
+            .unwrap_or_default()
+            .contains("bare file"));
+        if end == "normal" {
+            assert!(row.problem.is_some(), "{row:?}");
+        }
+        let root = m.root.clone().unwrap();
+        std::fs::rename(root.join(old), root.join(&new)).unwrap();
+        if end == "normal" {
+            std::fs::remove_file(root.join("textures/a/wall_n.png")).unwrap();
+        }
+        let again = crate::settings_tab::target_window(&root, d.path());
+        let actual = &again.item(&new).unwrap().job.as_ref().unwrap().output;
+        assert!(actual.ends_with(&row.output), "{row:?} vs {actual:?}");
+    }
+}
+
+#[test]
+fn round16_the_bare_slot_names_a_group_and_carries_the_saved_pick() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), STONE);
+    assert!(m.input_name_of(WALL).is_some());
+    m.set_input_name(WALL, "textures/a/cliff").unwrap();
+    idle_long(&mut m);
+    let text = m.sets_doc.as_ref().unwrap().text();
+    assert!(
+        text.contains("textures/a/cliff") && text.contains("stone"),
+        "{text}"
+    );
+    assert!(m
+        .item("textures/a/wall_detailp.png")
+        .unwrap()
+        .job
+        .as_ref()
+        .unwrap()
+        .output
+        .ends_with("cliff_DetailP.dds"));
+}
+
+#[test]
+fn round16_cards_and_restored_filters_know_the_group() {
+    use sdc_gui::model::sets::{badge_text, kind_text};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(d.path(), STONE);
+    let v = wall(&m);
+    for label in [badge_text(&m, &v), kind_text(&m, &v)] {
+        assert!(
+            label.contains("Carved stone") || label.contains("group"),
+            "{label}"
+        );
+    }
+    m.settings.layout.sets_shader = Some("stone".into());
+    sdc_gui::layout::restore_model(
+        &m.settings.layout,
+        &mut m.filter,
+        &mut m.prefs,
+        &mut m.sets_filter,
+        &mut sdc_gui::model::view::ViewState::default(),
+    );
+    assert_eq!(m.sets_filter.shader.unwrap().id(), "stone");
+}
+
+#[test]
+fn round16_replace_notices_a_second_group_member() {
+    use sdc_gui::model::sets::{DropChoice, DropOutcome};
+    let d = tempfile::tempdir().unwrap();
+    let root = crate::command_check::small(
+        d.path(),
+        "target='Trial'\n",
+        &format!("{STONE}add=['textures/a/another_n.png']\n"),
+    );
+    for f in [
+        "wall.png",
+        "wall_detailp.png",
+        "another_n.png",
+        "zinc_n.png",
+    ] {
+        support::flat(&root.join("textures/a").join(f));
+    }
+    std::fs::write(d.path().join("Trial.toml"), GROUP_GAME).unwrap();
+    let mut m = crate::settings_tab::target_window(&root, d.path());
+    let key = "textures/a/zinc_n.png";
+    let choice = DropChoice::Move;
+    let DropOutcome::AskReplace { kind, existing } = m.drop_choice(key, WALL, choice) else {
+        panic!("not replacing")
+    };
+    m.drop_replace(key, WALL, choice, kind, &existing).unwrap();
+    assert!(m.messages.entries().any(|e| e.text.contains("still fills")));
+}
+
+#[test]
+fn round16_copy_does_not_change_a_groups_saved_values() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m=group_window(d.path(),&format!("{STONE}[sets.cm]\nglossiness=80\n[[sets]]\nid='textures/a/other'\n[sets.cm]\nglossiness=20\n"));
+    let rows = m.json_rows("textures/a/other");
+    assert!(!rows.is_empty());
+    let before = m.sets_doc.as_ref().unwrap().text();
+    m.apply_copy_set_json("textures/a/other", true, &[WALL.into()], &rows);
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+}
+
+#[test]
+fn round16_an_unknown_slot_ending_is_not_the_bare_file() {
+    use sdc_gui::model::{bulk::MenuAction, rename::plan_rename, Dialog};
+    let d = tempfile::tempdir().unwrap();
+    let root = crate::command_check::small(d.path(), "target='Trial'\n", "");
+    for f in ["rock.png", "rock_x.png"] {
+        support::flat(&root.join("textures/a").join(f));
+    }
+    std::fs::write(
+        d.path().join("Trial.toml"),
+        GROUP_GAME
+            .replace("{suffix=\"_n\",type=\"gray\",required=true},", "")
+            .replace("_DetailP", "_x"),
+    )
+    .unwrap();
+    let mut m = crate::settings_tab::target_window(&root, d.path());
+    let key = "textures/a/rock_x.png";
+    m.click_item(key, false, false);
+    m.run_menu(MenuAction::RenameInputs);
+    let Some(Dialog::Rename(r)) = &mut m.dialog else {
+        panic!()
+    };
+    r.typed.insert(key.into(), "textures/a/rock_y.png".into());
+    let Some(Dialog::Rename(r)) = &m.dialog else {
+        panic!()
+    };
+    let row = &plan_rename(&m, r).rows[0];
+    assert!(
+        row.warning
+            .as_ref()
+            .is_some_and(|w| !w.contains("bare file")),
+        "{row:?}"
+    );
+}
+
+#[test]
+fn round16_rename_inputs_follows_the_bare_file_to_a_referenced_id() {
+    use sdc_gui::model::{rename::RenameMode, Dialog};
+    let d = tempfile::tempdir().unwrap();
+    let mut m = group_window(
+        d.path(),
+        &format!("[project]\norder=['textures/a/new_wall']\n{STONE}"),
+    );
+    m.click_item("textures/a/wall.png", false, false);
+    m.open_rename(RenameMode::Inputs);
+    let Some(Dialog::Rename(r)) = &mut m.dialog else {
+        panic!()
+    };
+    r.recipe.prefix = "new_".into();
+    assert!(m.apply_rename());
+    idle_long(&mut m);
+    let entries = m.sets_doc.as_ref().unwrap().entries();
+    assert!(
+        entries.iter().any(|e| e.id == "textures/a/new_wall"
+            && e.shader.as_ref().is_some_and(|s| s.id() == "stone")),
+        "{entries:?}"
+    );
+}
+
+#[test]
+fn round16_automatic_group_holds_the_saved_blocks_until_a_builtin_is_picked() {
+    use sdc_gui::model::{cs_pbr::Kind, xpmf_json};
+    let d = tempfile::tempdir().unwrap();
+    let saved="[[sets]]\nid='textures/a/wall'\n[sets.cs_txst]\nedids=['Wall'] # keep\n[sets.cm]\nexport=true\n[sets.xpmf]\npbr=true\n";
+    let mut m = group_window(d.path(), saved);
+    assert!(wall(&m).is_group());
+    assert!(m.cs_block(WALL, Kind::Txst).is_none());
+    assert!(xpmf_json::prepare(&m).is_none());
+    let before = m.sets_doc.as_ref().unwrap().text();
+    m.remove_cs_block(WALL, Kind::Txst);
+    m.set_cm_export(WALL, false);
+    m.set_xpmf_on(WALL, false);
+    m.set_json_value(WALL, "emissive", Some(json!(true)));
+    assert_eq!(m.sets_doc.as_ref().unwrap().text(), before);
+    m.set_shader(WALL, Some("default".parse().unwrap()));
+    idle_long(&mut m);
+    assert_eq!(m.cs_block(WALL, Kind::Txst).unwrap().edids, ["Wall"]);
+    assert!(m.cm_block(WALL).unwrap().export);
+    assert!(m.sets_doc.as_ref().unwrap().text().contains("# keep"));
 }

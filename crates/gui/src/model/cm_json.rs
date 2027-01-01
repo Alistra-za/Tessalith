@@ -118,9 +118,7 @@ impl AppModel {
     pub fn cm_block(&self, set: &str) -> Option<CmBlock> {
         #[cfg(feature = "test-hooks")]
         self.doc_block_reads.set(self.doc_block_reads.get() + 1);
-        self.sets_doc
-            .as_ref()?
-            .entries()
+        self.active_entries()
             .iter()
             .find(|e| same_id(&e.id, set))?
             .cm
@@ -135,7 +133,7 @@ impl AppModel {
         merge: Option<String>,
         f: impl FnOnce(&mut SetsDoc, &str),
     ) {
-        if !self.sets_editable() {
+        if !self.sets_editable() || !self.skyrim_active(set) {
             return;
         }
         let s = set.to_string();
@@ -302,7 +300,7 @@ pub fn targets(m: &AppModel) -> Vec<CmTarget> {
         }
     }
     // Ruling C5: one parse of the document for every target.
-    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    let entries = m.active_entries();
     let exporting = exporting_ids(&entries);
     refuse_clashes(&mut out, |s| exporting.contains(&fold_id(s)));
     out
@@ -379,7 +377,8 @@ pub fn prepare(m: &AppModel) -> Option<PendingCm> {
 /// `prepare` for an export (`for_export`), which gets the outcome data too (Note PX): `sets` and `omissions`. Review asks
 /// each second and reads neither, so it gets none.
 pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCm> {
-    let entries = m.sets_doc.as_ref()?.entries();
+    m.sets_doc.as_ref()?;
+    let entries = m.active_entries();
     let ts = targets(m);
     let mut by_set: HashMap<String, Vec<&CmTarget>> = HashMap::new();
     for t in &ts {

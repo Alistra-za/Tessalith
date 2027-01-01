@@ -8,7 +8,7 @@ use super::rename::{
 };
 use super::sets::{
     free_slots, has_match_row, member_tail, membership_edits, proposed_view, set_shaders,
-    slot_matches, views, with_proposed, SetView, SlotFill, SlotKind, SlotMatch, PLAN_AGAIN,
+    slot_matches, views, with_proposed, SetView, SlotFill, SlotMatch, PLAN_AGAIN,
 };
 use super::{AppModel, Dialog, Selection};
 use crate::pgp::prefix::{
@@ -332,10 +332,7 @@ impl AppModel {
         if self.pending_diffuse.is_empty() && self.match_menu.is_empty() {
             return;
         }
-        let Some(doc) = self.sets_doc.as_ref() else {
-            return;
-        };
-        let entries = doc.entries();
+        let entries = self.active_entries();
         // A pending row's set has no file that names it, so only its entry holds it.
         let moves = &self.set_moves;
         self.pending_diffuse.retain(|id| {
@@ -730,12 +727,15 @@ impl AppModel {
     }
 
     pub(crate) fn input_name_parts_of(&self, v: &SetView) -> Option<(String, String)> {
-        let Some(SlotFill::Own { item }) = v.slots.get(&SlotKind::Diffuse) else {
+        let Some(SlotFill::Own { item }) = v.name_fill() else {
             return None;
         };
         let j = self.item(item)?.job.as_ref()?;
         let full = no_ext(&j.game_path);
-        let tail = member_tail(split_path(full).1, v.tails(), &self.suffix_aliases);
+        let tail = v
+            .name_slot()
+            .and_then(|k| v.group_suffix(k))
+            .unwrap_or_else(|| member_tail(split_path(full).1, v.tails(), &self.suffix_aliases));
         let name = &full[..full.len() - tail.len()];
         Some((name.to_string(), tail.to_string()))
     }
@@ -788,7 +788,7 @@ impl AppModel {
 
     /// The new name of each file of set `v` under the input name `chosen`.
     fn name_rows(&self, v: &SetView, chosen: &str) -> Result<Vec<RenameRow>, NameRefusal> {
-        let Some(SlotFill::Own { item: diffuse }) = v.slots.get(&SlotKind::Diffuse) else {
+        let Some(SlotFill::Own { item: diffuse }) = v.name_fill() else {
             return Err("the set has no diffuse of its own to name it by".into());
         };
         // The name the engine reads the file under: a refused alias names nothing (JH1).
@@ -862,7 +862,10 @@ impl AppModel {
             };
             let (_, name) = split_path(&cur);
             let (stem, ext) = split_ext(name);
-            let tail = member_tail(stem, v.tails(), &self.suffix_aliases);
+            let tail = v
+                .incoming(self, it)
+                .and_then(|kind| v.group_suffix(kind))
+                .unwrap_or_else(|| member_tail(stem, v.tails(), &self.suffix_aliases));
             d.keys.push(k.clone());
             d.typed.insert(k.clone(), format!("{new_base}{tail}.{ext}"));
         }
@@ -1013,6 +1016,32 @@ impl AppModel {
             .map_err(|e| e.to_string())
     }
 
+    /// Apply the proposed names together. A hand-picked group follows its naming member,
+    /// just as it does when the rename is accepted.
+    pub(super) fn renamed_endings(
+        &self,
+        rows: &[RenameRow],
+    ) -> Result<BTreeMap<String, String>, String> {
+        let names = rows
+            .iter()
+            .filter(|r| r.writes())
+            .map(|r| (r.key.as_str(), r.new.as_str()))
+            .collect();
+        let (now, then) = self.regrouped_under(&names)?;
+        let Some(mut doc) = self.sets_doc.as_ref().map(SetsDoc::copy) else {
+            return Ok(then.group_endings);
+        };
+        let (moves, left, _) = self.choose_retargets(&names, &now, &then)?;
+        let (moving, _) = doc.split_retargets(moves, &self.holding(&left));
+        if moving.is_empty() {
+            return Ok(then.group_endings);
+        }
+        let moves = doc.retarget_autos(&moving);
+        Ok(self
+            .regrouped(self.with_names(&names)?.as_ref(), Some(&doc), &moves)?
+            .group_endings)
+    }
+
     /// The aliases once the files of `names` (item key, new name) are read under those names, or why they can't be.
     fn with_names(&self, names: &HashMap<&str, &str>) -> Result<Option<ProjectDoc>, String> {
         let edits = self.alias_edits(names)?;
@@ -1035,18 +1064,19 @@ impl AppModel {
         ))
     }
 
-    /// `auto_retarget` of every set, and where the settings of the packed outputs go.
-    pub(super) fn auto_retargets(
-        &mut self,
+    /// Shared by the rename preview and Apply. A set whose destination is taken may
+    /// leave its saved settings (including its shader) under its old id.
+    fn choose_retargets(
+        &self,
         names: &HashMap<&str, &str>,
-    ) -> Result<Retargets, String> {
-        let (now, then) = self.regrouped_under(names)?;
-        let ids = AutoIds::of(&now, &then);
+        now: &Regrouped,
+        then: &Regrouped,
+    ) -> Result<(SetMoves, SetMoves, SetMoves), String> {
+        let ids = AutoIds::of(now, then);
         let all = views(self);
         let entries = self.entries();
         let index = EntryIndex::of(&entries);
-        let own =
-            |v: &SetView| matches!(v.slots.get(&SlotKind::Diffuse), Some(SlotFill::Own { .. }));
+        let own = |v: &SetView| matches!(v.name_fill(), Some(SlotFill::Own { .. }));
         let mut found: Vec<((String, String), bool)> = all
             .iter()
             .filter_map(|v| Some((self.auto_retarget(v, names, &ids, &index)?, own(v))))
@@ -1119,6 +1149,16 @@ impl AppModel {
             displaced.remove(&fold_id(from));
         }
         dropped.extend(displaced);
+        Ok((moves, dropped, with_entry))
+    }
+
+    /// `auto_retarget` of every set, and where the settings of the packed outputs go.
+    pub(super) fn auto_retargets(
+        &mut self,
+        names: &HashMap<&str, &str>,
+    ) -> Result<Retargets, String> {
+        let (now, then) = self.regrouped_under(names)?;
+        let (moves, dropped, with_entry) = self.choose_retargets(names, &now, &then)?;
         let follow = (!moves.is_empty()).then(|| {
             let (moves, stayed) = (moves.clone(), self.holding(&dropped));
             move |d: &mut SetsDoc| {
@@ -1216,7 +1256,7 @@ impl AppModel {
         ids: &AutoIds,
         index: &EntryIndex,
     ) -> Option<(String, String)> {
-        let diffuse = match v.slots.get(&SlotKind::Diffuse) {
+        let diffuse = match v.name_fill() {
             Some(SlotFill::Own { item }) => Some(item),
             _ => None,
         };
@@ -1360,7 +1400,7 @@ impl AppModel {
     ) -> Result<InputNamePlan, String> {
         #[cfg(feature = "test-hooks")]
         TRIALS.set(TRIALS.get() + 1);
-        let diffuse = v.slots.get(&SlotKind::Diffuse).and_then(SlotFill::item);
+        let diffuse = v.name_fill().and_then(SlotFill::item);
         let diffuse = diffuse.ok_or("the set has no diffuse")?;
         let names = names_of(&rows);
         let (now, auto) = self.regrouped_under(&names)?;

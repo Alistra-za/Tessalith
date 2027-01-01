@@ -1287,8 +1287,7 @@ fn share_drift(m: &AppModel, views: &[sets::SetView]) -> Vec<Problem> {
     use sets::{SlotFill::Borrowed, SlotKind};
 
     let mut out = Vec::new();
-    let Some(doc) = &m.sets_doc else { return out };
-    let lines = doc.entries();
+    let lines = m.active_entries();
     if !lines.iter().any(|e| !e.borrow.is_empty())
         || !views.iter().any(|v| {
             v.json

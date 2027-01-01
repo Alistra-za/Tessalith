@@ -12,7 +12,7 @@ use crate::model::cs_pbr::{
 use crate::model::cs_pbr::{
     field_note, mato_synced, shown_set, tick_value, PGP_MAP, SHARED_FIELDS, SINGLE_PASS,
 };
-use crate::model::cs_pbr_export::{active, check_bindings, MATO_SPECULAR};
+use crate::model::cs_pbr_export::{active_refusals, MATO_SPECULAR};
 use crate::model::sets::{is_json_set, is_pbr_landscape, SetView};
 use crate::model::AppModel;
 use eframe::egui;
@@ -460,8 +460,7 @@ fn edids(
     b: &CsBlock,
     acts: &mut Vec<Act>,
 ) {
-    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
-    let refused = check_bindings(entries.iter().filter(active(m)));
+    let refused = active_refusals(m);
     let recs = m.scan_records();
     let scanned = recs.as_ref().ok().filter(|r| !r.of(kind).is_empty());
     ui.label("EDIDs (the file names, exact case):");

@@ -109,11 +109,11 @@ pub(super) fn record_outputs(
     m: &AppModel,
     views: &[SetView],
 ) -> Vec<(String, OutputKey, PathBuf, String)> {
-    let (Some(doc), Some(root)) = (m.sets_doc.as_ref(), m.root.as_deref()) else {
+    let Some(root) = m.root.as_deref() else {
         return vec![];
     };
     let mut out = vec![];
-    let entries = doc.entries();
+    let entries = m.active_entries();
     if !entries.iter().any(|e| e.txst.is_some()) {
         return out;
     }
@@ -282,15 +282,15 @@ pub(crate) fn record_fill_blocked(m: &AppModel, v: &SetView, n: u8) -> bool {
 }
 
 fn blocked_fills(m: &AppModel, v: &SetView) -> Arc<[u8]> {
-    let (Some(t), Some(d)) = (&v.txst, &m.sets_doc) else {
+    let Some(t) = &v.txst else {
         return [].into();
     };
-    if pbr_on_cs(m, &v.slots) {
+    if v.is_group() || pbr_on_cs(m, &v.slots) {
         return [].into();
     }
     #[cfg(feature = "test-hooks")]
     FILL_LOOKUPS.with(|c| c.set(c.get() + 1));
-    let entries = d.entries();
+    let entries = m.active_entries();
     let Some(e) = entry_of(&entries, &v.id) else {
         return [].into();
     };
@@ -329,7 +329,7 @@ pub(super) fn fill_from_records<'a>(
             continue;
         };
         let Some(txst) = &e.txst else { continue };
-        if pbr_on_cs(m, &v.slots) {
+        if v.is_group() || pbr_on_cs(m, &v.slots) {
             continue;
         }
         // Ruling 3b-F13: a `slotN` of any value decides it on every set, a set that writes no entry included, as on
@@ -600,7 +600,7 @@ pub fn blue_read_normals(m: &AppModel) -> BTreeMap<PathBuf, Option<String>> {
         return out;
     }
     let views = super::sets::views(m);
-    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    let entries = m.active_entries();
     let blocks: HashMap<String, _> = super::sets::first_entries(&entries)
         .filter_map(|e| Some((fold_id(&e.id), e.xpmf.as_ref()?)))
         .collect();
@@ -878,10 +878,7 @@ fn wet_with_the_normal<'a>(
 /// writes. `set_shaders` marks them Advanced skin. The rule reads member names only, so it is the same in every plan;
 /// `w.skin` is the last plan's, so this settles through the `EngineInputs` compare.
 pub(super) fn record_shared_sets(m: &AppModel, views: &[SetView]) -> Vec<String> {
-    let Some(doc) = m.sets_doc.as_ref() else {
-        return vec![];
-    };
-    let entries = doc.entries();
+    let entries = m.active_entries();
     if !entries.iter().any(|e| e.txst.is_some()) {
         return vec![];
     }
@@ -1014,7 +1011,7 @@ impl AppModel {
     /// Whether the plan ignores a mapping of `v` (Note HG8i): on Community Shaders its PBR albedo places its files. A PBR
     /// set without one takes a mapping, though it renames its outputs until it has one (Note RL2).
     pub fn record_ignored(&self, v: &SetView) -> bool {
-        v.pbr && self.target == Target::Cs
+        v.is_group() || (v.pbr && self.target == Target::Cs)
     }
 
     /// What mapping set `set` to `r` would do, for the picker: each file the set writes (its name) and the record path
@@ -1103,11 +1100,7 @@ impl AppModel {
             return vec![vec![]; views.len()];
         };
         // A pending rename can put the document's new mapping on a view with the old id.
-        let entries = self
-            .sets_doc
-            .as_ref()
-            .map(|d| d.entries())
-            .unwrap_or_default();
+        let entries = self.active_entries();
         let by_id = first_by_id(entries.iter().map(|e| (e.id.as_str(), e)));
         let defaults = std::cell::OnceCell::new();
         // The key of a file beside the plan's output root is its whole path (Note RL8), and a folder above the export can
@@ -1154,6 +1147,9 @@ impl AppModel {
 
     /// Map set `set` to a texture set record. A re-plan follows; inside `batch_edit` it joins the batch.
     pub fn map_record(&mut self, set: &str, map: TxstMap) -> Result<(), String> {
+        if !self.skyrim_active(set) {
+            return Err(super::sets::GROUP_SLOTS.into());
+        }
         if !self.sets_editable() {
             return Err(self.sets_refusal());
         }
@@ -1209,20 +1205,20 @@ impl AppModel {
     }
 
     fn stored_txst(&self, id: &str) -> Option<TxstMap> {
-        entry_of(&self.sets_doc.as_ref()?.entries(), id)?
-            .txst
-            .clone()
+        entry_of(&self.active_entries(), id)?.txst.clone()
     }
 
     fn stored_no_fill(&self, id: &str) -> Vec<u8> {
-        self.sets_doc
-            .as_ref()
-            .and_then(|d| entry_of(&d.entries(), id).map(|e| e.no_fill.iter().copied().collect()))
+        entry_of(&self.active_entries(), id)
+            .map(|e| e.no_fill.iter().copied().collect())
             .unwrap_or_default()
     }
 
     /// Remove set `set`'s record mapping; its outputs go back to their default names.
     pub fn unmap_record(&mut self, set: &str) -> Result<(), String> {
+        if !self.skyrim_active(set) {
+            return Err(super::sets::GROUP_SLOTS.into());
+        }
         if !self.sets_editable() {
             return Err(self.sets_refusal());
         }

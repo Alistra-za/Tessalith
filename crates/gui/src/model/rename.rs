@@ -273,6 +273,7 @@ pub fn plan_rename(m: &AppModel, d: &RenameDialog) -> RenamePlan {
         RenameMode::Inputs => {
             let mut rows = input_rows(m, d, re.as_ref());
             include(&mut rows);
+            renamed_slots(m, &mut rows);
             input_collisions(m, &mut rows);
             rows
         }
@@ -346,6 +347,44 @@ fn first_by_id(views: &[SetView]) -> HashMap<String, usize> {
     out
 }
 
+fn group_role(suffix: Option<&str>) -> String {
+    match suffix {
+        Some("") => "the bare file".into(),
+        Some(s) => s.into(),
+        None => "extra map".into(),
+    }
+}
+fn renamed_slots(m: &AppModel, rows: &mut [RenameRow]) {
+    let endings = if m.has_shader_groups() && rows.iter().any(RenameRow::writes) {
+        match m.renamed_endings(rows) {
+            Ok(endings) => endings,
+            Err(why) => {
+                for r in rows.iter_mut().filter(|r| r.writes()) {
+                    r.problem = Some(why.clone());
+                }
+                return;
+            }
+        }
+    } else {
+        BTreeMap::new()
+    };
+    for r in rows {
+        let Some((old, new)) = &mut r.kind else {
+            continue;
+        };
+        if let Some(end) = endings.get(&r.key) {
+            let (dir, name) = split_path(&r.new);
+            let stem = split_ext(name).0;
+            if let Some(base) = stem.get(..stem.len().saturating_sub(end.len())) {
+                *new = group_role(Some(end));
+                r.output = format!("{dir}{base}{end}.dds");
+            }
+        }
+        if r.problem.is_none() && old != new {
+            r.warning = Some(format!("read as {new} now (was {old})"));
+        }
+    }
+}
 fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameRow> {
     let views = views(m);
     let locked = locked_slots(&views);
@@ -379,23 +418,13 @@ fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameR
             .as_ref()
             .and_then(|idx| idx.of_member(key))
             .filter(|v| v.is_group());
-        let suffix = |s: &str| {
-            let v = group?;
-            if s == stem {
-                let end = v.group_suffix(v.incoming(m, it)?)?;
-                return s
-                    .get(s.len().saturating_sub(end.len())..)?
-                    .eq_ignore_ascii_case(end)
-                    .then_some(end);
-            }
-            let id = v.shader.as_ref()?.shader.id();
-            v.group_suffix(v.group_kind(m.target_rules.as_ref()?.group_slot(
-                id,
-                s,
-                &m.suffix_aliases,
-            )?)?)
-        };
-        let tail = suffix(stem).map_or_else(
+        let suffix = group
+            .and_then(|v| v.group_suffix(v.incoming(m, it)?))
+            .filter(|end| {
+                stem.get(stem.len().saturating_sub(end.len())..)
+                    .is_some_and(|s| s.eq_ignore_ascii_case(end))
+            });
+        let tail = suffix.map_or_else(
             || member_tail(stem, tails, &m.suffix_aliases),
             |end| &stem[stem.len() - end.len()..],
         );
@@ -427,31 +456,10 @@ fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameR
         }
         let new_stem = split_ext(split_path(&new).1).0.to_string();
         let aliases = &m.suffix_aliases;
-        if group.is_some() {
-            let role = |s| match suffix(s) {
-                Some("") => "the bare file".to_owned(),
-                Some(end) => end.to_owned(),
-                None => "extra map".to_owned(),
-            };
-            r.kind = Some((role(stem), role(&new_stem)));
-            let end = suffix(&new_stem).unwrap_or_default();
-            r.output = format!(
-                "{}{}{end}.dds",
-                split_path(&new).0,
-                &new_stem[..new_stem.len() - end.len()]
-            );
-        } else {
-            r.kind = Some((
-                role_of(stem, tails, aliases),
-                role_of(&new_stem, tails, aliases),
-            ));
-            r.output = input_output(&new, aliases);
-        }
+        let old = group.map_or_else(|| role_of(stem, tails, aliases), |_| group_role(suffix));
+        r.kind = Some((old, role_of(&new_stem, tails, aliases)));
+        r.output = input_output(&new, aliases);
         r.problem = input_problem(&new, &real_ext);
-        if r.problem.is_none() && r.kind.as_ref().is_some_and(|(a, b)| a != b) {
-            let (a, b) = r.kind.clone().unwrap_or_default();
-            r.warning = Some(format!("read as {b} now (was {a})"));
-        }
         r.new = new;
         out.push(r);
     }

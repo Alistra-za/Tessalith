@@ -1994,12 +1994,7 @@ impl AppModel {
     }
 
     fn note_type_picks(&mut self, plan: &[(String, Change)]) {
-        if plan.len() < 2
-            || self
-                .sets_doc
-                .as_ref()
-                .is_none_or(|d| d.entries().iter().all(|e| e.borrow.is_empty()))
-        {
+        if plan.len() < 2 || self.active_entries().iter().all(|e| e.borrow.is_empty()) {
             return;
         }
         if let Some(batch) = &mut self.batch_once {
@@ -3461,12 +3456,16 @@ impl AppModel {
                     ));
                 }
                 let mut moves = vec![];
+                let owners = self.view_index();
                 for i in &self.items {
                     if !matches!(
                         i.kind,
                         super::items::ItemKind::Packed | super::items::ItemKind::Helper
                     ) && v.incoming(self, i) == Some(kind)
                         && !v.members.contains(&i.key)
+                        && !owners
+                            .of_member(&i.key)
+                            .is_some_and(|o| self.is_real_set(o))
                     {
                         moves.push(MenuEntry {
                             label: i.key.clone(),

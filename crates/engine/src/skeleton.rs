@@ -73,6 +73,9 @@ pub struct Regrouped {
     pub own: BTreeMap<String, String>,
     /// The automatic sets by id, before any set edit.
     pub auto: Vec<(String, TextureSet)>,
+    /// Slot endings after regrouping, by on-disk file. A file can leave or join
+    /// a group when the user changes even one other input name.
+    pub group_endings: BTreeMap<String, String>,
     /// The sets by id.
     pub sets: Vec<(String, TextureSet)>,
 }
@@ -617,7 +620,20 @@ impl Skeleton {
         let rel = |f| root.and_then(|r| project_rel(r, f)).unwrap_or_default();
         let rels: Vec<String> = files.iter().map(rel).collect();
         let own = scopes.own_diffuses.iter();
+        let mut group_endings = BTreeMap::new();
+        if scopes.groups.is_some() {
+            for set in &sets {
+                if let Some(g) = scopes.group(&set.key) {
+                    for &i in &set.members {
+                        if let Some(slot) = g.slot(&files[i]) {
+                            group_endings.insert(rels[i].clone(), slot.suffix.clone());
+                        }
+                    }
+                }
+            }
+        }
         Regrouped {
+            group_endings,
             bases: rels
                 .iter()
                 .zip(files)

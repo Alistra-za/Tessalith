@@ -412,7 +412,7 @@ pub fn card_values(m: &AppModel, set: &str) -> std::sync::Arc<CardValues> {
         || {
             let vs = views(m);
             let none = || Err(format!("{set}: no such set"));
-            let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+            let entries = m.active_entries();
             let sets = Index::new(&vs, &entries);
             std::sync::Arc::new(match entries.iter().find(|e| same_id(&e.id, set)) {
                 Some(e) => {
@@ -440,9 +440,7 @@ pub fn card_values(m: &AppModel, set: &str) -> std::sync::Arc<CardValues> {
 /// block whose profile can be built (cached with the card's values).
 pub fn preview_profile(m: &AppModel, set: &str) -> Option<Map<String, Value>> {
     let has_block = m
-        .sets_doc
-        .as_ref()?
-        .entries()
+        .active_entries()
         .iter()
         .any(|e| same_id(&e.id, set) && e.xpmf.is_some());
     if !has_block {
@@ -458,10 +456,7 @@ pub const SKIP_HOVER: &str = "Only this project's cs_mato blocks are checked; PB
 /// `cs_mato` block of the project names, case-insensitively as `refusals` compares them: (set key, set id, EDID).
 /// Read by `bottom::build_problems`, which is cached.
 pub fn skipped_edids(m: &AppModel) -> Vec<(String, String, String)> {
-    let Some(doc) = m.sets_doc.as_ref() else {
-        return vec![];
-    };
-    let entries = doc.entries();
+    let entries = m.active_entries();
     if entries.iter().all(|e| e.xpmf.is_none()) {
         return vec![];
     }
@@ -643,7 +638,7 @@ pub fn prepare(m: &AppModel) -> Option<PendingXpmf> {
 /// each second and reads neither, so it gets none.
 pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingXpmf> {
     let doc = m.sets_doc.as_ref()?;
-    let entries = doc.entries();
+    let entries = m.active_entries();
     // The first entry with an id decides, as in cm_json. Note HF9: only a set in the run writes its profile.
     let blocks: Vec<&SetEntry> = first_entries(&entries)
         .filter(|e| e.xpmf.is_some() && m.in_run_id(&e.id))
@@ -1123,7 +1118,7 @@ fn reread(
 impl AppModel {
     /// The card's toggle (Task 7): an empty `[sets.xpmf]` block, or none. One undo step.
     pub fn set_xpmf_on(&mut self, set: &str, on: bool) {
-        if !self.sets_editable() {
+        if !self.sets_editable() || !self.skyrim_active(set) {
             return;
         }
         let label = if on {
@@ -1140,15 +1135,15 @@ impl AppModel {
     /// Set (or with `None` reset) key `key` of the set's block; nothing without a block. Drags of one key merge into
     /// one undo step.
     pub fn set_xpmf_value(&mut self, set: &str, key: &str, v: Option<Value>) {
-        if !self.sets_editable() {
+        if !self.sets_editable() || !self.skyrim_active(set) {
             return;
         }
-        let Some(mut b) = self.sets_doc.as_ref().and_then(|d| {
-            d.entries()
-                .iter()
-                .find(|e| same_id(&e.id, set))
-                .and_then(|e| e.xpmf.clone())
-        }) else {
+        let Some(mut b) = self
+            .active_entries()
+            .iter()
+            .find(|e| same_id(&e.id, set))
+            .and_then(|e| e.xpmf.clone())
+        else {
             return;
         };
         let merge = super::history::merge_key(v.as_ref(), format!("{set}:xpmf:{key}"));

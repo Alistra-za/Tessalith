@@ -1135,6 +1135,8 @@ pub(crate) struct UndecidedSummary {
 pub(crate) struct ViewCache {
     pub key: Option<ViewKey>,
     pub views: Option<Arc<Vec<sets::SetView>>>,
+    active_sets: Option<((u64, u64, u64, ModeKey), sets::ActiveSets)>,
+    pub edids: Option<Arc<cs_pbr_export::Refusals>>,
     undecided: Option<Arc<UndecidedSummary>>,
     active: Option<Arc<ResolvedSelection>>,
     /// The texture [`AppModel::owner_index`] was last asked for that is not the selection, and its answer.
@@ -1441,6 +1443,8 @@ struct BatchOnce {
     landed: std::cell::OnceCell<Arc<shared_alpha::Landed>>,
     /// The set views as a type change last read them.
     views: std::cell::RefCell<Option<Arc<pbr_follow::ViewIndex>>>,
+    /// A settings batch writes many values, but its shader picks stay the same.
+    group_ids: std::cell::OnceCell<Option<Arc<HashSet<String>>>>,
     /// The recorded PBR members whose file is gone have left `auto_pbr`.
     gone_dropped: bool,
     recipe_writable: std::cell::OnceCell<bool>,
@@ -5611,6 +5615,7 @@ impl AppModel {
             claims: None,
             landed: Default::default(),
             views: Default::default(),
+            group_ids: Default::default(),
             gone_dropped: false,
             recipe_writable: Default::default(),
             type_picks: HashSet::new(),

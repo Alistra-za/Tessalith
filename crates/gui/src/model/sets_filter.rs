@@ -92,7 +92,7 @@ struct ListKey {
 /// Whether the set writes a JSON: a complex-material export (A8), or a PBR Landscape set's CS records or PGPatcher
 /// entry, or a PGPatcher JSON set; never an Advanced skin set.
 pub fn writes_json(m: &AppModel, v: &SetView) -> bool {
-    let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+    let entries = m.active_entries();
     writes_json_in(m, &cm_json::exporting_ids(&entries), v)
 }
 
@@ -181,11 +181,7 @@ impl AppModel {
     /// The folded ids of the sets whose first matching set entry (one without a CM block included) exports, kept for the document entries it was read
     /// from (`SetsDoc::entries` hands out the same `Arc` until the document changes or another one is open).
     fn cm_exporting(&self) -> Arc<std::collections::HashSet<String>> {
-        let entries = self
-            .sets_doc
-            .as_ref()
-            .map(|d| d.entries())
-            .unwrap_or_default();
+        let entries = self.active_entries();
         if let Some((e, ids)) = &self.sets_filter_cache.borrow().cm {
             if Arc::ptr_eq(e, &entries) {
                 return ids.clone();

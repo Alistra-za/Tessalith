@@ -2682,3 +2682,86 @@ fn every_row_of_the_table_with_real_clicks() {
         }
     }
 }
+
+const GROUP_SET: &str = "textures/a/wall";
+fn stone_card(dir: &std::path::Path) -> AppModel {
+    let mut m =
+        crate::export_parity::group_window(dir, "[[sets]]\nid='textures/a/wall'\nshader='stone'\n");
+    m.settings.set_view_3d = false;
+    select(&mut m, GROUP_SET);
+    m
+}
+
+#[test]
+fn round16_a_group_texture_still_has_a_flat_preview() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = stone_card(d.path());
+    m.click_item("textures/a/wall_n.png", false, false);
+    let mut h = harness(m, 1280.);
+    assert!(!preview_buttons(&h)[0].accesskit_node().is_disabled());
+    preview_buttons(&h)[0].click();
+    settle(&mut h);
+    assert!(h.state().0.expanded.is_some());
+    assert!(!mesh_up(&h));
+}
+
+#[test]
+fn round16_losing_the_only_group_keeps_the_unavailable_card() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = stone_card(d.path());
+    std::fs::write(
+        d.path().join("Trial.toml"),
+        "schema_version=1\nname='Moon'\nbased_on='cs'\nnewest_format='bc6h'\n",
+    )
+    .unwrap();
+    m.replan();
+    idle_long(&mut m);
+    assert!(m.export_hold().unwrap().contains("stone"));
+    m.dialog = None;
+    let v = view(&m, GROUP_SET);
+    assert!(v.slots.is_empty(), "{:?}", v.slots);
+    assert!(sdc_gui::model::sets::editor_cells(&v).is_empty());
+    let h = harness(m, 1280.);
+    assert!(
+        h.query_all_by_value("stone (unavailable)").next().is_some()
+            || h.query_all_by_label_contains("stone (unavailable)")
+                .next()
+                .is_some()
+    );
+    assert!(preview_buttons(&h)[0].accesskit_node().is_disabled());
+}
+
+#[test]
+fn round16_the_group_slot_row_offers_explorer() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(stone_card(d.path()), 1600.);
+    let centre = sdc_gui::ui::centre_rect(&h.ctx).unwrap();
+    h.query_all_by_label_contains("(_n)")
+        .find(|n| centre.contains(n.rect().center()))
+        .unwrap()
+        .click_secondary();
+    settle(&mut h);
+    h.get_by_label("Show in Explorer");
+}
+
+#[test]
+fn round16_output_lines_follow_the_group_slot_title() {
+    let d = tempfile::tempdir().unwrap();
+    let mut h = harness(stone_card(d.path()), 1600.);
+    h.get_by_label_contains("Output files").click();
+    settle(&mut h);
+    let shows = |h: &H| {
+        let v = view(&h.state().0, GROUP_SET);
+        let label = format!(
+            "{}: ",
+            v.slot_label(sdc_gui::model::sets::editor_cells(&v)[1].kind)
+        );
+        h.query_by_label_contains(&label).is_some()
+    };
+    assert!(shows(&h));
+    let m = &mut h.state_mut().0;
+    m.set_field("textures/a/wall_n.png", "subtype", json!("diffuse"));
+    idle_long(m);
+    settle(&mut h);
+    assert!(shows(&h));
+}

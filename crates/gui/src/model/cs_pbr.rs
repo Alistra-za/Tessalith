@@ -456,7 +456,7 @@ impl AppModel {
     pub fn cs_block(&self, set: &str, kind: Kind) -> Option<CsBlock> {
         #[cfg(feature = "test-hooks")]
         self.doc_block_reads.set(self.doc_block_reads.get() + 1);
-        let entries = self.sets_doc.as_ref()?.entries();
+        let entries = self.active_entries();
         let e = entries.iter().find(|e| same_id(&e.id, set))?;
         match kind {
             Kind::Txst => e.cs_txst.clone(),
@@ -473,7 +473,7 @@ impl AppModel {
         merge: Option<String>,
         f: impl FnOnce(&mut SetsDoc, &str),
     ) {
-        if !self.sets_editable() {
+        if !self.sets_editable() || !self.skyrim_active(set) {
             return;
         }
         let s = set.to_string();
@@ -482,7 +482,7 @@ impl AppModel {
             return self.edit_docs(label, merge, false, move |_, d| f(d, &s));
         }
         let never = |m: &Self| {
-            let entries = m.sets_doc.as_ref().map(|d| d.entries()).unwrap_or_default();
+            let entries = m.active_entries();
             let block = entries.iter().find(|e| same_id(&e.id, set));
             let block = block.and_then(|e| e.cs_txst.as_ref());
             block.is_some_and(|b| b.statics == Statics::Never)

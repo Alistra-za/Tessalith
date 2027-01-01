@@ -149,7 +149,14 @@ impl AppModel {
             return plan;
         };
         let chosen = explicit_pick(&view);
-        let own_n = match view.slots.get(&SlotKind::Normal) {
+        let ordinary;
+        let slots = if view.is_group() {
+            ordinary = super::sets::own_fills(self, &view.members);
+            &ordinary
+        } else {
+            &view.slots
+        };
+        let own_n = match slots.get(&SlotKind::Normal) {
             Some(SlotFill::Own { item }) if safe(item) => Some(item.clone()),
             _ => None,
         };

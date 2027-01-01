@@ -47,12 +47,11 @@ struct Cx<'a> {
 pub fn card(ui: &mut egui::Ui, model: &mut AppModel, v: &SetView, noise_uv: Option<f32>) {
     let mut acts = vec![];
     let m: &AppModel = model;
-    let block = m.sets_doc.as_ref().and_then(|d| {
-        d.entries()
-            .iter()
-            .find(|e| same_id(&e.id, &v.id))
-            .and_then(|e| e.xpmf.clone())
-    });
+    let block = m
+        .active_entries()
+        .iter()
+        .find(|e| same_id(&e.id, &v.id))
+        .and_then(|e| e.xpmf.clone());
     // M2: a block on a set that lost its landscape shader keeps a toggle to remove it.
     if !shows(v) && block.is_none() {
         return;

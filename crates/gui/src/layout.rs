@@ -499,12 +499,7 @@ pub fn restore_model(
     };
     *sets = SetsFilter {
         search: std::mem::take(&mut sets.search),
-        shader: l.sets_shader.as_deref().and_then(|id| {
-            engine::shader::Shader::ALL
-                .into_iter()
-                .find(|s| s.id() == id)
-                .map(Into::into)
-        }),
+        shader: l.sets_shader.as_deref().and_then(|id| id.parse().ok()),
         ..SetsFilter::default()
     };
     view.channel = Channel::from_id(u32::from(l.preview_channel)).unwrap_or_default();

@@ -888,7 +888,7 @@ pub fn export_asks(m: &AppModel) -> Vec<ExportIssue> {
         !doc.zip(mark).is_some_and(|(d, mark)| d.is_intended(&mark))
     };
     let mut asks: Vec<ExportIssue> = pitfall_asks(m).iter().filter(open).cloned().collect();
-    let entries = doc.map(|d| d.entries());
+    let entries = doc.map(|_| m.active_entries());
     let links = |e: &'_ SetEntry| -> Vec<(String, u8)> {
         (e.slot_links.keys())
             .map(|n| (fold_id(&e.id), *n))

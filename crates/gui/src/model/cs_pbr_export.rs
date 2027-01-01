@@ -75,25 +75,14 @@ fn blocks(e: &SetEntry) -> impl Iterator<Item = (Kind, &CsBlock)> {
     .filter_map(|(k, b)| Some((k, b?)))
 }
 
-/// Saved bindings on a group are dormant, even for clash checks in the editor.
-pub(crate) fn active(m: &AppModel) -> impl Fn(&&SetEntry) -> bool + Clone {
-    let groups = m
-        .target_rules
-        .as_ref()
-        .filter(|r| !r.groups.is_empty())
-        .map(|_| {
-            super::sets::views(m)
-                .iter()
-                .filter(|v| v.is_group())
-                .map(|v| fold_id(&v.id))
-                .collect::<BTreeSet<_>>()
-        })
-        .map(std::sync::Arc::new);
-    move |e| {
-        !groups
-            .as_ref()
-            .is_some_and(|ids| ids.contains(&fold_id(&e.id)))
-    }
+pub(crate) type Refusals = BTreeMap<(String, Kind, String), String>;
+pub(crate) fn active_refusals(m: &AppModel) -> std::sync::Arc<Refusals> {
+    super::cached(
+        m,
+        |c| c.edids.clone(),
+        |c, v| c.edids = Some(v),
+        || std::sync::Arc::new(refusals(&m.active_entries())),
+    )
 }
 
 /// The sets that bind each EDID, by its kind and its name in lower case.
@@ -182,11 +171,10 @@ pub(super) fn prepare_for(m: &AppModel, for_export: bool) -> Option<PendingCs> {
     if m.target != Target::Cs {
         return None;
     }
-    let entries = m.sets_doc.as_ref()?.entries();
-    // Saved record blocks survive mode changes. A group cannot publish them even without a PGPatcher entry.
-    let active = active(m);
-    let writes = |e: &&SetEntry| m.in_run_id(&e.id) && active(e);
-    let refused = check_bindings(entries.iter().filter(active.clone()));
+    m.sets_doc.as_ref()?;
+    let entries = m.active_entries();
+    let writes = |e: &&SetEntry| m.in_run_id(&e.id);
+    let refused = active_refusals(m);
     let mut p = PendingCs {
         root: m.output_root(),
         scoped: !m.reports_orphans(),

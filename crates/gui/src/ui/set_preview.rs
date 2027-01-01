@@ -55,7 +55,8 @@ pub(super) fn cards_on_mesh(m: &AppModel, s: &SetPreview) -> bool {
 /// The Preview button (Note RA12): a set on its mesh or its slot rows, a texture's picture or its settings alone. It is
 /// on over any picture: one opened over several selected textures leaves the saved state off.
 pub(super) fn preview_button(ui: &mut egui::Ui, m: &mut AppModel) {
-    let group = m.group_selected();
+    let group =
+        matches!(m.selection, Selection::Set(_) | Selection::SetId(_)) && m.group_selected();
     let on = !group && (m.settings.set_view_3d || m.expanded.is_some());
     // One id wherever it stands, so it keeps the keyboard focus through its own click.
     let one_id = egui::UiBuilder::new().scope_id(egui::Id::unique("preview-button"));

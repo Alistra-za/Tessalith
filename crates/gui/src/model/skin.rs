@@ -115,21 +115,17 @@ impl AppModel {
     }
 
     fn skin_table(&self, set: &str) -> Settings {
-        self.sets_doc
-            .as_ref()
-            .and_then(|d| {
-                d.entries()
-                    .iter()
-                    .find(|e| engine::sets::same_id(&e.id, set))
-                    .map(|e| e.skin.clone())
-            })
+        self.active_entries()
+            .iter()
+            .find(|e| engine::sets::same_id(&e.id, set))
+            .map(|e| e.skin.clone())
             .unwrap_or_default()
     }
 
     /// Set (or with `None` clear) skin field `key` of set `set`. One undo step; a drag on the same field coalesces.
     /// No plan: nothing in the skin table reaches the engine.
     pub fn set_skin_value(&mut self, set: &str, key: &str, v: Option<Value>) {
-        if !self.sets_editable() {
+        if !self.sets_editable() || !self.skyrim_active(set) {
             return;
         }
         // AG89: a drag's f64 is rounded to the card's 4 shown decimals, so 0.7100000000000001 is stored as 0.71.

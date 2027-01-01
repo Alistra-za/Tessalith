@@ -2907,3 +2907,58 @@ fn cached_scan_facts_share_the_meshes_and_record_names() {
     assert_eq!(facts.txst_edids.len(), 10);
     assert_eq!(calls, 0);
 }
+
+#[test]
+fn round16_open_edids_do_not_recheck_every_binding_per_frame() {
+    use eframe::egui;
+    use sdc_gui::model::cs_pbr::Kind;
+    let tmp = tempfile::tempdir().unwrap();
+    let _redirect = redirected_app_data(tmp.path());
+    let mut m = support::pbr_opened(tmp.path());
+    let targets = tmp.path().join("targets");
+    std::fs::create_dir(&targets).unwrap();
+    std::fs::write(
+        targets.join("Trial.toml"),
+        r#"schema_version=1
+name="Trial"
+based_on="cs"
+newest_format="bc6h"
+[[group]]
+id="stone"
+name="Stone"
+slots=[{suffix="_x",type="gray",required=true}]
+"#,
+    )
+    .unwrap();
+    m.targets_dir = Some(targets);
+    m.set_target_id("Trial".parse().unwrap());
+    let id = "landscape/rock01";
+    m.add_cs_block(id, Kind::Txst);
+    m.set_cs_edids(id, Kind::Txst, &["Rock01".into()]);
+    support::idle_long(&mut m);
+    let measure = |m: &mut sdc_gui::model::AppModel| {
+        let views = sdc_gui::model::sets::views(m);
+        let v = views.iter().find(|v| v.id == id).unwrap();
+        let mut h = egui_kittest::Harness::builder()
+            .with_context_setup(|ctx| {
+                sdc_gui::fonts::install_system_fonts(ctx).unwrap();
+            })
+            .with_size(egui::vec2(1000., 2000.))
+            .build_ui(|ui| sdc_gui::ui::cs_pbr::card(ui, m, v));
+        h.run_steps(10);
+        h.get_by_label("Rock01");
+        counted(|| h.step()).1
+    };
+    let few = measure(&mut m);
+    let d = m.sets_doc.as_mut().unwrap();
+    for n in 0..300 {
+        let key = format!("extra{n}");
+        d.set_shader(&key, Some("stone".parse().unwrap()));
+        d.add_cs_block(&key, Kind::Txst);
+    }
+    m.replan();
+    support::idle_long(&mut m);
+    let many = measure(&mut m);
+    eprintln!("Open EDIDs: {few} allocations, with 300 saved group sets: {many}");
+    assert!(many <= few + 10);
+}
