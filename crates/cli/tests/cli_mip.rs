@@ -1,6 +1,7 @@
 //! Exercise the mip commands on generated DDS files.
 mod common;
 
+use engine::config::Effort;
 use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
 use engine::mip_edit::{add, replace, resize, Alpha, Content};
 use std::fs;
@@ -94,7 +95,7 @@ fn alpha_choice_is_per_file_even_in_a_preview() {
     assert!(!root.join("mips/a.dds").exists());
     assert_eq!(
         fs::read(root.join("mips/b_n.dds")).unwrap(),
-        add(&opaque, Content::Colour(Alpha::Opaque)).unwrap()
+        add(&opaque, Content::Colour(Alpha::Opaque), Effort::Max).unwrap()
     );
     let mut leaf = leaf;
     for px in leaf[148..].as_chunks_mut::<4>().0 {
@@ -108,7 +109,12 @@ fn alpha_choice_is_per_file_even_in_a_preview() {
     );
     assert_eq!(
         fs::read(root.join("mips/a.dds")).unwrap(),
-        replace(&leaf, Content::Colour(Alpha::Cutout { threshold: 127 })).unwrap()
+        replace(
+            &leaf,
+            Content::Colour(Alpha::Cutout { threshold: 127 }),
+            Effort::Max
+        )
+        .unwrap()
     );
     run(
         root,
@@ -130,7 +136,12 @@ fn alpha_choice_is_per_file_even_in_a_preview() {
     assert_ne!(changed, fs::read(root.join("mips/a.dds")).unwrap());
     assert_eq!(
         changed,
-        replace(&leaf, Content::Colour(Alpha::Cutout { threshold: 128 })).unwrap()
+        replace(
+            &leaf,
+            Content::Colour(Alpha::Cutout { threshold: 128 }),
+            Effort::Max
+        )
+        .unwrap()
     );
 }
 
@@ -224,7 +235,7 @@ fn add_checks_the_smallest_level_but_replace_discards_it() {
     run(root, &["replace", "fade.dds", "--kind", "colour"], 0);
     assert_eq!(
         fs::read(root.join("mips/fade.dds")).unwrap(),
-        replace(&src, Content::Colour(Alpha::Opaque)).unwrap()
+        replace(&src, Content::Colour(Alpha::Opaque), Effort::Max).unwrap()
     );
     run(
         root,
@@ -241,7 +252,7 @@ fn add_checks_the_smallest_level_but_replace_discards_it() {
     );
     assert_eq!(
         fs::read(root.join("mips/fade.dds")).unwrap(),
-        add(&src, Content::Colour(Alpha::Blend)).unwrap()
+        add(&src, Content::Colour(Alpha::Blend), Effort::Max).unwrap()
     );
 }
 
@@ -536,4 +547,132 @@ fn premultiplied_files_are_refused_without_stopping_the_batch() {
             assert!(!out.join(format!("{tag}.dds")).exists());
         }
     }
+}
+
+#[test]
+fn effort_reaches_both_build_commands_and_defaults_to_max() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let blocks = (0..4096).map(|i| (i * 37 + i / 17 * 11) as u8).collect();
+    let src = dds(64, 64, Format::Bc5, &[blocks]);
+    fs::write(root.join("normal.dds"), &src).unwrap();
+    let expected = |effort| add(&src, Content::Normal, effort).unwrap();
+    assert_ne!(expected(Effort::Fast), expected(Effort::Max));
+    for verb in ["add", "replace"] {
+        for (value, effort) in [
+            ("", Effort::Max),
+            ("fast", Effort::Fast),
+            ("default", Effort::Default),
+            ("max", Effort::Max),
+        ] {
+            let mut args = vec![verb, "normal.dds", "--kind", "normal", "--overwrite"];
+            if !value.is_empty() {
+                args.extend(["--effort", value]);
+            }
+            run(root, &args, 0);
+            assert_eq!(
+                fs::read(root.join("mips/normal.dds")).unwrap(),
+                expected(effort)
+            );
+        }
+        run(
+            root,
+            &[
+                verb,
+                "normal.dds",
+                "--kind",
+                "normal",
+                "--effort",
+                "ultrafast",
+            ],
+            2,
+        );
+    }
+}
+
+#[test]
+fn only_a_write_or_refusal_claims_a_shared_destination() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    for folder in ["a", "b", "c", "out"] {
+        fs::create_dir(root.join(folder)).unwrap();
+    }
+    fs::write(root.join("a/x.dds"), texture(23)).unwrap();
+    let winner = texture(255);
+    fs::write(root.join("b/x.dds"), &winner).unwrap();
+    let mut other = winner.clone();
+    other[148] = 9;
+    fs::write(root.join("c/X.dds"), other).unwrap();
+    fs::write(root.join("c/y.dds"), &winner).unwrap();
+    let dest = root.join("out/x.dds");
+    fs::write(&dest, b"mine").unwrap();
+    for verb in ["add", "replace"] {
+        let mut args = vec![
+            verb,
+            "a",
+            "b",
+            "c",
+            "--kind",
+            "colour",
+            "--out",
+            "out",
+            "--overwrite",
+            "--dry-run",
+        ];
+        let preview = run(root, &args, 1);
+        assert!(preview.0.starts_with(r"b\x.dds:"), "{preview:?}");
+        assert!(preview.0.lines().nth(1).unwrap().starts_with(r"c\y.dds:"));
+        assert!(preview
+            .1
+            .starts_with(r"a\x.dds: level 0 has alpha below 255"));
+        assert_eq!(
+            preview.1.lines().nth(1),
+            Some(r"c\X.dds: the output out\X.dds is also b\x.dds's, kept for that one")
+        );
+        assert_eq!(fs::read(&dest).unwrap(), b"mine");
+        assert!(!root.join("out/y.dds").exists());
+        args.pop();
+        assert_eq!(run(root, &args, 1), preview);
+        let build = if verb == "add" { add } else { replace };
+        let expected = build(&winner, Content::Colour(Alpha::Opaque), Effort::Max).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), expected);
+        assert_eq!(fs::read(root.join("out/y.dds")).unwrap(), expected);
+        args.pop();
+        let (out, err) = run(root, &args, 1);
+        assert!(out.is_empty());
+        assert!(
+            err.contains(r"is also b\x.dds's, whose refusal covers it"),
+            "{err}"
+        );
+        assert!(err.contains("Not written (3):"), "{err}");
+        fs::remove_file(root.join("out/y.dds")).unwrap();
+        fs::write(&dest, b"mine").unwrap();
+    }
+}
+
+#[test]
+fn resize_keeps_mixed_results_in_order_and_the_highest_exit_code() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir_all(root.join("out/b.dds")).unwrap();
+    fs::create_dir(root.join("in")).unwrap();
+    for name in ["a", "b", "c", "d", "e"] {
+        fs::write(root.join(format!("in/{name}.dds")), texture(67)).unwrap();
+    }
+    fs::write(root.join("in/c.dds"), b"bad").unwrap();
+    let (out, err) = run(root, &["resize", "in", "--max", "32", "--out", "out"], 3);
+    assert_eq!(
+        out,
+        ["a", "d", "e"]
+            .map(|n| format!("in\\{n}.dds: 8x65 (2 mips) -> 4x32 (1 mip) -> out\\{n}.dds\n"))
+            .concat()
+    );
+    assert_eq!(
+        err,
+        "out\\b.dds: out\\b.dds is a folder\nin\\c.dds: not a DDS file\n"
+    );
+    assert_eq!(
+        fs::read(root.join("out/e.dds")).unwrap(),
+        resize(&texture(67), 32).unwrap()
+    );
 }

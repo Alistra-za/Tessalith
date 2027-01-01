@@ -155,6 +155,24 @@ fn half_bits(v: f32) -> u16 {
     f16::from_f32(clamp_half(v)).to_bits()
 }
 
+fn quantized<T: Copy + Default + Send>(
+    level: &Rgba32F,
+    texel: impl Fn(&[f32; 4]) -> T + Sync,
+) -> Vec<T> {
+    let w = level.width as usize;
+    if level.px.len() < 16_384 || level.height == 1 {
+        return level.px.iter().map(texel).collect();
+    }
+    let mut out = vec![T::default(); level.px.len()];
+    let rows = out.par_chunks_mut(w).zip(level.px.par_chunks(w));
+    profile::for_each_row(rows, Timing::Quantize, |(dst, src)| {
+        for (o, q) in dst.iter_mut().zip(src) {
+            *o = texel(q);
+        }
+    });
+    out
+}
+
 /// Quantise one finalised level (see `mips::build_chain`) to what the encoder for `p` consumes.
 ///
 /// `_flow` (`Domain::SignedRg`): R and G are signed vector components stored as `v * 0.5 + 0.5`; B is
@@ -163,37 +181,25 @@ fn half_bits(v: f32) -> u16 {
 /// alpha is synthesised.
 pub fn to_encoder_input(level: &Rgba32F, work: &Work, p: &Profile) -> EncoderInput {
     if p.format == Format::L16 {
-        return EncoderInput::L16(
-            level
-                .px
-                .iter()
-                .map(|q| {
-                    let v = stored_rgb(q, work.domain)[0];
-                    (v.clamp(0.0, 1.0) * 65535.0).round() as u16
-                })
-                .collect(),
-        );
+        return EncoderInput::L16(quantized(level, |q| {
+            let v = stored_rgb(q, work.domain)[0];
+            (v.clamp(0.0, 1.0) * 65535.0).round() as u16
+        }));
     }
     if p.format.is_hdr() {
         let one = f16::ONE.to_bits();
         // DECISIONS S4: rgba16f stores alpha as a half when it is kept; BC6H has no alpha.
         let keep_alpha = p.format == Format::Rgba16f && work.alpha_present;
-        return EncoderInput::Hdr(
-            level
-                .px
-                .iter()
-                .map(|q| {
-                    // Note NC3: encoded colour stores sRGB-encoded halves; `Hdr` stores the values as they are.
-                    let rgb = stored_rgb(q, work.domain);
-                    [
-                        half_bits(rgb[0]),
-                        half_bits(rgb[1]),
-                        half_bits(rgb[2]),
-                        if keep_alpha { half_bits(q[3]) } else { one },
-                    ]
-                })
-                .collect(),
-        );
+        return EncoderInput::Hdr(quantized(level, |q| {
+            // Note NC3: encoded colour stores sRGB-encoded halves; `Hdr` stores the values as they are.
+            let rgb = stored_rgb(q, work.domain);
+            [
+                half_bits(rgb[0]),
+                half_bits(rgb[1]),
+                half_bits(rgb[2]),
+                if keep_alpha { half_bits(q[3]) } else { one },
+            ]
+        }));
     }
     // Note FM: BC1 1-bit alpha cuts every level at the alpha-test cutoff (after the coverage mips). A transparent texel
     // decodes as black, so it is quantised as black too and validation compares like with like.
@@ -213,15 +219,7 @@ pub fn to_encoder_input(level: &Rgba32F, work: &Work, p: &Profile) -> EncoderInp
             None => px,
         }
     };
-    let w = level.width as usize;
-    let mut out = vec![[0u8; 4]; level.px.len()];
-    let rows = out.par_chunks_mut(w).zip(level.px.par_chunks(w));
-    profile::for_each_row(rows, Timing::Quantize, |(dst, src)| {
-        for (o, q) in dst.iter_mut().zip(src) {
-            *o = texel(q);
-        }
-    });
-    EncoderInput::Ldr(out)
+    EncoderInput::Ldr(quantized(level, texel))
 }
 
 #[cfg(test)]
@@ -250,10 +248,66 @@ mod tests {
     }
 
     #[test]
+    fn parallel_l16_matches_serial_texels() {
+        let mut level = crate::test_support::rnd_image(137, 121, 37);
+        for q in &mut level.px {
+            q[0] = q[0] * 1.4 - 0.2;
+        }
+        let mut p = profile(Subtype::Height);
+        p.format = Format::L16;
+        let w = work(level.px[0], Domain::Stored, false);
+        let EncoderInput::L16(out) = to_encoder_input(&level, &w, &p) else {
+            panic!()
+        };
+        assert_eq!(out.len(), level.px.len());
+        for (i, (q, actual)) in level.px.iter().zip(out).enumerate() {
+            let expected = (q[0].clamp(0., 1.) * 65535.).round() as u16;
+            assert_eq!(actual, expected, "texel {i}");
+        }
+    }
+
+    #[test]
+    fn parallel_hdr_matches_serial_texels() {
+        let mut level = crate::test_support::rnd_image(137, 121, 61);
+        for q in &mut level.px {
+            q[0] -= 0.25;
+            q[1] *= 7.;
+            q[2] *= 80000.;
+        }
+        level.px[543] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0];
+        for (format, alpha) in [
+            (Format::Rgba16f, true),
+            (Format::Rgba16f, false),
+            (Format::Bc6hUf16, true),
+        ] {
+            let mut p = profile(Subtype::Diffuse);
+            p.format = format;
+            let w = work(level.px[0], Domain::Hdr, alpha);
+            let EncoderInput::Hdr(out) = to_encoder_input(&level, &w, &p) else {
+                panic!()
+            };
+            assert_eq!(out.len(), level.px.len());
+            for (i, (&q, actual)) in level.px.iter().zip(out).enumerate() {
+                let mut expected = q.map(|v| {
+                    if v > 0. {
+                        f16::from_f32(v.min(65504.)).to_bits()
+                    } else {
+                        0
+                    }
+                });
+                if !alpha || format == Format::Bc6hUf16 {
+                    expected[3] = f16::ONE.to_bits();
+                }
+                assert_eq!(actual, expected, "{format:?} alpha={alpha} texel {i}");
+            }
+        }
+    }
+
+    #[test]
     fn transfer_rows_match_individual_texels() {
-        let mut img = Rgba32F::new(37, 19, [0.0; 4]);
+        let mut img = Rgba32F::new(137, 121, [0.0; 4]);
         for (i, q) in img.px.iter_mut().enumerate() {
-            let v = i as f32 / 702.0;
+            let v = i as f32 / (137. * 121. - 1.);
             *q = [v - 0.1, 1.2 - v, v * v, (i % 17) as f32 / 16.0];
         }
         for (alpha, cut) in [(false, false), (true, false), (true, true)] {
