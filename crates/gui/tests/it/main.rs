@@ -304,6 +304,9 @@ mod pgp;
 mod pgp_drag;
 #[path = "../pgp_lock.rs"]
 mod pgp_lock;
+#[cfg(feature = "physics")]
+#[path = "../physics.rs"]
+mod physics;
 #[path = "../picker.rs"]
 mod picker;
 #[path = "../plan_progress.rs"]

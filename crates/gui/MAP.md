@@ -63,6 +63,7 @@ How to use it: go from a feature (a panel, a button, a rule) to its file in "Whe
 ### Meshes, Archives, 3D
 - Meshes view and NIF edit panel: `src/ui/meshes.rs` `show`; `src/ui/meshes/edit_panel.rs` `panel` (Review... button); 3D frame `src/ui/viewport3d.rs` `show`.
 - NIF editing, export and badges: `src/model/meshes/nif_edit.rs`, `edit_doc.rs`, `export.rs`; Meshes list: `src/model/meshes.rs`.
+- Physics of hair and cloth (feature `physics`, Note QF): `src/ui/meshes/physics.rs` `panel`, `src/model/meshes/physics.rs`, files found by `src/nif_cmd/worn.rs` (tests `physics`).
 - 3D viewport state: `src/model/viewport3d.rs`; set preview on a mesh: `src/model/set_preview.rs`.
 - Archives page (Browse and extract, Create): `src/ui/archives.rs` `show`; bars `browse_bar`, `extract_row`, `status`; called from `src/app.rs`; model `src/model/archives.rs`.
 

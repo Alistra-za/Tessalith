@@ -30,6 +30,8 @@ pub mod edit_doc;
 pub mod export;
 pub mod nif_edit;
 pub mod pg_entries;
+#[cfg(feature = "physics")]
+pub mod physics;
 pub mod skin_preview;
 pub mod txst_preview;
 pub mod worklist;
@@ -562,6 +564,9 @@ pub struct MeshesModel {
     pub picker: super::picker::Picker,
     pub store_path: Option<PathBuf>,
     pub target: Option<ScanTarget>,
+    /// The folders and archives that the list on screen was scanned from, each with the one that wins first.
+    #[cfg(feature = "physics")]
+    scanned: (Vec<PathBuf>, Vec<PathBuf>),
     pub mods: Vec<ModRow>,
     /// What the list names as its scan; filled by `reload`, `None` while `mods` is empty.
     scan_source: Option<(ScanSource, String)>,
@@ -684,6 +689,11 @@ pub struct MeshesModel {
     pub folder_items_for: (Vec<String>, u64),
     /// The 3D panel.
     pub v3: Viewport3d,
+    /// The physics of the shown mesh, while its controls are open (Note QF).
+    #[cfg(feature = "physics")]
+    pub physics: Option<physics::Physics>,
+    #[cfg(feature = "physics")]
+    pub physics_setup: physics::Setup,
     /// The open NIF edit session (v2 A16), for the selected NIF.
     pub edit: Option<nif_edit::NifEdit>,
     /// The NIF list's edit chips, by data path: read from the edit mod after a scan, then kept current by the session.
@@ -798,6 +808,8 @@ impl MeshesModel {
             target: None,
             mods: vec![],
             scan_source: None,
+            #[cfg(feature = "physics")]
+            scanned: Default::default(),
             selected_mod: None,
             nifs: Arc::default(),
             filter: NifFilter::All,
@@ -862,6 +874,10 @@ impl MeshesModel {
             open_in_textures: None,
             folder_items_for: (vec![], u64::MAX),
             v3: Viewport3d::new(),
+            #[cfg(feature = "physics")]
+            physics: None,
+            #[cfg(feature = "physics")]
+            physics_setup: physics::Setup::default(),
             edit: None,
             doc_badges: HashMap::new(),
             nif_export_root: None,
@@ -1385,6 +1401,13 @@ impl MeshesModel {
         let Some(read) = self.store.as_ref().map(Store::mods) else {
             return;
         };
+        #[cfg(feature = "physics")]
+        let read = read.and_then(|mods| {
+            if let Some(store) = &self.store {
+                self.scanned = store.load_order()?;
+            }
+            Ok(mods)
+        });
         match read {
             Ok(mods) => self.set_mods(mods),
             Err(e) => {
@@ -1543,6 +1566,10 @@ impl MeshesModel {
     fn clear_nif(&mut self) -> bool {
         if !self.drop_edit() {
             return false;
+        }
+        #[cfg(feature = "physics")]
+        {
+            self.physics = None;
         }
         self.selected_nif = None;
         self.selected_info = None;

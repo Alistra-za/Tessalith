@@ -17,6 +17,8 @@ mod set;
 mod shape;
 mod sources;
 mod textures;
+#[cfg(feature = "physics")]
+pub mod worn;
 
 pub use blocks::{copy, move_blocks, new, node, order, remove};
 pub use clips::{clips, set_clips};

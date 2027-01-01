@@ -79,6 +79,22 @@ jobs:
       # render3d and texcore alone, image loading off: other programs build them this way (Note HX6).
       - run: cargo check -p render3d
 
+  # Off by default, so no other job compiles it (Note QF1).
+  physics:
+    needs: tested
+    if: ${{ !cancelled() && (needs.tested.result != 'success' || needs.tested.outputs.green != 'true') }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install toolchain
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ !startsWith(github.ref, 'refs/heads/test/') }}
+      - run: cargo clippy -p smp-sim -p sdc-gui --all-targets --features sdc-gui/physics -- -D warnings
+      - run: cargo test -p smp-sim --features native
+      - run: 'cargo test -p sdc-gui --features physics --test it physics::'
+
   # Two halves of `cargo test --workspace`: the second leaves out what the first names, so a new crate is always tested.
   # Both resolve the features the whole workspace gives their crates (the window and the CLI together, Note HT2; the
   # NIF crates beside `engine`, which turns on serde_json's float_roundtrip).
