@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Fixed: A scan and `sdc nif` stop with the reason when `plugins.txt`, `Skyrim.ccc`, a game INI or the profile's `settings.ini` can't be read, for example while another program has it locked. Before, archives were left out without a word, so another file could win.
+- Fixed: After a mod scan fails, Meshes clears outdated plugin overrides and texture-set previews. If the scan cannot start, it keeps the previous results, unless the scan database was rebuilt.
+- Fixed: MO2 scans and `sdc nif --mo2` report an unreadable load-order file, game INI or profile `settings.ini`. Before, archives were left out without a word, so another file could win. Missing files are allowed. `SkyrimCustom.ini` can supply both archive lists without `Skyrim.ini`.
 - New: `sdc mip` can resize a DDS using its existing levels, add missing mips or rebuild the smaller levels in a copy that keeps the original format.
 - New: Try `mips.coverage_target = "sampled"` in `sdc.toml` if hair thins out at a distance. It accounts for the way the game blends alpha between texels. In our test it helped distant hair but not leaves, so the default is still `"texels"`.
 

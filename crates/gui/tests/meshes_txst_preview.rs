@@ -377,6 +377,10 @@ fn a_failed_shape_read_drops_the_picks() {
         m.txst_pick(block).is_none(),
         "the failed read dropped the pick"
     );
+    assert!(worn(&m).is_empty(), "and took it out of the picture");
+    assert!(m.plugins_unread, "no claim that no plugin uses the mesh");
+    // Only the shapes failed to read: what the scan found stays.
+    assert!(m.report.as_ref().unwrap().plugins.is_some());
 }
 
 /// Round 1: a picked TXST that lists no texture files says so, and the sentence behind it is the label's description.
@@ -524,5 +528,163 @@ fn a_picked_texture_set_is_readable_in_both_themes() {
         h.run_steps(4);
         h.get_by_label("slot 1: textures/landscape/dirt02.dds");
         crate::support::readable::assert_readable(&h, 15, &format!("{theme:?}"));
+    }
+}
+
+/// bug-261: a scan that ends without its plugin results takes the picked texture set out of the picture too.
+#[test]
+fn a_failed_or_panicked_scan_takes_the_picked_texture_set_off() {
+    for panicked in [false, true] {
+        let (_inst, mut m, _copy, block) = scanned_rock();
+        m.set_txst(block, Some(DIRT)).unwrap();
+        m.v3.orbit.yaw = 0.73;
+        let orbit = m.v3.orbit;
+        assert!(m.report.as_ref().unwrap().plugins.is_some(), "premise");
+        if panicked {
+            m.send_for_test(sdc_gui::worker::WorkerMsg::Panicked {
+                what: "scan",
+                message: "boom".into(),
+            });
+            m.poll();
+        } else {
+            let e = std::io::Error::other("disk");
+            m.finish_scan_for_test(Err(modscan::ScanError::Io(e)));
+        }
+        let Some(Content::Mesh(spec)) = m.v3.content() else {
+            panic!("panicked {panicked}: no mesh");
+        };
+        assert!(spec.txst.is_empty(), "panicked {panicked}: still worn");
+        assert!(m.txst_pick(block).is_none(), "panicked {panicked}");
+        assert!(m.plugin_uses.is_empty(), "panicked {panicked}");
+        assert!(m.plugins_unread, "panicked {panicked}");
+        assert!(m.report.as_ref().unwrap().plugins.is_none(), "{panicked}");
+        assert_eq!(m.v3.orbit, orbit, "panicked {panicked}: the camera stays");
+    }
+}
+
+/// The texture sets worn by the mesh in the 3D view.
+fn worn(m: &MeshesModel) -> std::collections::BTreeMap<ShapeId, Vec<String>> {
+    match m.v3.content() {
+        Some(Content::Mesh(spec)) => spec.txst.clone(),
+        other => panic!("not a scanned mesh: {other:?}"),
+    }
+}
+
+/// Scans, with `procs` running, and waits for the end.
+fn rescan(m: &mut MeshesModel, procs: fn() -> Vec<String>) {
+    m.procs = procs;
+    m.request_scan();
+    assert!(m.take_request());
+    m.start();
+    let t = std::time::Instant::now();
+    m.poll();
+    while m.scanning() {
+        assert!(t.elapsed().as_secs() < 60, "scan did not end");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        m.poll();
+    }
+}
+
+/// bug-261: Busy and an early stop keep the overrides and the pick as they were. A Busy store is another scan's, so no
+/// new set is picked from it; the NIF's own textures need none.
+#[cfg(windows)]
+#[test]
+fn a_scan_that_does_not_start_keeps_the_overrides_and_the_pick() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for busy in [true, false] {
+        let (inst, mut m, _copy, block) = scanned_rock();
+        m.set_txst(block, Some(DIRT)).unwrap();
+        let before = (m.plugin_uses.clone(), worn(&m));
+        assert!(!before.0.is_empty() && !before.1.is_empty(), "premise");
+        let lock = inst.path().join("scan.lock");
+        let _held = busy.then(|| {
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create(true).truncate(false).share_mode(0);
+            o.open(&lock).unwrap()
+        });
+        if !busy {
+            let _ = std::fs::remove_file(&lock);
+            std::fs::create_dir(&lock).unwrap();
+        }
+        rescan(&mut m, sdc_gui::model::meshes::no_procs);
+        assert!(m.error.is_some(), "premise: busy {busy}");
+        assert_eq!((m.plugin_uses.clone(), worn(&m)), before, "busy {busy}");
+        assert_eq!(m.txst_pick(block).map(|p| p.0), Some(DIRT));
+        if busy {
+            assert!(m.set_txst(block, Some(DIRT)).is_err(), "a new pick");
+            assert_eq!(worn(&m), before.1, "nothing changed");
+            m.shapes_col = true;
+            let mut h = harness(m);
+            h.run_steps(4);
+            h.get_by_label_contains("Texture set of block").click();
+            h.run_steps(4);
+            let off = |l: &str| h.get_by_label(l).accesskit_node().is_disabled();
+            assert!(off("DirtTXST [00000ABC]"), "the choice is on");
+            assert!(!off("From the NIF"));
+            h.state_mut().set_txst(block, None).unwrap();
+            assert!(worn(h.state()).is_empty());
+        }
+    }
+}
+
+/// bug-261: after a failed scan the records that are still stored are not read again.
+#[test]
+fn closing_edit_after_a_failed_scan_reads_no_old_records() {
+    let (_inst, mut m, _copy, _block) = scanned_rock();
+    m.open_edit();
+    assert!(m.edit.is_some(), "premise: {:?}", m.error);
+    let e = std::io::Error::other("disk");
+    m.finish_scan_for_test(Err(modscan::ScanError::Io(e)));
+    m.close_edit();
+    assert!(m.edit.is_none() && !m.shapes.is_empty(), "premise");
+    assert!(m.plugin_uses.is_empty(), "{:?}", m.plugin_uses);
+    assert!(m.plugins_unread);
+}
+
+/// bug-261: a record query that fails says nothing about the mesh's records.
+#[test]
+fn a_failed_record_read_is_unread_not_empty() {
+    for sql in [
+        "DROP TABLE model_ref",
+        "ALTER TABLE plugin RENAME COLUMN lo_index TO gone",
+    ] {
+        let (inst, mut m, _copy, _block) = scanned_rock();
+        assert!(!m.plugins_unread && !m.plugin_uses.is_empty(), "premise");
+        rusqlite::Connection::open(inst.path().join("scan.db"))
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+        // Reads the shapes and their records again.
+        m.set_view_source(true);
+        assert!(m.error.is_some(), "{sql}");
+        assert!(m.plugins_unread && m.plugin_uses.is_empty(), "{sql}");
+    }
+}
+
+/// bug-261: a scan that replaced the scan database and then stopped early did not leave it as it was.
+#[test]
+fn an_early_stop_after_a_replaced_database_drops_the_results() {
+    for paused in [false, true] {
+        let (inst, mut m, _copy, block) = scanned_rock();
+        m.set_txst(block, Some(DIRT)).unwrap();
+        rusqlite::Connection::open(inst.path().join("scan.db"))
+            .unwrap()
+            .execute_batch("PRAGMA user_version = 1")
+            .unwrap();
+        if paused {
+            rescan(&mut m, || vec!["pgpatcher.exe".to_string()]);
+            let paused = Some(sdc_gui::model::meshes::Banner::PgpRunning);
+            assert_eq!(m.banner, paused);
+        } else {
+            let list = inst.path().join("profiles/Default/plugins.txt");
+            std::fs::remove_file(&list).unwrap();
+            std::fs::create_dir(&list).unwrap();
+            rescan(&mut m, sdc_gui::model::meshes::no_procs);
+            assert!(m.error.is_some(), "premise");
+        }
+        assert!(!m.store_untouched && !m.store_settled(), "paused {paused}");
+        assert!(m.plugin_uses.is_empty() && m.plugins_unread, "{paused}");
+        assert!(m.report.as_ref().unwrap().plugins.is_none(), "{paused}");
+        assert!(worn(&m).is_empty(), "paused {paused}");
     }
 }

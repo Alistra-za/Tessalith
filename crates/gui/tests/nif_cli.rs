@@ -143,12 +143,27 @@ fn json_rows_and_exit_codes_come_through() {
 fn an_unreadable_load_order_ends_it_with_2_and_says_why() {
     let b = Bench::new();
     let m = mo2::instance_fixture("");
-    std::fs::create_dir_all(m.path().join("profiles/Default/plugins.txt")).unwrap();
+    // The profile outside the instance, so that naming the file doesn't name the instance.
+    let other = tempfile::tempdir().unwrap();
+    let profile = other.path().join("Default");
+    std::fs::create_dir_all(profile.join("plugins.txt")).unwrap();
+    for f in ["modlist.txt", "settings.ini"] {
+        std::fs::copy(m.path().join("profiles/Default").join(f), profile.join(f)).unwrap();
+    }
+    let ini = m.path().join("ModOrganizer.ini");
+    let text = std::fs::read_to_string(&ini).unwrap();
+    let profiles = other.path().display().to_string().replace('\\', "/");
+    std::fs::write(
+        &ini,
+        format!("{text}[Settings]\nprofiles_directory={profiles}\n"),
+    )
+    .unwrap();
     let at = m.path().to_str().unwrap();
     let (code, _, err) = b.run(&["info", "meshes/x.nif", "--mo2", at]);
     assert_eq!(code, 2, "{err}");
-    let said = [at, "plugins.txt", "os error 5"].map(|w| err.contains(w));
-    assert_eq!(said, [true; 3], "{err}");
+    let folder = other.path().file_name().unwrap().to_str().unwrap();
+    let said = [at, folder, "plugins.txt", "os error 5"].map(|w| err.contains(w));
+    assert_eq!(said, [true; 4], "{err}");
 }
 
 /// Files that are done stay whole; the rest isn't begun. Catches a program that is ended in place of one that is asked.

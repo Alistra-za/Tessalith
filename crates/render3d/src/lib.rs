@@ -3382,23 +3382,26 @@ impl Renderer {
         rest: bool,
         keep: impl Fn(ShapeId, &ShapeState) -> bool,
     ) -> Option<(([f32; 3], f32), f32)> {
-        let points = self
-            .shapes
-            .iter()
-            .filter(|(_, s)| {
+        let kept = || {
+            let takes_part = self.shapes.iter().filter(|(_, s)| {
                 let waits = matches!(s.status, ShapeStatus::Pending { .. } | ShapeStatus::Hidden);
                 s.draw.is_some() || waits
-            })
-            .filter(|(id, s)| keep(**id, s))
-            .flat_map(|(_, s)| {
-                let (world, bones) = match rest {
-                    true => (&s.stand.rest, None),
-                    false => (&s.stand.world, s.stand.bones()),
-                };
-                effect::points(&s.mesh, world, bones)
             });
-        match !rest && self.shapes.values().any(|s| s.stand.bones.is_some()) {
-            true => effect::around_once(points, &mut self.bent.borrow_mut()),
+            takes_part.filter(|(id, s)| keep(**id, s))
+        };
+        let points = kept().flat_map(|(_, s)| {
+            let (world, bones) = match rest {
+                true => (&s.stand.rest, None),
+                false => (&s.stand.world, s.stand.bones()),
+            };
+            effect::points(&s.mesh, world, bones)
+        });
+        counters::bump(counters::Counter::BoundsTaken);
+        match !rest && kept().any(|(_, s)| s.stand.bones.is_some()) {
+            true => {
+                counters::bump(counters::Counter::BoundsBuffered);
+                effect::around_once(points, &mut self.bent.borrow_mut())
+            }
             false => effect::around(points),
         }
     }

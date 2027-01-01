@@ -5,7 +5,7 @@
 //! read-only `Store` connection and happen only on a selection change or when a scan ends, never per frame.
 use crate::model::code_text::counted;
 use crate::model::picker::PickerPurpose;
-use crate::model::viewport3d::{FileSource, MeshSpec, Viewport3d};
+use crate::model::viewport3d::{Content, FileSource, MeshSpec, Viewport3d};
 use crate::settings::MeshesSettings;
 use crate::worker::{start_scan, WorkerMsg};
 use engine::edge_evidence::{recordable, EdgeEvidence};
@@ -651,6 +651,10 @@ pub struct MeshesModel {
     pub plugin_uses: Vec<MeshUse>,
     /// The store's [`Store::plugins_unread`] as `plugin_uses` was read.
     pub plugins_unread: bool,
+    /// A scan failed, so the records still stored may not fit what is on screen: not read until one completes.
+    records_dropped: bool,
+    /// The running scan's open replaced the store that the results on screen came from.
+    store_replaced: bool,
     /// Note GO: each shape card's texture set pick (NIF block → TXST FormID); the slots are in the 3D view's spec.
     txst_picks: BTreeMap<u32, u32>,
     /// Database or scan errors; shown, never swallowed.
@@ -856,6 +860,8 @@ impl MeshesModel {
             tex_users: None,
             plugin_uses: vec![],
             plugins_unread: false,
+            records_dropped: false,
+            store_replaced: false,
             txst_picks: BTreeMap::new(),
             error: None,
             dialog: None,
@@ -1104,6 +1110,12 @@ impl MeshesModel {
         self.finished(r);
     }
 
+    /// Tests: the next `poll` takes `msg` as a worker's.
+    #[cfg(feature = "test-hooks")]
+    pub fn send_for_test(&self, msg: WorkerMsg) {
+        let _ = self.tx.send(msg);
+    }
+
     /// Tests: show or hide the running-scan state without a scan thread racing the frame.
     #[cfg(feature = "test-hooks")]
     pub fn set_scanning_for_test(&mut self, on: bool) {
@@ -1186,6 +1198,7 @@ impl MeshesModel {
             },
         };
         self.error = None;
+        self.store_replaced = false;
         // A retry says nothing about PGPatcher until it knows: the pause's banner and its Retry go.
         if self.banner == Some(Banner::PgpRunning) {
             self.banner = None;
@@ -1237,6 +1250,10 @@ impl MeshesModel {
                 WorkerMsg::ScanProgress { done, total, phase } => {
                     self.scan_progressed(phase, done, total, Instant::now())
                 }
+                WorkerMsg::StoreReplaced => {
+                    self.store_replaced = true;
+                    self.drop_plugin_results();
+                }
                 WorkerMsg::Scanned(r) => self.finished(r),
                 WorkerMsg::Panicked { message, .. } => {
                     self.presence.clear();
@@ -1247,6 +1264,7 @@ impl MeshesModel {
                     self.progress = None;
                     self.status.clear();
                     self.error = Some(format!("internal error in the scan: {message}"));
+                    self.drop_plugin_results();
                 }
                 _ => {}
             }
@@ -1282,7 +1300,9 @@ impl MeshesModel {
                                // A scan that stopped before `begin_scan` (PGPatcher running, say) left the store as it was (Note CW2).
         self.store_unsettled = match &r {
             Ok(_) => false,
-            Err(ScanError::PgpRunning | ScanError::NotStarted(_)) => self.unsettled_before,
+            Err(ScanError::PgpRunning | ScanError::NotStarted(_)) => {
+                self.unsettled_before || self.store_replaced
+            }
             Err(_) => true,
         };
         self.cancel = None;
@@ -1292,6 +1312,7 @@ impl MeshesModel {
         self.store_untouched = false;
         match r {
             Ok(report) => {
+                self.records_dropped = false;
                 self.scan_rev += 1;
                 self.status = report_summary(&report);
                 let incomplete = report
@@ -1318,7 +1339,7 @@ impl MeshesModel {
                 };
             }
             Err(ScanError::PgpRunning) => {
-                self.store_untouched = true;
+                self.store_untouched = !self.store_replaced;
                 self.status = "Scan paused: PGPatcher is running.".into();
                 self.banner = Some(Banner::PgpRunning);
             }
@@ -1330,13 +1351,10 @@ impl MeshesModel {
             }
             Err(e) => {
                 self.store_untouched = matches!(e, ScanError::NotStarted(_));
-                // Else the scan may have replaced the meshes and taken the records with them.
-                if !self.store_untouched {
-                    self.plugin_uses.clear();
-                    self.plugins_unread = true;
-                    if let Some(r) = &mut self.report {
-                        r.plugins = None;
-                    }
+                // Else the scan may have replaced the meshes and taken the records with them. Busy says nothing of what
+                // the other scan will leave, and this one changed nothing.
+                if !self.store_untouched && !matches!(e, ScanError::Busy) {
+                    self.drop_plugin_results();
                 }
                 self.status.clear();
                 self.error = Some(format!("Scan failed: {e}"));
@@ -1369,6 +1387,44 @@ impl MeshesModel {
         if !self.rows_loading() {
             self.apply_reselect();
             self.take_shape_request();
+        }
+    }
+
+    /// Drops what came from the plugin records, for a scan that did not finish: what is on screen may not be its own.
+    fn drop_plugin_results(&mut self) {
+        self.records_dropped = true;
+        self.plugin_uses.clear();
+        self.plugins_unread = true;
+        if let Some(r) = &mut self.report {
+            r.plugins = None;
+        }
+        // A picked texture set has no list to change it from any more.
+        self.drop_txst_picks();
+    }
+
+    /// Takes every picked texture set off the cards and out of the picture, at rest or in motion.
+    fn drop_txst_picks(&mut self) {
+        self.txst_picks.clear();
+        // The picture itself is asked: a failed shape read leaves it with a set that no pick names.
+        let worn = match self.v3.content() {
+            Some(Content::Mesh(spec)) => !spec.txst.is_empty(),
+            #[cfg(feature = "physics")]
+            _ => self.moving_mesh().is_some_and(|s| !s.txst.is_empty()),
+            #[cfg(not(feature = "physics"))]
+            _ => false,
+        };
+        if !worn {
+            return;
+        }
+        #[cfg(feature = "physics")]
+        self.close_physics();
+        if let Some(Content::Mesh(spec)) = self.v3.content() {
+            let mut spec = (**spec).clone();
+            spec.txst.clear();
+            self.v3
+                .set_content(Some(Content::Mesh(Arc::new(spec))), true);
+            self.v3
+                .read_profiles(self.store_path.as_deref(), &self.shapes);
         }
     }
 
@@ -1449,6 +1505,11 @@ impl MeshesModel {
         let had_edit = self.edit.is_some();
         let ended = self.clear_nif();
         if !ended {
+            // The mesh stays, but its records are the new scan's.
+            // Its own path: the rows may not list the mesh just now.
+            if let Some(path) = self.edit.as_ref().map(|e| e.data_path.clone()) {
+                self.read_plugin_uses(Some(&path));
+            }
             self.v3
                 .read_profiles(self.store_path.as_deref(), &self.shapes);
         } else if had_edit {
@@ -2378,9 +2439,31 @@ impl MeshesModel {
                 self.shapes.clear();
                 self.resolved.clear();
                 self.plugin_uses.clear();
+                self.plugins_unread = true;
+                self.drop_txst_picks();
                 self.error = Some(db_err(e));
             }
         }
+    }
+
+    /// Reads the plugin records that use mesh `path`, and whether the scan read the plugins. Unread, and none listed,
+    /// when the path is not known, a read fails or the results were dropped: that is not "no record".
+    fn read_plugin_uses(&mut self, path: Option<&str>) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let read = path.filter(|_| !self.records_dropped).map(|p| {
+            let unread = store.plugins_unread()?;
+            Ok::<_, ScanError>((unread, store.plugin_uses_of_mesh(p)?))
+        });
+        (self.plugins_unread, self.plugin_uses) = match read {
+            Some(Ok(read)) => read,
+            Some(Err(e)) => {
+                self.error = Some(db_err(e));
+                (true, vec![])
+            }
+            None => (true, vec![]),
+        };
     }
 
     /// Puts copy `copy`'s read shapes on the cards, with its plugin uses and its Controllers lines. `mesh`: the 3D
@@ -2391,17 +2474,15 @@ impl MeshesModel {
         let Some(store) = &self.store else {
             return;
         };
-        let uses = store.copy_location(copy).and_then(|l| match l {
-            Some((path, ..)) => store.plugin_uses_of_mesh(&path),
-            None => Ok(vec![]),
-        });
-        self.plugin_uses = uses.unwrap_or_else(|e| {
+        let location = store.copy_location(copy).unwrap_or_else(|e| {
             self.error = Some(db_err(e));
-            vec![]
+            None
         });
-        self.plugins_unread = store.plugins_unread().unwrap_or(false);
+        self.read_plugin_uses(location.as_ref().map(|l| l.0.as_str()));
+        let Some(store) = &self.store else {
+            return;
+        };
         let spec = mesh.then(|| mesh_spec(store, copy, &s));
-        let location = store.copy_location(copy).ok().flatten();
         self.shapes = s;
         self.resolved = resolved;
         if let Some((path, kind, root, _)) = location {

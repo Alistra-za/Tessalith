@@ -435,3 +435,61 @@ fn opens_at_the_same_moment_share_one_store() {
         assert_eq!(names(d.path(), "scan.db.bad-"), Vec::<String>::new());
     }
 }
+
+/// bug-261: what a scan's open says about the store: `NotStarted` only while nothing was moved.
+#[cfg(windows)]
+#[test]
+fn an_open_to_scan_says_whether_the_store_is_as_it_was() {
+    use modscan::{store::Store, ScanError};
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    // A folder where the database belongs.
+    let r = Store::open_to_scan(d.path()).err();
+    assert!(matches!(r, Some(ScanError::NotStarted(_))), "{r:?}");
+    // No database and another's lock.
+    let db = d.path().join("scan.db");
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .share_mode(0)
+        .open(d.path().join("scan.lock"))
+        .unwrap();
+    let r = Store::open_to_scan(&db).err();
+    assert!(matches!(r, Some(ScanError::Busy)), "{r:?}");
+    drop(held);
+    // No database, and a lock file that can't be opened.
+    std::fs::remove_file(d.path().join("scan.lock")).unwrap();
+    std::fs::create_dir(d.path().join("scan.lock")).unwrap();
+    let r = Store::open_to_scan(&db).err();
+    assert!(matches!(r, Some(ScanError::NotStarted(_))), "{r:?}");
+    std::fs::remove_dir(d.path().join("scan.lock")).unwrap();
+    // An unreadable database that another program won't let go: the move aside began.
+    std::fs::write(&db, [7u8; 4096]).unwrap();
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1 | 2)
+        .open(&db)
+        .unwrap();
+    let r = Store::open_to_scan(&db).err();
+    assert!(matches!(r, Some(ScanError::Io(_))), "{r:?}");
+}
+
+/// bug-261: a scan's open says when the store that was there is gone.
+#[test]
+fn an_open_to_scan_says_when_it_replaced_a_store() {
+    use modscan::store::Store;
+    let d = tempfile::tempdir().unwrap();
+    let db = d.path().join("scan.db");
+    let replaced = || Store::open_to_scan(&db).unwrap().replaced();
+    assert!(!replaced(), "no file was there");
+    assert!(!replaced(), "this version's");
+    Store::open(&db)
+        .unwrap()
+        .conn()
+        .execute_batch("PRAGMA user_version = 1")
+        .unwrap();
+    assert!(replaced(), "another version's");
+    std::fs::write(&db, [7u8; 4096]).unwrap();
+    assert!(replaced(), "unreadable");
+}

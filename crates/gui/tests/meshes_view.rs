@@ -4141,8 +4141,51 @@ fn a_failed_scan_takes_the_plugin_results_off_the_screen() {
     let (_d, mut m) = scanned();
     let has = |m: &MeshesModel| m.report.as_ref().is_some_and(|r| r.plugins.is_some());
     assert!(has(&m) && !m.plugins_unread, "premise");
+    m.plugin_uses = vec![MeshUse {
+        formid: 1,
+        edid: Some("Rock".into()),
+        sig: "STAT".into(),
+        plugin: "Rock.esp".into(),
+        model_slot: 0,
+        n_overrides: 0,
+        swaps: vec![],
+    }];
     m.finish_scan_for_test(Err(ScanError::NotStarted(Box::new(failed()))));
-    assert!(has(&m) && !m.plugins_unread);
+    assert!(has(&m) && !m.plugins_unread && m.plugin_uses.len() == 1);
     m.finish_scan_for_test(Err(failed()));
     assert!(!has(&m) && m.plugins_unread && m.plugin_uses.is_empty());
+}
+
+/// bug-261: an error from before the scan touched the store, and another scan's lock, leave the plugin results.
+#[cfg(windows)]
+#[test]
+fn an_error_before_the_scan_began_keeps_the_plugin_results() {
+    let mut seen = vec![];
+    for case in ["busy", "lock", "open"] {
+        let (d, mut m) = scanned();
+        assert!(m.report.as_ref().unwrap().plugins.is_some(), "premise");
+        let lock = d.path().join("scan.lock");
+        let _held = (case == "busy").then(|| hold_scan_lock(d.path()));
+        match case {
+            // A folder where the lock file belongs is refused, but not as a sharing violation.
+            "lock" => {
+                let _ = std::fs::remove_file(&lock);
+                std::fs::create_dir(&lock).unwrap();
+            }
+            "open" => m.store_path = Some(d.path().join("mods")),
+            _ => {}
+        }
+        start_scan(&mut m);
+        wait(&mut m);
+        assert!(m.error.is_some(), "{case}: premise");
+        let kept = m.report.as_ref().unwrap().plugins.is_some() && !m.plugins_unread;
+        seen.push((case, kept, m.store_untouched, m.store_settled()));
+    }
+    // Busy: another scan is changing the store.
+    let want = [
+        ("busy", true, false, false),
+        ("lock", true, true, true),
+        ("open", true, true, true),
+    ];
+    assert_eq!(seen, want);
 }
