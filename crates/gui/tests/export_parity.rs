@@ -6034,3 +6034,224 @@ fn round16_automatic_group_holds_the_saved_blocks_until_a_builtin_is_picked() {
     assert!(m.cm_block(WALL).unwrap().export);
     assert!(m.sets_doc.as_ref().unwrap().text().contains("# keep"));
 }
+
+const STONEWALL: &str = "architecture/stone/stonewall";
+const STONE_TARGET: &str = r#"
+schema_version=1
+name="Trial"
+based_on="cs"
+newest_format="bc6h"
+[[group]]
+id="stone"
+name="Stone"
+slots=[
+ {suffix="",type="diffuse",required=true},
+ {suffix="_n",type="normal"},
+ {suffix="_detailp",type="gray",required=true},
+ {suffix="_m",type="gray"}
+]
+"#;
+
+fn stone_window(dir: &Path, target: &str) -> AppModel {
+    let root = dir.join("textures");
+    for tail in ["", "_n"] {
+        let path = root.join(format!("{STONEWALL}{tail}.png"));
+        support::flat(&path);
+    }
+    image::RgbImage::from_fn(256, 256, |x, _| image::Rgb([(x / 2) as u8, 40, 40]))
+        .save(root.join(format!("{STONEWALL}_m.png")))
+        .unwrap();
+    std::fs::write(dir.join("Trial.toml"), target).unwrap();
+    crate::settings_tab::target_window(&root, dir)
+}
+
+#[test]
+fn group_transitions_stonewall_mask_follows_the_picked_group() {
+    use engine::config::Subtype;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = stone_window(d.path(), STONE_TARGET);
+    m.set_target_id("Trial".parse().unwrap());
+    idle_long(&mut m);
+    m.save().unwrap();
+    drop(m);
+    let mut m = crate::settings_tab::target_window(&d.path().join("textures"), d.path());
+    let key = format!("{STONEWALL}_m.png");
+    let ty = |m: &AppModel| m.item(&key).unwrap().job.as_ref().unwrap().profile.subtype;
+    assert_eq!(ty(&m), Subtype::Envmask);
+    m.set_shader(STONEWALL, Some("stone".parse().unwrap()));
+    idle_long(&mut m);
+    assert_eq!(
+        ty(&m),
+        Subtype::Gray,
+        "{}\n{}",
+        m.project.as_ref().unwrap().text(),
+        m.sets_doc.as_ref().unwrap().text()
+    );
+    m.undo();
+    matches_full_plan(&mut m, "undo");
+    assert_eq!(ty(&m), Subtype::Envmask);
+    m.redo();
+    matches_full_plan(&mut m, "redo");
+    assert_eq!(ty(&m), Subtype::Gray);
+}
+
+fn matches_full_plan(m: &mut AppModel, step: &str) {
+    use engine::api::CancelToken;
+    use engine::events::{Reporter, VecSink};
+    use engine::policy::ResolvedJob;
+    idle_long(m);
+    let mut req = m.request().unwrap();
+    req.plan_only = true;
+    req.command_targets = None;
+    let events = std::sync::Arc::new(VecSink::default());
+    let rep = Reporter::new(events.clone(), "fresh");
+    let session = engine::session::Session::new().unwrap();
+    let full = session.plan(req, &rep, &CancelToken::default()).unwrap();
+    let jobs = |jobs: Vec<&ResolvedJob>| {
+        let mut rows = jobs
+            .into_iter()
+            .map(|j| {
+                (
+                    j.input.clone(),
+                    j.profile.subtype,
+                    j.profile.format,
+                    j.output.clone(),
+                    j.warnings.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    };
+    assert!(!full.jobs.is_empty(), "{step}");
+    assert_eq!(
+        jobs(m.items.iter().filter_map(|i| i.job.as_ref()).collect()),
+        jobs(full.jobs.iter().collect()),
+        "{step}"
+    );
+    let view = sdc_gui::model::items::PlanView::build(
+        &full,
+        &events.take(),
+        &session,
+        m.root.as_deref().unwrap(),
+    );
+    let warnings = |sets: &[sdc_gui::model::items::SetItem]| {
+        sets.iter()
+            .map(|s| (s.key.clone(), s.warnings.clone()))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert_eq!(warnings(&m.sets), warnings(&view.sets), "{step}");
+}
+
+fn check_stone_slots(m: &AppModel, step: &str, expected: &[&str]) {
+    for (suffix, ty) in ["", "_n", "_m", "_detailp"].into_iter().zip(expected) {
+        let key = format!("{STONEWALL}{suffix}.png");
+        let job = m.item(&key).unwrap().job.as_ref().unwrap();
+        assert_eq!(
+            json!(job.profile.subtype),
+            json!(ty),
+            "{step}, {key}: {:?}\n{}",
+            job.provenance.get("subtype"),
+            m.project.as_ref().unwrap().text()
+        );
+    }
+}
+
+fn other_slots() -> String {
+    STONE_TARGET
+        .replace("diffuse", "gray")
+        .replace("normal", "diffuse")
+        + r#"
+[[group]]
+id="other"
+name="Other"
+slots=[
+ {suffix="",type="normal",required=true},
+ {suffix="_n",type="gray"},
+ {suffix="_m",type="diffuse"},
+ {suffix="_other",type="normal",required=true}
+]
+"#
+}
+
+#[test]
+fn group_transitions_picks_reload_and_leave_match_full_plans() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = stone_window(d.path(), &other_slots());
+    m.set_target_id("Trial".parse().unwrap());
+    matches_full_plan(&mut m, "mode");
+    check_stone_slots(&m, "mode", &["diffuse", "normal", "envmask"]);
+    for (pick, expected) in [
+        ("stone", ["gray", "diffuse", "gray"]),
+        ("other", ["normal", "gray", "diffuse"]),
+        ("envmap", ["diffuse", "normal", "envmask"]),
+        ("stone", ["gray", "diffuse", "gray"]),
+    ] {
+        m.set_shader(STONEWALL, Some(pick.parse().unwrap()));
+        matches_full_plan(&mut m, pick);
+        check_stone_slots(&m, pick, &expected);
+    }
+    let changed = other_slots().replace(
+        "suffix=\"_m\",type=\"gray\"",
+        "suffix=\"_M\",type=\"normal\"",
+    );
+    std::fs::write(d.path().join("Trial.toml"), changed).unwrap();
+    m.replan();
+    matches_full_plan(&mut m, "reload");
+    check_stone_slots(&m, "reload", &["gray", "diffuse", "normal"]);
+    m.set_shader(STONEWALL, None);
+    matches_full_plan(&mut m, "back to Auto");
+    check_stone_slots(&m, "back to Auto", &["diffuse", "normal", "envmask"]);
+}
+
+#[test]
+fn group_transitions_auto_after_discovery_edits_and_mode_match_full_plans() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = stone_window(d.path(), &other_slots());
+    m.set_target_id("Trial".parse().unwrap());
+    matches_full_plan(&mut m, "mode");
+    let detail = format!("{STONEWALL}_detailp.png");
+    support::flat(&d.path().join("textures").join(&detail));
+    m.replan();
+    let grouped = |m: &mut AppModel, step: &str| {
+        matches_full_plan(m, step);
+        let job = m.item(&detail).unwrap().job.as_ref().unwrap();
+        assert_eq!(
+            job.shader.as_ref().unwrap().provenance.to_string(),
+            "auto:group",
+            "{step}"
+        );
+        check_stone_slots(m, step, &["gray", "diffuse", "gray", "gray"]);
+    };
+    grouped(&mut m, "new file");
+    m.remove_member(STONEWALL, &detail).unwrap();
+    matches_full_plan(&mut m, "removed required member");
+    check_stone_slots(
+        &m,
+        "removed required member",
+        &["diffuse", "normal", "envmask"],
+    );
+    m.edit_docs("Add to set", None, true, |_, doc| {
+        doc.add_member(STONEWALL, &detail)
+    });
+    grouped(&mut m, "member added");
+    m.set_target(engine::config::Target::Cs);
+    matches_full_plan(&mut m, "cs");
+    check_stone_slots(&m, "cs", &["diffuse", "normal", "envmask"]);
+    m.set_target_id("Trial".parse().unwrap());
+    grouped(&mut m, "mode restored");
+}
+
+#[test]
+fn group_transitions_same_type_chosen_by_hand_is_not_automatic() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = stone_window(d.path(), &other_slots());
+    let key = format!("{STONEWALL}_m.png");
+    m.set_field(&key, "subtype", json!("envmask"));
+    idle_long(&mut m);
+    m.set_target_id("Trial".parse().unwrap());
+    idle_long(&mut m);
+    m.set_shader(STONEWALL, Some("stone".parse().unwrap()));
+    matches_full_plan(&mut m, "hand pick");
+    check_stone_slots(&m, "hand pick", &["gray", "diffuse", "envmask"]);
+}

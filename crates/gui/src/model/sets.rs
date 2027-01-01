@@ -2301,11 +2301,63 @@ fn drop_supplied_missing_maps(m: &AppModel, v: &mut SetView) {
         .retain(|w| !missing_map_slot(w).is_some_and(|n| bits & (1 << (n - 1)) != 0));
 }
 
+/// On leaving a group, recover both the ordinary role and its type for the
+/// shader's follow-up record. A mask may have been the group's Diffuse.
+pub(super) fn shader_member<'a>(
+    m: &AppModel,
+    v: &'a SetView,
+    slot: SlotKind,
+) -> Option<(&'a String, Subtype)> {
+    if !v.is_group() {
+        let SlotFill::Own { item } = v.slots.get(&slot)? else {
+            return None;
+        };
+        return Some((item, m.item(item)?.job.as_ref()?.profile.subtype));
+    }
+    let suffixes = v.members.iter().filter_map(|k| read_suffix(m, k)).collect();
+    v.members.iter().find_map(|key| {
+        let item = m.item(key)?;
+        let job = item.job.as_ref()?;
+        let st = if matches!(
+            job.provenance.get("subtype"),
+            Some(engine::presets::Provenance::Set)
+        ) {
+            suggested_type(m, key, read_suffix(m, key).as_deref(), &suffixes, false)?
+        } else {
+            // Keep explicit types and ordinary extra maps.
+            slot_of(item)?;
+            job.profile.subtype
+        };
+        (slot_kind(st) == Some(slot)).then_some((key, st))
+    })
+}
+
+fn suggested_type(
+    m: &AppModel,
+    key: &str,
+    suffix: Option<&str>,
+    set_suffixes: &std::collections::BTreeSet<String>,
+    advanced_skin: bool,
+) -> Option<Subtype> {
+    use engine::suggest::{suggest, SuggestContext};
+    suggest(&SuggestContext {
+        target: m.target,
+        suffix,
+        game_path: key,
+        set_suffixes,
+        alpha: engine::presets::AlphaContent::None,
+        is_float: false,
+        advanced_skin,
+        may_wait: false,
+    })
+    .first()
+    .map(|s| s.subtype)
+}
+
 /// Note RJ4: a missing-map warning goes when a file of the set that can't be read is that map by its name: the file's
 /// own row says what is wrong. Such a file has no job, so its type is what the engine suggests for its suffix, as for
 /// a kept DDS, and the engine's slot assignment says which map that fills.
 fn drop_unreadable_maps(m: &AppModel, v: &mut SetView) {
-    use engine::suggest::{suggest, SuggestContext};
     let Some(pick) = v.shader.as_ref().and_then(|p| p.shader.builtin()) else {
         return;
     };
@@ -2321,18 +2373,13 @@ fn drop_unreadable_maps(m: &AppModel, v: &mut SetView) {
     let maps: Vec<_> = unreadable
         .map(|key| {
             let suffix = read_suffix(m, key);
-            let subtype = suggest(&SuggestContext {
-                target: m.target,
-                suffix: suffix.as_deref(),
-                game_path: key,
-                set_suffixes: &set_suffixes,
-                alpha: engine::presets::AlphaContent::None,
-                is_float: false,
-                advanced_skin: pick == Shader::AdvancedSkin,
-                may_wait: false,
-            })
-            .first()
-            .map(|s| s.subtype);
+            let subtype = suggested_type(
+                m,
+                key,
+                suffix.as_deref(),
+                &set_suffixes,
+                pick == Shader::AdvancedSkin,
+            );
             engine::shader::MemberMap {
                 name: key.clone(),
                 suffix,
@@ -6665,9 +6712,6 @@ impl AppModel {
         });
     }
 
-    /// The members of set `set` whose entry of a shader pick (`auto_skin`), and whose claim in `auto_pbr`, no longer
-    /// counts, whatever slot the file fills now: `[files]` holds another type than the pick wrote, or one no automatic
-    /// step writes there. `pbr_albedo` is a PBR pick's alone, so its claim ends with that pick.
     /// Only a matching record proves the previous shader wrote a type. A matching
     /// suggestion alone could just as well be the modder's choice.
     fn release_shader_types(&self, set: &str) -> Vec<String> {
@@ -6683,12 +6727,17 @@ impl AppModel {
             .filter_map(|key| {
                 let st = self.own_type(key)?;
                 let recorded = previous.get(key).is_some_and(|r| r.now == st)
+                    || (!super::normal_follow::tangent(st)
+                        && d.recorded_type(key) == Some(st.id()))
                     || self.untouched_normal(key).is_some()
                     || (pbr.contains(key) && !stale.contains(key));
                 (recorded && safe(key)).then(|| key.clone())
             })
             .collect()
     }
+    /// The members of set `set` whose entry of a shader pick (`auto_skin`), and whose claim in `auto_pbr`, no longer
+    /// counts, whatever slot the file fills now: `[files]` holds another type than the pick wrote, or one no automatic
+    /// step writes there. `pbr_albedo` is a PBR pick's alone, so its claim ends with that pick.
     fn stale_claims(&self, set: &str) -> (Vec<String>, Vec<String>) {
         let (Some(v), Some(s)) = (self.view_of(set), self.sets_doc.as_ref()) else {
             return Default::default();
@@ -6759,9 +6808,13 @@ impl AppModel {
         // Note DW1: a pinned diffuse keeps the set from turning skin, so its `_f` stays `pbr_fuzz`.
         let locked = locked_items(self);
         // Its own one, also where a borrow shows another in the slot.
-        let diffuse = match own_fills(self, &v.members).remove(&SlotKind::Diffuse) {
-            Some(SlotFill::Own { item }) => Some(item),
-            _ => None,
+        let diffuse = if v.is_group() {
+            shader_member(self, v, SlotKind::Diffuse).map(|(k, _)| k.clone())
+        } else {
+            match own_fills(self, &v.members).remove(&SlotKind::Diffuse) {
+                Some(SlotFill::Own { item }) => Some(item),
+                _ => None,
+            }
         };
         let pinned = diffuse.as_ref().is_some_and(|k| locked.contains_key(k));
         let skin = shader == Some(Shader::AdvancedSkin) && self.target == Target::Cs && !pinned;
@@ -6901,23 +6954,13 @@ impl AppModel {
     ) -> Option<DiffuseFollow> {
         let views = views(self);
         let v = views.iter().find(|v| same_id(&v.id, set))?;
-        let diffuse;
-        let source = if v.is_group() {
-            diffuse = own_fills(self, &v.members);
-            diffuse.get(&SlotKind::Diffuse)
-        } else {
-            v.slots.get(&SlotKind::Diffuse)
-        };
-        let SlotFill::Own { item } = source? else {
-            return None;
-        };
+        let (item, resolved) = shader_member(self, v, SlotKind::Diffuse)?;
         if shader.is_some_and(|s| !s.is_available(self.target))
             || locked_items(self).contains_key(item)
             || self.goes_to_shared(item, "subtype")
         {
             return None;
         }
-        let resolved = self.item(item)?.job.as_ref()?.profile.subtype;
         let held = self.own_type(item);
         let sets = self.sets_doc.as_ref()?;
         let mut listed = sets.auto_skin().remove(item);

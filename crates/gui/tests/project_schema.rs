@@ -888,7 +888,10 @@ fn what_the_window_writes_validates() {
     s.set_auto_pbr(&["a.png".into()]);
     s.set_auto_data(&["a_n.png".into()]);
     s.set_auto_recipe("a_rfaos", true);
-    s.set_auto_normal(&BTreeMap::from([("a_n.png".into(), "normal".into())]));
+    s.set_recorded_types(&BTreeMap::from([
+        ("a_n.png".into(), "normal".into()),
+        ("a_m.png".into(), "envmask".into()),
+    ]));
     let shas = BTreeMap::from([("D:/out/a.json".to_string(), "00".to_string())]);
     for t in [
         HashTable::Pgp,

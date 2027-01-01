@@ -61,7 +61,7 @@ fn no_record(key: &str, item: &Item) -> bool {
     match key {
         "auto_pbr" | "auto_data" => !item.is_array(),
         LAST_SHA => !item.is_str(),
-        "auto_normal" | "auto_recipe" => !item.is_table_like(),
+        "auto_normal" | "auto_suggested" | "auto_recipe" => !item.is_table_like(),
         _ => (SKIN_KEYS.contains(&key) || HASH_KEYS.contains(&key)) && !item.is_table_like(),
     }
 }
@@ -76,7 +76,7 @@ fn with_unread(old: &Item, key: &str, v: Option<Value>) -> Option<Value> {
         let arr = list_beside(Some(old), &strings(new.as_ref()), no_text);
         return Some(Value::Array(arr));
     }
-    let words = matches!(key, "auto_normal" | "auto_recipe")
+    let words = matches!(key, "auto_normal" | "auto_suggested" | "auto_recipe")
         || (HASH_KEYS.contains(&key) && key != LAST_SHA);
     let Some(t) = old.as_table_like().filter(|_| words) else {
         return v;
@@ -240,6 +240,34 @@ fn cut_marked(doc: &toml_edit::DocumentMut, mark: &str) -> Option<toml_edit::Doc
 }
 
 /// A hash table as the document stores it (`None`: an empty table is removed).
+// Keep the normal follow list separate on disk (JS5). Both kinds of recorded
+// subtype must travel with the same file edits through Save, Undo and Redo.
+pub(crate) const TYPE_LISTS: [&str; 2] = ["auto_normal", "auto_suggested"];
+
+pub(crate) fn normal_word(word: &str) -> bool {
+    matches!(word, "normal" | "landscape_normal" | "pbr_normal")
+}
+
+fn type_values(
+    types: &BTreeMap<String, String>,
+) -> impl Iterator<Item = (&'static str, Option<Value>)> {
+    let mut tables = [toml_edit::InlineTable::new(), toml_edit::InlineTable::new()];
+    for (key, word) in types {
+        tables[usize::from(!normal_word(word))].insert(key, Value::from(word.as_str()));
+    }
+    TYPE_LISTS
+        .into_iter()
+        .zip(tables.map(|t| (!t.is_empty()).then_some(Value::InlineTable(t))))
+}
+
+fn put_types(doc: &mut toml_edit::DocumentMut, types: &BTreeMap<String, String>) -> bool {
+    let mut changed = false;
+    for (name, value) in type_values(types) {
+        changed |= put_project(doc, name, value);
+    }
+    changed
+}
+
 fn shas_value(shas: &BTreeMap<String, String>) -> Option<Value> {
     let mut t = toml_edit::InlineTable::new();
     for (k, v) in shas {
@@ -1172,7 +1200,7 @@ impl HeldLists {
         }
     }
 
-    /// `key` on `auto_normal` with `word`, or off it.
+    /// Update the recorded subtype of `key`, or remove it.
     pub(crate) fn put_normal(&mut self, key: &str, word: Option<String>) {
         self.normal_changed |= match word {
             Some(w) => self.normal.insert(key.to_string(), w.clone()) != Some(w),
@@ -1408,15 +1436,27 @@ thread_local! {
     pub(crate) static AUTO_NORMAL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Recorder tables counted by `list_writes`.
+#[cfg(feature = "test-hooks")]
+pub const LIST_KEYS: [&str; 7] = [
+    "auto_pbr",
+    "auto_skin",
+    "auto_type",
+    "auto_normal",
+    "auto_suggested",
+    "auto_data",
+    "auto_recipe",
+];
+
 #[cfg(feature = "test-hooks")]
 thread_local! {
     static ENTRY_PARSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static LIST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static LIST_WRITES: std::cell::Cell<[usize; 6]> = const { std::cell::Cell::new([0; 6]) };
+    static LIST_WRITES: std::cell::Cell<[usize; LIST_KEYS.len()]> = const { std::cell::Cell::new([0; LIST_KEYS.len()]) };
 }
 
 /// Tests (Note PB5): how many times this thread has read one of the whole lists of what Tessalith wrote (`auto_pbr`,
-/// `auto_skin`, `auto_normal`, `auto_data`, `auto_recipe`).
+/// `auto_skin`, `auto_normal`, `auto_suggested`, `auto_data`, `auto_recipe`).
 #[cfg(feature = "test-hooks")]
 pub fn list_reads() -> usize {
     LIST_READS.with(std::cell::Cell::get)
@@ -1433,10 +1473,9 @@ fn list_read() {
     LIST_READS.with(|c| c.set(c.get() + 1));
 }
 
-/// Tests (Note PB5): how many times this thread has written `auto_pbr`, `auto_skin`, `auto_type`, `auto_normal` and
-/// `auto_data`, then `auto_recipe` into a document, in this order.
+/// Tests (Note PB5): writes into a document on this thread, in `LIST_KEYS` order.
 #[cfg(feature = "test-hooks")]
-pub fn list_writes() -> [usize; 6] {
+pub fn list_writes() -> [usize; LIST_KEYS.len()] {
     LIST_WRITES.with(std::cell::Cell::get)
 }
 
@@ -1444,15 +1483,7 @@ pub fn list_writes() -> [usize; 6] {
 fn list_write(_key: &str) {
     #[cfg(feature = "test-hooks")]
     {
-        let lists = [
-            "auto_pbr",
-            "auto_skin",
-            "auto_type",
-            "auto_normal",
-            "auto_data",
-            "auto_recipe",
-        ];
-        if let Some(i) = lists.iter().position(|l| *l == _key) {
+        if let Some(i) = LIST_KEYS.iter().position(|l| *l == _key) {
             LIST_WRITES.with(|c| {
                 let mut n = c.get();
                 n[i] += 1;
@@ -1950,8 +1981,8 @@ impl SetsDoc {
             .saved_text()
             .parse()
             .expect("saved text is serialized TOML");
-        let listing = shas_value(&Self::normal_listing(&self.f.doc));
-        !put_project(&mut saved, "auto_normal", listing) || saved.to_string() != self.text()
+        let listing = Self::type_listing(&self.f.doc);
+        !put_types(&mut saved, &listing) || saved.to_string() != self.text()
     }
 
     pub fn user_dirty(&self) -> bool {
@@ -1998,7 +2029,7 @@ impl SetsDoc {
         }
         let mut lists = self.lists.take().unwrap_or_else(|| {
             let mut l = HeldLists {
-                normal: self.auto_normal(),
+                normal: self.recorded_types(),
                 skin: self.skin_tables(),
                 pbr: BTreeMap::new(),
                 pbr_at: HashMap::new(),
@@ -2055,7 +2086,7 @@ impl SetsDoc {
             self.set_project("auto_recipe", shas_value(&l.recipes));
         }
         if l.normal_changed {
-            self.set_project("auto_normal", shas_value(&l.normal));
+            self.set_recorded_types(&l.normal);
         }
     }
 
@@ -2937,58 +2968,77 @@ impl SetsDoc {
     /// (`normal`, `landscape_normal` or `pbr_normal`). A key whose `[files]` sub-type no longer equals it is the
     /// user's. `[project] auto_normal`.
     pub fn auto_normal(&self) -> BTreeMap<String, String> {
+        let mut types = self.recorded_types();
+        types.retain(|_, word| normal_word(word));
+        types
+    }
+
+    pub(crate) fn recorded_types(&self) -> BTreeMap<String, String> {
         #[cfg(test)]
         AUTO_NORMAL_READS.set(AUTO_NORMAL_READS.get() + 1);
         list_read();
         if let Some(l) = &self.lists {
             return l.normal.clone();
         }
-        Self::normal_listing(&self.f.doc)
+        Self::type_listing(&self.f.doc)
     }
 
     pub(crate) fn baseline(&self) -> &str {
         &self.f.baseline_text
     }
 
-    fn normal_listing(doc: &toml_edit::DocumentMut) -> BTreeMap<String, String> {
-        let t = doc.get("project").and_then(|p| p.get("auto_normal"));
-        t.and_then(Item::as_table_like)
-            .map(|t| {
-                t.iter()
-                    .filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string())))
-                    .collect()
-            })
-            .unwrap_or_default()
+    fn type_listing(doc: &toml_edit::DocumentMut) -> BTreeMap<String, String> {
+        TYPE_LISTS
+            .into_iter()
+            .filter_map(|name| doc.get("project")?.get(name)?.as_table_like())
+            .flat_map(|t| t.iter())
+            .filter_map(|(k, v)| Some((k.to_string(), v.as_str()?.to_string())))
+            .collect()
     }
 
-    /// The word listed under this exact key, including after a recorder write.
-    pub(crate) fn auto_normal_word(&self, key: &str) -> Option<&str> {
+    pub(crate) fn recorded_type(&self, key: &str) -> Option<&str> {
         if let Some(l) = &self.lists {
             return l.normal.get(key).map(String::as_str);
         }
-        self.f
-            .doc
-            .get("project")?
-            .get("auto_normal")?
-            .get(key)?
-            .as_str()
+        let project = self.f.doc.get("project")?;
+        TYPE_LISTS
+            .into_iter()
+            .find_map(|name| project.get(name)?.get(key)?.as_str())
     }
 
-    /// Keep even an empty table in place so recording under the new alias preserves the project order (TY3).
+    pub(crate) fn auto_normal_word(&self, key: &str) -> Option<&str> {
+        self.recorded_type(key).filter(|w| normal_word(w))
+    }
+
     pub(crate) fn unlist_normal(&mut self, key: &str) {
-        if self.read_only() || self.auto_normal_word(key).is_none() {
+        if self.read_only() || self.recorded_type(key).is_none() {
             return;
         }
         if let Some(l) = &mut self.lists {
             l.normal.remove(key);
         }
-        take_out(&mut self.f.doc, &["project", "auto_normal"], key);
+        for name in TYPE_LISTS {
+            take_out(&mut self.f.doc, &["project", name], key);
+        }
         self.f.touch();
+    }
+
+    /// Store the recorder's file types, keeping tangent normals in their existing table.
+    pub fn set_recorded_types(&mut self, keys: &BTreeMap<String, String>) {
+        if let Some(l) = &mut self.lists {
+            l.normal.clone_from(keys);
+            l.normal_changed = true;
+            return;
+        }
+        for (name, value) in type_values(keys) {
+            self.set_project(name, value);
+        }
     }
 
     pub fn set_auto_normal(&mut self, keys: &BTreeMap<String, String>) {
         if let Some(l) = &mut self.lists {
-            l.normal.clone_from(keys);
+            l.normal.retain(|_, word| !normal_word(word));
+            l.normal.extend(keys.clone());
             l.normal_changed = true;
             return;
         }
@@ -3006,7 +3056,7 @@ impl SetsDoc {
             return BTreeMap::new();
         };
         let mut removed = BTreeMap::new();
-        let mut listing = Self::normal_listing(&doc);
+        let mut listing = Self::type_listing(&doc);
         let project = std::cell::LazyCell::new(|| {
             snapshot_files.map(|files| {
                 crate::project::ProjectDoc::from_snapshot(files).expect("serialized project")
@@ -3028,7 +3078,7 @@ impl SetsDoc {
                 listing.insert(key.clone(), word.clone());
             }
         }
-        if put_project(&mut doc, "auto_normal", shas_value(&listing)) {
+        if put_types(&mut doc, &listing) {
             *text = doc.to_string();
         }
         removed
@@ -3061,7 +3111,7 @@ impl SetsDoc {
                 .expect("serialized files document")
         });
         let saved = std::cell::LazyCell::new(|| {
-            Self::normal_listing(&self.f.saved_text.parse().expect("serialized sets document"))
+            Self::type_listing(&self.f.saved_text.parse().expect("serialized sets document"))
         });
         // Undo may restore a listing the user has since claimed and saved.
         let mut restore = restore.clone();

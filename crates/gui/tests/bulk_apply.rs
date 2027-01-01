@@ -1126,7 +1126,7 @@ struct Work {
     key_walks: usize,
     list_reads: usize,
     /// Of each list (`sets_doc::list_writes`).
-    list_writes: [usize; 6],
+    list_writes: [usize; sdc_gui::sets_doc::LIST_KEYS.len()],
     config_parses: usize,
 }
 

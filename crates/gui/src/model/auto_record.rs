@@ -456,6 +456,12 @@ impl AppModel {
         let Some(doc) = self.project.as_ref().filter(|p| !p.read_only()) else {
             return false;
         };
+        // A target can be picked after the first plan has recorded file types under cs.
+        // Keep the actual writes whenever the Mode menu offers shader groups.
+        let groups = self
+            .modes()
+            .iter()
+            .any(|mode| !mode.rules.groups.is_empty());
         // R5: after a presets save, an untouched sub-type follows the new pick (`presets_saved`). Taken only once the
         // recording can write, so a blocked recording keeps it for the next one.
         let retype = std::mem::take(&mut self.history.retype_untouched);
@@ -486,6 +492,33 @@ impl AppModel {
             sets.map(|s| s.auto_data().into_iter().collect::<HashSet<_>>())
                 .unwrap_or_default()
         });
+        // A slot can appear without a Shader edit (discovery, a Mode or target
+        // change, or a membership edit). Use the assignments of the landed plan.
+        if let Some(d) = sets.filter(|_| self.has_shader_groups()) {
+            for set in &self.sets {
+                let Some(slots) = &set.group_slots else {
+                    continue;
+                };
+                for key in &set.members {
+                    let Some(word) = d.recorded_type(key) else {
+                        continue;
+                    };
+                    if !self.item(key).is_some_and(|i| slots.contains_key(&i.input))
+                        || (crate::sets_doc::normal_word(word)
+                            && self.untouched_normal(key).is_none())
+                    {
+                        continue;
+                    }
+                    let Some(held) = tables.subtype(key).filter(|v| v.as_str() == Some(word))
+                    else {
+                        continue;
+                    };
+                    if safe(key) {
+                        writes.push(doc.auto_write(key, "subtype", json!(null), Some(held)));
+                    }
+                }
+            }
+        }
         // Note JS5 (N-17, G1): an untouched normal follows its set's settled pick into PBR, in this step and its row.
         // A deliberate Undo of a follow stays undone until a shader pick releases the marker.
         let mut follows = Vec::new();
@@ -517,7 +550,7 @@ impl AppModel {
                 }
                 // The same free slot can promote a first recording or follow an already listed subtype.
                 into_pbr.insert(k.clone());
-                let Some(word) = listing.get_or_init(|| s.auto_normal()).get(k) else {
+                let Some(word) = listing.get_or_init(|| s.recorded_types()).get(k) else {
                     continue;
                 };
                 let Some(held) = tables
@@ -608,7 +641,9 @@ impl AppModel {
         let Some(sets) = self.sets_doc.as_mut() else {
             return false;
         };
-        let mut listing = listing.into_inner().unwrap_or_else(|| sets.auto_normal());
+        let mut listing = listing
+            .into_inner()
+            .unwrap_or_else(|| sets.recorded_types());
         let old_listing = listing.clone();
         let revs = (p.rev(), sets.rev());
         // Only promote when the listing took, including in a parseable document with a scalar project.
@@ -617,7 +652,7 @@ impl AppModel {
             for &idx in &promote {
                 listing.insert(writes[idx].key.clone(), "pbr_normal".into());
             }
-            sets.set_auto_normal(&listing);
+            sets.set_recorded_types(&listing);
             for idx in promote {
                 let w = &mut writes[idx];
                 if sets.auto_normal_word(&w.key) == Some("pbr_normal") {
@@ -647,7 +682,9 @@ impl AppModel {
             .filter(|w| w.field != "alpha.threshold")
             .map(|w| {
                 let name = file_name(&w.key);
-                let line = if w.field == "subtype" {
+                let line = if w.value.is_null() {
+                    format!("{name}: use the type from the shader group")
+                } else if w.field == "subtype" {
                     match &w.only_if {
                         Some(old) => {
                             format!("{name}: {} → {}", show_type(old), show_type(&w.value))
@@ -672,6 +709,7 @@ impl AppModel {
             &writes,
             &followed,
             &promoted,
+            groups,
         );
         let joins_user = join.is_some() && !joins_switch;
         if joins_user {
@@ -682,7 +720,7 @@ impl AppModel {
             let allowed = super::normal_follow::allowed_writes(&writes, &baseline_protected);
             p.touch_auto(&writes, allowed.as_deref().unwrap_or(&writes));
         }
-        super::normal_follow::list_normals(p, sets, &mut listing, &writes);
+        super::normal_follow::list_types(p, sets, &mut listing, &writes, groups);
         let listing_changed = sets.rev() != revs.1 && old_listing != listing;
         let mut baseline_pruned = if listing_changed && !joins_user {
             let allowed =
@@ -702,7 +740,7 @@ impl AppModel {
             let lists = old_listing != *prior
                 && replay
                     .iter()
-                    .any(|w| super::normal_follow::listed_write(w).is_some());
+                    .any(|w| super::normal_follow::listed_write(w, groups));
             if lists {
                 self.history
                     .apply_auto_in(replay, &cubes, |state, new, skipped, absent, apply| {
@@ -717,6 +755,7 @@ impl AppModel {
                                     replay,
                                     &followed,
                                     &promoted,
+                                    groups,
                                 )
                             };
                         if let Some(mut writes) =
