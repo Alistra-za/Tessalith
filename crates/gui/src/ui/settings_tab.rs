@@ -165,8 +165,11 @@ fn mode_row(ui: &mut egui::Ui, model: &AppModel) -> Option<TargetId> {
     ui.horizontal(|ui| {
         row_label(ui, "Mode");
         ui.add_enabled_ui(off.is_none(), |ui| {
+            // Clear of the tab's floating scroll bar, as the export folder's Open.
+            let s = &ui.spacing().scroll;
+            let bar = s.bar_width + s.bar_outer_margin;
             let r = egui::ComboBox::from_id_salt("mode")
-                .width(ui.available_width().min(290.0))
+                .width((ui.available_width() - bar).clamp(0.0, 290.0))
                 .truncate()
                 .selected_text(model.mode_label())
                 .show_ui_036(ui, |ui| {
