@@ -1065,7 +1065,9 @@ fn a_scan_reads_the_load_order_once() {
     assert!(list.is_dir(), "premise: the step was seen");
     assert_eq!(r.plugins.unwrap().n, 6);
     assert!(!store.plugins_unread().unwrap());
-    let kept = "SELECT (SELECT count(*) FROM rec WHERE edid = 'CcStat')
+    let kept = "SELECT (SELECT count(*) FROM model_ref m
+           JOIN rec_winner w ON w.formid = m.formid AND w.plugin_id = m.plugin_id
+           JOIN path p ON p.id = m.path_id WHERE p.p = 'meshes/cc.nif')
         + (SELECT count(*) FROM nif_winner w JOIN path p ON p.id = w.path_id
            JOIN nif_copy c ON c.id = w.copy_id JOIN origin o ON o.id = c.origin_id
            WHERE p.p = 'meshes/cc.nif' AND o.kind = ?1)";
@@ -1126,8 +1128,19 @@ fn an_unreadable_skyrim_ini_matters_only_when_the_custom_one_lacks_a_list() {
         put(r, "inis/skyrimcustom.ini", custom.as_bytes());
         active_bsas_with(&inst, &loose, Some(&inis))
     };
-    let both = "[Archive]\nsResourceArchiveList=\nsResourceArchiveList2=A.bsa\n";
-    assert!(read(both).is_ok(), "{:?}", read(both).err());
+    put(r, "Game/Data/X.bsa", b"");
+    put(r, "Game/Data/Y.bsa", b"");
+    let listed = |custom: &str| -> Vec<String> {
+        let (bsas, ..) = read(custom).unwrap();
+        let mut v: Vec<String> = bsas
+            .iter()
+            .map(|b| b.path.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    let both = "[Archive]\nsResourceArchiveList=\nsResourceArchiveList2=X.bsa\n";
+    assert_eq!(listed(both), ["X.bsa"]);
     for one in ["sResourceArchiveList", "sResourceArchiveList2"] {
         let e = read(&format!("[Archive]\n{one}=A.bsa\n")).err();
         assert!(
@@ -1136,4 +1149,11 @@ fn an_unreadable_skyrim_ini_matters_only_when_the_custom_one_lacks_a_list() {
             "{one}: {e:?}"
         );
     }
+    fs::remove_dir(inis.join("skyrim.ini")).unwrap();
+    put(
+        r,
+        "inis/skyrim.ini",
+        b"[Archive]\nsResourceArchiveList=Y.bsa\n",
+    );
+    assert_eq!(listed(""), ["Y.bsa"]);
 }

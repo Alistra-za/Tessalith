@@ -596,20 +596,20 @@ fn the_sun_fit_follows_every_change_of_a_pose() {
         ]
     };
     // The bone is where the points are; the world place is nowhere near.
-    let up = |z: f32| {
+    let up = |world: f32, z: f32| {
         [Place {
             id: ShapeId(0),
-            world: there(z + 300.0),
+            world: there(world),
             hidden: false,
             bones: Some(std::sync::Arc::new(vec![there(z)])),
         }]
     };
     let rest = fit(&[]);
-    // The second pose is the first again: its bounds are not taken twice.
+    // The second pose is the first again: its bounds are not taken twice. The third moves the bone alone.
     for (places, z, taken) in [
-        (up(50.0), 50.0, 1),
-        (up(50.0), 50.0, 0),
-        (up(-20.0), -20.0, 1),
+        (up(350.0, 50.0), 50.0, 1),
+        (up(350.0, 50.0), 50.0, 0),
+        (up(350.0, -20.0), -20.0, 1),
     ] {
         let before = bounds_taken();
         let (c, radius) = fit(&places);
