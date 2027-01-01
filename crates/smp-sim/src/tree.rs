@@ -377,7 +377,12 @@ impl Tree {
         met: &mut dyn FnMut(&mut Tree, u32, &str, usize),
     ) -> Result<(), String> {
         let mut todo = vec![(block, parent)];
+        let mut been = std::collections::HashSet::new();
         while let Some((block, parent)) = todo.pop() {
+            // Met twice, it would be copied without end.
+            if !been.insert(block) {
+                return Err("its nodes form a ring".into());
+            }
             let at = self.nodes.len();
             let name = f.name(block);
             self.nodes.push(Node {
