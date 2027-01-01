@@ -3700,7 +3700,7 @@ fn block_count(b: &[u8]) -> u32 {
 }
 
 /// A new `Content::Parsed` key: every load of edited bytes is a new load (R10).
-fn next_key() -> u64 {
+pub(super) fn next_key() -> u64 {
     static KEY: AtomicU64 = AtomicU64::new(1);
     KEY.fetch_add(1, Ordering::Relaxed)
 }
@@ -4050,6 +4050,9 @@ impl MeshesModel {
                     .and_then(|c| c.session)
                     .is_some_and(|old| e.take_over(&old, self.move_asides_frozen));
                 self.edit = Some(e);
+                // An LE edit puts nothing else in the view.
+                #[cfg(feature = "physics")]
+                self.close_physics();
                 if self.move_asides_frozen && !same {
                     self.freeze_session(&row.path); // Review is open: its row names the backups at once
                 }
@@ -4066,6 +4069,8 @@ impl MeshesModel {
                 self.edit_checks();
             }
             Err(e) => {
+                #[cfg(feature = "physics")]
+                self.close_physics();
                 // A previous session's Parsed preview would no longer match the error.
                 if !self.v3.is_mesh() {
                     self.load_shapes();

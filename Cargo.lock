@@ -3254,6 +3254,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "skrifa",
+ "smp-sim",
  "tempfile",
  "toml",
  "toml_edit",
@@ -3510,6 +3511,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dd538fb6910ac1099850255cf94a94df6551fbdd602454387d0adb2d1ca6dead"
 dependencies = [
  "serde",
+]
+
+[[package]]
+name = "smp-sim"
+version = "3.8.0"
+dependencies = [
+ "cc",
+ "hex",
+ "nif",
+ "roxmltree",
+ "sha2",
 ]
 
 [[package]]

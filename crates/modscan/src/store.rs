@@ -2062,6 +2062,22 @@ impl Store {
         Ok(v)
     }
 
+    /// The mod folders (game Data and Overwrite too) and the archives of the latest run, each with the one that wins
+    /// first. An archive that the scan couldn't open isn't among them.
+    pub fn load_order(&self) -> Result<(Vec<PathBuf>, Vec<PathBuf>), ScanError> {
+        let sql = "SELECT kind, root FROM origin WHERE enabled = 1 ORDER BY priority DESC";
+        let mut st = self.conn.prepare(sql)?;
+        let (mut folders, mut archives) = (vec![], vec![]);
+        for row in st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (kind, root): (i32, String) = row?;
+            match kind {
+                KIND_BSA => archives.push(root.into()),
+                _ => folders.push(root.into()),
+            }
+        }
+        Ok((folders, archives))
+    }
+
     /// The game-winning copy (`nif_winner`) of the path of copy `copy_id`, `None` when the copy or a winner is
     /// missing (Note IU).
     pub fn winner_copy_of(&self, copy_id: i64) -> Result<Option<i64>, ScanError> {

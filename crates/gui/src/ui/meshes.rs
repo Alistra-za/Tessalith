@@ -96,6 +96,8 @@ mod edit_ctrl;
 mod edit_extra;
 mod edit_fields;
 mod edit_panel;
+#[cfg(feature = "physics")]
+mod physics;
 #[cfg(feature = "test-hooks")]
 pub use edit_panel::{draft_text_builds, layout_rects, writes_builds, EditPanelRects};
 mod skin_preview;
@@ -1133,6 +1135,8 @@ fn chips_cell(ui: &mut egui::Ui, m: &MeshesModel, n: &NifRow, origin: &str) {
 }
 
 fn detail(ui: &mut egui::Ui, m: &mut MeshesModel) {
+    #[cfg(feature = "physics")]
+    m.end_stale_physics();
     let row = m.selected_row().cloned();
     if row.is_none() && m.edit.is_none() && m.shapes.is_empty() {
         ui.centered_and_justified(|ui| ui.label("Select a NIF."));
@@ -1176,6 +1180,8 @@ fn detail(ui: &mut egui::Ui, m: &mut MeshesModel) {
     } else {
         ui.skip_ahead_auto_ids(1);
     }
+    #[cfg(feature = "physics")]
+    physics::panel(ui, m);
     // One step per frame: a discarded first pass must not advance the clock twice.
     let dt = if ui.ctx().current_pass_index() == 0 {
         ui.input(|i| i.stable_dt)
@@ -1183,6 +1189,8 @@ fn detail(ui: &mut egui::Ui, m: &mut MeshesModel) {
         0.0
     };
     m.tick_anim(dt);
+    #[cfg(feature = "physics")]
+    m.tick_physics(dt);
     m.v3.solo = m.edit.as_ref().is_some_and(|e| e.solo);
     let image = super::viewport3d::show(ui, &mut m.v3);
     // Note GH9 (Q1): a plain right-click on the frame while a NIF edit is open. egui opens a context menu only on a
@@ -1206,6 +1214,8 @@ fn head_cap(ui: &egui::Ui, anim: bool) -> f32 {
     let h = |id: &str| super::panel_ids::panel_rect(ui.ctx(), id).map_or(0.0, |r| r.height());
     let around =
         h("meshes-3d-bar") + h("meshes-3d-details") + if anim { h("meshes-3d-anim") } else { 0.0 };
+    #[cfg(feature = "physics")]
+    let around = around + h(physics::PANEL);
     (ui.available_height() - PREVIEW_MIN_H - around - ui.spacing().item_spacing.y).max(HEAD_MIN_H)
 }
 

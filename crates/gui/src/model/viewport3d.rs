@@ -159,6 +159,22 @@ pub struct MeshSpec {
     pub txst: BTreeMap<ShapeId, Vec<String>>,
 }
 
+impl MeshSpec {
+    /// The mesh in `nif`, this one's bytes, as the view shows it.
+    pub fn parse(&self, nif: &[u8]) -> ParsedNif {
+        let mut p = render3d::parse(nif);
+        p.head_part = self.head_part;
+        for s in &mut p.shapes {
+            if let Some(t) = self.txst.get(&s.id) {
+                // shortcut: only the slots change, not the TXST's DNAM flags or decal data; apply those if a
+                // preview mismatch is traced to them.
+                s.material.slots = t.iter().map(|t| nif::path::canon_texture_str(t)).collect();
+            }
+        }
+        p
+    }
+}
+
 /// One shape's Advanced Skin card picks (Note GN): the renderer's preview and where each picked key is read (added
 /// to the content's texture map when the preview is applied).
 #[derive(Debug, Clone, PartialEq)]
@@ -1421,6 +1437,13 @@ impl Viewport3d {
 
     /// The render thread, once a load of the current `Parsed`/`Builtin` content has been sent: the guard of every
     /// edit that follows a load.
+    /// Whether the current content is drawn. With a kept view the old report and picture stand until then, also while its
+    /// shaders are compiled.
+    #[cfg(feature = "physics")]
+    pub(super) fn has_loaded(&self) -> bool {
+        self.loaded.is_some() && !self.held_frame
+    }
+
     fn content_thread(&self) -> Option<Sender<V3Cmd>> {
         if !matches!(
             self.content,
@@ -2373,19 +2396,7 @@ fn load(r: &mut Renderer, c: &Content, edits: &BTreeMap<ShapeId, MaterialState>)
     let textures = resolver(c.textures(), &bsas, &errors);
     let mut rep = match c {
         Content::Mesh(spec) => match read_source(&spec.nif, &bsas) {
-            Ok(nif) => {
-                let mut p = render3d::parse(&nif);
-                p.head_part = spec.head_part;
-                for s in &mut p.shapes {
-                    if let Some(t) = spec.txst.get(&s.id) {
-                        // shortcut: only the slots change, not the TXST's DNAM flags or decal data; apply those if a
-                        // preview mismatch is traced to them.
-                        s.material.slots =
-                            t.iter().map(|t| nif::path::canon_texture_str(t)).collect();
-                    }
-                }
-                r.load_parsed_sync(&p, &textures)
-            }
+            Ok(nif) => r.load_parsed_sync(&spec.parse(&nif), &textures),
             Err(e) => {
                 // Note IW6: empty the renderer, or its reply carries the previous mesh's shapes and bounds.
                 r.load_parsed_sync(&render3d::ParsedNif::default(), &textures);

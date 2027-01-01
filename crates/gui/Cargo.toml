@@ -111,6 +111,7 @@ nif = { path = "../nif", features = ["serde"] }
 render3d = { path = "../render3d" }
 vfs = { path = "../vfs" }
 pgpsim = { path = "../pgpsim" }
+smp-sim = { path = "../smp-sim", optional = true }
 # F3b: find/replace patterns in the rename dialog (linear time, no look-around).
 regex = "1"
 # Item 22: source image sizes from the file header only.
@@ -126,6 +127,9 @@ windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Grap
 # build; the dev-dependency below turns it on for `cargo test` and `--all-targets` (resolver 2 keeps dev-dependency
 # features out of `cargo build`). The engine does the same. The engine hooks include the AVX2 cap and publish hooks (Note LY).
 test-hooks = ["render3d/test-hooks", "modscan/test-hooks", "engine/test-hooks", "vfs/fault-inject"]
+# Hair and cloth in motion in the Meshes view (Note QF). It compiles C++ for AVX2. Not in a release, and in no
+# dev-dependency: a workspace test run would compile it too.
+physics = ["dep:smp-sim", "smp-sim/native"]
 
 [dev-dependencies]
 sdc-gui = { path = ".", features = ["test-hooks"] }

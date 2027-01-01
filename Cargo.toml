@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/encoders-sys", "crates/engine", "crates/cli", "crates/gui", "crates/nif", "crates/vfs", "crates/modscan", "crates/render3d", "crates/pgpsim", "crates/esp", "crates/texcore", "crates/bcenc", "crates/lz4f", "crates/bcrdo", "crates/rrefine"]
+members = ["crates/encoders-sys", "crates/engine", "crates/cli", "crates/gui", "crates/nif", "crates/vfs", "crates/modscan", "crates/render3d", "crates/pgpsim", "crates/esp", "crates/texcore", "crates/bcenc", "crates/lz4f", "crates/bcrdo", "crates/rrefine", "crates/smp-sim"]
 
 [workspace.package]
 version = "3.8.0"
