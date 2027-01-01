@@ -311,7 +311,7 @@ fn a_trailing_xxxx_is_an_incomplete_subrecord_and_keeps_earlier_facts() {
     );
 }
 
-/// Note GJ7: CELL groups are skipped by size, unread; of a WRLD group only the worldspace records are read (their
+/// Note GJ7 / QK: of a CELL group only the cells in block groups are read, their reference groups skipped; of a WRLD group only the worldspace records are read (their
 /// cloud model), and its children (cells, references) are skipped by size like any nested group.
 #[test]
 fn cells_and_world_children_are_skipped_unread() {

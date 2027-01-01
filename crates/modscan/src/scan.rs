@@ -1,6 +1,6 @@
 //! Scan orchestrator (plan 02 §2/§6, 05 §5): walk origins, parse NIFs, store shapes, resolve game and source
 //! winners, link PGPatcher-derived copies to their sources.
-use crate::archives::{active_bsas, ActiveBsa};
+use crate::archives::{active_bsas, ActiveBsa, ActivePlugin};
 use crate::mo2::{loose_origins, Instance, LooseOrigin, OriginKind};
 use crate::pgp::{self, Diff, Signature};
 use crate::resolve::{winner_indices, Copy, OriginRef};
@@ -183,6 +183,25 @@ mod corrupt_tests {
     }
 }
 
+/// One note per plugin of the left-out folder that the profile has active.
+fn left_out_plugins(dir: &std::path::Path, order: &[ActivePlugin]) -> Vec<String> {
+    let folder = LooseOrigin {
+        kind: OriginKind::Mod,
+        name: String::new(),
+        root: dir.to_path_buf(),
+        priority: 0,
+    };
+    let there = crate::plugins::plugin_files(&[folder]);
+    order
+        .iter()
+        .filter_map(|p| there.get(&p.name))
+        .map(|(_, name)| {
+            let dir = dir.display();
+            format!("{name} is active in the profile, but {dir} is left out of this scan")
+        })
+        .collect()
+}
+
 /// The scan itself; `run` adds `Store::end_scan` on every outcome.
 fn scan_body(
     src: &Source,
@@ -207,6 +226,9 @@ fn scan_body(
             report.missing_mods = missing;
             let (b, notes, order) = active_bsas(inst, &l).map_err(|e| not_started(e.into()))?;
             report.notes = notes;
+            if let Some(dir) = &inst.leave_out {
+                report.notes.extend(left_out_plugins(dir, &order));
+            }
             (l, b, order)
         }
         // An unplugged drive must not read as an empty folder, which would drop its cached rows.

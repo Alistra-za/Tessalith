@@ -1212,6 +1212,7 @@ pub fn scan_db_with(dir: &Path, slots: &[&str], le_mesh: bool) -> PathBuf {
         shapes: vec![lighting_shape(3, "Rock", slots)],
         problems: vec![],
         index3d: Default::default(),
+        textures: vec![],
     };
     let path = "meshes/landscape/rocks/rock01.nif";
     let id = s

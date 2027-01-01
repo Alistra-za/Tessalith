@@ -58,6 +58,17 @@ pub struct Payload {
     pub mato_flags: Option<u32>,
     /// ARMA skin textures (Note GO4): NAM0 (male) and NAM1 (female) TXST local FormIDs, 0 = none.
     pub skin_txst: [u32; 2],
+    /// Textures the record names itself, TXST slots aside: (subrecord, canonical path). EFSH `ICON` fill, `ICO2`
+    /// particle, `NAM7` holes, `NAM8`/`NAM9` membrane and particle palette; WTHR `?0TX`/`ANAM`..`DNAM` cloud layers;
+    /// CLMT `FNAM` sun, `GNAM` sun glare; WATR `NAM2`..`NAM5`, `NNAM`; RACE `TINT`; LENS `FNAM`; WRLD `TNAM`, `UNAM`;
+    /// WRLD and CELL `XWEM`; MATO `DNAM` property strings; `ICON`/`MICO`/`ICO2` anywhere, unless under
+    /// `textures/interface/`.
+    pub textures: Vec<([u8; 4], String)>,
+    /// Records this one names: (subrecord, local FormID). ARMO `MODL` → ARMA; TXSTs by ARMA `NAM0`/`NAM1`, HDPT
+    /// `TNAM`, NPC_ `FTST`, LTEX `TNAM`.
+    pub links: Vec<([u8; 4], u32)>,
+    /// HDPT `PNAM`, the part type.
+    pub part_type: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]

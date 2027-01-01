@@ -8,7 +8,9 @@ use nif::path::{canon_model, canon_texture, is_lod_path};
 /// `wbGenericModel` (MODL + MODS alternate textures; xEdit dev-4.1.6 `wbDefinitionsTES5.pas`: TACT, ANIO, CLMT, IDLM,
 /// PROJ, HAZD, EXPL, ADDN, CAMS, ARTO, MATO, LVLN, APPA, SCOL, BPTD). WRLD: only the worldspace records themselves;
 /// their children groups (cells, references) are skipped by size like any nested group (Note GJ7).
-const WANTED: [[u8; 4]; 42] = [
+const WANTED: [[u8; 4]; 51] = [
+    // Read for the textures they name, or the TXST they use; no model.
+    *b"LTEX", *b"NPC_", *b"EFSH", *b"WATR", *b"LENS", *b"SPGD", *b"REGN", *b"EYES", *b"CELL",
     *b"TXST", *b"STAT", *b"MSTT", *b"ACTI", *b"FURN", *b"DOOR", *b"CONT", *b"LIGH", *b"MISC",
     *b"TREE", *b"FLOR", *b"GRAS", *b"ARMA", *b"ARMO", *b"WEAP", *b"AMMO", *b"BOOK", *b"INGR",
     *b"ALCH", *b"KEYM", *b"SLGM", *b"SCRL", *b"HDPT", *b"RACE", *b"WTHR", *b"IPCT", *b"WRLD",
@@ -52,9 +54,14 @@ pub(crate) fn read(rec: &mut Rec, data: &[u8], room: &mut Room) -> Result<(), us
             *edid = room.keep(zstring(d));
             return;
         }
+        link(p, &kind, &sig, d, room);
+        if &kind != b"TXST" {
+            record_textures(p, &kind, &sig, d, room);
+        }
         match &kind {
             b"TXST" => txst(p, &sig, d, room),
             b"RACE" => race(p, &sig, d, room),
+            b"HDPT" if &sig == b"PNAM" && d.len() >= 4 => p.part_type = Some(u32_at(d, 0)),
             b"MATO" if &sig == b"DATA" => {
                 p.mato_flags = (d.len() >= mato::DATA_LEN).then(|| u32_at(d, mato::FLAGS_AT))
             }
@@ -93,6 +100,64 @@ fn txst(p: &mut Payload, sig: &[u8; 4], d: &[u8], room: &mut Room) {
         b"DODT" => t.decal = true,
         b"DNAM" if d.len() >= 2 => t.flags = u16::from_le_bytes([d[0], d[1]]),
         _ => {}
+    }
+}
+
+/// xEdit `wbArmorAddon`/`wbHeadPart`/`wbNPC_`/`wbLandscapeTexture`: the FormIDs in [`Payload::links`].
+fn link(p: &mut Payload, kind: &[u8; 4], sig: &[u8; 4], d: &[u8], room: &mut Room) {
+    let wanted = matches!(
+        (kind, sig),
+        (b"ARMO", b"MODL")
+            | (b"ARMA", b"NAM0" | b"NAM1")
+            | (b"HDPT" | b"LTEX", b"TNAM")
+            | (b"NPC_", b"FTST")
+    );
+    if wanted && d.len() >= 4 && u32_at(d, 0) != 0 && room.take() {
+        p.links.push((*sig, u32_at(d, 0)));
+    }
+}
+
+/// The subrecords of [`Payload::textures`], from a count over the vanilla masters and a large modlist (NB-28 A4).
+fn record_textures(p: &mut Payload, kind: &[u8; 4], sig: &[u8; 4], d: &[u8], room: &mut Room) {
+    let icon = matches!(sig, b"ICON" | b"MICO" | b"ICO2");
+    let named = icon
+        || match kind {
+            b"EFSH" => matches!(sig, b"NAM7" | b"NAM8" | b"NAM9"),
+            b"WTHR" => sig[1..] == *b"0TX" || matches!(sig, b"ANAM" | b"BNAM" | b"CNAM" | b"DNAM"),
+            b"CLMT" => matches!(sig, b"FNAM" | b"GNAM"),
+            b"WATR" => matches!(sig, b"NAM2" | b"NAM3" | b"NAM4" | b"NAM5" | b"NNAM"),
+            b"RACE" => sig == b"TINT",
+            b"LENS" => sig == b"FNAM",
+            b"WRLD" => matches!(sig, b"TNAM" | b"UNAM" | b"XWEM"),
+            b"CELL" => sig == b"XWEM",
+            b"MATO" => sig == b"DNAM",
+            _ => false,
+        };
+    if !named {
+        return;
+    }
+    // MATO property data is binary with length-prefixed strings; the length's upper bytes are NULs, so the string
+    // starts after the last control byte before its `.dds`.
+    let found: Vec<&[u8]> = if kind == b"MATO" {
+        let ends = (4..=d.len()).filter(|&e| d[e - 4..e].eq_ignore_ascii_case(b".dds"));
+        ends.map(|e| {
+            let start = d[..e].iter().rposition(|&c| c < 32).map_or(0, |i| i + 1);
+            &d[start..e]
+        })
+        .collect()
+    } else {
+        vec![until_nul(d)]
+    };
+    for raw in found {
+        let Some(path) = tex_path(raw).filter(|t| t.ends_with(".dds")) else {
+            continue;
+        };
+        if icon && path.starts_with("textures/interface/") {
+            continue;
+        }
+        if let Some(path) = room.keep(Some(path)).filter(|_| room.take()) {
+            p.textures.push((*sig, path));
+        }
     }
 }
 

@@ -11,6 +11,20 @@ pub struct Instance {
     pub overwrite: PathBuf,
     pub profiles: PathBuf,
     pub profile: String,
+    /// A mod folder (or overwrite) that scans and readers of this instance take as not there: its loose files, its
+    /// archives and its plugins. A program leaves out its own output here. `None` from [`Instance::load`].
+    pub leave_out: Option<PathBuf>,
+}
+
+impl Instance {
+    /// Whether `root` is the left-out folder, however either path is written. A folder that can't be found is not.
+    fn leaves_out(&self, root: &Path) -> bool {
+        let found = |p: &Path| std::fs::canonicalize(p).ok();
+        self.leave_out
+            .as_deref()
+            .and_then(found)
+            .is_some_and(|out| found(root) == Some(out))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,6 +90,7 @@ impl Instance {
             ),
             profiles,
             profile,
+            leave_out: None,
         })
     }
 }
@@ -102,7 +117,9 @@ pub fn loose_origins(inst: &Instance) -> Result<(Vec<LooseOrigin>, Vec<String>),
             (Some(std::path::Component::Normal(_)), None)
         );
         if plain && root.is_dir() {
-            enabled.push((name.to_string(), root));
+            if !inst.leaves_out(&root) {
+                enabled.push((name.to_string(), root));
+            }
         } else {
             missing.push(name.to_string());
         }
@@ -121,12 +138,14 @@ pub fn loose_origins(inst: &Instance) -> Result<(Vec<LooseOrigin>, Vec<String>),
             priority: i as i32,
         });
     }
-    out.push(LooseOrigin {
-        kind: OriginKind::Overwrite,
-        name: "overwrite".into(),
-        root: inst.overwrite.clone(),
-        priority: i32::MAX,
-    });
+    if !inst.leaves_out(&inst.overwrite) {
+        out.push(LooseOrigin {
+            kind: OriginKind::Overwrite,
+            name: "overwrite".into(),
+            root: inst.overwrite.clone(),
+            priority: i32::MAX,
+        });
+    }
     Ok((out, missing))
 }
 

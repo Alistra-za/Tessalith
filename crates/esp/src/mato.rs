@@ -34,7 +34,7 @@ pub fn mato_data(plugin: &[u8], edid: &str) -> Option<MatoData> {
     top_groups(plugin, from, |g| match g {
         Err(_) => bad = true,
         Ok(g) if g.top && &g.label == b"MATO" => {
-            group_records(plugin, g.start, g.end, 0, true, &mut |r| match r {
+            group_records(plugin, g.start, g.end, 0, |_| true, &mut |r| match r {
                 Err(_) => bad = true,
                 Ok((p, rend)) if &sig_at(plugin, p) == b"MATO" => {
                     match record_data(plugin, p, rend) {

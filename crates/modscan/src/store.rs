@@ -12,8 +12,9 @@ use std::sync::Arc;
 /// `PRAGMA user_version` of the current schema. A database at another version is dropped and rebuilt: the store is a
 /// cache, and whatever is at its path is taken as Tessalith's (Note KA).
 /// 8: shape.index3d (PGPatcher 3D index, GUI suggestions item 6). 9: 2.0 debloat (Note GJ7), the dead tables and
-/// columns dropped. 10: ARMA skin textures as `alt_tex` rows (Note GO4), so every plugin is read again.
-pub const SCHEMA_VERSION: i64 = 10;
+/// columns dropped. 10: ARMA skin textures as `alt_tex` rows (Note GO4), so every plugin is read again. 11: record
+/// textures, record links, head-part types and the textures meshes name outside slots (Note QK).
+pub const SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA: &str = r#"
 CREATE TABLE path   (id INTEGER PRIMARY KEY, p TEXT NOT NULL UNIQUE);
@@ -36,6 +37,9 @@ CREATE TABLE shape (copy_id INTEGER NOT NULL, block INTEGER NOT NULL, name TEXT,
 -- Lighting slots are texture-set slots; effect slots are 0 = source, 1 = greyscale.
 CREATE TABLE tex_raw (copy_id INTEGER NOT NULL, block INTEGER NOT NULL, slot INTEGER NOT NULL, raw TEXT NOT NULL,
                      flags INTEGER NOT NULL, PRIMARY KEY(copy_id, block, slot)) WITHOUT ROWID;
+-- Textures a mesh names outside texture sets and effect shaders (`nif::scan::OtherTexture`).
+CREATE TABLE mesh_tex (copy_id INTEGER NOT NULL, block INTEGER NOT NULL, kind TEXT NOT NULL, path_id INTEGER NOT NULL,
+                     PRIMARY KEY(copy_id, block)) WITHOUT ROWID;
 CREATE TABLE texset (id INTEGER PRIMARY KEY, n INTEGER NOT NULL,
                      t0 INTEGER, t1 INTEGER, t2 INTEGER, t3 INTEGER, t4 INTEGER, t5 INTEGER, t6 INTEGER,
                      t7 INTEGER, t8 INTEGER);
@@ -59,7 +63,13 @@ CREATE TABLE plugin (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE N
                      flags INTEGER NOT NULL, masters_json TEXT NOT NULL, error_text TEXT);
 -- rec.mato_flags: the MATO DATA flags of that copy (bit 0 single pass, offset 44), NULL when DATA is under 48 bytes.
 CREATE TABLE rec (formid INTEGER, local INTEGER NOT NULL, plugin_id INTEGER NOT NULL, sig TEXT NOT NULL, edid TEXT,
-                     owner_ok INTEGER NOT NULL DEFAULT 0, txst_flags INTEGER, decal INTEGER, mato_flags INTEGER);
+                     owner_ok INTEGER NOT NULL DEFAULT 0, txst_flags INTEGER, decal INTEGER, mato_flags INTEGER,
+                     part_type INTEGER);
+-- rec_tex: textures a record names itself; rec_ref: records it names (`esp::Payload::textures` / `links`).
+CREATE TABLE rec_tex (formid INTEGER, local INTEGER NOT NULL, plugin_id INTEGER NOT NULL, sub TEXT NOT NULL,
+                     path_id INTEGER NOT NULL);
+CREATE TABLE rec_ref (formid INTEGER, local INTEGER NOT NULL, plugin_id INTEGER NOT NULL, sub TEXT NOT NULL,
+                     to_formid INTEGER, to_local INTEGER NOT NULL);
 CREATE TABLE rec_winner (formid INTEGER PRIMARY KEY, plugin_id INTEGER NOT NULL, n_overrides INTEGER NOT NULL);
 -- txst_slot.slot: the raw TXST index (TX00 = 0 .. TX07 = 7), not a lighting slot. TX02 is the env mask, TX03 the glow; convert with plugin_store::TX_TO_NIF.
 CREATE TABLE txst_slot (formid INTEGER, local INTEGER NOT NULL, plugin_id INTEGER NOT NULL, slot INTEGER NOT NULL,
@@ -76,6 +86,8 @@ CREATE INDEX model_ref_path ON model_ref(path_id);
 CREATE INDEX model_ref_plugin ON model_ref(plugin_id, local);
 CREATE INDEX alt_tex_txst ON alt_tex(txst_formid);
 CREATE INDEX alt_tex_plugin ON alt_tex(plugin_id, local);
+CREATE INDEX rec_tex_plugin ON rec_tex(plugin_id, local);
+CREATE INDEX rec_ref_plugin ON rec_ref(plugin_id, local);
 "#;
 
 const SHAPE_COLS: &str = "block, name, kind, shader_kind, shader_type, slsf1, slsf2, texset_id, alpha_flags, \
@@ -93,6 +105,9 @@ CREATE TEMP TABLE IF NOT EXISTS pending_shape (pid INTEGER NOT NULL, block INTEG
                      num_triangles INTEGER, index3d INTEGER, PRIMARY KEY(pid, block));
 CREATE TEMP TABLE IF NOT EXISTS pending_tex_raw (pid INTEGER NOT NULL, block INTEGER NOT NULL, slot INTEGER NOT NULL,
                      raw TEXT NOT NULL, flags INTEGER NOT NULL, PRIMARY KEY(pid, block, slot));
+CREATE TEMP TABLE IF NOT EXISTS pending_mesh_tex (pid INTEGER NOT NULL, block INTEGER NOT NULL, kind TEXT NOT NULL,
+                     path_id INTEGER NOT NULL, PRIMARY KEY(pid, block));
+DELETE FROM pending_mesh_tex;
 DELETE FROM pending_tex_raw;
 DELETE FROM pending_shape;
 DELETE FROM pending_derived;
@@ -561,16 +576,19 @@ fn tex_slots(
 struct Tables {
     shape: &'static str,
     raw: &'static str,
+    mesh: &'static str,
     key: &'static str,
 }
 const LIVE: Tables = Tables {
     shape: "shape",
     raw: "tex_raw",
+    mesh: "mesh_tex",
     key: "copy_id",
 };
 const PENDING: Tables = Tables {
     shape: "pending_shape",
     raw: "pending_tex_raw",
+    mesh: "pending_mesh_tex",
     key: "pid",
 };
 
@@ -590,6 +608,15 @@ fn write_shapes(
         "INSERT OR REPLACE INTO {}({}, block, slot, raw, flags) VALUES (?1,?2,?3,?4,?5)",
         t.raw, t.key
     );
+    let mesh_sql = format!(
+        "INSERT OR REPLACE INTO {}({}, block, kind, path_id) VALUES (?1,?2,?3,?4)",
+        t.mesh, t.key
+    );
+    for o in &scan.textures {
+        let path = intern_path(c, i, &o.path)?;
+        c.prepare_cached(&mesh_sql)?
+            .execute(params![key, o.block, &*o.kind, path])?;
+    }
     for s in &scan.shapes {
         let (kind, ty, f1, f2, slots, params) = shader_cols(s);
         let params = params.map_err(json_err)?;
@@ -729,6 +756,8 @@ fn delete_shapes(c: &Connection, copy_id: i64) -> rusqlite::Result<()> {
     c.prepare_cached("DELETE FROM shape WHERE copy_id = ?1")?
         .execute([copy_id])?;
     c.prepare_cached("DELETE FROM tex_raw WHERE copy_id = ?1")?
+        .execute([copy_id])?;
+    c.prepare_cached("DELETE FROM mesh_tex WHERE copy_id = ?1")?
         .execute([copy_id])?;
     Ok(())
 }
@@ -1513,6 +1542,13 @@ impl Store {
                ON c.path_id = d.path_id AND c.origin_id = d.origin_id);
              DELETE FROM tex_raw WHERE copy_id IN (SELECT c.id FROM nif_copy c JOIN pending_derived d
                ON c.path_id = d.path_id AND c.origin_id = d.origin_id);
+             DELETE FROM mesh_tex WHERE copy_id IN (SELECT c.id FROM nif_copy c JOIN pending_derived d
+               ON c.path_id = d.path_id AND c.origin_id = d.origin_id);
+             INSERT INTO mesh_tex(copy_id, block, kind, path_id)
+               SELECT c.id, m.block, m.kind, m.path_id
+               FROM pending_mesh_tex m JOIN pending_derived d ON d.pid = m.pid
+               JOIN nif_copy c ON c.path_id = d.path_id AND c.origin_id = d.origin_id;
+             DELETE FROM pending_mesh_tex;
              INSERT INTO shape(copy_id, block, name, kind, shader_kind, shader_type, slsf1, slsf2, texset_id,
                  alpha_flags, alpha_threshold, params, skinned, vertex_desc, num_vertices, num_triangles, index3d)
                SELECT c.id, s.block, s.name, s.kind, s.shader_kind, s.shader_type, s.slsf1, s.slsf2, s.texset_id,
@@ -1535,7 +1571,8 @@ impl Store {
     /// Tainted run: drop the staged derived copies and keep the previous rows.
     pub fn discard_pending(&mut self) -> Result<(), ScanError> {
         self.conn.execute_batch(
-            "DELETE FROM pending_tex_raw; DELETE FROM pending_shape; DELETE FROM pending_derived;",
+            "DELETE FROM pending_mesh_tex; DELETE FROM pending_tex_raw; DELETE FROM pending_shape;
+             DELETE FROM pending_derived;",
         )?;
         Ok(())
     }
@@ -1756,6 +1793,7 @@ impl Store {
         tx.execute_batch(
             "DELETE FROM shape WHERE copy_id IN (SELECT id FROM gone_copy);
              DELETE FROM tex_raw WHERE copy_id IN (SELECT id FROM gone_copy);
+             DELETE FROM mesh_tex WHERE copy_id IN (SELECT id FROM gone_copy);
              DELETE FROM nif_copy WHERE id IN (SELECT id FROM gone_copy);
              DELETE FROM seen_copy; DELETE FROM gone_copy;",
         )?;

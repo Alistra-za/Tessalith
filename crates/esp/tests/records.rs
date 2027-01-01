@@ -228,23 +228,14 @@ fn unlisted_subrecords_and_orphan_lists_are_skipped() {
     assert!(r.payload.models.is_empty() && r.payload.txst.is_none());
 }
 
-/// Note GJ7: types whose only facts fed the dropped reference tables (LTEX, NPC_, EFSH, FLST) are not read at all.
+/// Note GJ7: a type whose only facts fed the dropped reference tables (FLST) is not read at all.
 #[test]
 fn reference_only_record_types_are_skipped() {
-    for sig in [b"LTEX", b"NPC_", b"EFSH", b"FLST"] {
-        let f = parse(
-            "x.esp",
-            &plugin(
-                0,
-                &[],
-                &[top(sig, &[rec(sig, 1, &[edid("X"), form(b"TNAM", 0xABC)])])],
-            ),
-        );
-        assert!(f.errors.is_empty(), "{:?}", f.errors);
-        assert!(f.records.is_empty(), "{}", String::from_utf8_lossy(sig));
-    }
+    let flst = rec(b"FLST", 1, &[edid("X"), form(b"TNAM", 0xABC)]);
+    let f = parse("x.esp", &plugin(0, &[], &[top(b"FLST", &[flst])]));
+    assert!(f.errors.is_empty(), "{:?}", f.errors);
+    assert!(f.records.is_empty());
 }
-
 #[test]
 fn head_part_model_is_read_and_tri_parts_are_not() {
     let h = one(

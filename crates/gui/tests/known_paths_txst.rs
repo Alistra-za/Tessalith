@@ -69,6 +69,7 @@ fn db(dir: &std::path::Path) -> std::path::PathBuf {
         )],
         problems: vec![],
         index3d: Default::default(),
+        textures: vec![],
     };
     let id = s
         .upsert_copy(mesh, o, 1, 1, CopyResult::Scanned(scan))

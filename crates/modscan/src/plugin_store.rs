@@ -32,10 +32,20 @@ pub struct PluginRow {
 }
 
 /// Tables with plugin rows, for deletes.
-const PLUGIN_TABLES: [&str; 4] = ["rec", "txst_slot", "model_ref", "alt_tex"];
+const PLUGIN_TABLES: [&str; 6] = [
+    "rec",
+    "txst_slot",
+    "model_ref",
+    "alt_tex",
+    "rec_tex",
+    "rec_ref",
+];
 
 /// (table, load-order column, local column) recomputed by `resolve_plugins`.
-const REMAP: [(&str, &str, &str); 5] = [
+const REMAP: [(&str, &str, &str); 8] = [
+    ("rec_tex", "formid", "local"),
+    ("rec_ref", "formid", "local"),
+    ("rec_ref", "to_formid", "to_local"),
     ("rec", "formid", "local"),
     ("txst_slot", "formid", "local"),
     ("model_ref", "formid", "local"),
@@ -90,7 +100,8 @@ impl Store {
             let local = i64::from(clamp_local(r.local_formid, nm));
             let t = r.payload.txst.as_ref();
             tx.prepare_cached(
-                "INSERT INTO rec(local, plugin_id, sig, edid, txst_flags, decal, mato_flags) VALUES (?1,?2,?3,?4,?5,?6,?7)",
+                "INSERT INTO rec(local, plugin_id, sig, edid, txst_flags, decal, mato_flags, part_type)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
             )?
             .execute(params![
                 local,
@@ -99,8 +110,27 @@ impl Store {
                 r.edid,
                 t.map(|t| i64::from(t.flags)),
                 t.map(|t| t.decal),
-                r.payload.mato_flags.map(i64::from)
+                r.payload.mato_flags.map(i64::from),
+                r.payload.part_type.map(i64::from)
             ])?;
+            for (sub, path) in &r.payload.textures {
+                let pid = intern_path(&tx, &mut self.intern, path)?;
+                tx.prepare_cached(
+                    "INSERT INTO rec_tex(local, plugin_id, sub, path_id) VALUES (?1,?2,?3,?4)",
+                )?
+                .execute(params![local, id, sig_text(sub), pid])?;
+            }
+            for (sub, to) in &r.payload.links {
+                tx.prepare_cached(
+                    "INSERT INTO rec_ref(local, plugin_id, sub, to_local) VALUES (?1,?2,?3,?4)",
+                )?
+                .execute(params![
+                    local,
+                    id,
+                    sig_text(sub),
+                    i64::from(clamp_local(*to, nm))
+                ])?;
+            }
             if let Some(t) = t {
                 for (slot, p) in t.slots.iter().enumerate() {
                     if let Some(p) = p {
@@ -432,11 +462,11 @@ pub struct WinRec {
 }
 
 /// `alt_tex a` with its TXST's winning copy (`tr`); select list per query.
-const SWAP_JOINS: &str = "alt_tex a
+pub(crate) const SWAP_JOINS: &str = "alt_tex a
      LEFT JOIN rec_winner tw ON tw.formid = a.txst_formid
      LEFT JOIN rec tr ON tr.plugin_id = tw.plugin_id AND tr.formid = tw.formid AND tr.owner_ok = 1";
 
-fn swap_row(r: &rusqlite::Row, at: usize) -> rusqlite::Result<ShapeSwap> {
+pub(crate) fn swap_row(r: &rusqlite::Row, at: usize) -> rusqlite::Result<ShapeSwap> {
     Ok(ShapeSwap {
         shape_name: r.get(at)?,
         txst_formid: r.get::<_, Option<i64>>(at + 1)?.unwrap_or(0) as u32,

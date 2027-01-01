@@ -1,9 +1,10 @@
 //! LAYER 0: header → shape heads → follow shader/alpha/texture-set refs. One row per shape (00-decision §2 rule 1).
 use crate::header::Header;
-use crate::path::TexPath;
+use crate::path::{canon_texture, TexPath};
 use crate::props::{
     decode_alpha, decode_effect, decode_lighting, decode_texture_set, Alpha, Effect, Lighting,
 };
+use crate::schema::Value;
 use crate::shape_head::{decode_head, ShapeHead, ShapeKind};
 use crate::text::{label, lossy};
 use crate::NifError;
@@ -27,6 +28,17 @@ pub struct ShapeRow {
     pub alpha: Option<Alpha>,
 }
 
+/// A texture a block names outside texture sets and effect shaders: a sky shader's, or an external `NiSourceTexture`
+/// (which flip controllers and the old properties point at).
+#[derive(Debug, Clone, PartialEq)]
+pub struct OtherTexture {
+    pub block: u32,
+    /// The block type, e.g. `NiSourceTexture`.
+    pub kind: Arc<str>,
+    /// Canonical (`textures/…`, lower case, `/`).
+    pub path: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NifScan {
     pub bsver: u32,
@@ -35,6 +47,47 @@ pub struct NifScan {
     pub problems: Vec<String>,
     /// Block → PGPatcher 3D index ([`crate::graph::index3d`]); a shape no node reaches is absent.
     pub index3d: BTreeMap<u32, u32>,
+    pub textures: Vec<OtherTexture>,
+}
+
+/// The block types of the schema that hold a texture path of their own, with the field. `BSWaterShaderProperty` has
+/// none.
+const PATH_FIELDS: [(&[u8], &str); 4] = [
+    (b"NiSourceTexture", "File Name"),
+    (b"BSSkyShaderProperty", "Source Texture"),
+    (b"SkyShaderProperty", "File Name"),
+    (b"TallGrassShaderProperty", "File Name"),
+];
+
+/// The `.dds` path of block `i`, if its type has one.
+fn other_texture(h: &Header, b: &[u8], i: usize) -> Option<Result<OtherTexture, String>> {
+    let (_, field) = PATH_FIELDS.iter().find(|(k, _)| h.kind(i) == *k)?;
+    let nodes = match crate::schema::read(h, b, i, 0) {
+        Ok(n) => n,
+        Err(e) => return Some(Err(label(&format!("block {i}: {e}")).into_owned())),
+    };
+    let get = |name: &str| nodes.iter().find(|n| n.name == name).map(|n| &n.value);
+    // An embedded `NiSourceTexture` names the file its pixels came from: nothing is loaded by that name.
+    if matches!(get("Use External"), Some(Value::Uint(0) | Value::Int(0))) {
+        return None;
+    }
+    let Value::Struct(s) = get(field)? else {
+        return None;
+    };
+    // A `FilePath` is a string table index, a `SizedString` its own bytes.
+    let raw = s.iter().find_map(|n| match &n.value {
+        Value::Str(idx) => h.string(*idx),
+        Value::Bytes(b) => Some(b.as_slice()),
+        _ => None,
+    })?;
+    let t = canon_texture(raw);
+    (!t.flags.empty && !t.flags.non_dds).then(|| {
+        Ok(OtherTexture {
+            block: i as u32,
+            kind: h.kind_arc(i),
+            path: t.norm,
+        })
+    })
 }
 
 fn valid(h: &Header, r: i32) -> Option<usize> {
@@ -136,10 +189,16 @@ pub fn scan(b: &[u8]) -> Result<NifScan, NifError> {
         shapes: vec![],
         problems: vec![],
         index3d: crate::graph::index3d(&h, b),
+        textures: vec![],
     };
     let mut shaders: HashMap<usize, (Shader, Vec<String>)> = HashMap::new();
     let mut sets = TexSets::new();
     for i in 0..h.sizes.len() {
+        match other_texture(&h, b, i) {
+            Some(Ok(t)) => out.textures.push(t),
+            Some(Err(e)) => out.problems.push(e),
+            None => {}
+        }
         let Some(kind) = ShapeKind::from_name(h.kind(i)) else {
             continue;
         };

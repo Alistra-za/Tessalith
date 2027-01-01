@@ -70,6 +70,7 @@ fn gras_db(dir: &std::path::Path, tex: &str) -> std::path::PathBuf {
         shapes: vec![support::lighting_shape(3, "Grass", &[tex])],
         problems: vec![],
         index3d: Default::default(),
+        textures: vec![],
     };
     let id = s
         .upsert_copy(mesh, o, 1, 1, CopyResult::Scanned(scan))

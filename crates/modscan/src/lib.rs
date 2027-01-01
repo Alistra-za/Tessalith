@@ -1,4 +1,5 @@
 pub mod archives;
+pub mod facts;
 pub mod mo2;
 pub mod pgp;
 pub mod plugin_store;
