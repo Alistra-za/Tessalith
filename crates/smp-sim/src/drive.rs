@@ -113,7 +113,15 @@ impl Sim<'_> {
         // The plugin counts places from the middle of all bodies.
         let now = self.states();
         let middle = std::array::from_fn(|k| {
-            now.iter().map(|s| s.at.pos[k]).sum::<f32>() / now.len().max(1) as f32
+            let all = now.iter().map(|s| s.at.pos[k]);
+            let n = now.len().max(1);
+            let sum: f32 = all.clone().sum();
+            // Places that are far out add up to no number. In f64 always, every file would move a little differently.
+            if sum.is_finite() {
+                sum / n as f32
+            } else {
+                (all.map(f64::from).sum::<f64>() / n as f64) as f32
+            }
         });
         self.world.recentre([0.0; 3], middle);
         self.touched.fill(0.0);

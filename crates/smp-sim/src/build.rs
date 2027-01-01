@@ -60,9 +60,9 @@ impl System {
 
     /// Pieces worn together, in the order they were put on. All must be built on one tree. As in the plugin each keeps
     /// its own bodies, also for a bone of the skeleton that several follow, and they share the world.
-    pub fn worn(mut pieces: Vec<(String, System)>) -> System {
+    pub fn worn(mut pieces: Vec<(String, System)>) -> Result<System, String> {
         if pieces.len() == 1 {
-            return pieces.remove(0).1;
+            return Ok(pieces.remove(0).1);
         }
         let mut all = System {
             bones: vec![],
@@ -94,9 +94,10 @@ impl System {
             );
         }
         settle(&mut all.meshes);
+        counted(&all)?;
         let told = all.together();
         all.notes.extend(told);
-        all
+        Ok(all)
     }
 
     /// What there is to say about pieces that are worn together.
@@ -1072,28 +1073,50 @@ pub fn build_with(
     Ok(system)
 }
 
-/// Whether the system is of a size that is taken on, and every number that goes into the C++ is one.
+/// Whether the system is of a size that is taken on; also one that is put together from several files.
+fn counted(s: &System) -> Res<()> {
+    let points = s.meshes.iter().map(|m| m.points.len()).sum();
+    let of = |m: &Mesh| m.triangles.as_ref().map_or(0, Vec::len);
+    for (n, most, what) in [
+        (s.bones.len(), BONES, "bones"),
+        (s.ties.len(), JOINTS, "joints"),
+        (s.meshes.len(), SHAPES, "collision shapes"),
+        (points, POINTS, "points in collision shapes"),
+        (
+            s.meshes.iter().map(of).sum(),
+            TRIANGLES,
+            "triangles in collision shapes",
+        ),
+    ] {
+        if n > most {
+            return Err(format!("it makes more than {most} {what}"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the system is of a size that is taken on, and what goes into the C++ is a number: as it stands in the file,
+/// and as it is put together there. Forces of the wind and what Bullet works out from these aren't looked at.
 fn sound(tree: &Tree, s: &System, scale: f32) -> Res<()> {
-    if s.bones.len() > BONES {
-        return Err(format!("it makes more than {BONES} bones"));
-    }
-    if s.ties.len() > JOINTS {
-        return Err(format!("it makes more than {JOINTS} joints"));
-    }
+    counted(s)?;
     const NO_NUMBER: &str = "gets a value that is no number or too large";
     let finite = |v: &[f32]| v.iter().all(|v| v.is_finite());
-    let frame = |f: &Frame| finite(&f.pos) && finite(&f.rot);
+    // A turn of no length, or of one too large to square, is none: Bullet divides by it.
+    let frame = |f: &Frame| finite(&f.pos) && f.rot.iter().map(|v| v * v).sum::<f32>().is_normal();
     for b in &s.bones {
         let (body, t) = (&b.body, &b.touch);
         let good = frame(&t.middle)
-            && frame(&tree.place(b.node, scale).rigid())
+            // Where the body is: the node with the centre of mass.
+            && frame(&tree.place(b.node, scale).rigid().then(&t.middle))
             && finite(&body.inv_inertia)
             && finite(&body.angular_factor)
             && finite(&[body.inv_mass, body.linear_damping, body.angular_damping])
             && finite(&[t.friction, t.restitution, t.rolling_friction, t.margin, t.scale])
             && finite(&[b.gravity, b.wind, b.twist])
             // The force of gravity is by the mass.
-            && (body.kinematic != 0 || body.inv_mass.is_normal());
+            && (body.kinematic != 0
+                || body.inv_mass.is_normal()
+                    && (crate::drive::GRAVITY * b.gravity / body.inv_mass).is_finite());
         if !good {
             return Err(format!("the bone {} {NO_NUMBER}", b.name));
         }
@@ -1131,7 +1154,13 @@ fn sound(tree: &Tree, s: &System, scale: f32) -> Res<()> {
     for m in &s.meshes {
         let good = finite(&[m.margin, m.penetration])
             && m.bones.iter().all(|b| {
-                frame(&b.to_bone) && finite(&b.centre) && finite(&[b.scale, b.radius, b.threshold])
+                // The mesh's margin by the bone's, and the ball by the node's size.
+                let t = &s.bones[b.body as usize].touch;
+                let margin = t.scale * t.margin * m.margin;
+                frame(&b.to_bone)
+                    && finite(&b.centre)
+                    && finite(&[b.scale, b.radius, b.threshold])
+                    && finite(&[margin, margin * m.penetration, t.scale * b.radius])
             });
         if !good {
             return Err(format!("the collision shape {} {NO_NUMBER}", m.name));

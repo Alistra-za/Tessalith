@@ -1,6 +1,12 @@
 //! How much a file may ask of the physics, all in one place. A limit refuses with a message; it never cuts a file short.
 //! Each stands far above what mods have: behind it is the largest found in a list of 2,005 mods (loose files, 2026-12-31).
 
+use crate::pattern::LINE;
+use std::io::Read;
+use std::path::Path;
+
+/// A skeleton's .nif or .hkx. 2,927,050 and 162,736.
+pub const ACTOR_BYTES: usize = 64 << 20;
 /// A physics file, and the shared pattern files together. 261,655.
 pub const XML_BYTES: usize = 4 << 20;
 /// A physics file with its patterns written out. 11,447.
@@ -30,21 +36,36 @@ pub const TRIANGLES: usize = 500_000;
 /// Of all skinned shapes of a mesh. 166,847.
 pub const MESH_POINTS: usize = 2_000_000;
 
+/// The file's bytes, if it has no more than `most`: asked of the open file, and read no further should it grow.
+pub fn read(path: &Path, most: usize) -> Result<Vec<u8>, String> {
+    let told = |e: std::io::Error| e.to_string();
+    let large = || format!("it is larger than {} MB", most >> 20);
+    let file = std::fs::File::open(path).map_err(told)?;
+    if file.metadata().map_err(told)?.len() > most as u64 {
+        return Err(large());
+    }
+    let mut bytes = vec![];
+    file.take(most as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(told)?;
+    if bytes.len() > most {
+        return Err(large());
+    }
+    Ok(bytes)
+}
+
 /// Looks over `text` before a reader does that calls itself for every level.
 pub fn xml(text: &str, most_bytes: usize) -> Result<(), String> {
     if text.len() > most_bytes {
         return Err(format!("it is larger than {} MB", most_bytes >> 20));
     }
-    if text.matches('<').count() > XML_TAGS {
-        return Err(format!("it has more than {XML_TAGS} tags and comments"));
-    }
-    // The reader compares each namespace with those above it.
-    if text.matches("xmlns").count() > ATTRIBUTES {
-        return Err(format!("it names more than {ATTRIBUTES} namespaces"));
-    }
-    let (mut depth, mut rest) = (0usize, text);
+    let (mut depth, mut tags, mut namespaces, mut rest) = (0usize, 0, 0, text);
     while let Some(at) = rest.find('<') {
         rest = &rest[at..];
+        tags += 1;
+        if tags > XML_TAGS {
+            return Err(format!("it has more than {XML_TAGS} tags and comments"));
+        }
         let skip = |open: &str, close: &str| {
             let inside = rest.strip_prefix(open)?;
             Some(
@@ -69,7 +90,15 @@ pub fn xml(text: &str, most_bytes: usize) -> Result<(), String> {
                     (Some(q), c) if c == q => quote = None,
                     (Some(_), _) => {}
                     (None, b'"' | b'\'') => quote = Some(c),
-                    (None, b'=') => attributes += 1,
+                    (None, b'=') => {
+                        let before = rest[..i].trim_ascii_end();
+                        let name = before.rsplit(|c: char| c.is_ascii_whitespace()).next();
+                        let name = name.unwrap_or_default();
+                        // Writing patterns out adds this one to every element.
+                        attributes += usize::from(name != LINE);
+                        // The reader compares each namespace with those above it.
+                        namespaces += usize::from(name == "xmlns" || name.starts_with("xmlns:"));
+                    }
                     (None, b'>') => {
                         end = Some(i);
                         break;
@@ -80,13 +109,17 @@ pub fn xml(text: &str, most_bytes: usize) -> Result<(), String> {
             if attributes > ATTRIBUTES {
                 return Err(format!("an element has more than {ATTRIBUTES} attributes"));
             }
+            if namespaces > ATTRIBUTES {
+                return Err(format!("it names more than {ATTRIBUTES} namespaces"));
+            }
             // A tag without an end: the reader stops there too.
             let Some(end) = end else { break };
+            // The same for `<a/>` as for `<a></a>`.
+            if depth == XML_DEPTH {
+                return Err(format!("its XML is nested more than {XML_DEPTH} deep"));
+            }
             if !rest[..end].ends_with('/') {
                 depth += 1;
-            }
-            if depth > XML_DEPTH {
-                return Err(format!("its XML is nested more than {XML_DEPTH} deep"));
             }
             rest = &rest[end + 1..];
         }

@@ -5,7 +5,8 @@ use crate::markup::{self, line, Element, Node};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 const DEEPEST: usize = 8;
 const MOST_ROUNDS: i32 = 10_000;
@@ -19,6 +20,50 @@ type Res<T> = Result<T, String>;
 pub struct Shared {
     pub name: String,
     pub text: String,
+}
+
+/// What makes a shared file count.
+const DEFINES: &[u8] = b"<pattern-default";
+
+/// Whether `bytes`, or what follows them in `rest`, defines a pattern. Keeps no more than a piece of it.
+fn defines(mut bytes: Vec<u8>, mut rest: impl Read) -> std::io::Result<bool> {
+    loop {
+        if bytes.windows(DEFINES.len()).any(|w| w == DEFINES) {
+            return Ok(true);
+        }
+        // The word may stand across two pieces.
+        bytes.drain(..bytes.len().saturating_sub(DEFINES.len() - 1));
+        if (&mut rest).take(1 << 16).read_to_end(&mut bytes)? == 0 {
+            return Ok(false);
+        }
+    }
+}
+
+/// A file of the `patterns` folder. Nothing of one that is too large and defines no pattern: it counts for nothing.
+/// `defining`: the bytes so far of those that define one.
+fn bounded(path: &Path, defining: &mut usize) -> Res<Vec<u8>> {
+    let told = |e: std::io::Error| format!("{}: {e}", path.display());
+    let large = |what: &str| {
+        let most = XML_BYTES >> 20;
+        Err(format!("{}: {what} larger than {most} MB", path.display()))
+    };
+    let mut file = std::fs::File::open(path).map_err(told)?;
+    let mut bytes = vec![];
+    let first = (&mut file).take(XML_BYTES as u64 + 1);
+    { first }.read_to_end(&mut bytes).map_err(told)?;
+    if bytes.len() > XML_BYTES {
+        return match defines(bytes, file).map_err(told)? {
+            true => large("it is"),
+            false => Ok(vec![]),
+        };
+    }
+    if bytes.windows(DEFINES.len()).any(|w| w == DEFINES) {
+        *defining += bytes.len();
+        if *defining > XML_BYTES {
+            return large("the shared pattern files are together");
+        }
+    }
+    Ok(bytes)
 }
 
 /// What lies in the game's `patterns` folder, as it takes it: by file name. `folders`: that of each mod, the one that
@@ -47,8 +92,9 @@ pub fn shared(folders: &[PathBuf]) -> Res<Vec<Shared>> {
             }
         }
     }
+    let mut defining = 0;
     let read = files.into_iter().map(|(name, file)| {
-        let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let bytes = bounded(&file, &mut defining)?;
         let text = String::from_utf8_lossy(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
             .into_owned();
         Ok(Shared {
@@ -123,6 +169,11 @@ fn escaped(text: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn too_long() -> String {
+    let most = PATTERN_VALUE >> 10;
+    format!("a value that the patterns fill in grows past {most} KB")
+}
+
 /// `text` with every `${name}`, `${name+1}` and `${name-1}` filled in.
 fn filled(text: &str, env: &Env) -> Res<String> {
     let (mut out, mut rest) = (String::new(), text);
@@ -159,11 +210,12 @@ fn filled(text: &str, env: &Env) -> Res<String> {
         }
         rest = after;
         if out.len() > PATTERN_VALUE {
-            let most = PATTERN_VALUE >> 10;
-            return Err(format!(
-                "a value that the patterns fill in grows past {most} KB"
-            ));
+            return Err(too_long());
         }
+    }
+    // The literal rest counts too. A text with nothing to fill in is left as long as it is.
+    if rest.len() < text.len() && out.len() + rest.len() > PATTERN_VALUE {
+        return Err(too_long());
     }
     Ok(out + rest)
 }
@@ -398,6 +450,9 @@ impl<'a> Writer<'a> {
                     return from.wrong(e.at, format!("pattern '{name}' needs '{param}'"))
                 }
             };
+            if value.len() > PATTERN_VALUE {
+                return from.wrong(e.at, too_long());
+            }
             env.push((param, value));
         }
         let known = |a: &str| a == "name" || a == "version" || def.params.iter().any(|p| p.0 == a);
