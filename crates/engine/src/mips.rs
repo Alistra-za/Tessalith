@@ -133,6 +133,9 @@ pub(crate) fn box_pairs(
 // Short strips and the tail of a chain cost less than a Rayon join.
 fn rows(px: &mut [[f32; 4]], width: u32, f: impl Fn(usize, &mut [[f32; 4]]) + Sync) {
     use rayon::prelude::*;
+    if px.is_empty() {
+        return;
+    }
     let w = width as usize;
     if px.len() >= 65_536 && px.len() / w > 16 {
         px.par_chunks_mut(w)
@@ -910,6 +913,106 @@ pub(crate) mod tests {
             clamp_to_footprint(px, &lo.px[i], &hi.px[i]);
         }
         raw
+    }
+
+    #[test]
+    fn parallel_box_matches_serial_texels() {
+        // Even source, non-square result just above the 65,536-texel cutoff.
+        let mut src = rnd_image(514, 518, 81);
+        for y in 34..36 {
+            for x in 28..30 {
+                src.at_mut(x, y)[3] = 0.;
+            }
+        }
+        for weighted in [false, true] {
+            let got = downsample(&src, weighted);
+            assert_eq!((got.width, got.height), (257, 259));
+            for y in 0..259 {
+                for x in 0..257 {
+                    let taps = [
+                        src.at(2 * x, 2 * y),
+                        src.at(2 * x + 1, 2 * y),
+                        src.at(2 * x, 2 * y + 1),
+                        src.at(2 * x + 1, 2 * y + 1),
+                    ];
+                    let alpha = taps.iter().map(|p| p[3]).sum::<f32>();
+                    let expected: [f32; 4] = std::array::from_fn(|c| {
+                        if weighted && c < 3 && alpha > 0. {
+                            taps.iter().map(|p| p[c] * p[3]).sum::<f32>() / alpha
+                        } else {
+                            taps.iter().map(|p| p[c]).sum::<f32>() / 4.
+                        }
+                    });
+                    assert_eq!(
+                        got.at(x, y).map(f32::to_bits),
+                        expected.map(f32::to_bits),
+                        "{x},{y} weighted={weighted}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_normalization_matches_serial_texels() {
+        let mut img = rnd_image(257, 259, 65);
+        img.px[257][..3].fill(0.);
+        for p in &mut img.px {
+            p[1] = -p[1];
+        }
+        for domain in [Domain::Normal, Domain::Msn] {
+            let mut got = img.clone();
+            normalize_base(&mut got, domain, NormalBase::Renormalize);
+            for (i, (&[x, y, z, a], actual)) in img.px.iter().zip(got.px).enumerate() {
+                let len = (x * x + y * y + z * z).sqrt();
+                let expected = if len > 1e-8 {
+                    [x / len, y / len, z / len, a]
+                } else if domain == Domain::Normal {
+                    [0., 0., 1., a]
+                } else {
+                    [x, y, z, a]
+                };
+                assert_eq!(
+                    actual.map(f32::to_bits),
+                    expected.map(f32::to_bits),
+                    "{domain:?} {i}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_finalization_matches_serial_texels() {
+        let mut img = rnd_image(257, 259, 93);
+        for p in &mut img.px {
+            p[0] -= 0.3;
+            p[1] *= 1.5;
+        }
+        for domain in [Domain::Stored, Domain::Normal] {
+            let mut got = img.clone();
+            finalize_in_place(&mut got, domain, Some(3));
+            for (i, (&[x, y, z, a], actual)) in img.px.iter().zip(got.px).enumerate() {
+                let expected = if domain == Domain::Normal {
+                    let len = (x * x + y * y + z * z).sqrt();
+                    [x / len, y / len, z / len, a.sqrt()]
+                } else {
+                    [x.max(0.), y.min(1.), z, a.sqrt()]
+                };
+                assert_eq!(
+                    actual.map(f32::to_bits),
+                    expected.map(f32::to_bits),
+                    "{domain:?} {i}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn empty_images_have_no_rows_to_process() {
+        let mut img = Rgba32F::new(0, 0, [0.; 4]);
+        normalize_base(&mut img, Domain::Normal, NormalBase::Renormalize);
+        finalize_in_place(&mut img, Domain::Stored, Some(1));
+        assert!(img.px.is_empty());
     }
 
     fn coat(img: Rgba32F) -> (Work, Profile) {

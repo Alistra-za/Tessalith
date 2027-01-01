@@ -60,7 +60,7 @@ fn every_layout_matches_plain() {
         if matches!(p, P::Bc6hSf16 | P::La8 | P::Rgba32f) {
             continue;
         }
-        for (w, h) in [(8, 8), (12, 6), (16, 1), (9, 7), (16, 36)] {
+        for (w, h) in [(8, 8), (12, 6), (16, 1), (9, 7), (16, 36), (1, 34)] {
             for zero in [false, true] {
                 for levels in [1, 2] {
                     let bytes = source(p, dx, w, h, levels, zero);
@@ -228,6 +228,85 @@ fn plain(bytes: &[u8], dds: DdsFile, content: Content, effort: Effort) -> Result
         out.extend_from_slice(&data);
     }
     Ok(out)
+}
+
+#[test]
+fn odd_opaque_bc1_uses_the_unweighted_area_box() {
+    let mut bytes = mip::fixture(P::Bc1 { srgb: false }, true, false, 21, 1, 1);
+    let blocks = bytes[148..].as_chunks_mut::<8>().0;
+    blocks.fill([0; 8]);
+    // Texel 5 averages green codes 247, 131 and 206 with weights 5/21,
+    // 10/21 and 6/21. Dividing by their rounded sum changes 188 to 189
+    // and changes the compressed block at Max.
+    blocks[2] = [0x40, 0x82, 0xa7, 0x07, 0x9f, 0, 0, 0];
+    blocks[3] = [0xe5, 0x7f, 0x7c, 0x06, 0x1d, 0, 0, 0];
+    for alpha in [Alpha::Blend, Alpha::Cutout { threshold: 127 }] {
+        let content = Content::Colour(alpha);
+        let dds = read_dds_header(&bytes, bytes.len() as u64).unwrap();
+        let expected = plain(&bytes, dds, content, Effort::Max).unwrap();
+        assert_eq!(replace(&bytes, content, Effort::Max).unwrap(), expected);
+        assert_eq!(add(&bytes, content, Effort::Max).unwrap(), expected);
+    }
+}
+
+#[test]
+fn bc1_add_uses_top_alpha_and_smallest_level_colours() {
+    let mut bytes = mip::fixture(P::Bc1 { srgb: false }, true, false, 8, 8, 2);
+    let blocks = bytes[148..].as_chunks_mut::<8>().0;
+    blocks[..4].fill([0x12, 0xe8, 0x67, 0x03, 0xe4, 0xb6, 0x19, 0x72]);
+    // Three-colour mode with transparent black next to saturated blue and orange.
+    blocks[4] = [0x1f, 0x00, 0x20, 0xfc, 0xc3, 0x57, 0x91, 0x6e];
+    for alpha in [Alpha::Blend, Alpha::Cutout { threshold: 127 }] {
+        let content = Content::Colour(alpha);
+        let dds = read_dds_header(&bytes, bytes.len() as u64).unwrap();
+        let expected = plain(&bytes, dds, content, Effort::Max).unwrap();
+        assert_eq!(add(&bytes, content, Effort::Max).unwrap(), expected);
+    }
+}
+
+#[test]
+fn half_alpha_in_a_later_strip_matches_plain() {
+    use crate::profile::{CallKind, Recorder};
+    let mut bytes = source(P::Rgba16f, true, 8, 34, 1, false);
+    // The two positive fractions straddle the first nonzero 8-bit code.
+    for (alpha, fill) in [
+        (0.0, true),
+        (f32::NAN, true),
+        (f32::INFINITY, false),
+        (f32::NEG_INFINITY, true),
+        (-0.25, true),
+        (1.0 / 512.0, true),
+        (1.0 / 256.0, false),
+    ] {
+        let pixel = &mut bytes[148..].as_chunks_mut::<8>().0[16 * 8 + 3];
+        pixel[6..].copy_from_slice(&half::f16::from_f32(alpha).to_le_bytes());
+        for content in [
+            Content::Colour(Alpha::Blend),
+            Content::Colour(Alpha::Cutout { threshold: 97 }),
+            Content::Linear,
+        ] {
+            let rec = Recorder::new();
+            let call = rec.begin_call(CallKind::Run, 1);
+            let got = {
+                let _job = rec.enter_job(call, "late.dds");
+                replace(&bytes, content, Effort::Fast).unwrap()
+            };
+            rec.end_call(call, 0, 0);
+            let filled = rec
+                .report("late", vec![])
+                .spans
+                .iter()
+                .any(|s| s.0 == Stage::Dilate as u8);
+            assert_eq!(
+                filled,
+                fill && matches!(content, Content::Colour(_)),
+                "{alpha} {content:?}"
+            );
+            let dds = read_dds_header(&bytes, bytes.len() as u64).unwrap();
+            let expected = plain(&bytes, dds, content, Effort::Fast).unwrap();
+            assert!(got == expected, "{alpha} {content:?}");
+        }
+    }
 }
 
 #[test]

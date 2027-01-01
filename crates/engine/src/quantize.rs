@@ -248,6 +248,62 @@ mod tests {
     }
 
     #[test]
+    fn parallel_l16_matches_serial_texels() {
+        let mut level = crate::test_support::rnd_image(137, 121, 37);
+        for q in &mut level.px {
+            q[0] = q[0] * 1.4 - 0.2;
+        }
+        let mut p = profile(Subtype::Height);
+        p.format = Format::L16;
+        let w = work(level.px[0], Domain::Stored, false);
+        let EncoderInput::L16(out) = to_encoder_input(&level, &w, &p) else {
+            panic!()
+        };
+        assert_eq!(out.len(), level.px.len());
+        for (i, (q, actual)) in level.px.iter().zip(out).enumerate() {
+            let expected = (q[0].clamp(0., 1.) * 65535.).round() as u16;
+            assert_eq!(actual, expected, "texel {i}");
+        }
+    }
+
+    #[test]
+    fn parallel_hdr_matches_serial_texels() {
+        let mut level = crate::test_support::rnd_image(137, 121, 61);
+        for q in &mut level.px {
+            q[0] -= 0.25;
+            q[1] *= 7.;
+            q[2] *= 80000.;
+        }
+        level.px[543] = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.0];
+        for (format, alpha) in [
+            (Format::Rgba16f, true),
+            (Format::Rgba16f, false),
+            (Format::Bc6hUf16, true),
+        ] {
+            let mut p = profile(Subtype::Diffuse);
+            p.format = format;
+            let w = work(level.px[0], Domain::Hdr, alpha);
+            let EncoderInput::Hdr(out) = to_encoder_input(&level, &w, &p) else {
+                panic!()
+            };
+            assert_eq!(out.len(), level.px.len());
+            for (i, (&q, actual)) in level.px.iter().zip(out).enumerate() {
+                let mut expected = q.map(|v| {
+                    if v > 0. {
+                        f16::from_f32(v.min(65504.)).to_bits()
+                    } else {
+                        0
+                    }
+                });
+                if !alpha || format == Format::Bc6hUf16 {
+                    expected[3] = f16::ONE.to_bits();
+                }
+                assert_eq!(actual, expected, "{format:?} alpha={alpha} texel {i}");
+            }
+        }
+    }
+
+    #[test]
     fn transfer_rows_match_individual_texels() {
         let mut img = Rgba32F::new(137, 121, [0.0; 4]);
         for (i, q) in img.px.iter_mut().enumerate() {

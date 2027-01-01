@@ -358,7 +358,7 @@ impl Source<'_> {
         )
     }
 
-    fn first(&self, p: &Profile) -> Result<(Rgba32F, Counts), Refused> {
+    fn first(&self, p: &mut Profile, decide_bc1_alpha: bool) -> Result<(Rgba32F, Counts), Refused> {
         let odd = |n: u32| n > 1 && n % 2 == 1;
         if !odd(self.width) && !odd(self.height) && self.height > ROWS {
             if let Some(result) = self.strips(p)? {
@@ -371,6 +371,11 @@ impl Source<'_> {
             decode_input_level_rgba(self.format, width, height, self.data)?
         };
         let counts = self.counts(&px, 0);
+        // Odd area weights can sum to just under one. Dividing by that
+        // sum changes opaque BC1 colours even when every alpha is one.
+        if decide_bc1_alpha && !counts.zero {
+            p.alpha.policy = AlphaPolicy::Remove;
+        }
         let work = {
             let _span = span(Stage::Preprocess);
             prepare_base(Rgba32F { width, height, px }, p, self.signed, false)
@@ -497,7 +502,7 @@ fn prepare(
         threshold: if last == 0 { fit } else { None },
         signed,
     };
-    let (img, counts) = source.first(&p)?;
+    let (img, counts) = source.first(&mut p, bc1_top && last == 0)?;
     let base = counts.checked(last)?;
     let top = top.as_ref().unwrap_or(&base);
     let mut coverage = fit.map(|_| top.passing as f64 / (dds.width as f64 * dds.height as f64));
@@ -507,8 +512,8 @@ fn prepare(
         p.encoder.bc1_alpha = base.zero;
     }
     if format == Format::Bc1 && !p.encoder.bc1_alpha {
-        // With no transparent pixels all weights were one, so dropping alpha
-        // after the first box gives the same four-colour BC1 input.
+        // In strips the opaque box divides by exactly two or four, so
+        // its alpha decision can wait until the counts have been merged.
         p.format_requested = Some(Format::Bc3);
         p.alpha.policy = AlphaPolicy::Remove;
         coverage = None;
