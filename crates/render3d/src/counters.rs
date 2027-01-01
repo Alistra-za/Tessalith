@@ -9,6 +9,8 @@ pub(crate) enum Counter {
     ReflectedFieldBuilds,
     FeatureCacheClears,
     AmbientIntegrations,
+    BoundsTaken,
+    BoundsBuffered,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -17,7 +19,7 @@ mod hooks {
     use std::cell::Cell;
 
     thread_local! {
-        static COUNTS: [Cell<usize>; 6] = const { [const { Cell::new(0) }; 6] };
+        static COUNTS: [Cell<usize>; 8] = const { [const { Cell::new(0) }; 8] };
     }
 
     pub(crate) fn bump(c: Counter) {
@@ -58,14 +60,24 @@ mod hooks {
     pub fn ambient_integrations() -> usize {
         read(Counter::AmbientIntegrations)
     }
+
+    /// Bounds of the shapes taken on this thread.
+    pub fn bounds_taken() -> usize {
+        read(Counter::BoundsTaken)
+    }
+
+    /// Of those, the ones that went through the buffer for bent points.
+    pub fn bounds_buffered() -> usize {
+        read(Counter::BoundsBuffered)
+    }
 }
 
 #[cfg(feature = "test-hooks")]
 pub(crate) use hooks::bump;
 #[cfg(feature = "test-hooks")]
 pub use hooks::{
-    ambient_integrations, draw_order_sorts, feature_cache_clears, feature_value_builds,
-    material_classifications, reflected_field_builds,
+    ambient_integrations, bounds_buffered, bounds_taken, draw_order_sorts, feature_cache_clears,
+    feature_value_builds, material_classifications, reflected_field_builds,
 };
 
 #[cfg(not(feature = "test-hooks"))]

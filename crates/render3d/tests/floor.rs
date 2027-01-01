@@ -7,6 +7,7 @@ mod common;
 use common::{bundled, shared_cache, test_env};
 use nif::material::MaterialState;
 use render3d::background::GRADIENT_FLOOR_SRGB;
+use render3d::counters::bounds_buffered;
 use render3d::device::Gpu;
 use render3d::scene::{Background, Camera, DirLight, Scene, View};
 use render3d::{Builtin, ParsedShape, Place, Renderer, ShapeId};
@@ -607,4 +608,40 @@ fn the_sun_fit_follows_every_change_of_a_pose() {
         assert!((radius - rest.1).abs() < 0.01, "{z}: {radius} {}", rest.1);
     }
     assert_eq!(fit(&[]), rest);
+}
+
+/// bug-263: only a shape whose points count can ask for the bent ones to be buffered.
+#[test]
+fn a_hidden_skinned_shape_leaves_the_bounds_unbuffered() {
+    let mut r = bundled(
+        shared_cache(),
+        false,
+        vec![ball(0, 1.0, 0.0), ball(1, 1.0, 3.0)],
+    );
+    let there = |z: f32| {
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, z],
+        ]
+    };
+    let mut buffered = |hidden: bool, z: f32| {
+        let before = bounds_buffered();
+        let skinned = Place {
+            id: ShapeId(1),
+            world: there(z),
+            hidden,
+            bones: Some(std::sync::Arc::new(vec![there(z)])),
+        };
+        let rigid = Place {
+            id: ShapeId(0),
+            world: there(z),
+            hidden: false,
+            bones: None,
+        };
+        r.set_places(&[rigid, skinned]);
+        bounds_buffered() - before
+    };
+    assert_eq!(buffered(true, 1.0), 0);
+    assert_eq!(buffered(false, 2.0), 1, "a skin that counts");
 }
