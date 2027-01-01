@@ -21,6 +21,16 @@ pub enum Refused {
     TooFewMips,
     #[error("Both sides of the new top mip must be multiples of four for block compression.")]
     BlockSize,
+    #[error("Cannot compress textures in {0} format.")]
+    Compression(&'static str),
+    #[error("A variance bake needs linear data.")]
+    BakeContent,
+    #[error("Cannot bake variance into a floating-point texture (RGBA16F or BC6H).")]
+    BakeFloat,
+    #[error("Cannot use the normal DDS: {0}")]
+    Normal(String),
+    #[error("Expected a 2D texture for complex grass.")]
+    GrassCube,
     #[error("Cannot add mips to textures in {0} format.")]
     Unsupported(&'static str),
     #[error("{0} stores premultiplied alpha; sdc mip can only resize it")]

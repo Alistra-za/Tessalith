@@ -5,7 +5,7 @@ use crate::not_written::{print, OVERWRITE_HINT};
 use clap::{Args, Subcommand, ValueEnum};
 use engine::api::EngineError;
 use engine::dds::{read_dds_header, DDS_HEADER_MAX};
-use engine::mip_edit::{self, Alpha, Content};
+use engine::mip_edit::{self, Alpha, Content, Options};
 use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -348,7 +348,7 @@ fn edit(
                 None
             } else {
                 Some(
-                    mip_edit::prepare_opaque(&bytes, rebuild, b.effort)
+                    mip_edit::prepare_opaque(&bytes, rebuild, Options::new(b.effort))
                         .map_err(|e| fail(e.to_string()))?,
                 )
             }
@@ -367,8 +367,8 @@ fn edit(
         } else {
             match command {
                 Mip::Resize { max, .. } => mip_edit::resize(&bytes, *max),
-                Mip::Add(b) => mip_edit::add(&bytes, content, b.effort),
-                Mip::Replace(b) => mip_edit::replace(&bytes, content, b.effort),
+                Mip::Add(b) => mip_edit::add(&bytes, content, Options::new(b.effort)),
+                Mip::Replace(b) => mip_edit::replace(&bytes, content, Options::new(b.effort)),
             }
         }
         .map_err(|e| (1, format!("{}: {e}", src.display())))?;
@@ -474,7 +474,7 @@ fn check_rewritten_input(width: u32, height: u32) {
     fs::write(&src, &replacement).unwrap();
     let batch = Batch::new(false, [src].into(), None, 0);
     edit(&command, Some(content), &build.files, "mips", job, &batch).unwrap();
-    let expected = mip_edit::add(&replacement, content, Effort::Fast).unwrap();
+    let expected = mip_edit::add(&replacement, content, Options::new(Effort::Fast)).unwrap();
     assert_eq!(fs::read(d.path().join("mips/stone.dds")).unwrap(), expected);
 }
 

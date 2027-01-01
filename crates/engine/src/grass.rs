@@ -57,9 +57,11 @@ pub fn path_key(path: &str) -> String {
 /// Design §5 conditions 2-4 (condition 1, the GRAS record, is the caller's): 1:2, the bottom-left texel passes CS's
 /// 0.03 test, >= 99 % unit-length normals in the bottom half.
 pub fn looks_like_grass(a: &crate::analyse::Analysis) -> bool {
-    a.grass.is_some_and(|g| {
-        g.corner_err < CS_GRASS_THRESHOLD && g.bottom_unit_share >= GRASS_UNIT_SHARE
-    })
+    a.grass.is_some_and(passes_thresholds)
+}
+
+pub(crate) fn passes_thresholds(g: GrassFacts) -> bool {
+    g.corner_err < CS_GRASS_THRESHOLD && g.bottom_unit_share >= GRASS_UNIT_SHARE
 }
 
 /// The facts of `img` when its height is twice its width; `None` for every other shape.

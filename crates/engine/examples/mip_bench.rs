@@ -5,7 +5,7 @@
 //! Stage totals include worker time and may overlap. Peak working set is process-wide.
 use engine::dds::{read_dds_header, DdsPixelFormat as P};
 use engine::{
-    mip_edit::{self, Alpha, Content},
+    mip_edit::{self, Alpha, Content, Options},
     profile::{span, CallKind, Recorder, Stage},
 };
 
@@ -72,8 +72,8 @@ fn main() {
                     let _s = span(Stage::DdsAssemble);
                     mip_edit::resize(&bytes, dds.width.max(dds.height) / 2)
                 }
-                "add" => mip_edit::add(&bytes, content, effort),
-                _ => mip_edit::replace(&bytes, content, effort),
+                "add" => mip_edit::add(&bytes, content, Options::new(effort)),
+                _ => mip_edit::replace(&bytes, content, Options::new(effort)),
             }?;
             let _s = span(Stage::Write);
             if matches!(

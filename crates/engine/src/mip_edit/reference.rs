@@ -79,9 +79,9 @@ fn every_layout_matches_plain() {
                                 let mut dds = read_dds_header(&bytes, bytes.len() as u64).unwrap();
                                 let got = if rebuild {
                                     dds.levels.truncate(1);
-                                    replace(&bytes, content, effort)
+                                    replace(&bytes, content, Options::new(effort))
                                 } else {
-                                    add(&bytes, content, effort)
+                                    add(&bytes, content, Options::new(effort))
                                 }
                                 .unwrap();
                                 let expected = plain(&bytes, dds, content, effort).unwrap();
@@ -99,12 +99,23 @@ fn every_layout_matches_plain() {
 }
 
 fn plain(bytes: &[u8], dds: DdsFile, content: Content, effort: Effort) -> Result<Vec<u8>, Refused> {
+    plain_with_fill(bytes, dds, content, effort, false)
+}
+
+fn plain_with_fill(
+    bytes: &[u8],
+    dds: DdsFile,
+    content: Content,
+    effort: Effort,
+    keep: bool,
+) -> Result<Vec<u8>, Refused> {
     let missing = levels_to_add(&dds)?;
     if missing == 0 {
         return Err(Refused::NothingToDo);
     }
     let format = encoder(dds.format)?;
     let mut p = profile(content, format, Effort::Max);
+    p.alpha.keep_hidden_color = keep;
     p.encoder.effort = effort;
     p.encoder.bc1_search = if effort == Effort::Fast {
         Bc1Search::Fast
@@ -244,8 +255,14 @@ fn odd_opaque_bc1_uses_the_unweighted_area_box() {
         let content = Content::Colour(alpha);
         let dds = read_dds_header(&bytes, bytes.len() as u64).unwrap();
         let expected = plain(&bytes, dds, content, Effort::Max).unwrap();
-        assert_eq!(replace(&bytes, content, Effort::Max).unwrap(), expected);
-        assert_eq!(add(&bytes, content, Effort::Max).unwrap(), expected);
+        assert_eq!(
+            replace(&bytes, content, Options::new(Effort::Max)).unwrap(),
+            expected
+        );
+        assert_eq!(
+            add(&bytes, content, Options::new(Effort::Max)).unwrap(),
+            expected
+        );
     }
 }
 
@@ -260,7 +277,10 @@ fn bc1_add_uses_top_alpha_and_smallest_level_colours() {
         let content = Content::Colour(alpha);
         let dds = read_dds_header(&bytes, bytes.len() as u64).unwrap();
         let expected = plain(&bytes, dds, content, Effort::Max).unwrap();
-        assert_eq!(add(&bytes, content, Effort::Max).unwrap(), expected);
+        assert_eq!(
+            add(&bytes, content, Options::new(Effort::Max)).unwrap(),
+            expected
+        );
     }
 }
 
@@ -289,7 +309,7 @@ fn half_alpha_in_a_later_strip_matches_plain() {
             let call = rec.begin_call(CallKind::Run, 1);
             let got = {
                 let _job = rec.enter_job(call, "late.dds");
-                replace(&bytes, content, Effort::Fast).unwrap()
+                replace(&bytes, content, Options::new(Effort::Fast)).unwrap()
             };
             rec.end_call(call, 0, 0);
             let filled = rec
@@ -329,7 +349,7 @@ fn first_box_runs_in_strips_unless_it_needs_the_whole_image() {
         let call = rec.begin_call(CallKind::Run, 1);
         {
             let _job = rec.enter_job(call, "test.dds");
-            prepare(&bytes, false, content, Effort::Fast, false).unwrap();
+            prepare(&bytes, false, content, Options::new(Effort::Fast), false).unwrap();
         }
         rec.end_call(call, 0, 0);
         let report = rec.report("first", vec![]);
@@ -349,16 +369,23 @@ fn earliest_implicit_alpha_error_wins_across_strips() {
     for px in bytes[148..].as_chunks_mut::<8>().0 {
         px[6..].copy_from_slice(&0x3c00u16.to_le_bytes());
     }
-    let edit = prepare_opaque(&bytes, true, Effort::Fast).unwrap();
+    let edit = prepare_opaque(&bytes, true, Options::new(Effort::Fast)).unwrap();
     assert_eq!(
         edit.finish().unwrap(),
-        replace(&bytes, Content::Colour(Alpha::Opaque), Effort::Fast).unwrap()
+        replace(
+            &bytes,
+            Content::Colour(Alpha::Opaque),
+            Options::new(Effort::Fast)
+        )
+        .unwrap()
     );
     let pixels = bytes[148..].as_chunks_mut::<8>().0;
     pixels[320][6..].copy_from_slice(&0u16.to_le_bytes());
     pixels[161][6..].copy_from_slice(&0x7e00u16.to_le_bytes());
     let preview = check_opaque(&bytes, true).unwrap_err();
-    let build = prepare_opaque(&bytes, true, Effort::Max).err().unwrap();
+    let build = prepare_opaque(&bytes, true, Options::new(Effort::Max))
+        .err()
+        .unwrap();
     assert!(preview.to_string().contains("level 0 has NaN alpha"));
     assert_eq!(build.to_string(), preview.to_string());
 }
@@ -389,8 +416,299 @@ fn large_chains_match_plain_across_parallel_cutoffs() {
     ] {
         let bytes = source(format, format.dxgi() != 0, 1024, 1024, 1, false);
         let dds = read_dds_header(&bytes, bytes.len() as u64).unwrap();
-        let got = replace(&bytes, content, Effort::Fast).unwrap();
+        let got = replace(&bytes, content, Options::new(Effort::Fast)).unwrap();
         let expected = plain(&bytes, dds, content, Effort::Fast).unwrap();
         assert!(got == expected, "{format:?} {content:?}");
+    }
+}
+
+#[test]
+fn kept_hidden_colour_matches_whole_image_in_strips() {
+    use crate::profile::{CallKind, Recorder};
+    let mut bytes = source(P::Rgba8 { srgb: false }, true, 8, 34, 1, false);
+    for row in bytes[148..].as_chunks_mut::<32>().0 {
+        row[..8].copy_from_slice(&[10, 90, 130, 0, 10, 90, 130, 0]);
+    }
+    for alpha in [Alpha::Blend, Alpha::Cutout { threshold: 128 }] {
+        let kind = Content::Colour(alpha);
+        let opts = Options {
+            keep_hidden_colour: true,
+            ..Options::new(Effort::Fast)
+        };
+        let rec = Recorder::new();
+        let call = rec.begin_call(CallKind::Run, 1);
+        let edit = {
+            let _job = rec.enter_job(call, "keep.dds");
+            prepare(&bytes, false, kind, opts, false).unwrap()
+        };
+        rec.end_call(call, 0, 0);
+        let report = rec.report("keep", vec![]);
+        assert_eq!(
+            report
+                .spans
+                .iter()
+                .filter(|s| s.0 == Stage::Mips as u8)
+                .map(|s| s.6)
+                .sum::<u32>(),
+            3
+        );
+        let got = edit.finish().unwrap();
+        let dds = read_dds_header(&bytes, bytes.len() as u64).unwrap();
+        assert_eq!(
+            got,
+            plain_with_fill(&bytes, dds, kind, opts.effort, true).unwrap()
+        );
+        assert_eq!(&got[bytes.len()..bytes.len() + 4], &[10, 90, 130, 0]);
+        assert_ne!(got, add(&bytes, kind, Options::new(opts.effort)).unwrap());
+    }
+}
+
+#[test]
+fn stored_codes_go_straight_to_the_export_encoder() {
+    use crate::{encode::route, policy::ResolvedJob};
+    use texcore::dds::{header_bytes_with, DdsDesc, ResolvedHeader};
+    let mut efforts = Vec::new();
+    for (p, dx, cube) in [
+        (P::Bgra8 { srgb: true }, true, true),
+        (P::Rgba8 { srgb: false }, false, false),
+        (P::Bgrx8, true, false),
+        (P::Rgb8, false, false),
+    ] {
+        let mut bytes = mip::fixture(p, dx, cube, 8, 8, 3);
+        if dx {
+            mip::put(&mut bytes, 144, 2);
+        }
+        let dds = read_dds_header(&bytes, bytes.len() as u64).unwrap();
+        let data = &mut bytes[dds.payload_offset()..];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i * 73 + i / 11 * 19) as u8;
+        }
+        if p.bytes_per_pixel() == 4 {
+            for q in data.as_chunks_mut::<4>().0.iter_mut().step_by(3) {
+                q[3] = 0;
+            }
+        }
+        for content in [
+            Content::Colour(Alpha::Opaque),
+            Content::Normal,
+            Content::ModelSpaceNormal,
+            Content::Linear,
+        ] {
+            for effort in [Effort::Fast, Effort::Default, Effort::Max] {
+                let mut pf = profile(content, Format::Bc7, effort);
+                pf.format = Format::Bc7;
+                let opaque = matches!(p, P::Rgb8 | P::Bgrx8);
+                pf.alpha.policy = if opaque {
+                    AlphaPolicy::Remove
+                } else {
+                    AlphaPolicy::Data
+                };
+                let mut job = ResolvedJob::ready_job("i", "o", "", "", pf);
+                job.opaque_alpha = opaque;
+                job.data_alpha = !opaque;
+                let ctx = EncodeCtx {
+                    route: route(&job),
+                    ..Default::default()
+                };
+                let mut want = header_bytes_with(
+                    &DdsDesc {
+                        width: 8,
+                        height: 8,
+                        format: Format::Bc7,
+                        srgb: cube,
+                        header: ResolvedHeader::Dx10,
+                    },
+                    3,
+                    cube,
+                )
+                .unwrap();
+                if dx {
+                    mip::put(&mut want, 144, 2);
+                }
+                for (w, h, r) in dds.surfaces() {
+                    let codes = bytes[dds.payload_offset()..][r]
+                        .chunks_exact(p.bytes_per_pixel())
+                        .map(|q| match p {
+                            P::Rgba8 { .. } => [q[0], q[1], q[2], q[3]],
+                            P::Bgra8 { .. } => [q[2], q[1], q[0], q[3]],
+                            _ => [q[2], q[1], q[0], 255],
+                        })
+                        .collect();
+                    want.extend(
+                        encode_level(&EncoderInput::Ldr(codes), w, h, &job.profile, &ctx).unwrap(),
+                    );
+                }
+                let got = compress(&bytes, content, effort).unwrap();
+                assert!(got == want, "{p:?} {content:?} {effort:?}");
+                if cube && matches!(content, Content::Colour(_)) {
+                    assert_eq!(
+                        got,
+                        compress(
+                            &bytes,
+                            Content::Colour(Alpha::Cutout { threshold: 99 }),
+                            effort
+                        )
+                        .unwrap()
+                    );
+                    efforts.push(got);
+                }
+            }
+        }
+    }
+    assert!(efforts.windows(2).all(|s| s[0] != s[1]));
+}
+
+#[test]
+fn baked_codes_match_export_and_leave_other_channels_alone() {
+    use crate::bake::{bake_shift, lengths_from, NormalVariance};
+    use crate::ops::SourceTransfer;
+    let rgba = P::Rgba8 { srgb: false };
+    for (w, h, nw, nh, flat) in [
+        (16, 32, 16, 32, false),
+        (8, 16, 16, 32, false),
+        (16, 32, 8, 16, false),
+        (8, 32, 13, 23, false),
+        (1, 34, 1, 34, false),
+        (7, 9, 7, 9, true),
+    ] {
+        let src = source(rgba, true, w, h, 1, true);
+        let mut normal = mip::fixture(P::Rg8, true, false, nw, nh, 1);
+        for (i, q) in normal[148..].as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *q = if flat {
+                [128, 128]
+            } else {
+                [110 + (i * 13 % 36) as u8, 120 + (i * 7 % 18) as u8]
+            };
+        }
+        let mut np = profile(Content::Normal, Format::Rg8, Effort::Fast);
+        np.format = Format::Rgba8;
+        np.mips.levels = MipLevels::Keyword(MipKeyword::None);
+        let fit = bake_shift((nw, nh), (w, h)).is_err().then_some((w, h));
+        let lengths = lengths_from(
+            Rgba32F {
+                width: nw,
+                height: nh,
+                px: decode_input_level_rgba(P::Rg8, nw, nh, &normal[148..]).unwrap(),
+            },
+            SourceTransfer::Stored,
+            &np,
+            fit,
+        );
+        let opts = Options::new(Effort::Fast);
+        let plain = replace(&src, Content::Linear, opts).unwrap();
+        for (kind, bake, c) in [
+            (Subtype::Rmaos, Bake::Roughness(&normal), 0),
+            (Subtype::ComplexMaterial, Bake::Gloss(&normal), 1),
+        ] {
+            let mut p = PresetRegistry::builtin()
+                .unwrap()
+                .base_profile(Target::Cs, kind);
+            p.format = Format::Rgba8;
+            p.alpha.policy = AlphaPolicy::Data;
+            p.color.content = ColorContent::Linear;
+            p.mips.levels = MipLevels::Keyword(MipKeyword::None);
+            let work = preprocess(
+                Rgba32F {
+                    width: w,
+                    height: h,
+                    px: decode_input_level_rgba(rgba, w, h, &src[148..]).unwrap(),
+                },
+                &p,
+            );
+            p.mips.levels = MipLevels::Keyword(MipKeyword::Full);
+            p.mips.filter = MipFilter::Box;
+            let variance = NormalVariance::new(lengths.clone(), (w, h), p.mips.bake_clamp).unwrap();
+            let chain = mips::build_chain_with(&work, &p, Some(&variance));
+            let mut want = plain.clone();
+            let mut pixels = want[src.len()..].as_chunks_mut::<4>().0.iter_mut();
+            for level in &chain[1..] {
+                let EncoderInput::Ldr(codes) = to_encoder_input(level, &work, &p) else {
+                    unreachable!()
+                };
+                for q in codes {
+                    pixels.next().unwrap()[c] = q[c];
+                }
+            }
+            assert!(pixels.next().is_none());
+            assert_ne!(want, plain);
+            let options = Options {
+                bake: Some(bake),
+                ..opts
+            };
+            let got = replace(&src, Content::Linear, options).unwrap();
+            assert!(
+                got == want,
+                "{kind:?} {w}x{h} from {nw}x{nh}, first mismatch {:?}",
+                got.iter().zip(&want).position(|(a, b)| a != b)
+            );
+            assert_eq!(add(&src, Content::Linear, options).unwrap(), got);
+        }
+    }
+}
+
+#[test]
+fn one_wide_channels_keep_their_own_codes_and_effort() {
+    for (layout, format) in [(P::R8, Format::Bc4), (P::Rg8, Format::Bc5)] {
+        let src = source(layout, false, 4, 32, 5, true);
+        let dds = read_dds_header(&src, src.len() as u64).unwrap();
+        for effort in [Effort::Fast, Effort::Default, Effort::Max] {
+            let mut p = profile(Content::Linear, format, effort);
+            p.format = format;
+            let got = compress(&src, Content::Linear, effort).unwrap();
+            let mut want = Vec::new();
+            for (w, h, r) in &dds.levels {
+                let codes = src[128..][r.clone()]
+                    .chunks_exact(layout.bytes_per_pixel())
+                    .map(|q| [q[0], *q.get(1).unwrap_or(&0), 0, 255])
+                    .collect();
+                want.extend(
+                    encode_level(&EncoderInput::Ldr(codes), *w, *h, &p, &EncodeCtx::default())
+                        .unwrap(),
+                );
+            }
+            assert_eq!(&got[148..], want);
+        }
+    }
+}
+
+#[test]
+fn normal_weights_count_alpha_in_the_last_face_and_level() {
+    use crate::encode::Bc7Route;
+    let mut bytes = mip::fixture(P::Rgba8 { srgb: false }, true, true, 32, 32, 2);
+    let mut seed = 42u32;
+    let mut sample = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 25) as u8
+    };
+    for q in bytes[148..].as_chunks_mut::<4>().0 {
+        *q = [64 + sample(), 64 + sample(), 128 + sample(), 255];
+    }
+    let mut p = profile(Content::Normal, Format::Bc7, Effort::Max);
+    p.format = Format::Bc7;
+    let input = EncoderInput::Ldr(bytes[148..148 + 32 * 32 * 4].as_chunks::<4>().0.to_vec());
+    let encode = |route| {
+        encode_level(
+            &input,
+            32,
+            32,
+            &p,
+            &EncodeCtx {
+                route,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let tangent = encode(Bc7Route::Nm);
+    let data = encode(Bc7Route::Std);
+    assert_ne!(tangent, data);
+    for (alpha, expected) in [(255, tangent), (254, data)] {
+        *bytes.last_mut().unwrap() = alpha;
+        let got = compress(&bytes, Content::Normal, Effort::Max).unwrap();
+        assert_eq!(
+            &got[148..148 + expected.len()],
+            expected,
+            "last alpha {alpha}"
+        );
     }
 }

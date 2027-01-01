@@ -26,7 +26,7 @@ const BLOCK_TEXELS: usize = 16;
 const BC7_BLOCK_BYTES: usize = 16;
 
 mod a1;
-pub(crate) use a1::unsigned_route_at;
+pub(crate) use a1::{profile_route, unsigned_route_at};
 pub use a1::{route, route_at, A1Row, Bc7Route, A1_ADMITTED};
 
 #[derive(Debug, Clone, Default)]
