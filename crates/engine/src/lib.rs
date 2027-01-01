@@ -43,6 +43,7 @@ pub mod manifest;
 pub(crate) mod migrate;
 #[cfg(test)]
 mod mip_compare;
+pub mod mip_edit;
 #[cfg(test)]
 mod mip_metrics;
 #[cfg(test)]

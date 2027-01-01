@@ -172,8 +172,12 @@ impl Counts {
         if p.examples.iter().any(same) {
             return;
         }
-        let says =
-            label != Label::Message && (p.examples.is_empty() || w.severity == Severity::Error);
+        // A batch-wide anti_ringing notice can precede the first file's coverage_target reason.
+        let first_ignored_file = w.code == Code::CfgKeyIgnored
+            && label == Label::File
+            && !p.examples.iter().any(|e| e.label == Label::File);
+        let says = label != Label::Message
+            && (p.examples.is_empty() || w.severity == Severity::Error || first_ignored_file);
         p.examples.push(Example {
             label,
             name: name.to_string(),
@@ -436,7 +440,13 @@ impl Summary {
         });
         let mut t = String::new();
         for ((severity, code), p) in groups {
-            let fix = fix_sentence(*code);
+            let fix = if *code == Code::CfgKeyIgnored
+                && p.examples.iter().any(|e| e.label == Label::File)
+            {
+                Cow::Borrowed("A setting has no effect on these textures - check where it applies")
+            } else {
+                fix_sentence(*code)
+            };
             let words = |text| (self.words)(Some(*code), text);
             let _ = writeln!(
                 t,
@@ -1290,6 +1300,43 @@ mod tests {
             t.contains("\n  0.png: message 0\n  1.png\n  2.png\n\n"),
             "{t}"
         );
+    }
+
+    #[test]
+    fn a_setting_ignored_on_one_texture_can_apply_to_others() {
+        let s = new();
+        s.emit(&event(
+            Some("leaf.png"),
+            None,
+            warning(
+                Code::CfgKeyIgnored,
+                "mips.coverage_target has no effect here",
+            ),
+        ));
+        let t = text(&s, &BatchSummary::default(), &[]);
+        assert!(
+            t.contains("CFG-KEY-IGNORED") && !t.contains("delete it"),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn ignored_batch_key_does_not_hide_the_first_file_reason() {
+        let s = new();
+        for (path, reason) in [
+            (None, "mips.anti_ringing is ignored"),
+            (Some("rock.png"), "mips.coverage_target has no effect"),
+            (Some("wall.png"), "mips.coverage_target has no effect"),
+        ] {
+            s.emit(&event(path, None, warning(Code::CfgKeyIgnored, reason)));
+        }
+        let t = text(&s, &BatchSummary::default(), &[]);
+        assert!(t.contains("mips.anti_ringing is ignored"), "{t}");
+        assert!(
+            t.contains("rock.png: mips.coverage_target has no effect"),
+            "{t}"
+        );
+        assert_eq!(t.matches("mips.coverage_target").count(), 1, "{t}");
     }
 
     #[test]

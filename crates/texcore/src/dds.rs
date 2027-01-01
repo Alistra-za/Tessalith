@@ -669,7 +669,7 @@ impl DdsPixelFormat {
         self.checked_level_size(w, h).unwrap_or(usize::MAX)
     }
 
-    /// The writable format and `_SRGB` tag, or `None` for formats sdc never writes (BC2, signed BC6H, RGBA-order
+    /// The export format and `_SRGB` tag, or `None` for formats without an export profile (BC2, signed BC6H, RGBA-order
     /// RGBA8, BGRX8, A8L8, RGBA32F).
     pub fn as_format(self) -> Option<(Format, bool)> {
         use DdsPixelFormat as P;

@@ -1316,6 +1316,20 @@ mod tests {
         let auto: Profile = serde_json::from_value(v).unwrap();
         assert_eq!(auto.mips.edge, crate::config::MipEdge::Auto);
         assert_ne!(profile_sha256(&p).unwrap(), profile_sha256(&auto).unwrap());
+        let mut v = serde_json::to_value(&p).unwrap();
+        assert!(v["mips"].get("coverage_target").is_none());
+        v["mips"]["coverage_target"] = "texels".into();
+        let explicit: Profile = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(
+            profile_sha256(&p).unwrap(),
+            profile_sha256(&explicit).unwrap()
+        );
+        v["mips"]["coverage_target"] = "sampled".into();
+        let sampled: Profile = serde_json::from_value(v).unwrap();
+        assert_ne!(
+            profile_sha256(&p).unwrap(),
+            profile_sha256(&sampled).unwrap()
+        );
         // `mips.coverage_rank` (Note LX6): an explicit "box" is the default and keeps the hash; "tent" moves it.
         let mut v = serde_json::to_value(&p).unwrap();
         assert!(v["mips"].get("coverage_rank").is_none(), "{}", v["mips"]);

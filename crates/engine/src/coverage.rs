@@ -3,7 +3,8 @@
 //! Rebuilds the idea of AlphaBloom's "Auto Coverage" (tkRiverGamer) and Ignacio Castaño's
 //! coverage-preserving mipmap method; see `docs/CREDITS.md`. No code is copied.
 //!
-//! Level 0 defines the target: the fraction `p` of texels whose 8-bit alpha code passes the
+//! With the sampled target, the bounded search in [sampled] compares bilinear pass shares after the fit (Note XD).
+//! For the default texel target, level 0 defines the target: the fraction `p` of texels whose 8-bit alpha code passes the
 //! alpha test. Each lower level is remapped so that exactly `round(p · n)` of its texels pass.
 //! A resized texture takes `p` from its source instead and fits level 0 too ([`preserve_coverage_to`], Note HR6).
 //! The counter ([`coverage_fraction`]) and the solver
@@ -39,10 +40,12 @@
 //!   sparse passing texels can lift several footprints at once.
 //! - **Task 37 (wiring).** For `cutout_blend` this rewrites the only alpha channel in place:
 //!   the blended edge is the remapped alpha, not the box average.
+mod sampled;
 use crate::analyse::code8;
 use crate::config::{AlphaCompare, CoverageRank, Profile};
 use crate::filter::resample_alpha;
 use crate::image::Rgba32F;
+pub(crate) use sampled::{decoded_edges, decoded_fraction, reference, Edges};
 
 /// Does the 8-bit alpha `code` pass an alpha test with `threshold` under `compare`?
 pub fn passes(code: u8, threshold: u8, compare: AlphaCompare) -> bool {
@@ -167,6 +170,19 @@ fn eligible_indices(b: &[f32]) -> Vec<usize> {
     eligible
 }
 
+fn rank_order(b: &[f32], r: &[f32], width: u32, i: usize, j: usize) -> std::cmp::Ordering {
+    let (oi, oj) = (b[i] >= 1.0, b[j] >= 1.0);
+    oj.cmp(&oi)
+        .then_with(|| {
+            if oi {
+                std::cmp::Ordering::Equal
+            } else {
+                r[j].total_cmp(&r[i])
+            }
+        })
+        .then_with(|| bayer_key(i, width).cmp(&bayer_key(j, width)))
+}
+
 /// Which texels pass under a rank alpha (Note LX6). The eligible texels have `b > 0` (zero is never raised). Opaque
 /// ones (`b >= 1`) come first, in [`bayer_key`] order (their rank is not read, so opaque stays opaque while there are
 /// `k` places); then the partly transparent ones by `r` descending, then [`bayer_key`]. The first `min(k, eligible)`
@@ -179,18 +195,7 @@ fn exact_pass_set_ranked(b: &[f32], r: &[f32], width: u32, k: usize) -> Option<V
         return None;
     }
     // A strict total order (the key ends in the index), so the k selected are the same however the selection runs.
-    eligible.select_nth_unstable_by(k - 1, |&i, &j| {
-        let (oi, oj) = (b[i] >= 1.0, b[j] >= 1.0);
-        oj.cmp(&oi)
-            .then_with(|| {
-                if oi {
-                    std::cmp::Ordering::Equal
-                } else {
-                    r[j].total_cmp(&r[i])
-                }
-            })
-            .then_with(|| bayer_key(i, width).cmp(&bayer_key(j, width)))
-    });
+    eligible.select_nth_unstable_by(k - 1, |&i, &j| rank_order(b, r, width, i, j));
     let mut pass = vec![false; b.len()];
     for &i in &eligible[..k] {
         pass[i] = true;
@@ -215,21 +220,25 @@ fn remap(level: &mut Rgba32F, w: &[f32], pass: &[bool], t_pass: f32, t_fail: f32
         .map(|(a, _)| *a)
         .fold(0.0f32, f32::max);
     for (q, (&a, &p)) in level.px.iter_mut().zip(w.iter().zip(pass)) {
-        q[3] = if p {
-            if a >= 1.0 {
-                1.0
-            } else {
-                // a >= lo_pass and a < 1, so lo_pass < 1; the result is >= t_pass, and a = lo_pass gives t_pass.
-                (t_pass + (a - lo_pass) * ((1.0 - t_pass) / (1.0 - lo_pass))).min(1.0)
-            }
-        } else if a <= 0.0 {
-            0.0 // zero alpha stays zero (invisible texels are never lifted toward the threshold)
-        } else if a >= hi_fail {
-            t_fail // the largest failing alpha (an unchosen tied texel included) lands exactly on t_fail
+        q[3] = remapped(a, p, lo_pass, hi_fail, t_pass, t_fail);
+    }
+}
+
+fn remapped(a: f32, p: bool, lo_pass: f32, hi_fail: f32, t_pass: f32, t_fail: f32) -> f32 {
+    if p {
+        if a >= 1.0 {
+            1.0
         } else {
-            // 0 < a < hi_fail here; capped so f32 rounding cannot lift it past t_fail.
-            (a * (t_fail / hi_fail)).min(t_fail)
-        };
+            // a >= lo_pass and a < 1, so lo_pass < 1; the result is >= t_pass, and a = lo_pass gives t_pass.
+            (t_pass + (a - lo_pass) * ((1.0 - t_pass) / (1.0 - lo_pass))).min(1.0)
+        }
+    } else if a <= 0.0 {
+        0.0 // zero alpha stays zero (invisible texels are never lifted toward the threshold)
+    } else if a >= hi_fail {
+        t_fail // the largest failing alpha (an unchosen tied texel included) lands exactly on t_fail
+    } else {
+        // 0 < a < hi_fail here; capped so f32 rounding cannot lift it past t_fail.
+        (a * (t_fail / hi_fail)).min(t_fail)
     }
 }
 
@@ -298,20 +307,24 @@ pub fn preserve_coverage_ranked(
     }
 }
 
+/// Returns the reference share for validation, in the same units as the fit.
 /// The coverage fit of a finished chain for profile `p` (both production callers, `pipeline::apply_coverage` and
 /// `grass::build`, check `alpha_present && p.coverage_enabled()` first). `target` as [`preserve_coverage_ranked`]. With
 /// `mips.coverage_rank = tent` each level >= 1 gets a rank alpha, a tent resample of mip 0's alpha before the fit with
 /// mip 0's resolved edges (Note LX6); with `box` this is [`preserve_coverage`] or [`preserve_coverage_to`]. Cost
-/// under tent: one single-channel resample from mip 0 and one ranked selection per level; `api::job_bytes` charges
+/// under tent with the texel target: one single-channel resample from mip 0 and one ranked selection per level; `api::job_bytes` charges
 /// what they hold.
-pub(crate) fn fit_coverage(chain: &mut [Rgba32F], p: &Profile, target: Option<f64>) {
+pub(crate) fn fit_coverage(chain: &mut [Rgba32F], p: &Profile, target: Option<f64>) -> Option<f64> {
+    if p.mips.coverage_target == crate::config::CoverageTarget::Sampled {
+        return sampled::fit(chain, p, target);
+    }
     let (threshold, compare) = (p.alpha.threshold, p.alpha.compare);
     if p.mips.coverage_rank == CoverageRank::Box {
         match target {
             None => preserve_coverage(chain, threshold, compare),
             Some(src) => preserve_coverage_to(chain, src, threshold, compare),
         }
-        return;
+        return target.or_else(|| chain.first().map(|l| reference(l, p)));
     }
     let rank: Vec<Vec<f32>> = match chain.split_first() {
         Some((base, rest)) if !rest.is_empty() => {
@@ -326,6 +339,7 @@ pub(crate) fn fit_coverage(chain: &mut [Rgba32F], p: &Profile, target: Option<f6
         _ => vec![Vec::new(); chain.len()],
     };
     preserve_coverage_ranked(chain, target, threshold, compare, &rank);
+    target.or_else(|| chain.first().map(|l| reference(l, p)))
 }
 
 /// Fit each of `levels` to pass `k = round(p · n)` texels, by the rules of [`preserve_coverage`]. With `ranked`
@@ -1028,6 +1042,52 @@ pub(crate) mod tests {
             chain.push(next);
         }
         chain
+    }
+
+    #[test]
+    fn sampled_matches_exhaustive_finished_levels() {
+        use crate::config::CoverageTarget;
+        let mut p = crate::ops::tests::cutout_profile();
+        p.mips.coverage_target = CoverageTarget::Sampled;
+        let (t, cmp) = (p.alpha.threshold, p.alpha.compare);
+        let score = |l: &Rgba32F| {
+            let a: Vec<_> = alpha_of(l).map(code8).collect();
+            crate::mip_metrics::bilinear_coverage(&a, l.width, l.height, t, cmp)
+        };
+        for rank in [CoverageRank::Box, CoverageRank::Tent] {
+            p.mips.coverage_rank = rank;
+            for seed in 0..24 {
+                let mut base = Rgba32F::new(6, 6, [0.0; 4]);
+                for (i, q) in base.px.iter_mut().enumerate() {
+                    q[3] = [0., 0., 1., 0.49, 0.51, 0.9, 0.2][(i * i + seed * i + seed) % 7];
+                }
+                let lower = crate::mips::box_down(&base);
+                let mut chain = vec![base.clone(), lower.clone()];
+                let target = score(&base);
+                let ranks = tent_rank(&chain);
+                let error = |l: &Rgba32F| (score(l) - target).abs();
+                let mut best = 1.0_f64;
+                for k in 0..=9 {
+                    let mut trial = [lower.clone()];
+                    fit_levels(
+                        &mut trial,
+                        k as f64 / 9.,
+                        t,
+                        cmp,
+                        (rank == CoverageRank::Tent).then_some((1, &ranks)),
+                    );
+                    best = best.min(error(&trial[0]));
+                }
+                fit_coverage(&mut chain, &p, None);
+                assert_eq!(chain[0], base);
+                assert_eq!(error(&chain[1]), best, "{rank:?} seed {seed}");
+                for (a, b) in lower.px.iter().zip(&chain[1].px) {
+                    if a[3] == 0.0 {
+                        assert_eq!(b[3], 0.);
+                    }
+                }
+            }
+        }
     }
 
     /// The rank alpha of every level >= 1 as `fit_coverage` builds it under tent with wrap edges; `rank[0]` unused.

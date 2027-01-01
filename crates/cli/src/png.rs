@@ -1,7 +1,7 @@
 //! `sdc png`: the picture in a DDS as a PNG, or as an EXR for a float format, to check a DDS by eye (Note RK).
 use crate::args::{ChannelsArg, PngArgs};
 use crate::dilate::{encode_start, folder_at, kept_at, write_output};
-use crate::files::{below, climbs, encode_png, expand, resolve, stem_of};
+use crate::files::{dds_inputs, encode_png, image_dest, stem_of, DdsInputs};
 use crate::not_written::{Claims, OVERWRITE_HINT};
 use engine::api::EngineError;
 use engine::dds::{absolute_or_same, read_dds, DdsPixelFormat};
@@ -9,8 +9,7 @@ use engine::dds_report::format_name;
 use engine::decode::{decode_level, decode_level_rgba, Decoded};
 use engine::publish::{self, NotWritten};
 use image::{DynamicImage, ExtendedColorType, ImageBuffer, ImageFormat};
-use std::collections::{BTreeMap, HashSet};
-use std::ffi::OsStr;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// The channels a format stores, by the lane `decode_level` gives each (grey in R).
@@ -199,31 +198,6 @@ fn encode(pic: &Picture, channel: Option<char>) -> Result<Vec<u8>, String> {
     }
 }
 
-/// Where the image `name` of `src` goes: `--out` with the folders `src` has below its pattern's `root`, or a `png`
-/// folder beside `src`. A part like `..` (from a glob) and a link below the chosen folder are refused.
-fn dest_of(src: &Path, root: &Path, out: Option<&Path>, name: &str) -> Result<PathBuf, String> {
-    let (base, parts) = match out {
-        // A pattern that names the file itself is its root, so nothing is left to mirror.
-        Some(o) => (
-            o,
-            src.strip_prefix(root)
-                .ok()
-                .and_then(Path::parent)
-                .unwrap_or(Path::new("")),
-        ),
-        None => (src.parent().unwrap_or(Path::new("")), Path::new("png")),
-    };
-    // `safe_rel` wants a folder, and the file may lie in `base` itself.
-    let folder: PathBuf = [OsStr::new("out")].into_iter().chain(parts).collect();
-    vfs::archive::safe_rel(&folder.to_string_lossy(), name).map_err(|e| {
-        format!(
-            "the output {} is not a safe path: {e}",
-            parts.join(name).display()
-        )
-    })?;
-    Ok(below(base, parts)?.join(name))
-}
-
 /// The project whose next export would read an image in `dir`: the nearest folder at or above it with `sdc.toml`. An
 /// export folder (`_sdc\manifest.jsonl`) without one that comes first ends the search, since an export skips its own
 /// output. Looked at as spelled and with links resolved, because an export follows links.
@@ -274,48 +248,12 @@ pub fn run(a: PngArgs) -> Result<i32, EngineError> {
 }
 
 fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
-    let is_dds = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds"));
-    // Each real file once, by the spelling and with the root of the first pattern that names it: a second root would
-    // give it a second output.
-    let mut found: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
-    let mut inputs: HashSet<PathBuf> = HashSet::new();
-    let (mut code, mut refused) = (0, false);
-    let mut unread = None;
-    for p in &a.patterns {
-        if climbs(p) {
-            err!("{p}: a .. after the first * or ? is refused, since it leaves the folders kept below --out");
-            code = 1;
-            refused = true;
-            continue;
-        }
-        let (root, files, unlisted) = expand(p, a.recursive, &|_, _| true, &is_dds);
-        for (dir, error) in unlisted {
-            err!("{}: {error}", dir.display());
-            code = 1;
-            unread.get_or_insert(dir);
-        }
-        if files.is_empty() {
-            err!("{p}: no DDS file matches");
-            code = 1;
-        }
-        for f in files {
-            let real = resolve(&f).unwrap_or_else(|e| {
-                err!("{}: {e}", f.display());
-                code = 1;
-                unread.get_or_insert(f.clone());
-                f.clone()
-            });
-            if inputs.insert(real) {
-                found.insert(f, root.clone());
-            }
-        }
-    }
-    if found.is_empty() && !refused {
-        return Err(EngineError::Usage(format!(
-            "no DDS file matches {}: give DDS files, folders or globs; a folder needs --recursive for what is below it",
-            a.patterns.join(" ")
-        )));
-    }
+    let DdsInputs {
+        found,
+        inputs,
+        mut code,
+        unread,
+    } = dds_inputs(&a.patterns, a.recursive, &[], None)?;
     let mut kept = vec![];
     let mut claims = Claims::default();
     let mut warned = false;
@@ -363,7 +301,7 @@ fn collect(a: &PngArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
         for channel in outputs {
             let part = channel.map_or(String::new(), |c| format!(".{c}"));
             let name = format!("{stem}{level}{part}.{ext}");
-            let dest = match dest_of(src, root, a.out.as_deref(), &name) {
+            let dest = match image_dest(src, root, a.out.as_deref(), "png", &name) {
                 Ok(d) => d,
                 Err(e) => {
                     err!("{}: {e}", src.display());

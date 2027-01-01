@@ -97,6 +97,9 @@ pub enum Command {
     Uv(UvArgs),
     /// Fill the texels outside a _matid or _uvmask mask by push-pull, keeping the masked texels as they are.
     Dilate(DilateArgs),
+    /// Resize a DDS, add missing mips or replace the smaller levels.
+    #[command(subcommand, after_help = "Example  sdc mip resize rock.dds --max 1024")]
+    Mip(crate::mip::Mip),
     /// Write the picture in a DDS as a PNG (an EXR for a float format), to check it by eye.
     ///
     /// What compression lost stays lost: the file shows the DDS, not the image it was made from. An export reads every
@@ -857,7 +860,7 @@ mod tests {
     #[test]
     fn a_valid_value_of_every_field_passes() {
         // The fields the diffuse profile below leaves out or holds as null.
-        const REST: [(&str, &str); 49] = [
+        const REST: [(&str, &str); 50] = [
             ("alpha.parallax", "true"),
             ("alpha.exr_straight", "true"),
             ("alpha.keep_hidden_color", "true"),
@@ -869,6 +872,7 @@ mod tests {
             ("mips.kaiser_width", "4"),
             ("mips.variance_bake", "true"),
             ("mips.coverage_rank", "box"),
+            ("mips.coverage_target", "sampled"),
             ("resize", "half"),
             ("resize_floor", "256"),
             ("resize_relative_to", "slot1"),

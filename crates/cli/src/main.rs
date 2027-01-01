@@ -43,6 +43,7 @@ mod export;
 mod files;
 mod hidden;
 mod human;
+mod mip;
 mod nif;
 mod nif_args;
 mod not_written;
@@ -362,6 +363,7 @@ fn run(cli: Cli) -> Result<i32, EngineError> {
         Command::CubemapMarker(a) => verbs::cubemap_marker(a),
         Command::Uv(a) => uv::run(a),
         Command::Dilate(a) => dilate::run(a),
+        Command::Mip(a) => mip::run(a),
         Command::Png(a) => png::run(a),
         Command::Pack(a) => pack::run(a),
         Command::Bsa(a) => bsa::run(a),

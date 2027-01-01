@@ -765,7 +765,7 @@ fn infer_alpha_policy(alpha_min: Option<u8>, subtype_default: AlphaPolicy) -> Al
     }
 }
 
-/// The report for a file in a format sdc never writes (BC2, signed BC6H, uncompressed): there is no profile
+/// The report for a file in a format outside the export profiles (BC2, signed BC6H, uncompressed): there is no profile
 /// format to judge it against, so only its header is checked.
 fn header_only_report(file: &DdsFile) -> ValidationReport {
     let warnings: Vec<Warning> = check_header(file)
@@ -799,7 +799,7 @@ fn say(json: bool, line: String) {
 /// `sdc validate`: the spec §5.8 checks on existing DDS files. The profile comes from the sub-type and the
 /// target, but its format, `_SRGB` tag and alpha policy from the file, so third-party files are judged on the
 /// header rules and the alpha rules rather than on sdc's preferred format. `alpha.exact_opaque` is off unless
-/// `--exact-opaque` is given. A format sdc never writes only has its header checked. Exit 1 if a file cannot
+/// `--exact-opaque` is given. A format outside the export profiles only has its header checked. Exit 1 if a file cannot
 /// be read, else 4 if one fails validation, else 0.
 pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
     if let Some(p) = a.dds.iter().find(|p| p.is_dir()) {
@@ -871,7 +871,9 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
             None => {
                 judged = false;
                 let (name, _) = format_name(file.format);
-                note = Some(format!("not judged: format not produced by sdc ({name})"));
+                note = Some(format!(
+                    "not judged: format not produced by sdc export ({name})"
+                ));
                 header_only_report(&file)
             }
             Some((format, srgb)) => {

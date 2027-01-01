@@ -3534,6 +3534,7 @@ fn check_profile_with(
     for c in contradictions(p, f) {
         add(SugContradiction, c);
     }
+    refresh_coverage_notice(&mut w, (a.width, a.height), (ow, oh), p);
     w.extend(resized);
     // DECISIONS S9: the count Preprocess will replace: R, G, B always, A only when the alpha is kept. RGB as the
     // conversion reads it (Note NC17): a straight-alpha EXR's stored counts, as `rgb_peak` reads them.
@@ -3571,6 +3572,27 @@ fn check_profile_with(
         });
     }
     w
+}
+
+/// A slot reference can turn a one-level resize into a copy, or vice versa.
+pub(crate) fn refresh_coverage_notice(
+    warnings: &mut Vec<Warning>,
+    from: (u32, u32),
+    to: (u32, u32),
+    p: &Profile,
+) {
+    if p.mips.coverage_target != CoverageTarget::Sampled {
+        return;
+    }
+    const MESSAGE: &str =
+        "mips.coverage_target has no effect because no level is fitted for alpha coverage";
+    warnings.retain(|w| w.code != Code::CfgKeyIgnored || w.message != MESSAGE);
+    if !p.coverage_enabled()
+        || p.subtype == Subtype::Cubemap
+        || (from == to && crate::mips::level_count(to.0, to.1, &p.mips.levels) == 1)
+    {
+        warnings.push(Warning::new(Code::CfgKeyIgnored, MESSAGE));
+    }
 }
 
 /// DIM-RESIZED when a `from` source is written at `to` (Note FM29): the message names both sizes, and `resize` when it
@@ -4940,6 +4962,12 @@ mod tests {
                 .iter()
                 .any(|w| w.code == code && w.message.contains(text))
         };
+        let mut cutout = registry.base_profile(Target::Cs, Diffuse);
+        cutout.alpha.policy = AlphaPolicy::Cutout;
+        cutout.mips.coverage_target = CoverageTarget::Sampled;
+        assert!(!says(&cutout, Code::CfgKeyIgnored, "mips.coverage_target"));
+        cutout.mips.coverage = CoverageMode::Off;
+        assert!(says(&cutout, Code::CfgKeyIgnored, "mips.coverage_target"));
         let packed = [Rmaos, SkinRfaos];
         for st in Subtype::ALL {
             let removes = matches!(

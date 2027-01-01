@@ -603,6 +603,13 @@
       ],
       "type": "string"
     },
+    "CoverageTarget": {
+      "enum": [
+        "texels",
+        "sampled"
+      ],
+      "type": "string"
+    },
     "CubeJob": {
       "description": "How a cube job is built (`plan::plan_cubes`): one cross/strip/cube DDS file, or six face files in +X..-Z order.",
       "properties": {
@@ -1409,6 +1416,10 @@
         "coverage_rank": {
           "$ref": "#/$defs/CoverageRank",
           "description": "Which alpha decides the partly transparent texels a coverage-preserving level lets through: `box` (the stored\nbox alpha) or `tent` (a tent filter of mip 0's alpha, for ranking only). The stored alpha is the box alpha\nremapped either way."
+        },
+        "coverage_target": {
+          "$ref": "#/$defs/CoverageTarget",
+          "description": "Match the share passing the alpha test at texel centres (texels) or on a 4x4 bilinear grid per texel (sampled)."
         },
         "edge": {
           "$ref": "#/$defs/MipEdge",

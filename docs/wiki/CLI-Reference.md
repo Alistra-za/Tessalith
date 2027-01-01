@@ -192,6 +192,7 @@ Exit code 0 means nothing failed and no question is open. Run PGPatcher as usual
 | [`cubemap-marker`](#sdc-cubemap-marker) | Write the 1×1 dynamic-cubemap marker DDS. |
 | [`uv`](#sdc-uv) | Write an image of the UV islands of the meshes that use a texture. |
 | [`dilate`](#sdc-dilate) | Fill the texels outside a `_matid` or `_uvmask` mask. |
+| [`mip`](#sdc-mip) | Resize a DDS or build its smaller levels. |
 | [`png`](#sdc-png) | Write the picture in a DDS as a PNG (EXR for HDR), to check it by eye. |
 | [`pack`](#sdc-pack) | Pack exported textures into Skyrim SE BSA archives. |
 | [`bsa`](#sdc-bsa) | List the files of a Skyrim SE BSA, extract them, or create archives from a folder. |
@@ -199,7 +200,7 @@ Exit code 0 means nothing failed and no question is open. Run PGPatcher as usual
 
 - `sdc --version` prints the Tessalith version and the version of each linked encoder. Paste it into bug reports.
 - `sdc --help` and `sdc <command> --help` print the built-in help.
-- `export` and `convert` print their summaries on stderr. `status` and `inspect` report on stdout. `--verbose` keeps the same streams. `validate` and `presets` print their results to stdout; `uv`, `dilate` and `png` print one stdout line per written file and their errors to stderr; `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr; `nif` prints what it read, wrote or refused on stdout, and the count of files on stderr. With `--json`, stdout carries only JSON.
+- `export` and `convert` print their summaries on stderr. `status` and `inspect` report on stdout. `--verbose` keeps the same streams. `validate` and `presets` print their results to stdout; `uv`, `dilate` and `png` print one stdout line per written file. `mip` prints one stdout line per file written, unchanged or previewed with `--dry-run`. All four send errors to stderr. `pack` prints one per archive and plugin written, and its warnings and errors go to stderr; `bsa list` prints one line per file and `bsa extract` prints a summary, with what it didn't write on stderr; `nif` prints what it read, wrote or refused on stdout, and the count of files on stderr. With `--json`, stdout carries only JSON.
 
 ## Flags shared by convert and inspect
 
@@ -514,7 +515,7 @@ The hint in `sdc convert` follows `--on-existing`. <!-- D:LY7 -->
 
 - `--overwrite-foreign` writes every output the new run finds isn't Tessalith's, not only the ones listed, and checks each one again right before writing it. With `skip` or `overwrite` it exits 2: `--overwrite-foreign applies only with --on-existing if-changed`. <!-- D:LY7 -->
 - The section goes to stderr, so `--json` keeps stdout to JSON Lines; `batch_done` carries them in `not_written` ([event stream](#json-event-stream)). With `[export] also`, each folder's `batch_done` lists its own files and stderr prints them combined.
-- `sdc uv`, `sdc dilate`, `sdc png`, `sdc cubemap-marker` and `sdc presets schema` print the same section with every file, ending `run again with --overwrite`.
+- `sdc uv`, `sdc dilate`, `sdc mip`, `sdc png`, `sdc cubemap-marker` and `sdc presets schema` print the same section with every file, ending `run again with --overwrite`.
 - The run never asks: `sdc` never reads stdin, so a script can't hang on it.
 
 ### Cancelling
@@ -831,14 +832,14 @@ Runs the post-encode checks that need no source on DDS files that already exist,
 | `--exact-opaque` | off | Hold BC7 files under `remove` to Tessalith's own guarantee with channel guard A on: opaque alpha decodes as exactly 255. Off by default because other encoders don't promise it. |
 | `--json` | off | One JSON object per file on stdout; the human report moves to stderr. |
 
-The format and `_SRGB` tag are taken from the file, so third-party files are judged on header and alpha rules, not on Tessalith's preferred format. A format Tessalith never writes has only its header checked and is reported as not judged.
+The format and `_SRGB` tag are taken from the file, so third-party files are judged on header and alpha rules, not on Tessalith's preferred format. For formats outside the export profiles, such as BC2, Tessalith checks only the header and reports the file as not judged.
 
 ```text
 ok    C:/out/rock.dds (diffuse, alpha remove)
 FAIL  C:/out/rock_n.dds (normal)
   error VAL-HEADER ...
 skip  C:/out/old.dds (diffuse)
-  note: not judged: format not produced by sdc (Bc2)
+  note: not judged: format not produced by sdc export (Bc2)
 validated 3: 1 ok, 1 failed validation, 0 unreadable, 1 not judged
 ```
 
@@ -936,6 +937,38 @@ sdc dilate textures\armor --recursive --mask uvmasks\armor_uvmask.png --out fill
 ```
 
 Exit codes: 0 every image written; 1 an input wrote nothing (no mask, a mask of another size, a float image, a second input for the same output, an output that would replace an input, the file exists and `--overwrite` is missing) or a folder, or an entry in it, can't be read; 2 a usage error: no image matches; 3 a write failed. What can't be read is named on stderr, and the other images are still written; a `dilated` folder doesn't count. <!-- D:RX1 -->
+
+## sdc mip
+
+```powershell
+sdc mip resize textures --recursive --max 1024 --out smaller
+sdc mip add textures\leaves.dds --kind colour --alpha cutout
+sdc mip replace textures\rock_n.dds --kind normal
+```
+
+The first command writes `textures\armor\iron.dds` to `smaller\armor\iron.dds` if it needs resizing. `resize` drops whole levels, so you can only use sizes the file already holds. For block compression both sides of the new top level must be multiples of 4. Only `resize` supports cubemaps. All three commands refuse arrays. <!-- D:XC1 -->
+
+Only `resize` accepts DXT2, DXT4 and DX10 files marked premultiplied. Tessalith can’t tell when a premultiplied file has no mark. New mips of such a file get wrong colours at transparent edges. <!-- D:XC2 -->
+
+`add` builds the missing mips from the smallest level in the file. `replace` keeps level 0 and rebuilds everything below it. Both go down to 1×1. The format stays the same and every retained level is byte for byte identical. They refuse signed BC6H, A8L8 and RGBA32F because Tessalith has no encoder for them. <!-- D:XC2 -->
+
+`--alpha data` averages colour even where alpha is zero and averages alpha separately. One-bit BC1 alpha rounds to opaque at 128 and transparent black below it. BC2 (DXT3) rounds to the nearest four-bit value. With `cutout`, BC2 stays on the same side of the threshold. <!-- D:XC2,XC3 -->
+
+| Argument | Meaning |
+|---|---|
+| `<PATTERN>...` | Give DDS files, folders or globs. `*` and `?` match within one name. |
+| `--recursive` | Include subfolders. Searches skip `resized` and `mips` below the pattern root. |
+| `--max <pixels>` | Required for `resize`. Limit the longer side to this many pixels, at least 1. |
+| `--kind` | Required for `add` and `replace`. Use `colour` for linear-light filtering, `normal` for tangent-space normals, `msn` for model-space normals or `data` to average stored values. |
+| `--alpha` | Colour only. Choose `opaque` to discard transparency in new levels, `blend` for smooth transparency, `cutout` to preserve coverage or `data` for a mask or gloss. When building levels, you must choose if alpha is below 255 or NaN at level 0 or, for `add`, at the smallest existing level. Otherwise Tessalith assumes opaque. |
+| `--threshold` | With `--alpha cutout` only. Alpha above this value passes. Default 127, range 0–255. |
+| `--out <dir>` | Keep the tree below the folder you name. For a glob the tree starts at the last folder before the first `*` or `?`. A single file goes directly in `<dir>`. Without `--out`, copies go beside each input in `resized` for resize or `mips` for add and replace. |
+| `--overwrite` | Replace existing outputs. No output can replace an input or another output of this run. |
+| `--dry-run` | Print the same sizes and mip counts without writing. |
+
+Searches starting outside `--out` skip that tree, even through folder links. A file link found outside `--out` still protects its target from `--overwrite`. To keep copies inside `--out`, Tessalith refuses `..` after a wildcard and links in the folders it mirrors below `--out`. <!-- D:XC4 -->
+
+Exit 0 includes a DDS that already fits or needs no more levels. It gets a line and no copy. Exit 1 means a file was refused or kept, a folder couldn't be read or some patterns missed. Exit 2 means bad arguments or no DDS matches at all. A write failure gives exit 3. <!-- D:XC3 -->
 
 ## sdc png
 

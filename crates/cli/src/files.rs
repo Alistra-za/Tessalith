@@ -1,9 +1,11 @@
-//! Shared by the commands that write images (`uv`, `dilate`, `png`): the files a PATTERN names, the output folder below
+//! Shared by the commands that write images (`uv`, `dilate`, `mip`, `png`): the files a PATTERN names, the output folder below
 //! `--out`, and the PNG bytes.
 use crate::uv::glob;
+use engine::api::EngineError;
 use engine::dds::absolute_or_same;
-use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
 
 /// The folders a walk could not list to their end and the entries it could not look at, which may be folders.
 pub type Unread = Vec<(PathBuf, std::io::Error)>;
@@ -22,8 +24,8 @@ enum At {
 struct Walk<'a> {
     root: PathBuf,
     recursive: bool,
-    /// Whether to look into a folder, asked with it and `root`.
-    enter: &'a dyn Fn(&Path, &Path) -> bool,
+    excluded: &'a [&'a str],
+    skip_out: Option<&'a Path>,
     wanted: &'a dyn Fn(&Path) -> bool,
     /// The folders listed, each with the number of pattern parts still to match in it. Resolved, so a link to one of them
     /// (back to a folder above it, say) is no second folder; as spelled while a `..` follows, which Windows takes from the
@@ -40,7 +42,7 @@ impl Walk<'_> {
     /// listed before with the same `rest` of the pattern to match.
     fn entries(&mut self, dir: &Path, rest: &[std::ffi::OsString]) -> Vec<std::fs::DirEntry> {
         // Asked first: a folder not entered by this path may be entered by another.
-        if !(self.enter)(dir, &self.root) {
+        if !self.excluded.is_empty() && in_output(&dir.join("_"), &self.root, self.excluded) {
             return vec![];
         }
         let spelled = absolute_or_same(dir);
@@ -48,6 +50,9 @@ impl Walk<'_> {
             true => spelled,
             false => std::fs::canonicalize(dir).unwrap_or(spelled),
         };
+        if self.skip_out.is_some_and(|out| key.starts_with(out)) {
+            return vec![];
+        }
         if !self.listed.insert((key, rest.len())) {
             return vec![];
         }
@@ -124,6 +129,12 @@ impl Walk<'_> {
         }
         let name = first.to_string_lossy().to_ascii_lowercase();
         if !name.contains(['*', '?']) {
+            // Literal parts bypass entries(). Stop before a link can lead back out.
+            if self.skip_out.is_some_and(|out| {
+                std::fs::canonicalize(&base).is_ok_and(|dir| dir.starts_with(out))
+            }) {
+                return;
+            }
             let p = base.join(first);
             if name != ".." || self.climbed.insert((absolute_or_same(&p), tail.len())) {
                 self.follow(p, tail);
@@ -150,15 +161,49 @@ pub fn climbs(pat: &str) -> bool {
     rest.any(|c| matches!(c, std::path::Component::ParentDir))
 }
 
-/// The files a PATTERN (a file, a folder, or a glob on disk) names that `wanted` takes, and the pattern's root: the
-/// file or folder itself, or the folders of a glob before its first `*` or `?`. `enter` is asked, with a folder and the
-/// root, whether to look into it. The folders that could not be listed to their end come last.
+/// A default output folder below the pattern root. A folder above the root does not count.
+fn in_output(p: &Path, root: &Path, folders: &[&str]) -> bool {
+    let below = p.strip_prefix(root).unwrap_or(p);
+    let dir = below.parent().unwrap_or(Path::new(""));
+    // Read from the end, a `..` takes away the folder before it: what a glob reaches through `dilated\..` is not in it.
+    let mut up = 0;
+    dir.components().rev().any(|c| match c {
+        Component::ParentDir => {
+            up += 1;
+            false
+        }
+        Component::Normal(_) if up > 0 => {
+            up -= 1;
+            false
+        }
+        c => folders
+            .iter()
+            .any(|name| c.as_os_str().eq_ignore_ascii_case(name)),
+    })
+}
+
+/// For a glob the root ends before the first wildcard, otherwise it is the path given.
+pub struct Matches {
+    root: PathBuf,
+    pub files: BTreeSet<PathBuf>,
+    pub unread: Unread,
+}
+
+/// A junction anywhere in the walk can lead into --out. Only a pattern
+/// rooted there or below it explicitly asks to read that tree.
+fn nested_output(root: &Path, out: &Path) -> Option<PathBuf> {
+    let target = std::fs::canonicalize(out).ok()?;
+    let base = std::fs::canonicalize(root).ok()?;
+    (!base.starts_with(&target)).then_some(target)
+}
+
 pub fn expand(
     pat: &str,
     recursive: bool,
-    enter: &dyn Fn(&Path, &Path) -> bool,
+    excluded: &[&str],
+    skip_out: Option<&Path>,
     wanted: &dyn Fn(&Path) -> bool,
-) -> (PathBuf, BTreeSet<PathBuf>, Unread) {
+) -> Matches {
     let comps: Vec<_> = Path::new(pat).components().collect();
     let k = comps.iter().position(is_wild).unwrap_or(comps.len());
     let root: PathBuf = match k {
@@ -170,10 +215,12 @@ pub fn expand(
         .iter()
         .map(|c| c.as_os_str().to_owned())
         .collect();
+    let skip_out = skip_out.and_then(|out| nested_output(&root, out));
     let mut walk = Walk {
         root: root.clone(),
         recursive,
-        enter,
+        excluded,
+        skip_out: skip_out.as_deref(),
         wanted,
         listed: HashSet::new(),
         climbed: HashSet::new(),
@@ -181,13 +228,26 @@ pub fn expand(
         unread: vec![],
     };
     walk.follow(root, &rest);
-    (walk.root, walk.found, walk.unread)
+    let root = &walk.root;
+    // Literal parts after a wildcard can reach a file without listing its parent.
+    if !excluded.is_empty() {
+        walk.found.retain(|p| !in_output(p, root, excluded));
+        walk.unread
+            .retain(|(dir, _)| !in_output(&dir.join("_"), root, excluded));
+    }
+    Matches {
+        root: walk.root,
+        files: walk.found,
+        unread: walk.unread,
+    }
 }
 
 /// `p` as the file it is, whatever its spelling: how an output is told to be an input.
 pub fn resolve(p: &Path) -> std::io::Result<PathBuf> {
     #[cfg(test)]
-    hook::resolving(p)?;
+    if let Some(target) = hook::resolving(p)? {
+        return std::fs::canonicalize(target);
+    }
     std::fs::canonicalize(p)
 }
 
@@ -220,6 +280,105 @@ pub fn below(
     Ok(dir)
 }
 
+pub struct DdsInputs {
+    /// Each input's first spelling and the pattern root to mirror below --out.
+    pub found: BTreeMap<PathBuf, PathBuf>,
+    pub inputs: HashSet<PathBuf>,
+    pub code: i32,
+    pub unread: Option<PathBuf>,
+}
+
+/// Resolve all inputs before any output can replace one. DDS-to-DDS commands
+/// exclude their own nested output tree so copies cannot feed the next run.
+pub fn dds_inputs(
+    patterns: &[String],
+    recursive: bool,
+    excluded: &[&str],
+    skip_out: Option<&Path>,
+) -> Result<DdsInputs, EngineError> {
+    let is_dds = |p: &Path| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("dds"));
+    // Each real file once, by the spelling and with the root of the first pattern that names it: a second root would
+    // give it a second output.
+    let mut found: BTreeMap<PathBuf, PathBuf> = BTreeMap::new();
+    let mut inputs: HashSet<PathBuf> = HashSet::new();
+    let (mut code, mut refused) = (0, false);
+    let mut unread = None;
+    for p in patterns {
+        if climbs(p) {
+            err!("{p}: a .. after the first * or ? is refused, since it leaves the folders kept below --out");
+            code = 1;
+            refused = true;
+            continue;
+        }
+        let matches = expand(p, recursive, excluded, skip_out, &is_dds);
+        for (dir, error) in matches.unread {
+            err!("{}: {error}", dir.display());
+            code = 1;
+            unread.get_or_insert(dir);
+        }
+        if matches.files.is_empty() {
+            err!("{p}: no DDS file matches");
+            code = 1;
+        }
+        // Skip output directories during the walk. A file link found outside
+        // them still protects its target from --overwrite.
+        for f in matches.files {
+            let real = resolve(&f).unwrap_or_else(|e| {
+                err!("{}: {e}", f.display());
+                code = 1;
+                unread.get_or_insert(f.clone());
+                f.clone()
+            });
+            if inputs.insert(real) {
+                found.insert(f, matches.root.clone());
+            }
+        }
+    }
+    if found.is_empty() && !refused {
+        return Err(EngineError::Usage(format!(
+            "no DDS file matches {}: give DDS files, folders or globs; a folder needs --recursive for what is below it",
+            patterns.join(" ")
+        )));
+    }
+    Ok(DdsInputs {
+        found,
+        inputs,
+        code,
+        unread,
+    })
+}
+
+/// Where the image `name` of `src` goes: `--out` with the folders `src` has below its pattern's `root`, or a default
+/// folder beside `src`. A part like `..` (from a glob) and a link below the chosen folder are refused.
+pub fn image_dest(
+    src: &Path,
+    root: &Path,
+    out: Option<&Path>,
+    folder: &str,
+    name: &str,
+) -> Result<PathBuf, String> {
+    let (base, parts) = match out {
+        // A pattern that names the file itself is its root, so nothing is left to mirror.
+        Some(o) => (
+            o,
+            src.strip_prefix(root)
+                .ok()
+                .and_then(Path::parent)
+                .unwrap_or(Path::new("")),
+        ),
+        None => (src.parent().unwrap_or(Path::new("")), Path::new(folder)),
+    };
+    // `safe_rel` wants a folder, and the file may lie in `base` itself.
+    let folder: PathBuf = [OsStr::new("out")].into_iter().chain(parts).collect();
+    vfs::archive::safe_rel(&folder.to_string_lossy(), name).map_err(|e| {
+        format!(
+            "the output {} is not a safe path: {e}",
+            parts.join(name).display()
+        )
+    })?;
+    Ok(below(base, parts)?.join(name))
+}
+
 /// A PNG of `bytes` (samples in native byte order), with no gamma or profile chunk.
 pub fn encode_png(
     bytes: &[u8],
@@ -243,6 +402,7 @@ pub mod hook {
     use std::path::{Path, PathBuf};
 
     thread_local! {
+        pub static FILE_LINK: RefCell<Option<(PathBuf, PathBuf)>> = const { RefCell::new(None) };
         pub static LISTED: RefCell<Vec<PathBuf>> = const { RefCell::new(vec![]) };
         pub static CUT: RefCell<Option<(PathBuf, usize)>> = const { RefCell::new(None) };
         pub static RESOLVING: RefCell<Option<Box<Resolving>>> = const { RefCell::new(None) };
@@ -250,8 +410,13 @@ pub mod hook {
 
     type Resolving = dyn FnMut(&Path) -> std::io::Result<()>;
 
-    pub fn resolving(p: &Path) -> std::io::Result<()> {
-        RESOLVING.with_borrow_mut(|r| r.as_mut().map_or(Ok(()), |f| f(p)))
+    pub fn resolving(p: &Path) -> std::io::Result<Option<PathBuf>> {
+        RESOLVING.with_borrow_mut(|r| r.as_mut().map_or(Ok(()), |f| f(p)))?;
+        Ok(FILE_LINK.with_borrow(|link| {
+            link.as_ref()
+                .filter(|(alias, _)| alias == p)
+                .map(|(_, target)| target.clone())
+        }))
     }
 
     /// `path` can't be resolved the first `times`: a share that is gone for a while.
