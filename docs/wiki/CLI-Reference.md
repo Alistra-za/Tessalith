@@ -827,7 +827,7 @@ Runs the post-encode checks that need no source on DDS files that already exist,
 | Flag | Default | Meaning |
 |---|---|---|
 | `--target <id>` | `cs` | Whose rules apply. `validate`, `presets show` and `cubemap-marker` ignore `sdc.toml` and the user config. <!-- D:XE15 --> |
-| `--subtype <id>` | inferred from the file's suffix, its game path and, for formats with alpha, its mip-0 alpha | What the files are meant to be. A type the target doesn't have is an error. |
+| `--subtype <id>` | inferred from the file's suffix, its game path and, for formats with alpha, its mip-0 alpha | What the files are meant to be. If an ending has several meanings across the target's built-in rules and [shader groups](Presets-and-Targets.md#add-a-shader-group), `validate` asks for `--subtype`. A type the target doesn't have is an error. <!-- D:XG11 --> |
 | `--alpha-policy remove\|cutout\|blend\|cutout_blend\|data` | inferred | The alpha meaning to check against. Inferred as `remove` when every mip-0 alpha value is at least 254. Otherwise the type's default, except that a type whose default is `remove` is inferred as `data`. |
 | `--exact-opaque` | off | Hold BC7 files under `remove` to Tessalith's own guarantee with channel guard A on: opaque alpha decodes as exactly 255. Off by default because other encoders don't promise it. |
 | `--json` | off | One JSON object per file on stdout; the human report moves to stderr. |
