@@ -1,5 +1,6 @@
 //! `<pattern>`: shortcuts in a physics file, written out before anything else reads it. The rules are those of the
 //! plugin's `hdtXmlPatternExpander.cpp`: whatever it refuses is an error here, because the piece gets no physics then.
+use crate::limits::{self, ATTRIBUTES, PATTERN_VALUE, PATTERN_WORK, WRITTEN_BYTES, XML_BYTES};
 use crate::markup::{self, line, Element, Node};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -68,7 +69,8 @@ struct File<'a> {
 
 impl File<'_> {
     fn read(self) -> Res<(Self, Element)> {
-        markup::read(self.text)
+        limits::xml(self.text, XML_BYTES)
+            .and_then(|()| markup::read(self.text))
             .map(|e| (self, e))
             .map_err(|e| self.told(&e))
     }
@@ -392,7 +394,15 @@ pub fn expand(text: &str, shared: &[Shared]) -> Res<(Option<String>, Vec<String>
         .iter()
         .filter(|s| s.text.contains("<pattern-default"));
     let mut all = vec![];
+    let mut bytes = 0;
     for s in shared {
+        bytes += s.text.len();
+        if bytes > XML_BYTES {
+            let most = XML_BYTES >> 20;
+            return Err(format!(
+                "the shared pattern files are together larger than {most} MB"
+            ));
+        }
         all.push(
             File {
                 name: &s.name,

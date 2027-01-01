@@ -2,6 +2,7 @@
 //! `SkyrimSystemCreator`.
 //!
 //! The file is read once from top to bottom, because order counts: a default holds for what comes after it.
+use crate::limits::{self, BONES, JOINTS, POINTS, SHAPES, TRIANGLES, WRITTEN_BYTES, XML_BYTES};
 use crate::pattern::{expand, Shared as Patterns, LINE};
 use crate::place::{around, between, length, times, unit, Place, NO_TURN, V3};
 use crate::system::{Axis, Body, Cone, Frame, Joint, Solver, Spring, Tie, World};
@@ -1048,8 +1049,93 @@ pub fn build_with(
     patterns: &[Patterns],
     scale: f32,
 ) -> Result<System, String> {
+    let system = made_from(tree, part, xml, patterns, scale)?;
+    sound(tree, &system, scale)?;
+    Ok(system)
+}
+
+/// Whether the system is of a size that is taken on, and every number that goes into the C++ is one.
+fn sound(tree: &Tree, s: &System, scale: f32) -> Res<()> {
+    if s.bones.len() > BONES {
+        return Err(format!("it makes more than {BONES} bones"));
+    }
+    if s.ties.len() > JOINTS {
+        return Err(format!("it makes more than {JOINTS} joints"));
+    }
+    const NO_NUMBER: &str = "gets a value that is no number or too large";
+    let finite = |v: &[f32]| v.iter().all(|v| v.is_finite());
+    let frame = |f: &Frame| finite(&f.pos) && finite(&f.rot);
+    for b in &s.bones {
+        let (body, t) = (&b.body, &b.touch);
+        let good = frame(&t.middle)
+            && frame(&tree.place(b.node, scale).rigid())
+            && finite(&body.inv_inertia)
+            && finite(&body.angular_factor)
+            && finite(&[body.inv_mass, body.linear_damping, body.angular_damping])
+            && finite(&[t.friction, t.restitution, t.rolling_friction, t.margin, t.scale])
+            && finite(&[b.gravity, b.wind, b.twist])
+            // The force of gravity is by the mass.
+            && (body.kinematic != 0 || body.inv_mass.is_normal());
+        if !good {
+            return Err(format!("the bone {} {NO_NUMBER}", b.name));
+        }
+    }
+    for t in &s.ties {
+        let good = match t {
+            Tie::Generic(j) => {
+                let of = |a: &Axis| {
+                    finite(&[
+                        a.lower,
+                        a.upper,
+                        a.bounce,
+                        a.stiffness,
+                        a.damping,
+                        a.equilibrium,
+                    ]) && finite(&[a.stop_erp, a.stop_cfm, a.motor_erp, a.motor_cfm])
+                        && finite(&[a.nh_stiffness, a.nh_damping, a.servo_target])
+                        && finite(&[a.target_velocity, a.max_motor_force])
+                };
+                frame(&j.frame_a) && frame(&j.frame_b) && j.axes.iter().all(of)
+            }
+            Tie::Spring(p) => finite(&[p.shortest, p.longest, p.rest, p.stiffness, p.damping]),
+            Tie::Cone(c) => {
+                frame(&c.frame_a)
+                    && frame(&c.frame_b)
+                    && finite(&c.swing)
+                    && finite(&[c.twist, c.softness, c.bias, c.relaxation, c.damping])
+            }
+        };
+        if !good {
+            let [a, b] = t.ends().map(|i| &s.bones[i].name);
+            return Err(format!("the joint of {a} and {b} {NO_NUMBER}"));
+        }
+    }
+    for m in &s.meshes {
+        let good = finite(&[m.margin, m.penetration])
+            && m.bones.iter().all(|b| {
+                frame(&b.to_bone) && finite(&b.centre) && finite(&[b.scale, b.radius, b.threshold])
+            });
+        if !good {
+            return Err(format!("the collision shape {} {NO_NUMBER}", m.name));
+        }
+    }
+    Ok(())
+}
+
+fn made_from(
+    tree: &Tree,
+    part: &Part,
+    xml: &[u8],
+    patterns: &[Patterns],
+    scale: f32,
+) -> Result<System, String> {
     let source = decode(xml)?;
+    limits::xml(&source, XML_BYTES)?;
     let (written_out, told) = expand(&source, patterns)?;
+    if let Some(text) = &written_out {
+        let told = |e| format!("with its patterns written out: {e}");
+        limits::xml(text, WRITTEN_BYTES).map_err(told)?;
+    }
     let after = if written_out.is_some() {
         "with its patterns written out "
     } else {
