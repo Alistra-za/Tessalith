@@ -1,11 +1,13 @@
 //! Edit the mip chain in a copy of each finished DDS (Note XC).
-use crate::dilate::{Batch, Edit};
+use crate::dilate::{Batch, Edit, EditResult, Report};
 use crate::files::{dds_inputs, image_dest, stem_of};
 use crate::not_written::{print, OVERWRITE_HINT};
 use clap::{Args, Subcommand, ValueEnum};
 use engine::api::EngineError;
-use engine::dds::read_dds_header;
+use engine::dds::{read_dds_header, DdsFile, DDS_HEADER_MAX};
 use engine::mip_edit::{self, Alpha, Content};
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 #[derive(Subcommand)]
@@ -130,15 +132,48 @@ pub fn run(command: Mip) -> Result<i32, EngineError> {
         &["resized", "mips"],
         files.out.as_deref(),
     )?;
+    // An unresolved input could depend on a path an earlier edit creates.
+    let serial = sources.unread.is_some();
     let mut batch = Batch::new(
         files.overwrite,
         sources.inputs,
         sources.unread,
         sources.code,
     );
-    for (src, root) in sources.found {
-        if let Err(e) = edit(&command, content, files, &src, &root, folder, &mut batch) {
-            batch.error(1, format!("{}: {e}", src.display()));
+    let mut pending = sources
+        .found
+        .into_iter()
+        .map(|(src, root)| {
+            let input = Input::open(&src);
+            let estimate = input.as_ref().map_or(0, |i| i.estimate(&command, content));
+            Job {
+                src,
+                root,
+                input,
+                estimate,
+            }
+        })
+        .peekable();
+    let mut group = Group::default();
+    while pending.len() > 0 {
+        let work = |job| edit(&command, content, files, folder, job, &batch);
+        if serial || pending.len() == 1 {
+            let result = work(pending.next().unwrap());
+            batch.report(result);
+            continue;
+        }
+        group.fill(&mut pending, files, folder);
+        let results = std::thread::scope(|scope| {
+            let mut jobs = group.jobs.drain(..);
+            let first = jobs.next().unwrap();
+            let workers: Vec<_> = jobs.map(|job| scope.spawn(move || work(job))).collect();
+            let mut results = Vec::with_capacity(workers.len() + 1);
+            results.push(work(first));
+            results.extend(workers.into_iter().map(|w| w.join().unwrap()));
+            results
+        });
+        for result in results {
+            batch.report(result);
         }
     }
     let (code, kept) = batch.finish();
@@ -146,25 +181,172 @@ pub fn run(command: Mip) -> Result<i32, EngineError> {
     Ok(code)
 }
 
+const MAX_FILES: usize = 4;
+const MEMORY: u64 = 1024 * 1024 * 1024;
+
+struct Job {
+    src: PathBuf,
+    root: PathBuf,
+    input: Result<Input, String>,
+    estimate: u64,
+}
+
+impl Files {
+    fn dest(&self, src: &Path, root: &Path, folder: &str) -> Result<PathBuf, (i32, String)> {
+        let stem = stem_of(src).map_err(|e| (1, e))?;
+        image_dest(
+            src,
+            root,
+            self.out.as_deref(),
+            folder,
+            &format!("{stem}.dds"),
+        )
+        .map_err(|e| (1, format!("{}: {e}", src.display())))
+    }
+}
+
+// Keep the handle and prefix that supplied the estimate. Only admitted
+// files allocate their payload, even when the next file is over budget.
+struct Input {
+    file: File,
+    bytes: Vec<u8>,
+    len: u64,
+    dds: DdsFile,
+}
+
+impl Input {
+    fn open(src: &Path) -> Result<Self, String> {
+        let mut file = File::open(src).map_err(|e| e.to_string())?;
+        let len = file.metadata().map_err(|e| e.to_string())?.len();
+        let mut bytes = Vec::with_capacity(DDS_HEADER_MAX);
+        file.by_ref()
+            .take(len.min(DDS_HEADER_MAX as u64))
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        let dds = read_dds_header(&bytes, len).map_err(|e| e.to_string())?;
+        Ok(Self {
+            file,
+            bytes,
+            len,
+            dds,
+        })
+    }
+
+    fn estimate(&self, command: &Mip, content: Option<Content>) -> u64 {
+        let buffers = self.len.saturating_mul(2);
+        let levels = &self.dds.levels;
+        let &(w, h, _) = match command {
+            Mip::Resize { .. } => return buffers,
+            Mip::Replace(_) => &levels[0],
+            Mip::Add(_) => &levels[levels.len() - 1],
+        };
+        // A 4K BC7 measured 163 MiB in strips. Allow 192 MiB including
+        // both DDS buffers, and budget for a full float image and scratch
+        // when the dimensions or a possible transparent fill require it.
+        let fill = matches!(
+            content,
+            Some(Content::Colour(Alpha::Blend | Alpha::Cutout { .. }))
+        );
+        let per_pixel = if fill || !w.is_multiple_of(2) || !h.is_multiple_of(2) || h <= 16 {
+            40
+        } else {
+            10
+        };
+        buffers.saturating_add((u64::from(w) * u64::from(h)).saturating_mul(per_pixel))
+    }
+
+    fn read(mut self) -> Result<(Vec<u8>, DdsFile), String> {
+        let rest = self.len - self.bytes.len() as u64;
+        self.bytes
+            .try_reserve_exact(rest as usize)
+            .map_err(|e| e.to_string())?;
+        self.file
+            .take(rest)
+            .read_to_end(&mut self.bytes)
+            .map_err(|e| e.to_string())?;
+        if self.bytes.len() as u64 != self.len {
+            self.dds =
+                read_dds_header(&self.bytes, self.bytes.len() as u64).map_err(|e| e.to_string())?;
+        }
+        Ok((self.bytes, self.dds))
+    }
+}
+
+#[derive(Default)]
+struct Group {
+    jobs: Vec<Job>,
+    bytes: u64,
+    keys: Vec<String>,
+}
+
+impl Group {
+    fn fill(
+        &mut self,
+        pending: &mut std::iter::Peekable<impl Iterator<Item = Job>>,
+        files: &Files,
+        folder: &str,
+    ) {
+        self.keys.clear();
+        self.bytes = 0;
+        while self.jobs.len() < MAX_FILES {
+            let Some(job) = pending.next_if(|job| self.admit(job, files, folder)) else {
+                break;
+            };
+            self.jobs.push(job);
+        }
+    }
+
+    fn admit(&mut self, job: &Job, files: &Files, folder: &str) -> bool {
+        let total = self.bytes.saturating_add(job.estimate);
+        if !self.jobs.is_empty() && total > MEMORY {
+            return false;
+        }
+        // Only a scheduling hint. Run all guards again after the read and
+        // XC3's alpha check. A short name may first exist after another write.
+        let start = self.keys.len();
+        if let Ok(path) = files.dest(&job.src, &job.root, folder) {
+            // A dangling link can start resolving when another job writes.
+            if !path.is_symlink() {
+                self.keys.extend(crate::not_written::keys(&path));
+            }
+        }
+        let (old, new) = self.keys.split_at(start);
+        let alone = new.is_empty() || new.iter().any(|k| k.contains('~'));
+        if !self.jobs.is_empty()
+            && (alone || new.iter().any(|a| old.iter().any(|b| overlaps(a, b))))
+        {
+            return false;
+        }
+        self.bytes = if alone { u64::MAX } else { total };
+        true
+    }
+}
+
+fn overlaps(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() < b.len() { (a, b) } else { (b, a) };
+    long.strip_prefix(short)
+        .is_some_and(|tail| tail.is_empty() || tail.starts_with('/'))
+}
+
 fn edit(
     command: &Mip,
     content: Option<Content>,
     files: &Files,
-    src: &Path,
-    root: &Path,
     folder: &str,
-    batch: &mut Batch,
-) -> Result<(), String> {
-    let bytes = std::fs::read(src).map_err(|e| e.to_string())?;
-    let dds = read_dds_header(&bytes, bytes.len() as u64).map_err(|e| e.to_string())?;
+    job: Job,
+    batch: &Batch,
+) -> EditResult {
+    let src = &job.src;
+    let fail = |e: String| (1, format!("{}: {e}", src.display()));
+    let (bytes, dds) = job.input.and_then(Input::read).map_err(fail)?;
     let old = dds.levels.len();
     let (drop, count, unchanged) = match command {
         Mip::Resize { max, .. } => {
-            let n = mip_edit::levels_to_drop(&dds, *max).map_err(|e| e.to_string())?;
+            let n = mip_edit::levels_to_drop(&dds, *max).map_err(|e| fail(e.to_string()))?;
             (n, old - n, (n == 0).then_some("already fits"))
         }
         Mip::Add(_) | Mip::Replace(_) => {
-            let missing = mip_edit::levels_to_add(&dds).map_err(|e| e.to_string())?;
+            let missing = mip_edit::levels_to_add(&dds).map_err(|e| fail(e.to_string()))?;
             let full = old + missing;
             let done = full == 1 || (missing == 0 && matches!(command, Mip::Add(_)));
             (0, full, done.then_some("already complete"))
@@ -181,8 +363,10 @@ fn edit(
     );
     // A no-op has no output to claim, even if an earlier run wrote one here.
     if let Some(reason) = unchanged {
-        out!("{}: {sizes}, {reason}", src.display());
-        return Ok(());
+        return Ok(Report::Line(format!(
+            "{}: {sizes}, {reason}",
+            src.display()
+        )));
     }
     // XC3 asks before destination checks, including on a preview. Retain the
     // first box so a successful check need not decode the same pixels again.
@@ -192,26 +376,19 @@ fn edit(
         {
             let rebuild = matches!(command, Mip::Replace(_));
             if files.dry_run {
-                mip_edit::check_opaque(&bytes, rebuild).map_err(|e| e.to_string())?;
+                mip_edit::check_opaque(&bytes, rebuild).map_err(|e| fail(e.to_string()))?;
                 None
             } else {
                 Some(
                     mip_edit::prepare_opaque(&bytes, rebuild, b.effort)
-                        .map_err(|e| e.to_string())?,
+                        .map_err(|e| fail(e.to_string()))?,
                 )
             }
         }
         _ => None,
     };
-    let name = match stem_of(src) {
-        Ok(stem) => format!("{stem}.dds"),
-        Err(e) => {
-            batch.error(1, e);
-            return Ok(());
-        }
-    };
-    let dest = image_dest(src, root, files.out.as_deref(), folder, &name)?;
-    batch.one(src, &dest, || {
+    let dest = files.dest(src, &job.root, folder)?;
+    batch.try_one(src, &dest, || {
         let line = format!("{}: {sizes} -> {}", src.display(), dest.display());
         if files.dry_run {
             return Ok(Edit::Preview(line));
@@ -228,8 +405,7 @@ fn edit(
         }
         .map_err(|e| (1, format!("{}: {e}", src.display())))?;
         Ok(Edit::Write(output, line))
-    });
-    Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -282,5 +458,64 @@ fn file_link_resolved_inside_out_stays_protected() {
     assert_eq!(
         fs::read(out.join("alias.dds")).unwrap(),
         mip_edit::resize(&original, 4).unwrap()
+    );
+}
+
+#[test]
+fn groups_stop_at_the_file_memory_and_output_limits() {
+    let files = Files {
+        patterns: Vec::new(),
+        recursive: true,
+        out: Some("out".into()),
+        overwrite: true,
+        dry_run: false,
+    };
+    let sizes = |items: &[(&str, u64)]| {
+        let mut pending = items
+            .iter()
+            .map(|&(name, estimate)| Job {
+                src: Path::new("src").join(name),
+                root: "src".into(),
+                input: Err(String::new()),
+                estimate,
+            })
+            .peekable();
+        let mut group = Group::default();
+        let mut sizes = Vec::new();
+        while pending.len() > 0 {
+            group.fill(&mut pending, &files, "mips");
+            sizes.push(group.jobs.len());
+            group.jobs.clear();
+        }
+        sizes
+    };
+    assert_eq!(
+        sizes(&[
+            ("a.dds", 1),
+            ("b.dds", 1),
+            ("c.dds", 1),
+            ("d.dds", 1),
+            ("e.dds", 1)
+        ]),
+        [4, 1]
+    );
+    assert_eq!(
+        sizes(&[
+            ("a.dds", MEMORY - 1),
+            ("b.dds", 1),
+            ("c.dds", 1),
+            ("d.dds", u64::MAX),
+            ("e.dds", 1)
+        ]),
+        [2, 1, 1, 1]
+    );
+    assert_eq!(
+        sizes(&[
+            ("a.dds", 1),
+            ("A.dds", 1),
+            ("a.dds/b.dds", 1),
+            ("a.dds2.dds", 1)
+        ]),
+        [1, 1, 2]
     );
 }

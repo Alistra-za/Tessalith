@@ -589,3 +589,90 @@ fn effort_reaches_both_build_commands_and_defaults_to_max() {
         );
     }
 }
+
+#[test]
+fn only_a_write_or_refusal_claims_a_shared_destination() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    for folder in ["a", "b", "c", "out"] {
+        fs::create_dir(root.join(folder)).unwrap();
+    }
+    fs::write(root.join("a/x.dds"), texture(23)).unwrap();
+    let winner = texture(255);
+    fs::write(root.join("b/x.dds"), &winner).unwrap();
+    let mut other = winner.clone();
+    other[148] = 9;
+    fs::write(root.join("c/X.dds"), other).unwrap();
+    fs::write(root.join("c/y.dds"), &winner).unwrap();
+    let dest = root.join("out/x.dds");
+    fs::write(&dest, b"mine").unwrap();
+    for verb in ["add", "replace"] {
+        let mut args = vec![
+            verb,
+            "a",
+            "b",
+            "c",
+            "--kind",
+            "colour",
+            "--out",
+            "out",
+            "--overwrite",
+            "--dry-run",
+        ];
+        let preview = run(root, &args, 1);
+        assert!(preview.0.starts_with(r"b\x.dds:"), "{preview:?}");
+        assert!(preview.0.lines().nth(1).unwrap().starts_with(r"c\y.dds:"));
+        assert!(preview
+            .1
+            .starts_with(r"a\x.dds: level 0 has alpha below 255"));
+        assert_eq!(
+            preview.1.lines().nth(1),
+            Some(r"c\X.dds: the output out\X.dds is also b\x.dds's, kept for that one")
+        );
+        assert_eq!(fs::read(&dest).unwrap(), b"mine");
+        assert!(!root.join("out/y.dds").exists());
+        args.pop();
+        assert_eq!(run(root, &args, 1), preview);
+        let build = if verb == "add" { add } else { replace };
+        let expected = build(&winner, Content::Colour(Alpha::Opaque), Effort::Max).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), expected);
+        assert_eq!(fs::read(root.join("out/y.dds")).unwrap(), expected);
+        args.pop();
+        let (out, err) = run(root, &args, 1);
+        assert!(out.is_empty());
+        assert!(
+            err.contains(r"is also b\x.dds's, whose refusal covers it"),
+            "{err}"
+        );
+        assert!(err.contains("Not written (3):"), "{err}");
+        fs::remove_file(root.join("out/y.dds")).unwrap();
+        fs::write(&dest, b"mine").unwrap();
+    }
+}
+
+#[test]
+fn resize_keeps_mixed_results_in_order_and_the_highest_exit_code() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir_all(root.join("out/b.dds")).unwrap();
+    fs::create_dir(root.join("in")).unwrap();
+    for name in ["a", "b", "c", "d", "e"] {
+        fs::write(root.join(format!("in/{name}.dds")), texture(67)).unwrap();
+    }
+    fs::write(root.join("in/c.dds"), b"bad").unwrap();
+    let (out, err) = run(root, &["resize", "in", "--max", "32", "--out", "out"], 3);
+    assert_eq!(
+        out,
+        ["a", "d", "e"]
+            .map(|n| format!("in\\{n}.dds: 8x65 (2 mips) -> 4x32 (1 mip) -> out\\{n}.dds\n"))
+            .concat()
+    );
+    assert_eq!(
+        err,
+        "out\\b.dds: out\\b.dds is a folder\nin\\c.dds: not a DDS file\n"
+    );
+    assert_eq!(
+        fs::read(root.join("out/e.dds")).unwrap(),
+        resize(&texture(67), 32).unwrap()
+    );
+}

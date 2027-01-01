@@ -67,7 +67,7 @@ pub fn same_output(a: &Path, b: &Path) -> bool {
 /// The keys of an output path: its text, and with the links and short names on the way resolved, as far as its folders
 /// are there (one can go while the run writes). A link at `dest` itself is not followed, because a write there never
 /// reaches its target.
-fn keys(dest: &Path) -> impl Iterator<Item = String> {
+pub(crate) fn keys(dest: &Path) -> impl Iterator<Item = String> {
     let there = std::fs::symlink_metadata(dest).is_ok_and(|m| !m.file_type().is_symlink());
     let resolved = if there {
         std::fs::canonicalize(dest).ok()
@@ -121,24 +121,32 @@ impl Claims {
     /// written (another name on a case-sensitive folder, a file put in its place, a link to it; FS-C34) is listed as
     /// kept.
     pub fn skip(&self, src: &Path, dest: &Path, kept: &mut Vec<NotWritten>) -> bool {
+        let Some((message, row)) = self.conflict(src, dest) else {
+            return false;
+        };
+        err!("{message}");
+        kept.extend(row);
+        true
+    }
+
+    /// Leave printing to the caller so concurrent edits can report in input order.
+    pub fn conflict(&self, src: &Path, dest: &Path) -> Option<(String, Option<NotWritten>)> {
         if let Some((first, nw)) = self.kept_by(dest) {
-            err!(
+            let message = format!(
                 "{}: the output {} is also {}'s, whose refusal covers it",
                 src.display(),
                 dest.display(),
                 first.display()
             );
-            kept.push(NotWritten {
+            let row = NotWritten {
                 path: dest.to_path_buf(),
                 staged_left: None,
                 ..nw.clone()
-            });
-            return true;
+            };
+            return Some((message, Some(row)));
         }
-        let Some((first, wrote)) = self.written_by(dest) else {
-            return false;
-        };
-        err!(
+        let (first, wrote) = self.written_by(dest)?;
+        let message = format!(
             "{}: the output {} is also {}'s, kept for that one",
             src.display(),
             dest.display(),
@@ -149,10 +157,7 @@ impl Claims {
             Ok(now) => *wrote != Some(now),
             Err(e) => e.kind() != std::io::ErrorKind::NotFound,
         };
-        if own {
-            kept.push(existing(dest));
-        }
-        true
+        Some((message, own.then(|| existing(dest))))
     }
 }
 
