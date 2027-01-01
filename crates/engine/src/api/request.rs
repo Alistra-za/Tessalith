@@ -9,6 +9,7 @@ use crate::overrides::SetOverride;
 use crate::policy::*;
 use crate::presets::*;
 use crate::shader::{MeshAlpha, Shader};
+use crate::target_file::{Chosen, CommandTargets, TargetId, TargetProblem};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -102,7 +103,12 @@ pub struct BatchRequest {
     pub output_root: PathBuf,
     /// `--target`. `None` lets the project config, then the user config, then the selected preset decide, and
     /// finally `cs`; the origin is recorded as `provenance["target"]` of every job.
-    pub target: Option<Target>,
+    pub target: Option<TargetId>,
+    /// Folder containing target files. Its presence alone selects nothing.
+    pub targets_dir: Option<PathBuf>,
+    /// Share one lazy directory snapshot across requests made by the same command.
+    /// Leave unset for a session that must see target edits between plans.
+    pub command_targets: Option<Arc<CommandTargets>>,
     /// Preset id; `None` takes the configs' `preset`, then `default_preset_for(target)`.
     pub preset: Option<String>,
     /// Preset files to load (not select), e.g. ones declaring suffix aliases.
@@ -284,13 +290,39 @@ pub struct PlanProgress {
 }
 
 impl BatchRequest {
+    pub(crate) fn resolve_target(&self, id: &TargetId) -> Result<Chosen, TargetProblem> {
+        let folder = self.targets_dir.as_deref();
+        match &self.command_targets {
+            Some(snapshot) => snapshot.choose(id, folder),
+            None => id.resolve(folder),
+        }
+    }
+
+    /// Keep the installed spelling for display and saving, even when the request used another case.
+    pub(super) fn use_installed_id(&mut self, rules: Option<&crate::target_file::TargetRules>) {
+        if let Some(rules) = rules.filter(|_| self.target.is_some()) {
+            self.target = Some(rules.id.clone());
+        }
+    }
+
     /// `export` is the export folder; the request plans under `set_export`'s output root inside it (Note HQ1).
     pub fn new(inputs: Vec<PathBuf>, export: PathBuf, target: Target) -> Self {
+        Self::with_target(inputs, export, Some(target.into()))
+    }
+
+    /// With no explicit id the configs and preset select the target.
+    pub fn with_target(
+        inputs: Vec<PathBuf>,
+        export: PathBuf,
+        target: Option<crate::target_file::TargetId>,
+    ) -> Self {
         let mut r = BatchRequest {
             manual: None,
             inputs,
             output_root: PathBuf::new(),
-            target: Some(target),
+            target,
+            targets_dir: None,
+            command_targets: None,
             preset: None,
             preset_files: vec![],
             user_config: None,
@@ -445,6 +477,8 @@ impl BatchRequest {
             inputs,
             output_root,
             target,
+            targets_dir,
+            command_targets: _,
             preset,
             preset_files,
             user_config,
@@ -503,10 +537,12 @@ impl BatchRequest {
         if let Some(mode) = manual {
             let _ = write!(h, "{mode:?};");
         }
-        let fields: [&dyn std::fmt::Debug; 43] = [
+        let target_key = target.as_ref().map(crate::target_file::TargetId::key);
+        let fields: [&dyn std::fmt::Debug; 44] = [
             inputs,
             output_root,
-            target,
+            &target_key,
+            targets_dir,
             preset,
             preset_files,
             user_config,
@@ -569,7 +605,7 @@ impl BatchRequest {
                 let inline: [&dyn std::fmt::Debug; 8] = [
                     schema_version,
                     preset,
-                    target,
+                    &target.as_ref().map(crate::target_file::TargetId::key),
                     defaults,
                     subtypes,
                     rules,

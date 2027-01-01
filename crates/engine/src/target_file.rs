@@ -1,0 +1,504 @@
+//! Strict, independent target files (Note XE). Only the caller knows the installation folder.
+
+use crate::config::{Format, Target};
+use crate::presets;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::{fs, io, str::FromStr};
+use toml::Spanned;
+
+/// A built-in name or one file stem, without the .toml extension.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(transparent)]
+#[schemars(transparent)]
+pub struct TargetId(#[serde(deserialize_with = "read_id")] String);
+
+// Preserve the text that will be saved, including the case of built-in names.
+impl PartialEq for TargetId {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+impl Eq for TargetId {}
+impl PartialOrd for TargetId {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for TargetId {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.key().cmp(&other.key())
+    }
+}
+impl std::hash::Hash for TargetId {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.key().hash(state);
+    }
+}
+
+fn fold(name: &str) -> String {
+    name.to_lowercase()
+}
+
+fn builtin(key: &str) -> Option<Target> {
+    match key {
+        "cs" => Some(Target::Cs),
+        "vanilla" => Some(Target::Vanilla),
+        _ => None,
+    }
+}
+
+fn read_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d)?
+        .parse::<TargetId>()
+        .map(|id| id.0)
+        .map_err(serde::de::Error::custom)
+}
+
+impl FromStr for TargetId {
+    type Err = &'static str;
+
+    fn from_str(id: &str) -> Result<Self, Self::Err> {
+        if !presets::plain_name(id) || presets::device_name(id) {
+            return Err("Use a plain Windows file name without a path, trailing dot or space.");
+        }
+        Ok(Self(id.into()))
+    }
+}
+
+impl From<Target> for TargetId {
+    fn from(base: Target) -> Self {
+        Self(
+            match base {
+                Target::Cs => "cs",
+                Target::Vanilla => "vanilla",
+            }
+            .into(),
+        )
+    }
+}
+
+impl TargetId {
+    /// Built-in names never need a directory listing.
+    pub fn resolve(&self, folder: Option<&Path>) -> Result<Chosen, TargetProblem> {
+        if let Some(base) = self.builtin() {
+            return Ok(Chosen::Builtin(base));
+        }
+        Targets::load(folder).choose(self)
+    }
+
+    pub fn builtin(&self) -> Option<Target> {
+        builtin(&self.key())
+    }
+
+    pub(crate) fn key(&self) -> String {
+        fold(self.as_str())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewestFormat {
+    Bc3,
+    Bc5,
+    Bc7,
+    Bc6h,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct TargetRules {
+    pub id: TargetId,
+    pub name: String,
+    pub base: Target,
+    pub newest_format: NewestFormat,
+    // Window write guard. Even a comment-only edit belongs to a new review.
+    source_hash: [u8; 32],
+}
+
+impl TargetRules {
+    pub fn legacy_only(&self) -> bool {
+        self.newest_format == NewestFormat::Bc3
+    }
+
+    pub fn allows(&self, format: Format) -> bool {
+        use Format::*;
+        match format {
+            Bc1 | Bc3 | Rgba8 | Rgb8 | R8 => true,
+            Bc4 | Bc5 | L16 | Rg8 => !self.legacy_only(),
+            Bc7 => matches!(self.newest_format, NewestFormat::Bc7 | NewestFormat::Bc6h),
+            Bc6hUf16 | Rgba16f => self.newest_format == NewestFormat::Bc6h,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrokenTarget {
+    pub file: PathBuf,
+    /// Empty on a folder read error.
+    pub id: String,
+    /// One-based for errors in the text. File names and I/O have no line.
+    pub line: Option<usize>,
+    pub reason: String,
+}
+
+/// One directory snapshot for all the plans of a command, including the comparison
+/// with the old project on --save. The window takes a new snapshot per full plan.
+#[derive(Debug, Default)]
+pub struct CommandTargets {
+    files: OnceLock<Targets>,
+    pub(crate) window: bool,
+    requested: OnceLock<TargetId>,
+}
+
+impl CommandTargets {
+    /// A window needs the menu and file problems even for a built-in mode.
+    pub fn window() -> Self {
+        Self {
+            window: true,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn load(&self, dir: Option<&Path>) -> &Targets {
+        self.files.get_or_init(|| Targets::load(dir))
+    }
+
+    pub fn loaded(&self) -> Option<&Targets> {
+        self.files.get()
+    }
+
+    pub fn requested_custom(&self) -> Option<&TargetId> {
+        self.requested.get()
+    }
+
+    pub(crate) fn choose(
+        &self,
+        id: &TargetId,
+        dir: Option<&Path>,
+    ) -> Result<Chosen, TargetProblem> {
+        match id.builtin() {
+            Some(base) => Ok(Chosen::Builtin(base)),
+            None => {
+                if self.window {
+                    self.requested.get_or_init(|| id.clone());
+                }
+                self.load(dir).choose(id)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Targets {
+    pub rules: BTreeMap<TargetId, Arc<TargetRules>>,
+    pub broken: Vec<BrokenTarget>,
+    pub folder: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Chosen {
+    Builtin(Target),
+    Custom(Arc<TargetRules>),
+}
+
+impl Chosen {
+    pub fn base(&self) -> Target {
+        match self {
+            Self::Builtin(t) => *t,
+            Self::Custom(r) => r.base,
+        }
+    }
+    pub fn id(&self) -> TargetId {
+        match self {
+            Self::Builtin(t) => (*t).into(),
+            Self::Custom(r) => r.id.clone(),
+        }
+    }
+    pub fn rules(&self) -> Option<&TargetRules> {
+        match self {
+            Self::Builtin(_) => None,
+            Self::Custom(r) => Some(r),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum TargetProblem {
+    Missing(BrokenTarget),
+    Broken(BrokenTarget),
+}
+
+impl std::fmt::Display for TargetProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (Self::Broken(e) | Self::Missing(e)) = self;
+        write!(f, "{}", e.file.display())?;
+        if let Some(line) = e.line {
+            write!(f, ":{line}")?;
+        }
+        write!(f, ": {}", e.reason)
+    }
+}
+
+impl Targets {
+    /// Read only direct .toml entries. A missing folder is an empty installation.
+    pub fn load(folder: Option<&Path>) -> Self {
+        let mut targets = Self {
+            folder: folder.map(Path::to_owned),
+            ..Self::default()
+        };
+        let Some(dir) = folder else { return targets };
+        let entries = match fs::read_dir(dir) {
+            // read_dir follows a junction. Only a missing entry is an empty installation.
+            Err(e)
+                if e.kind() == io::ErrorKind::NotFound
+                    && fs::symlink_metadata(dir)
+                        .is_err_and(|m| m.kind() == io::ErrorKind::NotFound) =>
+            {
+                return targets
+            }
+            result => {
+                result.and_then(|entries| entries.map(|e| e.map(|entry| entry.path())).collect())
+            }
+        };
+        match entries {
+            Ok(paths) => targets.load_files(paths),
+            // An incomplete listing cannot rule out another spelling of an id.
+            Err(e) => targets.broken.push(BrokenTarget {
+                file: dir.into(),
+                id: String::new(),
+                line: None,
+                reason: format!("Check the targets folder and its read permissions ({e})."),
+            }),
+        }
+        targets
+    }
+
+    fn load_files(&mut self, mut paths: Vec<PathBuf>) {
+        paths.sort();
+        let mut groups = BTreeMap::<String, Vec<_>>::new();
+        for path in paths {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if !name.to_ascii_lowercase().ends_with(".toml") {
+                continue;
+            }
+            let id = name[..name.len() - 5].to_owned();
+            groups.entry(fold(&id)).or_default().push((id, path));
+        }
+        for (key, files) in groups {
+            let duplicate = files.len() > 1;
+            for (id, file) in files {
+                let result = if builtin(&key).is_some() {
+                    Err((None, format!("Rename this file. {key} is built in.")))
+                } else if duplicate {
+                    Err((None, format!("Rename the files named {key}.toml so their names differ by more than case.")))
+                } else if file.file_name().and_then(|s| s.to_str()).is_none() {
+                    Err((None, "Rename this file using Unicode characters.".into()))
+                } else {
+                    read(&file, &id)
+                };
+                match result {
+                    Ok(rules) => {
+                        self.rules.insert(rules.id.clone(), Arc::new(rules));
+                    }
+                    Err((line, reason)) => self.broken.push(BrokenTarget {
+                        file,
+                        id,
+                        line,
+                        reason,
+                    }),
+                }
+            }
+        }
+    }
+
+    /// A broken custom file never selects its base.
+    pub fn choose(&self, id: &TargetId) -> Result<Chosen, TargetProblem> {
+        if let Some(t) = id.builtin() {
+            return Ok(Chosen::Builtin(t));
+        }
+        if let Some(rules) = self.rules.get(id) {
+            return Ok(Chosen::Custom(Arc::clone(rules)));
+        }
+        let key = id.key();
+        if let Some(e) = self
+            .broken
+            .iter()
+            .find(|e| fold(&e.id) == key || self.folder.as_ref() == Some(&e.file))
+        {
+            return Err(TargetProblem::Broken(e.clone()));
+        }
+        let names = ["cs", "vanilla"]
+            .into_iter()
+            .chain(self.rules.keys().map(TargetId::as_str))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let name = format!("{}.toml", id.as_str());
+        Err(TargetProblem::Missing(BrokenTarget {
+            file: self
+                .folder
+                .as_deref()
+                .unwrap_or(Path::new("targets"))
+                .join(&name),
+            id: id.0.clone(),
+            line: None,
+            reason: format!(
+                "Install {name} in the targets folder or choose one of these targets: {names}."
+            ),
+        }))
+    }
+}
+
+type Problem = (Option<usize>, String);
+
+fn read(path: &Path, stem: &str) -> Result<TargetRules, Problem> {
+    let id = stem
+        .parse()
+        .map_err(|e| (None, format!("Rename this file. {e}")))?;
+    use std::io::Read;
+    const LIMIT: usize = 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|f| f.take((LIMIT + 1) as u64).read_to_end(&mut bytes))
+        .map_err(|e| (None, format!("Check that you can read this file ({e}).")))?;
+    if bytes.len() > LIMIT {
+        return Err((None, "Shorten this target file to 1 MB or less.".into()));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|_| (None, "Check the file encoding and save it as UTF-8.".into()))?;
+    parse(id, text)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, expecting = "a target file")]
+struct Document {
+    schema_version: Spanned<i64>,
+    name: Spanned<String>,
+    based_on: Spanned<String>,
+    newest_format: Spanned<String>,
+}
+
+fn line(text: &str, start: usize) -> usize {
+    1 + text.as_bytes()[..start]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+}
+
+fn syntax(e: &toml::de::Error) -> String {
+    let message = e.message();
+    if let Some(field) = message.strip_prefix("unknown field ") {
+        format!("Remove or correct {field}.")
+    } else if let Some(field) = message.strip_prefix("missing field ") {
+        format!("Add {field} to this file.")
+    } else if message.contains("expected a string") {
+        "Use quoted text for name, based_on and newest_format.".into()
+    } else if message.contains("expected i64") {
+        "Set schema_version = 1 without quotes.".into()
+    } else {
+        format!("Fix the TOML here. {message}")
+    }
+}
+
+fn parse(id: TargetId, source: &str) -> Result<TargetRules, Problem> {
+    use sha2::{Digest, Sha256};
+    let text = presets::without_bom(source);
+    let raw: Document = toml::from_str(text).map_err(|e| {
+        (
+            Some(line(text, e.span().map_or(0, |s| s.start))),
+            syntax(&e),
+        )
+    })?;
+    let at = |span: std::ops::Range<usize>, reason| (Some(line(text, span.start)), reason);
+    if *raw.schema_version.get_ref() != 1 {
+        return Err(at(
+            raw.schema_version.span(),
+            "Use schema_version = 1 or install a version of Tessalith that supports this file."
+                .into(),
+        ));
+    }
+    if raw.name.get_ref().trim().is_empty() {
+        return Err(at(
+            raw.name.span(),
+            "Give name some text to show in reports.".into(),
+        ));
+    }
+    let base = builtin(&fold(raw.based_on.get_ref())).ok_or_else(|| {
+        at(
+            raw.based_on.span(),
+            "Set based_on to \"cs\" or \"vanilla\".".into(),
+        )
+    })?;
+    let newest_format = match raw.newest_format.get_ref().as_str() {
+        "bc3" if base == Target::Cs => return Err(at(
+            raw.newest_format.span(),
+            "Use bc5, bc7 or bc6h for cs. PBR colour needs an sRGB tag, which requires a DX10 header."
+                .into(),
+        )),
+        "bc3" => NewestFormat::Bc3,
+        "bc5" => NewestFormat::Bc5,
+        "bc7" => NewestFormat::Bc7,
+        "bc6h" => NewestFormat::Bc6h,
+        _ => {
+            return Err(at(
+                raw.newest_format.span(),
+                "Set newest_format to \"bc3\", \"bc5\", \"bc7\" or \"bc6h\".".into(),
+            ))
+        }
+    };
+    Ok(TargetRules {
+        id,
+        name: raw.name.into_inner(),
+        base,
+        newest_format,
+        source_hash: Sha256::digest(source).into(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_leading_bom_is_removed_before_toml_and_line_counting() {
+        let body = "name = 'A\u{feff}B'\r\n";
+        assert_eq!(presets::without_bom(&format!("\u{feff}{body}")), body);
+        assert_eq!(presets::without_bom(body), body);
+    }
+
+    #[test]
+    fn target_files_stop_at_one_mib() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Trial.toml");
+        let mut text = include_str!("../../../targets/classic-skyrim.toml").to_owned();
+        text.push_str("\n#");
+        text.push_str(&"x".repeat(1024 * 1024 - text.len()));
+        fs::write(&path, &text).unwrap();
+        assert!(read(&path, "Trial").is_ok());
+        text.push('x');
+        fs::write(&path, &text).unwrap();
+        let e = read(&path, "Trial").unwrap_err();
+        assert!(e.1.contains("1 MB"), "{e:?}");
+    }
+
+    #[test]
+    fn both_case_twins_are_broken() {
+        // Windows usually cannot create both spellings in one folder.
+        let mut t = Targets::default();
+        t.load_files(vec!["Trial.toml".into(), "trial.TOML".into()]);
+        assert!(t.rules.is_empty());
+        assert_eq!(t.broken.len(), 2);
+        assert!(matches!(
+            t.choose(&"TRIAL".parse().unwrap()),
+            Err(TargetProblem::Broken(e)) if e.reason.contains("case")
+        ));
+        for e in t.broken {
+            assert_eq!(e.line, None);
+            assert!(e.reason.contains("Rename") && e.reason.contains("case"));
+        }
+    }
+}

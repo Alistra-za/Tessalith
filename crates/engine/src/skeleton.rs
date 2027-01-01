@@ -567,6 +567,7 @@ impl Skeleton {
             &GroupInputs {
                 req: &req,
                 target: p.target,
+                rules: p.rules.as_deref(),
                 registry: &p.registry,
                 preset_id: &p.preset_id,
                 user_config: p.user_config.as_deref(),
@@ -1102,7 +1103,7 @@ mod tests {
             Some(NeedsFull(NO_SKELETON))
         );
         let mut global = fx.req.clone();
-        global.target = Some(Target::Vanilla);
+        global.target = Some(Target::Vanilla.into());
         assert_eq!(
             Skeleton::patch_sig(Some(&s), global.sig_without_files(), &[]).err(),
             Some(NeedsFull(GLOBAL_CHANGE))

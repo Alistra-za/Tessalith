@@ -1065,7 +1065,7 @@ fn a_misspelt_table_is_judged_by_what_the_file_held() {
         check(
             origin,
             "target = \"skyrim\"\ntargt = \"cs\"\n",
-            &[("target", Some(Target)), ("targt", None)],
+            &[("targt", None)],
         );
         check(
             origin,
@@ -1162,6 +1162,11 @@ fn nothing_that_is_dropped_hides_a_choice_inside_it() {
             ("helper.fills = []", "helper", Fills),
         ] {
             let text = format!("{head}{}\n", dropped.replace('@', setting));
+            if path == "target" {
+                // A target table now refuses the file before any settings can be dropped.
+                assert!(ConfigFile::read(&text, "sdc.toml", Origin::Project).is_err());
+                continue;
+            }
             assert_eq!(
                 choices(&text, Origin::Project),
                 [(path.replace('@', key), Some(want))],
@@ -1278,7 +1283,7 @@ fn each_choice_is_marked() {
             origin,
             &[],
         );
-        marks("target = \"skyrim\"\n", origin, &[("target", Some(Target))]);
+        marks("target = \"skyrim\"\n", origin, &[]);
         marks("targt = \"cs\"\n", origin, &[("targt", Some(Target))]);
         marks(
             "targt = \"cs\"\ntarget = \"cs\"\n",
@@ -1605,10 +1610,10 @@ fn each_choice_is_marked() {
     assert!(met.iter().all(|id| CHOICES.iter().any(|c| c.id == *id)));
 
     // The entry as another process gets it, and once the user decided.
-    let (_, list) = cleaned("target = \"skyrim\"\n", Project);
+    let (_, list) = cleaned("targt = \"cs\"\n", Project);
     assert_eq!(
         list[0].text(),
-        "sdc.toml: skipped \"target = skyrim\": not a value for this setting"
+        "sdc.toml: skipped \"targt\": unknown setting; did you mean \"target\"?"
     );
     let mut s: Skipped = serde_json::from_str(&serde_json::to_string(&list[0]).unwrap()).unwrap();
     assert_eq!(s, list[0]);

@@ -631,7 +631,7 @@ pub const NOT_VALID: &str = " (not valid for this map)";
 /// pair, marked `NOT_VALID`, when it is not one of them (only until the settled plan fixes it, or in a read-only
 /// project, Note JG3).
 pub fn encoding_options(target: Target, p: &Profile) -> Vec<((Format, ColorTag), String)> {
-    options_as(p.subtype, target, p, true)
+    options_as(p.subtype, target.into(), p, true)
 }
 
 /// Why an edit that reads the plan is off while one is out.
@@ -640,7 +640,7 @@ pub const PLAN_WAIT: &str = "Wait for the plan to finish";
 /// [`encoding_options`] with the list of sub-type `st` in place of `p`'s own.
 fn options_as(
     st: Subtype,
-    target: Target,
+    target: super::Mode<'_>,
     p: &Profile,
     l16: bool,
 ) -> Vec<((Format, ColorTag), String)> {
@@ -706,8 +706,8 @@ pub(super) fn offers_l16(p: &Profile, source: Option<&engine::image::SourceInfo>
 /// format that does not fit (`uncompressed_colour`), and BC1 or BC3 by what becomes of the alpha (Note PA1): no BC1 while
 /// a `data` alpha is kept, and no BC3 where the alpha is gone. A colour type
 /// gets no format of one or two channels (Note PA5). The current format stays listed. An offer, not a validity rule: the write guard and the bulk and Presets lists do not read it.
-pub fn texture_encodings(
-    target: Target,
+pub fn texture_encodings<'a>(
+    target: impl Into<super::Mode<'a>>,
     job: &ResolvedJob,
     analysis: Option<&engine::analyse::Analysis>,
     source: Option<&engine::image::SourceInfo>,
@@ -720,7 +720,7 @@ pub fn texture_encodings(
     } else {
         p.subtype
     };
-    let mut all = options_as(st, target, p, offers_l16(p, source));
+    let mut all = options_as(st, target.into(), p, offers_l16(p, source));
     let gone = alpha_is_gone(job, analysis);
     let colour = uncompressed_colour(p, &all, gone);
     all.retain(|((f, _), _)| {
@@ -797,8 +797,8 @@ pub fn format_choices(target: Target, p: &Profile) -> Vec<((Format, ColorTag), S
 }
 
 /// The texture panel's Format choices (Notes HI11, HI12): `texture_encodings` as `format_choices` lists them.
-pub fn texture_format_choices(
-    target: Target,
+pub fn texture_format_choices<'a>(
+    target: impl Into<super::Mode<'a>>,
     job: &ResolvedJob,
     analysis: Option<&engine::analyse::Analysis>,
     source: Option<&engine::image::SourceInfo>,
@@ -1099,9 +1099,7 @@ pub fn flow_lock(job: &ResolvedJob, field: &str) -> Option<&'static str> {
 /// Why no texture can be given type `st`: the target does not have it. One that a rule or an earlier target gave the type
 /// is refused too: an entry of its own would keep it there (Note PP).
 pub fn type_lock(target: Target, st: Subtype) -> Option<&'static str> {
-    use engine::policy::{availability, Availability};
-    (availability(target, st) != Availability::Available)
-        .then_some("this target does not have the type")
+    super::Mode::from(target).lock(st)
 }
 
 /// The DDS header row's choices: (value, label).

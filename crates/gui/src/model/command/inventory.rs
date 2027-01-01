@@ -101,6 +101,11 @@ pub(super) fn inspect_for(
             seen.lost_details = list.lost_details;
         }
         Err(stopped) if cancel.is_cancelled() => return Err(stopped.error.to_string()),
+        Err(stopped) if stopped.error.exit_code() == 2 => {
+            // Inventory planned again. A settings error stops the command before any file checks.
+            seen.usage = Some(stopped.error.to_string());
+            return Ok(seen);
+        }
         Err(stopped) => seen.failed = Some(stopped.error.into()),
     }
     if !destination {

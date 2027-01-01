@@ -3380,7 +3380,7 @@ fn save_cancellation_knows_what_was_written() {
     let d = tempfile::tempdir().unwrap();
     let root = clean(d.path());
     let mut req = saving(selected(request(&root), &["textures/clutter/cup.png"]), &[]);
-    req.settings.target = Some(engine::config::Target::Vanilla);
+    req.settings.target = Some(engine::config::Target::Vanilla.into());
     let token = CancelToken::default();
     let mut checking = false;
     let r = export(&mut model(), &req, token.clone(), &mut |msg| {
@@ -3506,7 +3506,7 @@ fn save_baseline_leaves_named_types_to_the_engine() {
     let root = d.path().join("Mod");
     support::colour(&root.join("steel.png"), 91);
     let mut req = selected(request(&root), &["steel.png"]);
-    req.settings.target = Some(engine::config::Target::Cs);
+    req.settings.target = Some(engine::config::Target::Cs.into());
     req.save = true;
     req.dry_run = true;
     req.out = Some(d.path().join("out"));

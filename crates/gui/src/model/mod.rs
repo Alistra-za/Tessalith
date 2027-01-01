@@ -68,6 +68,9 @@ pub mod shell;
 pub mod skin;
 pub mod slot_paths;
 pub mod target_mod;
+mod targets;
+pub use targets::Mode;
+pub(crate) use targets::ModeKey;
 pub mod texture_view;
 pub mod txst_map;
 pub mod used_by;
@@ -148,14 +151,15 @@ pub fn counts_toward_badge(w: &engine::codes::Warning) -> bool {
 struct HoldKey {
     skipped: Arc<[Skipped]>,
     revision: u64,
-    target: Target,
+    target: ModeKey,
 }
 
 impl PartialEq for HoldKey {
     fn eq(&self, o: &Self) -> bool {
         // The list by its place: it can be long, and this is asked every frame.
         Arc::ptr_eq(&self.skipped, &o.skipped)
-            && (self.revision, self.target) == (o.revision, o.target)
+            && self.revision == o.revision
+            && self.target == o.target
     }
 }
 
@@ -1018,6 +1022,7 @@ pub enum Answer {
 /// Inputs compared between planning passes, including roughness slot groups and their resolved normals (Note LE).
 #[derive(Debug, Clone, PartialEq)]
 struct EngineInputs {
+    also_layout: bool,
     set_edits: Vec<engine::sets::SetEdit>,
     output_paths: std::collections::BTreeMap<engine::sets::OutputKey, PathBuf>,
     prefixed_outputs: std::collections::BTreeSet<engine::sets::OutputKey>,
@@ -1044,6 +1049,7 @@ impl EngineInputs {
         let (set_edits, output_paths) = sets::plan_outputs(m, &sets::views(m), None, own);
         let (borrowed_normal, borrowed_normal_input) = sets::borrowed_normals(m);
         EngineInputs {
+            also_layout: m.target == Target::Cs && m.also_on(),
             set_edits,
             output_paths,
             prefixed_outputs,
@@ -1229,7 +1235,7 @@ pub(crate) struct ViewKey {
     /// Note PX: `AppModel::also_outputs`, which the target mod's overlap block reads: a rename of the Vanilla or CM
     /// folder, or a second tick, moves nothing else here.
     also_folders: Arc<[PathBuf]>,
-    target: Target,
+    target: ModeKey,
     /// The scan database the statics rule read (design §5.1): a new scan changes the export blocks.
     scan_db: Option<PathBuf>,
     /// Its stamp as of the last `poll` (an external CLI scan shows on the next frame).
@@ -1251,7 +1257,7 @@ pub(crate) struct OutputMemo {
     project_ro: bool,
     doc: u64,
     doc_ro: bool,
-    target: Target,
+    target: ModeKey,
     root: Option<PathBuf>,
     settings_export: Option<PathBuf>,
     path: PathBuf,
@@ -1268,7 +1274,7 @@ impl OutputMemo {
             project_ro: m.project.as_ref().is_some_and(|p| p.read_only()),
             doc: m.sets_doc.as_ref().map_or(0, crate::sets_doc::SetsDoc::rev),
             doc_ro: m.sets_doc.as_ref().is_some_and(|d| d.read_only()),
-            target: m.target,
+            target: m.mode_key(),
             root: m.root.clone(),
             settings_export: m.settings.export_folder.clone(),
             path: m.output_root(),
@@ -1285,7 +1291,7 @@ impl OutputMemo {
             && self.project_ro == m.project.as_ref().is_some_and(|p| p.read_only())
             && self.doc == m.sets_doc.as_ref().map_or(0, crate::sets_doc::SetsDoc::rev)
             && self.doc_ro == m.sets_doc.as_ref().is_some_and(|d| d.read_only())
-            && self.target == m.target
+            && self.target == m.mode_key()
             && self.root == m.root
             && self.settings_export == m.settings.export_folder
     }
@@ -1660,6 +1666,9 @@ pub struct AppModel {
     pub sets_doc: Option<crate::sets_doc::SetsDoc>,
     pub history: history::History,
     pub target: Target,
+    pub targets_dir: Option<PathBuf>,
+    targets: targets::WindowTargets,
+    pub(crate) target_rules: Option<std::sync::Arc<engine::target_file::TargetRules>>,
     pub items: Vec<TextureItem>,
     /// How many of items are flagged changed_on_disk: set by the source check and by every landing that replaces items,
     /// so the Textures column reads it without a pass over the items.
@@ -2144,11 +2153,13 @@ pub struct AppModel {
     /// A focus check saw another window's save during an export. Recheck after the last writer (TX3).
     hand_edit_waiting: bool,
     /// Ruling 3b-F21: the last full plan failed, or `sdc.toml` can't be used, so the items are still the plan before it;
-    /// set by `no_plan_lands`, cleared when the next plan starts. A From another set pick waits (`pick_waits`).
+    /// set by `no_plan_lands`, cleared by a successful full plan. A From another set pick waits (`pick_waits`).
     plan_failed: bool,
-    /// Note PX: that failure's exit code, until the next plan starts. An `sdc.toml` that can't be used starts no plan, so
+    /// Note PX: that failure's exit code, until a full plan succeeds. An `sdc.toml` that can't be used starts no plan, so
     /// its code is the project's load error (`ProjectDoc::read_only`), not this.
     pub plan_exit_code: Option<i32>,
+    /// The reason still applies after another action changes the status line.
+    plan_failure: Option<String>,
     /// Fast re-plan (R2 §5): bumped by every `replan`; its partial and its full plan carry this value.
     pub edit_seq: u64,
     /// The `edit_seq` of the newest partial or full plan that landed: an older partial is dropped.
@@ -2317,6 +2328,9 @@ impl AppModel {
             sets_doc: None,
             history: history::History::default(),
             target: Target::Cs,
+            target_rules: None,
+            targets_dir: crate::targets_dir().ok(),
+            targets: Default::default(),
             items: vec![],
             changed_count: 0,
             input_count: 0,
@@ -2574,6 +2588,7 @@ impl AppModel {
             hand_edit_waiting: false,
             plan_failed: false,
             plan_exit_code: None,
+            plan_failure: None,
             edit_seq: 0,
             applied_seq: 0,
             dirty_keys: Default::default(),
@@ -2717,6 +2732,7 @@ impl AppModel {
             && !root.join("sdc.toml").exists()
             && !root.join("sdc-project.toml").exists();
         let on_disk = self.disk_hashes();
+        self.reset_plan_state();
         let (mut project, mut sets) = documents.unwrap_or_else(|| {
             (
                 ProjectDoc::open(&root),
@@ -2724,9 +2740,6 @@ impl AppModel {
             )
         });
         if let Some(mode) = &self.export_mode {
-            if let Some(target) = mode.settings.target {
-                project.set_target(target);
-            }
             if let Some(id) = &mode.settings.preset {
                 project.set_preset(Some(id));
             }
@@ -2979,10 +2992,13 @@ impl AppModel {
         let root = self.root.clone()?;
         let project = self.project.as_ref()?;
         // The inputs come after `new`, so the output root is worked out once.
-        let mut req = BatchRequest::new(vec![], PathBuf::new(), Target::Cs);
+        let mut req = BatchRequest::with_target(vec![], PathBuf::new(), None);
         req.inputs = vec![root];
         req.own_exports = self.own_exports();
         if let Some(mode) = &self.export_mode {
+            req.target.clone_from(&mode.settings.target);
+            req.targets_dir.clone_from(&mode.settings.targets_dir);
+            req.command_targets = Some(mode.settings.command_targets.clone());
             req.jobs = mode.flags.jobs;
             req.allow.clone_from(&mode.flags.allow);
             req.project_config.clone_from(&mode.flags.config);
@@ -2998,6 +3014,9 @@ impl AppModel {
             if !req.overrides.is_empty() {
                 req.override_files.clone_from(&mode.settings.files);
             }
+        } else {
+            req.targets_dir.clone_from(&self.targets_dir);
+            req.command_targets = Some(self.targets.snapshot());
         }
         req.own_layout_only = self.export_mode.is_none();
         req.set_export(self.output_root());
@@ -3005,7 +3024,6 @@ impl AppModel {
         if self.also_root().is_some() {
             req.skip_root = Some(self.also_location());
         }
-        req.target = None;
         req.recursive = true;
         req.accept = self.accept;
         req.project_config_inline = Some(project.config().ok()?);
@@ -3382,6 +3400,7 @@ impl AppModel {
         if self.plan_if_kept {
             return;
         }
+        self.begin_mode();
         let mut slot_paths = BTreeMap::new();
         let (Some(session), Some(mut req), Some(root)) = (
             self.session.clone(),
@@ -3392,12 +3411,14 @@ impl AppModel {
         };
         // Note PV: an open choice is a row, not a failed plan. Only the export's own request refuses it.
         req.plan_only = true;
+        if self.export_mode.is_none() {
+            self.targets.pending = Some(Arc::new(engine::target_file::CommandTargets::window()));
+            req.command_targets.clone_from(&self.targets.pending);
+        }
         self.hold_on_pending();
         if let Some(c) = self.planning.take() {
             c.cancel();
         }
-        self.plan_failed = false;
-        self.plan_exit_code = None;
         self.pending_slot_paths = slot_paths;
         self.generation += 1;
         self.invalidate_currency();
@@ -3413,6 +3434,7 @@ impl AppModel {
         };
         self.status_line = self.plan_cause.waiting_line().into();
         let inputs = Some(EngineInputs {
+            also_layout: self.target == Target::Cs && self.also_on(),
             set_edits: req.set_edits.clone(),
             output_paths: req.output_paths.clone(),
             prefixed_outputs: req.prefixed_outputs.clone(),
@@ -3451,7 +3473,18 @@ impl AppModel {
         if self.opening.take().is_some() {
             // The last folder's mode; a plan would have set this one's.
             let own = self.project.as_ref().and_then(ProjectDoc::target);
-            self.target = own.unwrap_or(Target::Cs);
+            self.target_rules = None;
+            self.targets = Default::default();
+            if let Some(t) = own {
+                self.target = t;
+            } else if self
+                .project
+                .as_ref()
+                .and_then(ProjectDoc::target_text)
+                .is_none()
+            {
+                self.target = Target::Cs;
+            }
         }
         // A partial in flight is one of an older text.
         self.edit_seq += 1;
@@ -3485,6 +3518,8 @@ impl AppModel {
         self.next_step_pending = false;
         self.drop_waiting_export();
         self.plan_failed = true;
+        self.settled_writes_now = false;
+        self.settled_export_files = 0;
         self.waits_epoch += 1;
         self.forget_new_sets();
     }
@@ -3577,7 +3612,9 @@ impl AppModel {
                             })
                             .is_ok()
                 });
-                if scope.iter().all(|k| keys.contains(k))
+                if view.target == self.target
+                    && view.rules == self.target_rules
+                    && scope.iter().all(|k| keys.contains(k))
                     && keys.iter().all(|k| landed(k))
                     && !shared
                 {
@@ -3683,6 +3720,7 @@ impl AppModel {
             }
             None => {
                 self.root = None;
+                self.reset_plan_state();
                 self.clear_profile_readers();
                 self.project = None;
                 self.sets_doc = None;
@@ -4057,12 +4095,26 @@ impl AppModel {
         }
     }
 
-    /// A plan failed: a dialog. It is never about `sdc.toml`, which is checked before a plan starts.
+    fn reset_plan_state(&mut self) {
+        self.targets = Default::default();
+        self.target_rules = None;
+        self.clear_plan_failure();
+    }
+
+    fn clear_plan_failure(&mut self) {
+        self.plan_failed = false;
+        self.plan_exit_code = None;
+        self.plan_failure = None;
+    }
+
+    /// Planning can fail after parsing, for example when the selected target is missing.
     fn plan_failed(&mut self, f: PlanFailure) {
+        self.land_targets(false);
         self.name_sets_as_documents();
         self.no_plan_lands();
         self.plan_exit_code = Some(f.exit_code);
         self.status_line = format!("Planning failed: {}", f.message);
+        self.plan_failure = Some(self.status_line.clone());
         self.raise_error(f.message);
     }
 
@@ -4885,9 +4937,13 @@ impl AppModel {
     /// A failed replan leaves the previous jobs on screen. Both Export buttons need a successful plan.
     fn refuse_failed_export_plan(&mut self) -> bool {
         if self.root.is_some() && self.plan_failed {
-            let why = self.toml_read_only_reason().unwrap_or_else(|| {
-                "The last plan failed. Reopen the folder to plan it again before exporting.".into()
-            });
+            let why = self
+                .toml_read_only_reason()
+                .or_else(|| self.refused_plan().map(str::to_owned))
+                .unwrap_or_else(|| {
+                    "The last plan failed. Reopen the folder to plan it again before exporting."
+                        .into()
+                });
             self.dialog = Some(Dialog::Error(why));
             return true;
         }
@@ -5814,7 +5870,14 @@ impl AppModel {
     /// `reviewed`: Review's Export, which writes only what Review showed (Note SQ).
     fn start_export_pass_with(&mut self, intent: Option<ExportIntent>, reviewed: bool) {
         let overwrite = self.approved_scope(intent.as_ref());
-        if self.export.running.is_some() || self.save().is_err() {
+        if self.export.running.is_some() {
+            return;
+        }
+        if let Some(why) = self.target_changed() {
+            self.dialog = Some(Dialog::Error(why));
+            return;
+        }
+        if self.save().is_err() {
             return;
         }
         self.expand_scope_hosts();
@@ -6639,7 +6702,21 @@ impl AppModel {
         let carried = std::mem::take(&mut *self.views.borrow_mut());
         let paths_changed = self.slot_paths != self.pending_slot_paths;
         self.slot_paths = std::mem::take(&mut self.pending_slot_paths);
+        // An export waiting for a source replan still belongs to the rules on screen at the click.
+        if self.export_mode.is_none() && self.export_queued() && self.target_rules != view.rules {
+            if let Some(rules) = self.target_rules.as_ref().or(view.rules.as_ref()) {
+                let why = format!(
+                    "The plan for {}.toml changed. Check it before exporting again.",
+                    rules.id.as_str()
+                );
+                self.drop_waiting_export();
+                self.raise_error(why);
+            }
+        }
+        self.clear_plan_failure();
         self.target = view.target;
+        self.target_rules = view.rules;
+        self.land_targets(true);
         if self.settings_tab_open {
             self.inherited_rdo = self.read_inherited_rdo();
         }
@@ -7287,7 +7364,7 @@ impl AppModel {
                     .as_ref()
                     .map_or(0, crate::sets_doc::SetsDoc::rev)
             && *root == self.root
-            && *target == self.target
+            && *target == self.mode_key()
             && *scan_db == self.scan_db
             && *scan == self.scan_stamp
             && *known_rev == self.known_rev
@@ -7322,7 +7399,7 @@ impl AppModel {
             // Note CN: the PBR folder while a tick is on, so the JSON paths follow a tick at once.
             export_root: self.output_root(),
             also_folders: self.output_memo().also.clone(),
-            target: self.target,
+            target: self.mode_key(),
             scan_db: self.scan_db.clone(),
             scan: self.scan_stamp,
             known_rev: self.known_rev,
@@ -8931,15 +9008,14 @@ impl AppModel {
     }
 
     fn type_refused(&self, st: Subtype) -> bool {
-        fields::type_lock(self.type_target(), st).is_some()
+        self.type_mode().lock(st).is_some()
     }
 
     /// The target a Texture type is judged by: the document's, which `target` follows only once the plan lands.
     // shortcut: a document that names no target (a Mode change undone, a preset that brings its own) is judged by the
     // landed one until its plan lands; resolve it as the engine does if a refused or misplaced type is reported there.
     pub(crate) fn type_target(&self) -> Target {
-        let own = self.project.as_ref().and_then(ProjectDoc::target);
-        own.unwrap_or(self.target)
+        self.type_mode().base
     }
 
     pub fn set_field(&mut self, item_key: &str, field: &str, value: serde_json::Value) {
@@ -8948,9 +9024,6 @@ impl AppModel {
         }
         if field == "subtype" {
             if let Ok(st) = serde_json::from_value::<Subtype>(value.clone()) {
-                if self.type_refused(st) {
-                    return self.note_refused(item_key, field);
-                }
                 return self.edit_subtype("Change type", item_key, Some(st));
             }
         }
@@ -9115,10 +9188,12 @@ impl AppModel {
     /// The preset creator's model over `user_presets` (`None` in tests: no folder, so nothing is ever written).
     pub fn presets_model(&mut self) -> &mut presets::PresetsModel {
         let (dir, target) = (self.user_presets.clone(), self.target);
+        let mode = self.mode_key();
         let pm = self
             .presets
             .get_or_insert_with(|| presets::PresetsModel::new(dir, target));
         pm.fallback = target;
+        pm.project_mode(mode);
         pm
     }
 
@@ -9245,7 +9320,18 @@ impl AppModel {
                 return all.clone();
             }
         }
-        let all: Arc<[Skipped]> = (own.iter().chain(&*self.plan_skipped)).cloned().collect();
+        let mut all: Arc<[Skipped]> = (own.iter().chain(&*self.plan_skipped)).cloned().collect();
+        if self
+            .export_mode
+            .as_ref()
+            .is_some_and(|mode| mode.settings.target.is_some())
+        {
+            for s in Arc::make_mut(&mut all) {
+                if s.choice == Some(ChoiceId::Target) {
+                    s.settled = true;
+                }
+            }
+        }
         *joined = Some([self.plan_skipped.clone(), own, all.clone()]);
         all
     }
@@ -9257,16 +9343,26 @@ impl AppModel {
             .any(|s| s.is_open() && s.choice == Some(id))
     }
 
+    // A refusal holds every window write until a full plan succeeds.
+    pub(crate) fn refused_plan(&self) -> Option<&str> {
+        self.plan_failure.as_deref().filter(|_| {
+            self.plan_failed && self.plan_exit_code == Some(2) && self.export_mode.is_none()
+        })
+    }
+
     /// Note PV: why no route may write an output now: the first setting that needs a choice, then a folder name of
     /// `[export.names]` that can't be used, which a scoped export and a NIF edit write under too. `None` with no
     /// project. Read every frame, built once per project revision, plan and mode.
     pub fn export_hold(&self) -> Option<String> {
         self.root.as_ref()?;
+        if let Some(reason) = self.refused_plan() {
+            return Some(reason.into());
+        }
         let skipped = self.skipped_settings();
         let key = HoldKey {
             skipped: skipped.clone(),
             revision: self.project_revision(),
-            target: self.target,
+            target: self.mode_key(),
         };
         if let Some((k, hold)) = &*self.hold_cache.borrow() {
             if *k == key {
@@ -9300,6 +9396,9 @@ impl AppModel {
     pub(crate) fn write_refused(&mut self) -> Option<String> {
         self.root.as_ref()?;
         if let Some(why) = self.nif_export_hold() {
+            return Some(why);
+        }
+        if let Some(why) = self.target_changed() {
             return Some(why);
         }
         let req = self.export_request()?;
@@ -9374,23 +9473,34 @@ impl AppModel {
     }
 
     pub fn set_target(&mut self, t: Target) {
-        self.edit("Mode", move |p| p.set_target(t));
+        self.set_target_id(t.into());
+    }
+
+    /// Id of a successful plan, including a command's custom target.
+    pub(crate) fn target_id(&self) -> engine::target_file::TargetId {
+        self.target_rules
+            .as_ref()
+            .map_or_else(|| self.target.into(), |r| r.id.clone())
     }
 
     /// The Mode the documents give now (`engine::api::resolve_batch`): `target` is the landed plan's. Behind a plan that is
     /// out it reads the user config and the presets, so ask on a click. `None`: they can't be read just now.
-    pub(crate) fn mode_now(&self) -> Option<Target> {
-        let named = self.project.as_ref().and_then(ProjectDoc::target);
+    pub(crate) fn mode_now(&self) -> Option<engine::target_file::TargetId> {
+        if let Some(doc) = self.project.as_ref().filter(|p| p.target_text().is_some()) {
+            return doc.target_text()?.parse().ok();
+        }
         let landed = !self.full_plan_pending() && !self.plan_failed;
-        if let Some(t) = named.or(landed.then_some(self.target)) {
-            return Some(t);
+        if landed {
+            return Some(self.target_id());
         }
         let (registry, project, user) = (self.project.as_ref()).and_then(|p| self.rdo_layers(p))?;
         let preset = engine::api::usable_preset(&registry, None, Some(&project), user.as_ref());
         let chain = preset.and_then(|id| registry.chain(&id).ok());
         let of_preset = || chain?.iter().rev().find_map(|p| p.target);
-        let named = (user.and_then(|u| u.target)).or_else(of_preset);
-        Some(named.unwrap_or(Target::Cs))
+        if let Some(id) = user.and_then(|u| u.target) {
+            return Some(id);
+        }
+        Some(of_preset().unwrap_or(Target::Cs).into())
     }
 
     /// Pick the project's Archive size in one undo step.

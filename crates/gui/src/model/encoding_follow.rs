@@ -3,7 +3,7 @@
 //! explicit pair is cleared, so the type's default applies; else the best allowed pair is pinned.
 use super::bulk::textures;
 use super::fields::{format_label, requested_pair};
-use super::format_rule::{allowed, best};
+use super::format_rule::{allowed, best_in};
 use super::{history, AppModel};
 use crate::project::ProjectDoc;
 use engine::config::{ColorTag, Format, Subtype, Target};
@@ -47,23 +47,17 @@ pub enum Verdict {
 /// The rule for a texture of sub-type `st` resolving to `pair`: `explicit` when its `[files]` entry sets the format
 /// or tag. Note JG3: no lock keeps a pair the type does not allow.
 pub fn verdict(target: Target, st: Subtype, pair: (Format, ColorTag), explicit: bool) -> Verdict {
-    decide(&allowed(st, target), target, st, pair, explicit)
+    decide(&allowed(st, target), pair, explicit)
 }
 
-fn decide(
-    list: &[(Format, ColorTag)],
-    target: Target,
-    st: Subtype,
-    pair: (Format, ColorTag),
-    explicit: bool,
-) -> Verdict {
+fn decide(list: &[(Format, ColorTag)], pair: (Format, ColorTag), explicit: bool) -> Verdict {
     if list.is_empty() || list.contains(&pair) {
         return Verdict::Keep;
     }
     if explicit {
         return Verdict::Clear;
     }
-    best(st, target, pair).map_or(Verdict::Keep, Verdict::Pin)
+    best_in(list, pair).map_or(Verdict::Keep, Verdict::Pin)
 }
 
 fn type_name(st: Subtype) -> String {
@@ -133,7 +127,12 @@ impl AppModel {
             let Some(j) = &i.job else { continue };
             let st = j.profile.subtype;
             let e = requested_pair(&j.profile);
-            let list = lists.entry(st).or_insert_with(|| allowed(st, self.target));
+            // A hand-picked format above the target limit is a decision for the modder.
+            let mode = self.type_mode();
+            if !mode.allows(e.0) {
+                continue;
+            }
+            let list = lists.entry(st).or_insert_with(|| allowed(st, mode));
             if list.is_empty() || list.contains(&e) || spared(&i.key) {
                 continue;
             }
@@ -159,7 +158,7 @@ impl AppModel {
                         type_name(st)
                     ),
                 });
-            match decide(list, self.target, st, e, ex) {
+            match decide(list, e, ex) {
                 Verdict::Keep => {}
                 // Nothing this texture alone is named by can hold the pair; the plan's own message stands.
                 Verdict::Pin(_) if tables.off(doc, "format").is_some() => {}

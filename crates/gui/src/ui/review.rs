@@ -219,6 +219,9 @@ fn set_type_button_for(
     why: &str,
 ) -> Option<RowPick> {
     let mut pick = None;
+    let grass = item.job.as_ref().is_some_and(engine::policy::grass_context);
+    let t = model.type_mode();
+    let suggested = suggested.filter(|st| !model.custom_mode() || t.offered(*st, grass));
     let opener = match suggested {
         Some(st) => {
             let (accept, arrow) = split_button(ui, &accept_text(st));
@@ -240,8 +243,7 @@ fn set_type_button_for(
     .on_disabled_hover_text(why);
     let id = egui::Id::unique(("set-type-picker", key));
     let kind = TypeKind::SetType;
-    let grass = item.job.as_ref().is_some_and(engine::policy::grass_context);
-    let (t, s) = (model.target, suggested);
+    let s = suggested;
     if let Some(st) = type_picker::show(ui, id, &opener, None, s, kind, t, grass) {
         pick = Some(RowPick::Decide(key.to_string(), st));
     }
@@ -660,6 +662,10 @@ fn name_field(
 
 /// The Also settings under Options (Note CN, owner answers 5 and 6). The recipe link opens a set's Also export tab (JI2).
 fn also_section(ui: &mut egui::Ui, m: &AppModel, act: &mut Option<Act>) {
+    if m.custom_mode() {
+        ui.weak(crate::model::also::CUSTOM_MODE);
+        return;
+    }
     let cfg = m.also_config();
     let (v, c) = m.also_ticks();
     let busy = m.export.running.is_some().then_some(also::EXPORT_RUNNING);
@@ -1183,7 +1189,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
         .as_deref()
         .filter(|why| Some(*why) != toml_row.as_deref());
     // Note PV: a folder name also holds a scoped export back, which has no Also row.
-    let name_row = (hold.as_deref()).filter(|why| choices.is_empty() && also_row != Some(*why));
+    let name_row = hold.as_deref().filter(|why| {
+        (choices.is_empty() || m.refused_plan() == Some(*why)) && also_row != Some(*why)
+    });
     let blockers = blocks.len()
         + usize::from(also_row.is_some())
         + usize::from(name_row.is_some())

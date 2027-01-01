@@ -12,7 +12,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $failures = 0
 
 $all = 'tessalith.exe', 'sdc.exe', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_LICENSES.md', 'CHANGELOG.md', 'README.txt',
-    'LICENSES/Apache-2.0-bc7e.txt', 'LICENSES/ISPCTextureCompressor-license.txt', 'LICENSES/bc7enc_rdo-LICENSE.txt'
+    'LICENSES/Apache-2.0-bc7e.txt', 'LICENSES/ISPCTextureCompressor-license.txt', 'LICENSES/bc7enc_rdo-LICENSE.txt',
+    'targets/classic-skyrim.toml'
 
 # Writes Tessalith-3.4.0-win-x64.zip under its own folder holding `$Entries` below Tessalith-3.4.0/, and returns its path.
 function New-Zip([string]$Case, [string[]]$Entries) {
@@ -41,6 +42,7 @@ function Check([string]$Name, [string[]]$Entries, [int]$Code, [string[]]$Missing
 
 try {
     Check 'every required entry' $all 0 @()
+    Check 'missing Classic Skyrim' ($all | Where-Object { $_ -cne 'targets/classic-skyrim.toml' }) 1 @('Tessalith-3.4.0/targets/classic-skyrim.toml')
     Check 'a missing entry' ($all | Where-Object { $_ -ne 'LICENSES/bc7enc_rdo-LICENSE.txt' }) 1 @('Tessalith-3.4.0/LICENSES/bc7enc_rdo-LICENSE.txt')
     Check 'a wrong-case entry counts as missing' ($all -replace '^LICENSES/Apache-2\.0-bc7e\.txt$', 'LICENSES/apache-2.0-bc7e.txt') 1 @('Tessalith-3.4.0/LICENSES/Apache-2.0-bc7e.txt')
 } finally {

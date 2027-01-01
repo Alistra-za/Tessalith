@@ -1658,8 +1658,7 @@ struct Editing<'a> {
     why: &'a str,
     /// Editable and no filter on: sets can be reordered (R17).
     reorder: bool,
-    /// Why Export set / group are off: an export runs (Note HF10), or a set's new id waits for its plan.
-    export_off: Option<&'static str>,
+    export_off: Option<&'a str>,
 }
 
 /// Why the ≡ handle and Move up / Move down are off while the Sets filter is on.
@@ -2285,13 +2284,12 @@ pub fn draw(
     let off = model.sets_read_only_reason();
     let editable = off.is_none();
     let why = off.unwrap_or_default();
+    let export_off = model.set_export_off();
     let editing = Editing {
         on: editable,
         why: &why,
         reorder: editable && !filtering,
-        export_off: (model.export.running.is_some())
-            .then_some(crate::model::also::EXPORT_RUNNING)
-            .or(model.renaming()),
+        export_off: export_off.as_deref(),
     };
     let views = crate::model::sets::views(model);
     let revisions = model.set_content_revisions();

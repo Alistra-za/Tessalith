@@ -78,7 +78,7 @@ fn an_open_choice_in_the_user_config_blocks_every_route() {
     idle(&mut m);
     assert_eq!(m.export.not_written.len(), 1, "guard: a row to overwrite");
 
-    user_config(&mut m, d.path(), "target = \"vanila\"\n");
+    user_config(&mut m, d.path(), "targt = \"vanila\"\n");
     assert!(m.dialog.is_none(), "{:?}", m.dialog);
     assert_eq!(m.export_files(), 4, "planning goes on with the default");
     let export = d.path().join("export");
@@ -126,7 +126,7 @@ fn a_user_config_that_went_bad_refuses_the_export() {
     let d = tempfile::tempdir().unwrap();
     let mut m = with_user(d.path(), "");
     assert!(m.review_gate().is_ok(), "{:?}", m.review_gate());
-    std::fs::write(d.path().join("user.toml"), "target = \"vanila\"\n").unwrap();
+    std::fs::write(d.path().join("user.toml"), "targt = \"vanila\"\n").unwrap();
     support::export_through(&mut m);
     idle(&mut m);
     assert_eq!(support::dds_under(&d.path().join("export")), 0);
@@ -200,7 +200,7 @@ fn click(h: &mut Harness<'static, AppModel>, role: Role, label: &str) {
 #[test]
 fn picking_the_value_shown_settles_it() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = with_user(d.path(), "target = \"vanila\"\n");
+    let mut m = with_user(d.path(), "targt = \"vanila\"\n");
     m.open_settings_tab();
     let mut h = harness(m);
     let shown = "Community Shaders (cs)";
@@ -330,8 +330,8 @@ fn a_row_says_what_is_wrong_and_what_to_do() {
         "works only in a project's sdc.toml. Remove it from the user config, then click Reload.";
     let cases = [
         (
-            "target = \"vanila\"\n",
-            format!("User config: \"target = vanila\" can't be used. {mode}"),
+            "targt = \"vanila\"\n",
+            format!("User config: \"targt\" can't be used. {mode}"),
             PICK_TARGET.to_string(),
         ),
         (
@@ -397,13 +397,13 @@ fn a_row_says_what_is_wrong_and_what_to_do() {
 #[test]
 fn the_full_path_is_on_hover() {
     let d = tempfile::tempdir().unwrap();
-    let mut m = with_user(d.path(), "target = \"vanila\"\nnonsense = 1\n");
+    let mut m = with_user(d.path(), "targt = \"vanila\"\nnonsense = 1\n");
     m.toggle_tab(sdc_gui::model::bottom::BottomTab::Problems);
     let file = d.path().join("user.toml").display().to_string();
     let mut h = harness(m);
     let shown = |h: &Harness<'static, AppModel>| h.query_all_by_label_contains(&file).count();
     assert_eq!(shown(&h), 0, "no row shows it");
-    for start in ["User config: \"target", "User config: skipped"] {
+    for start in ["User config: \"targt", "User config: skipped"] {
         h.query_all_by_role(Role::Label)
             .find(|n| n.value().is_some_and(|l| l.starts_with(start)))
             .unwrap_or_else(|| panic!("no row {start}"))
@@ -665,7 +665,6 @@ fn a_project_with_unusable_settings_opens_editable() {
     let mut m = ready_project(d.path(), &["a"]);
     let rule = "[[rules]]\nmatch.glob = \"zzz\"\noverrides.format = \"bc7\"\n\n";
     for (bad, path) in [
-        ("target = \"skyrim\"\n", "target"),
         ("targt = \"vanilla\"\n", "targt"),
         ("preset = 3\n", "preset"),
         ("prest = \"x\"\n", "prest"),
@@ -794,8 +793,15 @@ fn picking_or_resetting_clears_the_row() {
     for (text, edit, want) in cases {
         project_text(&mut m, d.path(), &text);
         assert_eq!(text_of(&m), text, "opening writes nothing");
-        let rows = blocks(&m).len() + skipped_rows(&m).len();
-        assert_eq!(rows, 1, "{text}");
+        let refused = |m: &AppModel| {
+            if text.starts_with("target =") {
+                assert_eq!(m.plan_exit_code, Some(2));
+                assert!(m.review_gate().unwrap_err().contains("vanila"));
+            } else {
+                assert_eq!(blocks(m).len() + skipped_rows(m).len(), 1, "{text}");
+            }
+        };
+        refused(&m);
         edit(&mut m);
         idle(&mut m);
         let now = text_of(&m);
@@ -804,7 +810,7 @@ fn picking_or_resetting_clears_the_row() {
         m.undo();
         idle(&mut m);
         assert_eq!(text_of(&m), text);
-        assert_eq!(skipped_rows(&m).len() + blocks(&m).len(), 1, "{text}");
+        refused(&m);
     }
 }
 

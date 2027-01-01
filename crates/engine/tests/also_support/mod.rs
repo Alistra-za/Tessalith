@@ -182,7 +182,7 @@ pub fn at_effort(mut r: BatchRequest, effort: &str) -> BatchRequest {
 /// Encodes `m` into the Vanilla folder with a vanilla export of its own, so its records are no copies.
 pub fn export_vanilla_alone(m: &Path, loc: &Path, effort: &str) {
     let mut r = at_effort(request(m, loc), effort);
-    r.target = Some(Target::Vanilla);
+    r.target = Some(Target::Vanilla.into());
     r.set_export(loc.join("Mod Vanilla"));
     r.skip_root = Some(loc.to_path_buf());
     let engine = Engine::new().unwrap();

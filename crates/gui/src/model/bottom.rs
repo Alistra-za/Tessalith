@@ -514,6 +514,12 @@ pub enum Fix {
     /// Notes FC10 (P8), PV: open a settings file only its user can repair with the OS default program; the row also
     /// has `Reload`.
     OpenInEditor(PathBuf),
+    TargetFile {
+        path: PathBuf,
+        folder: bool,
+        used: bool,
+    },
+    ReloadTargets,
     /// Note FC10 (P8): reload both documents (asks first when something is unsaved), as the banner's Reload.
     Reload,
     /// Note FC10 (item 27): clear the read-only flag of this project file.
@@ -553,7 +559,10 @@ pub enum Fix {
     /// Review E10 (ALPHA-PARALLAX-NO-ALPHA): write `alpha.parallax = false` for this item.
     ParallaxOff(String),
     /// Review E10 (SHADER-EXTRA-MAP): take the member `item` (an item key) out of the set `set_id`.
-    RemoveMember { set_id: String, item: String },
+    RemoveMember {
+        set_id: String,
+        item: String,
+    },
     /// Note PW (SHADER-EXTRA-MAP): give `item` the type the set's shader reads in its slot. The button's text and its
     /// accessible name, and why this item can't take the type, are read once for the list.
     ChangeType {
@@ -1089,7 +1098,7 @@ fn choice_text(m: &AppModel, s: &Skipped, id: ChoiceId) -> String {
             return format!("{name}: \"{place}\" is an unknown setting. {REMOVE}");
         }
         ChoiceId::Target => {
-            let label = code_text::target_label(m.target);
+            let label = m.mode_label();
             let mode = label.split_once(" (").map_or(label, |(name, _)| name);
             format!("pick a mode, Tessalith uses {mode}")
         }
@@ -1132,7 +1141,7 @@ fn missing_preset(s: &Skipped) -> Option<String> {
 
 /// What `choice_rows` reads: the list by its place, the items by their revision, the mode, the last plan's preset and
 /// whether an Also export is ticked (a change of the project's text is a new list, unless it has none).
-type ChoiceKey = (usize, u64, engine::config::Target, String, (bool, bool));
+type ChoiceKey = (usize, u64, super::ModeKey, String, (bool, bool));
 
 /// `choice_rows` as last built, with the list it keeps in place.
 pub(super) type ChoiceRows = Option<(
@@ -1146,7 +1155,13 @@ pub fn choice_rows(m: &AppModel) -> std::sync::Arc<[Problem]> {
     let skipped = m.skipped_settings();
     let place = std::sync::Arc::as_ptr(&skipped).cast::<()>() as usize;
     let preset = m.batch_preset.clone();
-    let key = (place, m.items_rev(), m.target, preset, m.also_summary().0);
+    let key = (
+        place,
+        m.items_rev(),
+        m.mode_key(),
+        preset,
+        m.also_summary().0,
+    );
     let mut kept = m.choice_rows.borrow_mut();
     if let Some((k, _, rows)) = &*kept {
         if *k == key {
@@ -1428,6 +1443,30 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
                 .then(|| row(Level::Info, at.clone(), note_sentence(w), Some(w.code)))
         };
     let mut out = vec![];
+    let mut target_block = false;
+    for (problem, used) in m.target_problems() {
+        use engine::target_file::TargetProblem;
+        target_block |= used;
+        let (path, folder) = match &problem {
+            TargetProblem::Broken(e) => (e.file.clone(), e.id.is_empty()),
+            TargetProblem::Missing(e) => (e.file.parent().unwrap_or(&e.file).to_owned(), true),
+        };
+        out.push(Problem {
+            fix: Some(Fix::TargetFile { path, folder, used }),
+            ..row(
+                if used { Level::Blocks } else { Level::Info },
+                At::Project,
+                problem.to_string(),
+                None,
+            )
+        });
+    }
+    if let Some(why) = m.plan_failure.as_ref().filter(|_| !target_block) {
+        out.push(Problem {
+            fix: Some(Fix::ReloadTargets),
+            ..row(Level::Blocks, At::Project, why.clone(), None)
+        });
+    }
     out.extend(choice_rows(m).iter().cloned());
     // Note FC10 (P8): an unreadable `sdc-project.toml` is a red row with Open in editor and Reload; sets stay
     // read-only until it is fixed. The row names the parser's first line; the hover has all of it.
@@ -2113,7 +2152,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
     // row with every entry on hover.
     if !m.unmatched_keys.is_empty() {
         let keys = m.unmatched_keys.clone();
-        let mode = code_text::target_name(m.target);
+        let mode = m.mode_name();
         let text = match keys.len() {
             1 => format!("1 saved setting names no file in this mode ({mode})"),
             n => format!("{n} saved settings name no file in this mode ({mode})"),
@@ -2133,6 +2172,9 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         let at = || At::Texture(i.key.clone());
         if j.profile.subtype == engine::config::Subtype::Diffuse
             && engine::grass::looks_like_grass(a)
+            && m.type_mode()
+                .lock(engine::config::Subtype::ComplexGrass)
+                .is_none()
         {
             out.push(Problem {
                 fix: Some(Fix::TagAsGrass(i.key.clone())),

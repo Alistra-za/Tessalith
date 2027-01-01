@@ -36,7 +36,7 @@ use engine::config::{
     Profile, ResizeMode, Subtype, Target, ALPHA_THRESHOLD,
 };
 use engine::helper::HelperRole;
-use engine::policy::{offered, ResolvedJob};
+use engine::policy::ResolvedJob;
 use serde_json::{json, Value};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -202,8 +202,12 @@ pub fn subtype_groups(keep: impl Fn(Subtype) -> bool) -> Vec<(&'static str, Vec<
 
 /// The sub-type groups a picker offers under `target` (`engine::policy::offered_for`: `complex_grass` only in a
 /// grass context, complex grass design §3.7, Note FC10).
-pub fn offered_groups(target: Target, grass: bool) -> Vec<(&'static str, Vec<Subtype>)> {
-    subtype_groups(|s| engine::policy::offered_for(target, s, grass))
+pub fn offered_groups<'a>(
+    target: impl Into<crate::model::Mode<'a>>,
+    grass: bool,
+) -> Vec<(&'static str, Vec<Subtype>)> {
+    let mode = target.into();
+    subtype_groups(|s| mode.offered(s, grass))
 }
 
 const ALPHA_POLICIES: [AlphaPolicy; 5] = [
@@ -342,8 +346,8 @@ pub(super) const RESIZE_OPTIONS: [(ResizeMode, &str); 4] = [
 ];
 
 /// The types the target has, under their headings, and `current` whatever the target.
-pub(super) fn type_options(target: Target, current: Option<Subtype>) -> Options {
-    subtype_groups(|s| Some(s) == current || offered(target, s))
+pub(super) fn type_options(target: crate::model::Mode<'_>, current: Option<Subtype>) -> Options {
+    subtype_groups(|s| Some(s) == current || target.offered(s, false))
         .into_iter()
         .flat_map(|(heading, members)| {
             std::iter::once((Value::Null, heading.to_string()))
@@ -357,11 +361,12 @@ pub(crate) fn options_of(field: &str, target: Target, p: &Profile) -> Option<Opt
     picker_options(field, target, p).map(Cow::into_owned)
 }
 
-pub(super) fn picker_options(
+pub(super) fn picker_options<'a>(
     field: &str,
-    target: Target,
+    target: impl Into<crate::model::Mode<'a>>,
     p: &Profile,
 ) -> Option<Cow<'static, [(Value, String)]>> {
+    let target = target.into();
     if let Some(options) = effort_options(field, p) {
         return Some(Cow::Borrowed(options));
     }
@@ -432,7 +437,7 @@ pub(super) fn picker_options(
             .collect(),
         // Note FM44: own size, or a texture-set slot by the set editor's name for it (PBR names for a PBR map).
         "resize_relative_to" => {
-            let pbr = target == Target::Cs
+            let pbr = target.base == Target::Cs
                 && (p.subtype.is_pbr_color()
                     || matches!(
                         p.subtype,
@@ -465,7 +470,7 @@ pub(super) fn picker_options(
         ],
         // A (format, tag) pair, so a pick never leaves a tag the format cannot take; applied with `set_format`.
         // Note HI11: the name alone; the tag is the DDS tag row's.
-        "format" => format_choices(target, p)
+        "format" => format_choices(target.base, p)
             .into_iter()
             .map(|(e, label)| (json!(e), label))
             .collect(),
@@ -1095,7 +1100,7 @@ fn checkbox_hover(field: &str) -> Option<Option<&'static str>> {
 pub(super) fn editor(
     ui: &mut egui::Ui,
     key: &str,
-    target: Target,
+    target: crate::model::Mode<'_>,
     job: &ResolvedJob,
     busy: bool,
     f: &FieldView,
@@ -1120,7 +1125,7 @@ pub(super) fn editor(
         ),
         field if is_weighting(field) => {
             let id = egui::Id::unique((key, field));
-            weighting_combo(ui, id, target, &job.profile, f, mixed)
+            weighting_combo(ui, id, target.base, &job.profile, f, mixed)
         }
         field if let Some(hover) = checkbox_hover(field) => {
             let mut b = f.value.as_bool().unwrap_or(false);
@@ -1186,7 +1191,7 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
             return OptionExtra::default();
         };
         OptionExtra {
-            off: format_option_lock(cx.target, p.subtype, source, alpha, pick)
+            off: format_option_lock(cx.target.base, p.subtype, source, alpha, pick)
                 .or_else(|| landscape_bc1_lock(cx.job, cx.analysis, pick).map(String::from))
                 .or_else(|| cx.retype.off(pick).map(String::from))
                 .or_else(|| (invalid && v == &current).then(|| NOT_VALID.trim().to_owned())),
@@ -1207,7 +1212,11 @@ fn format_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, 
 fn header_editor(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, egui::Response) {
     let options = picker_options(f.field, cx.target, &cx.job.profile).unwrap_or_default();
     let extra = |v: &Value| OptionExtra {
-        off: packed_header_lock(cx.job, v).map(String::from),
+        off: if cx.target.legacy_only() && v == "dx10" {
+            Some("This mode needs a legacy header. Choose Auto.".into())
+        } else {
+            packed_header_lock(cx.job, v).map(String::from)
+        },
         bpp: None,
     };
     let id = egui::Id::unique((cx.key, f.field));
@@ -1220,7 +1229,7 @@ pub struct Ctx<'a> {
     /// `model.folder_epoch`: state kept per texture key does not carry into another folder.
     pub epoch: u64,
     pub job: &'a ResolvedJob,
-    pub target: Target,
+    pub target: crate::model::Mode<'a>,
     pub busy: bool,
     /// Note HI1, HI17: off (the texture panel in the centre and in the 3D settings window), the rows stand in a
     /// `LABEL_W` label column and a `CONTROL_W` control column; on in the strip.
@@ -2169,7 +2178,6 @@ pub fn first_screen_problems(
 /// Everything the panel reads per frame that only an input change moves: the rows' views and the eight header
 /// summaries (`panel_cache`).
 struct PanelCache {
-    target: Target,
     views: Vec<FieldView>,
     summaries: Vec<(PanelGroup, GroupSummary)>,
     /// `AppModel::floor_stop_text`.
@@ -2272,7 +2280,6 @@ fn panel_cache(
         v.edited = doc.is_some_and(|p| tables.owns(p, v.field));
     }
     let cache = Arc::new(PanelCache {
-        target,
         views,
         summaries,
         floor_stop,
@@ -2605,10 +2612,10 @@ fn cached_likely(ui: &egui::Ui, model: &AppModel, key: &str) -> Vec<(Subtype, St
     let stamp = (
         model.items_rev(),
         model.project.as_ref().map_or(0, |p| p.rev()),
-        model.target,
+        model.mode_key(),
     );
     if let Some((s, v)) =
-        ui.data(|d| d.get_temp::<((u64, u64, Target), Vec<(Subtype, String)>)>(id))
+        ui.data(|d| d.get_temp::<((u64, u64, crate::model::ModeKey), Vec<(Subtype, String)>)>(id))
     {
         if s == stamp {
             return v;
@@ -2659,7 +2666,7 @@ fn subtype_decision(
     let mut pick: Option<Subtype> = ui
         .data(|d| d.get_temp(id))
         .flatten()
-        .filter(|st| engine::policy::offered_for(cx.target, *st, grass));
+        .filter(|st| cx.target.offered(*st, grass));
     let mut chosen = pick.unwrap_or_else(|| suggested.unwrap_or(cx.job.profile.subtype));
     if let Some(st) = likely_buttons(ui, likely) {
         (pick, chosen) = (Some(st), st);
@@ -3119,7 +3126,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 key,
                 epoch: model.folder_epoch,
                 job,
-                target: pc.target,
+                target: model.type_mode(),
                 busy,
                 compact,
                 alpha_asked: alpha.is_some(),

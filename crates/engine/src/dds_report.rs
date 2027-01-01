@@ -93,6 +93,7 @@ pub fn dds_info(path: &Path) -> DdsInfo {
         Ok((_, f)) => f,
         Err(error) => {
             return DdsInfo::Unreadable(DdsUnreadable {
+                target: None,
                 kind: DdsInfoKind::DdsInfo,
                 schema: REPORT_SCHEMA,
                 path: path_s,
@@ -122,6 +123,7 @@ pub fn dds_info(path: &Path) -> DdsInfo {
         .collect();
     let (format, srgb) = format_name(file.format);
     DdsInfo::Info(DdsHeaderInfo {
+        target: None,
         kind: DdsInfoKind::DdsInfo,
         schema: REPORT_SCHEMA,
         path: path_s.clone(),

@@ -194,7 +194,7 @@ fn cube_section_alone(
         key: CUBE,
         epoch: m.folder_epoch,
         job,
-        target: m.target,
+        target: m.target.into(),
         busy: m.edit_busy(),
         compact: false,
         alpha_asked: false,

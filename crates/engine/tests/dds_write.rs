@@ -21,6 +21,43 @@ fn chain(format: Format, w: u32, h: u32) -> Vec<Vec<u8>> {
 }
 
 #[test]
+fn r8_with_a_legacy_header_is_an_l8_file() {
+    let f = Format::R8;
+    let mut d = desc(7, 5, f, false, resolve_header(f, false, HeaderForm::Legacy));
+    let levels = vec![(1..=35).collect(), (41..=46).collect(), vec![77]];
+    let b = dds_bytes(&d, &levels).unwrap();
+    assert_eq!(u(&b, 8) & (DDSD_PITCH | DDSD_LINEARSIZE), DDSD_PITCH);
+    assert_eq!(u(&b, 20), 7);
+    assert_eq!(u(&b, 28), 3);
+    assert_eq!(
+        [76, 80, 84, 88, 92, 96, 100, 104].map(|i| u(&b, i)),
+        [32, 0x20000, 0, 8, 0xff, 0, 0, 0]
+    );
+    assert_payload(&b, 128, &levels);
+    let file = read_dds(&b).unwrap();
+    assert_eq!(file.format, DdsPixelFormat::R8);
+    assert_eq!(file.levels, [(7, 5, 0..35), (3, 2, 35..41), (1, 1, 41..42)]);
+    assert_eq!(file.data, levels.concat());
+    assert!(check_header(&file).is_empty());
+    d.srgb = true;
+    assert!(matches!(
+        header_bytes(&d, 3),
+        Err(DdsError::NoLegacyForm { .. })
+    ));
+}
+
+#[test]
+fn r8_stays_dx10_under_auto() {
+    let f = Format::R8;
+    let d = desc(7, 5, f, false, resolve_header(f, false, HeaderForm::Auto));
+    let levels = chain(f, 7, 5);
+    let b = dds_bytes(&d, &levels).unwrap();
+    assert_eq!(&b[84..88], b"DX10");
+    assert_eq!(u(&b, 128), 61);
+    assert_payload(&b, 148, &levels);
+}
+
+#[test]
 fn l16_legacy_luminance_header_and_cube() {
     let f = Format::ALL
         .into_iter()
@@ -540,7 +577,7 @@ fn rgba8_unorm_auto_is_legacy_b8g8r8a8_masks() {
         resolve_header(Format::Rgba8, true, HeaderForm::Auto),
         ResolvedHeader::Dx10
     );
-    for f in [Format::R8, Format::Rg8, Format::Rgba16f] {
+    for f in [Format::Rg8, Format::Rgba16f] {
         assert_eq!(
             resolve_header(f, false, HeaderForm::Auto),
             ResolvedHeader::Dx10,

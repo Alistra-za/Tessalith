@@ -59,6 +59,7 @@ pub struct FailedFile {
 
 /// What a caller of [`Engine::preflight`] that does not go on to `plan` needs.
 pub struct Preflight {
+    pub target: crate::target_file::Chosen,
     /// The CFG-PRESET-SKIPPED and CFG-SKIPPED warnings, for the caller to report.
     pub warnings: Vec<Warning>,
     /// The project config has `[files]` entries.
@@ -79,6 +80,7 @@ pub struct Plan {
     pub preset_id: String,
     /// The batch target as resolved from `request.target`, the configs or the preset.
     pub target: Target,
+    pub rules: Option<std::sync::Arc<crate::target_file::TargetRules>>,
     /// Every resolved file, plus one job per packed output (spec §6.4); raw maps consumed by a recipe are not
     /// listed.
     pub jobs: Vec<ResolvedJob>,
@@ -174,6 +176,18 @@ pub struct Checked {
 }
 
 impl Checked {
+    pub fn target(&self) -> crate::target_file::Chosen {
+        use crate::target_file::Chosen;
+        self.setup
+            .rules
+            .clone()
+            .map_or(Chosen::Builtin(self.setup.target), Chosen::Custom)
+    }
+
+    pub(crate) fn custom_target(&self) -> bool {
+        self.setup.rules.is_some()
+    }
+
     pub fn request(&self) -> &BatchRequest {
         &self.req
     }
@@ -194,15 +208,38 @@ impl Checked {
         self
     }
 
-    /// The project config's `[export]`, else the default. A bad `[export.legacy]` value is not refused, so it cannot break
+    /// The project's `[export]`, or the default when absent or parked for a custom target.
+    /// A bad `[export.legacy]` value is not refused, so it cannot break
     /// a plain export (O2): `run_also` checks it before it plans.
     pub fn export(&self) -> ExportConfig {
-        let project = self.setup.project_config.as_ref();
-        project.and_then(|c| c.export.clone()).unwrap_or_default()
+        if self.custom_target() {
+            return ExportConfig::default();
+        }
+        self.setup
+            .project_config
+            .as_ref()
+            .and_then(|c| c.export.clone())
+            .unwrap_or_default()
+    }
+
+    /// Saved Also destinations that this run must skip.
+    pub fn also_parked(&self) -> bool {
+        self.custom_target()
+            && self
+                .setup
+                .project_config
+                .as_ref()
+                .and_then(|c| c.export.as_ref())
+                .is_some_and(|e| !e.also.is_empty())
     }
 }
 
 impl Plan {
+    pub fn target_id(&self) -> crate::target_file::TargetId {
+        self.rules
+            .as_ref()
+            .map_or_else(|| self.target.into(), |r| r.id.clone())
+    }
     /// Project keys of the recipe entry and each possible output for a CS packing job.
     /// Absent when the set has no recipe lookup, including pre-packed inputs (CO109).
     pub fn recipe_names(&self, job: &ResolvedJob) -> Option<Arc<pack::plan::RecipeNames>> {
@@ -230,6 +267,7 @@ impl Plan {
             registry,
             preset_id,
             target,
+            rules: None,
             jobs,
             skipped: vec![],
             no_set_inputs: vec![],

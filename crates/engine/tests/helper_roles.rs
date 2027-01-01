@@ -264,6 +264,7 @@ fn hand_role_warning_points_to_none() {
     let overrides = vec![parse_set("file:**/x_mask.png.helper.role=opacity").unwrap()];
     let allow = Default::default();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",

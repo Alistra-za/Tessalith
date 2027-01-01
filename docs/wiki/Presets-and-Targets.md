@@ -9,20 +9,49 @@ For anyone choosing which renderer the textures are for and which bundle of sett
 | Community Shaders | `cs` | Everything: TruePBR materials, Advanced skin, `_SRGB` tags on PBR colour maps, BC6H and RGBA16F for HDR data, every set shader. The default. |
 | Vanilla | `vanilla` | Bethesda shaders, plus the complex-material `_m` and complex grass. No `_SRGB`, no BC6H, no PBR. |
 
-The target is chosen from the first of these that is set:
+The project's `sdc.toml` (**Mode** in the window) takes priority over the [user config](Project-Config.md#where-the-files-are), then the preset's own target, then `cs`. On the [command line](CLI-Reference.md#target-and-preset-from-the-command-line), `--target` wins.
 
-1. `target` in the project `sdc.toml` (the GUI's **Mode** row writes this).
-2. `target` in the [user config](Project-Config.md#where-the-files-are).
-3. The selected preset's own `target`.
-4. `cs`.
+Your choice affects [types and colour tags](Texture-Types.md#types-what-each-file-becomes), [packing](Texture-Packing.md) and [shaders](Set-Shaders.md#which-maps-each-shader-needs).
 
-On the command line: [CLI reference](CLI-Reference.md#target-and-preset-from-the-command-line).
+## Custom targets
 
-What a target changes lives with the thing it changes:
+In **Settings**, pick **Classic Skyrim** under **Mode** and **vanilla-quality** under **Preset**, then **Save**. On the command line, run `sdc export OakBeam -o OakBeam-out --target classic-skyrim --preset vanilla-quality`.
 
-- Types and colour tags: [Texture types](Texture-Types.md#types-what-each-file-becomes).
-- Packed maps: [Texture packing](Texture-Packing.md).
-- Shaders: [Set shaders](Set-Shaders.md#which-maps-each-shader-needs).
+To keep that choice, put `target = "classic-skyrim"` and `preset = "vanilla-quality"` on separate lines above the first table in `sdc.toml`.
+
+Nobody has tried these exports in Classic Skyrim yet. <!-- D:XE16 -->
+
+### Write a target for your game setup
+
+Open the `targets` folder beside `tessalith.exe` and `sdc.exe`. Copy `classic-skyrim.toml` to `my-game.toml`, edit the copy and reload the project. Pick its name under **Mode** or use `--target my-game`. When you unpack a release over your installation, only `classic-skyrim.toml` gets replaced in that folder. <!-- D:XE16 -->
+
+```toml
+schema_version = 1
+name = "Classic Skyrim"
+based_on = "vanilla"
+newest_format = "bc3"
+```
+
+Keep all four keys. Give `name` a display name and set `based_on` to `vanilla` or `cs`. Use a preset for that base. Choose the newest block format your game reads. <!-- D:XE3 -->
+
+| `newest_format` | What the game can read |
+|---|---|
+| `"bc3"` | BC1, BC3, RGBA8, RGB8 and R8 as L8. Legacy headers only. |
+| `"bc5"` | All of those plus BC4, BC5, L16 and RG8. DX10 headers are allowed. |
+| `"bc7"` | Adds BC7. Choose this if the game reads BC7 but can't read HDR textures. |
+| `"bc6h"` | Adds BC6H and RGBA16F, for `cs` only. |
+
+Community Shaders needs at least `"bc5"` because PBR colour needs an sRGB tag in a DX10 header. Complex grass needs BC7. <!-- D:XE4 -->
+
+If a preset asks for a newer format, Tessalith chooses one the type can use. For example, Classic Skyrim gets BC1 in place of BC7 when the export drops alpha and BC3 when it keeps alpha. If a smooth normal looks blocky, try `format = "rgba8"` for that file. <!-- D:XE6 -->
+
+Below `"bc6h"`, an HDR preset uses BC7 where available, otherwise BC1, BC3 or RGBA8. Highlights above 1 clip to 1. Tessalith warns you with `LOSS-CLAMP-HDR` and writes the file. <!-- D:XE10 -->
+
+A format or header you set by hand above the limit blocks that texture. Remove the setting or pick an allowed value. `--allow` can't lift this block. <!-- D:XE7 -->
+
+Use a unique Windows file name. Case doesn't count and `cs` and `vanilla` are reserved. Keep the file under 1 MB. A missing, extra or invalid setting breaks the whole file. A missing or broken target stops export if you picked it. Fix the file and click **Reload** on its row in **Problems**, or run your command again. <!-- D:XE17 -->
+
+A target file can’t add groups or texture types. **Also export** uses its own formats, so it could write files your game can’t read. Both the window and `sdc export` skip those copies and keep your settings for when you switch back to `cs`. <!-- D:XE8,XE17 -->
 
 ## Built-in presets
 
@@ -121,7 +150,7 @@ Notice: blended and hair textures keep cs-max's Kaiser.
 | `id` | yes | The preset's id. Must not clash with one already loaded, built-in or user. |
 | `version` | yes | Your version string. |
 | `base` | in practice | The preset this one inherits from, such as `cs-quality`. Every type's profile must resolve completely, so a preset without a `base` must supply every field itself, except `mips`; the load names what is missing. A cycle is an error. |
-| `target` | no | The preset's target, used when nothing else sets one. Leave it out for a target-neutral preset like `fast-preview`. |
+| `target` | no | `cs` or `vanilla`, used when nothing else sets a target. Leave it out for a target-neutral preset like `fast-preview`. |
 | `hidden` | no | `true` keeps the preset out of the preset lists. |
 | `description` | no | A one-line description, shown with the preset in lists. |
 | `[defaults]` | no | Partial profile for every type, without `mips`: colour, normal and data maps need different mipmaps. <!-- D:RC2 --> |

@@ -269,7 +269,7 @@ fn a_refused_file_plans_without_the_bad_parts() {
 /// Text that names an open choice, where it is, and how the error asks for it.
 const CHOICES: &[(&str, &str)] = &[
     (
-        "target = \"skyrim\"\n",
+        "targt = \"skyrim\"\n",
         "target = \"cs\" or target = \"vanilla\"",
     ),
     (
@@ -405,7 +405,7 @@ fn an_open_choice_writes_nothing() {
         &project,
         "[export]\nalso = \"vanilla\"\n[defaults]\nvalidation.mips = \"al\"\n",
     );
-    put(&user, "target = \"skyrim\"\n");
+    put(&user, "targt = \"skyrim\"\n");
     for file in ["out/armor/rock.dds", "out/in PBR/armor/rock.dds"] {
         put(&d.path().join(file), "someone else's");
     }
@@ -417,7 +417,7 @@ fn an_open_choice_writes_nothing() {
     assert_eq!(
         says.lines().collect::<Vec<_>>(),
         [
-            &format!("{}: skipped \"target = skyrim\": not a value for this setting; write target = \"cs\" or target = \"vanilla\", or remove it", user.display())[..],
+            &format!("{}: skipped \"targt\": unknown setting; did you mean \"target\"? Write target = \"cs\" or target = \"vanilla\", or remove it", user.display())[..],
             "sdc.toml: skipped \"validation.mips = al\": not a value for this setting; write validation.mips = \"all\" or validation.mips = \"smallest\", or remove it",
             "sdc.toml [export]: skipped \"also = vanilla\": not a value for this setting; write also = [\"vanilla\", \"cm\"] (or only one) in [export], or remove it",
         ]
@@ -503,11 +503,11 @@ fn a_lost_check_is_no_smaller_check() {
 fn a_decision_settles_the_target_and_the_preset() {
     let d = fixture();
     let (project, user) = (d.path().join("in/sdc.toml"), d.path().join("user.toml"));
-    let lost = "target = \"skyrim\"\npreset = 3\n";
+    let lost = "targt = \"skyrim\"\npreset = 3\n";
     let mut r = req(&d);
     r.user_config = Some(user.clone());
     let decided = |r: &mut BatchRequest| {
-        r.target = Some(engine::config::Target::Vanilla);
+        r.target = Some(engine::config::Target::Vanilla.into());
         r.preset = Some("vanilla-compact".into());
     };
     let check = |r: &BatchRequest, texts: usize| {
@@ -547,7 +547,7 @@ fn a_decision_settles_the_target_and_the_preset() {
 fn a_plan_only_request_is_never_executed() {
     let d = fixture();
     let project = d.path().join("in/sdc.toml");
-    for (text, listed) in [("target = \"vanila\"\nbogus = 1\n", 2), ("", 0)] {
+    for (text, listed) in [("targt = \"vanila\"\nbogus = 1\n", 2), ("", 0)] {
         put(&project, text);
         let mut r = req(&d);
         r.plan_only = true;
@@ -592,7 +592,7 @@ fn a_plan_only_request_is_never_executed() {
 #[test]
 fn a_preview_stays_one_when_its_request_is_changed() {
     let d = fixture();
-    put(&d.path().join("in/sdc.toml"), "target = \"vanila\"\n");
+    put(&d.path().join("in/sdc.toml"), "targt = \"vanila\"\n");
     let mut r = req(&d);
     r.plan_only = true;
     let (mut p, _) = plan(r).unwrap();
@@ -645,10 +645,10 @@ fn a_fast_re_plan_stops_at_a_new_open_choice() {
         }
         // What the arguments decide is no open choice.
         let (config, list) =
-            ConfigFile::read("target = \"skyrim\"\n", "sdc.toml", Origin::Project).unwrap();
+            ConfigFile::read("targt = \"skyrim\"\n", "sdc.toml", Origin::Project).unwrap();
         r.project_config_inline = Some(config);
         r.project_skips = list;
-        r.target = Some(engine::config::Target::Cs);
+        r.target = Some(engine::config::Target::Cs.into());
         session.plan_and_keep(r.clone(), &rep, &cancel).unwrap();
         assert!(session.replan_sets(&r, &[], &rep, &cancel).is_ok());
     }
@@ -788,7 +788,7 @@ fn one_file_in_both_places_is_reported_once() {
 #[test]
 fn an_inline_config_brings_its_open_choices() {
     let d = fixture();
-    let text = "target = \"skyrim\"\nbogus = 1\n";
+    let text = "targt = \"skyrim\"\nbogus = 1\n";
     let (config, list) = ConfigFile::read(text, "sdc.toml", Origin::Project).unwrap();
     assert_eq!(list.len(), 2);
     let mut r = req(&d);
@@ -800,7 +800,7 @@ fn an_inline_config_brings_its_open_choices() {
 
     // Decided, or only looked at, it plans; the caller has the list, so it isn't said again.
     let mut decided = r.clone();
-    decided.target = Some(engine::config::Target::Cs);
+    decided.target = Some(engine::config::Target::Cs.into());
     assert_eq!(skipped(&plan(decided).unwrap().1), [""; 0]);
     r.plan_only = true;
     assert_ne!(r.sig_without_files(), sig);

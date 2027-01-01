@@ -251,6 +251,8 @@ fn result(
 /// The result of an export that ended (exit 3) before it had anything to say.
 pub fn nothing_yet(req: &ExportRequest) -> ExportResult {
     ExportResult {
+        target: None,
+        target_name: None,
         schema: RESULT_SCHEMA,
         command: "export".into(),
         exit_code: 3,
@@ -354,14 +356,14 @@ impl Saved {
     ) -> Result<(), Stop> {
         let flags = &self.flags;
         let usage = |s| Stop::Refused(2, s);
-        if let Some(t) = flags.target {
+        if let Some(t) = &flags.target {
             if project.has_skipped(&["target"]) {
                 return Err(usage(
                     "Cannot replace an unusable target in sdc.toml".into(),
                 ));
             }
-            if project.target() != Some(t) {
-                project.set_target(t);
+            if project.target_text() != Some(t.as_str()) {
+                project.set_target_id(t);
             }
         }
         if let Some(id) = &flags.preset {
@@ -648,6 +650,10 @@ pub(super) fn open_for_status(
 fn take_flags(mode: &mut ExportMode) -> ExportSettings {
     let flags = std::mem::take(&mut mode.settings);
     mode.settings.saved = true;
+    mode.settings.targets_dir.clone_from(&flags.targets_dir);
+    mode.settings
+        .command_targets
+        .clone_from(&flags.command_targets);
     mode.settings.files.clone_from(&flags.files);
     mode.settings.shader_sets.clone_from(&flags.shader_sets);
     flags
@@ -713,6 +719,8 @@ impl Export<'_> {
         }
         let mode = self.m.export_mode.as_mut().unwrap();
         let flags = take_flags(mode);
+        // Keep the flag's provenance even when the saved document now agrees.
+        mode.settings.target.clone_from(&flags.target);
         let mut edits = Saved { flags, previous };
         let skipped = project.skip_paths();
         project.hold();
@@ -804,6 +812,10 @@ impl Export<'_> {
         preview: Option<Documents>,
     ) -> Result<bool, Stop> {
         self.review(preview)?;
+        if !self.m.plan_failed {
+            r.target = Some(self.m.target_id());
+            r.target_name = self.m.target_rules.as_ref().map(|r| r.name.clone());
+        }
         let seen = inspect(self.m, self.cancel).map_err(|_| Stop::Cancelled)?;
         if let Some(mode) = self.m.export_mode.as_mut().filter(|mode| mode.foreign) {
             mode.approvals = approvals(&seen);
@@ -1147,6 +1159,153 @@ fn dds(m: &AppModel, detail: &ExportDetail, roots: &[PathBuf]) -> (Vec<FileOutco
         why,
     };
     (rows.into_iter().map(row).collect(), unread)
+}
+
+#[cfg(test)]
+#[test]
+fn plan_usage_precedes_folder_and_also_checks() {
+    for destination in [true, false] {
+        let settings =
+            "preset='cs-quality'\n[export]\nalso=['vanilla']\n[export.names]\npbr='textures'";
+        let reason = "Preset cs-quality does not match Classic Skyrim";
+        let dir = tempfile::tempdir().unwrap();
+        let m = reviewed(dir.path(), &format!("target='trial'\n{settings}"), None);
+        assert_eq!(m.plan_exit_code, Some(2), "{}", m.status_line);
+        let checked = super::check::checked(&m, &Inspected::default(), destination);
+        let [issue] = &checked.blocks[..] else {
+            panic!("{checked:?}")
+        };
+        assert!(issue.text.contains(reason), "{issue:?}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn custom_mode_parks_also_before_planning_the_destination() {
+    let d = tempfile::tempdir().unwrap();
+    let out = d.path().join("out");
+    let m = reviewed(
+        d.path(),
+        "target='trial'\n[export]\nalso=['vanilla']\n[export.names]\npbr='textures'",
+        Some(out.clone()),
+    );
+    assert!(!m.plan_failed, "{}", m.status_line);
+    assert!(!m.also_on());
+    assert_eq!(m.output_root(), out);
+    let checked = check(&m, &Inspected::default());
+    assert!(checked.usage.is_none());
+    assert_eq!(
+        checked
+            .notes
+            .iter()
+            .filter(|n| n.contains("Also export is off"))
+            .count(),
+        1
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn inventory_reports_a_config_error_as_usage() {
+    let dir = tempfile::tempdir().unwrap();
+    let m = reviewed(dir.path(), "", Some(dir.path().join("out")));
+    assert!(!m.plan_failed, "{}", m.status_line);
+    std::fs::write(dir.path().join("config.toml"), "target='Missing'").unwrap();
+    let seen = inspect(&m, &CancelToken::default()).unwrap();
+    let checked = check(&m, &seen);
+    assert!(checked.blocks.is_empty(), "{checked:?}");
+    assert!(checked.usage.unwrap().contains("Missing"));
+}
+
+#[cfg(test)]
+fn reviewed(dir: &Path, settings: &str, out: Option<PathBuf>) -> AppModel {
+    let (mut m, req, cancel, events) = trial_command(dir, settings, out);
+    let mut c = Export {
+        m: &mut m,
+        req: &req,
+        cancel: &cancel,
+        events,
+        send: &mut |_| {},
+        said: None,
+    };
+    assert!(c.review(None).is_ok());
+    m
+}
+
+#[cfg(test)]
+fn trial_command(
+    dir: &Path,
+    settings: &str,
+    out: Option<PathBuf>,
+) -> (AppModel, ExportRequest, CancelToken, Receiver<EngineEvent>) {
+    let root = dir.join("mod");
+    std::fs::create_dir_all(root.join("textures")).unwrap();
+    image::RgbImage::from_pixel(32, 32, image::Rgb([128, 128, 255]))
+        .save(root.join("textures/wall_n.png"))
+        .unwrap();
+    std::fs::write(
+        dir.join("Trial.toml"),
+        include_str!("../../../../../targets/classic-skyrim.toml"),
+    )
+    .unwrap();
+    std::fs::write(root.join("sdc.toml"), settings).unwrap();
+    let mut m = AppModel::new(
+        Default::default(),
+        None,
+        std::sync::Arc::new(engine::session::Session::new().unwrap()),
+    );
+    let req = ExportRequest {
+        folder: root,
+        out,
+        ..Default::default()
+    };
+    let cancel = CancelToken::default();
+    let (to, events) = channel();
+    configure(&mut m, &req, &cancel, Some(to)).unwrap();
+    m.export_mode.as_mut().unwrap().settings.targets_dir = Some(dir.into());
+    std::fs::write(dir.join("config.toml"), "target='cs'").unwrap();
+    m.user_config = Some(dir.join("config.toml"));
+    (m, req, cancel, events)
+}
+
+#[cfg(test)]
+#[test]
+fn named_target_is_pinned_from_review_through_inventory_and_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("Trial.toml");
+    let (mut m, req, cancel, events) =
+        trial_command(dir.path(), "target='trial'", Some(dir.path().join("out")));
+    let mut edited = false;
+    let mut send = |e| {
+        if matches!(
+            e,
+            FromProgram::Progress {
+                phase: RunPhase::Checking,
+                ..
+            }
+        ) {
+            std::fs::write(&file, "broken").unwrap();
+            edited = true;
+        }
+    };
+    let mut c = Export {
+        m: &mut m,
+        req: &req,
+        cancel: &cancel,
+        events,
+        send: &mut send,
+        said: None,
+    };
+    let mut r = nothing_yet(&req);
+    if let Err(stop) = c.attempt(&mut r, &|| Ok(true), None) {
+        if let Stop::Refused(code, why) = stop {
+            panic!("{code} {why}")
+        }
+        panic!("interrupted");
+    }
+    assert!(edited);
+    assert_eq!(r.target_name.as_deref(), Some("Classic Skyrim"));
+    assert!(dir.path().join("out/textures/wall_n.dds").exists());
 }
 
 #[cfg(test)]

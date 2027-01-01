@@ -387,6 +387,7 @@ overrides = { encoder = { effort = "fast" } }
     .unwrap();
     let allow = std::collections::BTreeSet::new();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",

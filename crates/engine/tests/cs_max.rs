@@ -234,6 +234,7 @@ overrides = { encoder = { bc1_search = "fast" } }
     let project = engine::presets::ConfigFile::parse(RULE, "sdc.toml").unwrap();
     let allow = std::collections::BTreeSet::new();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",

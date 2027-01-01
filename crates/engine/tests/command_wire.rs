@@ -112,6 +112,8 @@ fn result(run: RunTotals, at: &dyn Fn(&str) -> PathBuf) -> ExportResult {
         not_written: Some("excluded".into()),
     };
     ExportResult {
+        target: None,
+        target_name: None,
         schema: RESULT_SCHEMA,
         command: "export".into(),
         exit_code: 3,
@@ -206,7 +208,7 @@ fn every_message_makes_the_round_trip() {
     assert_eq!(
         line(&request(Some("o"))),
         concat!(
-            r#"{"request":{"protocol":2,"command":{"export":{"folder":"p q","files":[],"save":false,"out":"o","dry_run":true,"#,
+            r#"{"request":{"protocol":3,"command":{"export":{"folder":"p q","files":[],"save":false,"out":"o","dry_run":true,"#,
             r#""accept_questions":false,"overwrite_foreign":true,"ev":true,"#,
             r#""flags":{"jobs":0,"mem_budget":0,"validate":false,"property":[]},"#,
             r#""settings":{"target":null,"preset":null,"set":[]}}}}}"#,
@@ -224,7 +226,7 @@ fn every_message_makes_the_round_trip() {
     };
     assert_eq!(
         line(&hello),
-        "{\"hello\":{\"protocol\":2,\"version\":\"3.7.0\"}}\n"
+        "{\"hello\":{\"protocol\":3,\"version\":\"3.7.0\"}}\n"
     );
     let mut all = vec![hello];
     use RunPhase::*;

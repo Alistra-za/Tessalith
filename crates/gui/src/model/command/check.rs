@@ -47,7 +47,13 @@ pub fn check(m: &AppModel, seen: &Inspected) -> Checked {
 
 /// Without a destination status still reports project problems and decisions.
 pub(super) fn checked(m: &AppModel, seen: &Inspected, destination: bool) -> Checked {
-    let usage = usage_for(m, destination).or_else(|| seen.usage.clone());
+    // A refused plan is the only block. Its settings never landed, so folder and Also
+    // checks could otherwise report a problem with the previous plan.
+    let usage = if m.plan_failed && m.plan_exit_code == Some(2) {
+        None
+    } else {
+        usage_for(m, destination).or_else(|| seen.usage.clone())
+    };
     let (blocks, questions) = match usage {
         Some(_) => (vec![], vec![]),
         // The model still holds the plan before it.
@@ -55,6 +61,13 @@ pub(super) fn checked(m: &AppModel, seen: &Inspected, destination: bool) -> Chec
         None => (blocks(m, seen, destination), questions(m)),
     };
     let mut notes = slot_paths::unchecked(m);
+    if m.custom_mode()
+        && m.project
+            .as_ref()
+            .is_some_and(|p| p.with_export_config(|c| !c.also.is_empty()))
+    {
+        notes.push(also::CUSTOM_MODE.into());
+    }
     if !m.plan_failed && !blocks.iter().any(|b| b.text == REVIEW_NOTHING) {
         notes.extend(m.skipped_sources.iter().cloned());
     }
@@ -375,7 +388,7 @@ fn of_model(i: &ExportIssue) -> Issue {
 }
 
 pub(super) fn plan_failure(m: &AppModel) -> Issue {
-    let said = Some(m.status_line.as_str()).filter(|s| s.starts_with("Planning failed"));
+    let said = m.plan_failure.as_deref();
     let fix = match &m.root {
         Some(root) if !root.is_dir() => format!(
             "Restore the project folder {}, or give sdc export its current path",

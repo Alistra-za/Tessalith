@@ -341,7 +341,7 @@ fn no_helper_fixture_plans_carry_no_fill() {
     }
     for target in [Target::Cs, Target::Vanilla] {
         let mut r = req(d.path(), &[]);
-        r.target = Some(target);
+        r.target = Some(target.into());
         r.overrides = sets.iter().map(|s| parse_set(s).unwrap()).collect();
         let rep = Reporter::new(Arc::new(VecSink::default()), "helper-report");
         let p = Engine::new()

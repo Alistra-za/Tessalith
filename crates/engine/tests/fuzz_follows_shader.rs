@@ -1160,7 +1160,7 @@ fn a_shared_fuzz_map_has_no_pbr_share_warning_on_vanilla_or_complex_material() {
     for pick in [None, Some(Shader::ComplexMaterial)] {
         let d = shared_fixture("");
         let mut r = shared_request(&d);
-        r.target = Some(Target::Vanilla);
+        r.target = Some(Target::Vanilla.into());
         if let Some(sh) = pick {
             r.set_shaders.insert("textures/b/stone".into(), sh);
         }
@@ -1358,7 +1358,7 @@ fn a_rule_typed_fuzz_map_has_no_extra_row_when_pbr_reads_it_or_cs_is_off() {
         (Target::Vanilla, Shader::ComplexMaterial),
     ] {
         let mut r = request(&d);
-        r.target = Some(target);
+        r.target = Some(target.into());
         r.set_shaders.insert("rock01".into(), pick);
         let (p, warnings) = warnings_for(r, "rock01.png");
         assert_eq!(shader(&p), pick);
@@ -1672,7 +1672,7 @@ fn the_f_rename_keeps_vanilla_and_explicit_outputs() {
     let files = ["rock01.png", "rock01_roughness.png", "rock01_fuzz.png"];
     let d = fixture(&files, toml);
     let mut r = request(&d);
-    r.target = Some(Target::Vanilla);
+    r.target = Some(Target::Vanilla.into());
     let p = Engine::new()
         .unwrap()
         .plan(

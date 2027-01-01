@@ -22,13 +22,14 @@ use engine::events::{
 };
 use engine::group::split_suffix_with;
 use engine::manifest::output_key;
-use engine::policy::{availability, Availability, JobStatus, ResolvedJob};
+use engine::policy::{availability_with, Availability, JobStatus, ResolvedJob};
 use engine::presets::{default_preset_for, AlphaContent, PresetFile};
 use engine::reports::{
     DdsInfo, DdsValidation, DdsValidationKind, DdsValidationUnreadable, DdsVerdict, REPORT_SCHEMA,
 };
 use engine::schemas::SchemaKind;
 use engine::suggest::{suggest, SuggestContext};
+use engine::target_file::{Chosen, NewestFormat, TargetId, TargetRules};
 use engine::validate::alpha::alpha_stats;
 use engine::validate::{validate, ValidationReport, ValidationSummary};
 use serde_json::{json, Value};
@@ -459,6 +460,9 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
     });
     let engine = Engine::new()?;
     let checked = engine.preflight(&req)?;
+    if let Some(r) = checked.target.rules().filter(|_| !json) {
+        out!("Target {} ({})", r.name, r.id.as_str());
+    }
     // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
     let summary = (!b.verbose).then(|| Arc::new(Summary::new(&b.inputs, b.recursive)));
@@ -488,9 +492,14 @@ fn inspect_request(mut req: BatchRequest, b: &BatchArgs, root: &Path) -> Result<
             in_folders.add(|| s.file(path), issues);
             continue;
         }
-        let info = dds_info(path);
+        let mut info = dds_info(path);
         unreadable += u32::from(matches!(info, DdsInfo::Unreadable(_)));
         if json {
+            let field = match &mut info {
+                DdsInfo::Info(h) => &mut h.target,
+                DdsInfo::Unreadable(u) => &mut u.target,
+            };
+            *field = Some(checked.target.id());
             out!("{}", serde_json::to_value(&info).unwrap_or(Value::Null));
         } else if text.is_some() {
             reports.push(info);
@@ -737,8 +746,13 @@ fn infer_subtype(path: &Path, file: &DdsFile, target: Target, alpha: Option<Mip0
 
 /// An inferred sub-type that the target does not offer is judged as its fallback (as Resolve's
 /// `--allow CFG-UNAVAILABLE` would), or as `generic_data` when it has none; the second value says so.
-fn available_or_fallback(st: Subtype, target: Target) -> (Subtype, Option<String>) {
-    match availability(target, st) {
+fn available_or_fallback(
+    st: Subtype,
+    target: Target,
+    rules: Option<&TargetRules>,
+) -> (Subtype, Option<String>) {
+    match availability_with(target, st, rules) {
+        Availability::Unavailable { fallback: None } if rules.is_some() => (st, None),
         Availability::Available => (st, None),
         Availability::Unavailable { fallback } => {
             let (to, how) = match fallback {
@@ -808,8 +822,18 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
             p.display()
         )));
     }
-    let target = a.target.map_or(Target::Cs, Target::from);
+    let chosen = standalone_target(a.target.as_ref())?.unwrap_or(Chosen::Builtin(Target::Cs));
+    let (target, rules) = (chosen.base(), chosen.rules());
     let json = a.json;
+    if let Some(r) = rules {
+        say(json, format!("Target {} ({})", r.name, r.id.as_str()));
+    }
+    // When the limit adds no restriction, the base decides which third-party files it can judge.
+    let rules = rules.filter(|r| match r.newest_format {
+        NewestFormat::Bc6h => false,
+        NewestFormat::Bc7 => target == Target::Cs,
+        NewestFormat::Bc5 | NewestFormat::Bc3 => true,
+    });
     // The encoders' tables (bc7e, the BC6H profiles) are global state; set them once, up front.
     encoders_sys::init();
     let reg = Engine::new()?.registry().clone();
@@ -820,12 +844,16 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
             serde_json::from_value(Value::String(id.clone())).map_err(|_| unknown_subtype(id))
         })
         .transpose()?;
-    if let Some(st) =
-        explicit.filter(|&st| !matches!(availability(target, st), Availability::Available))
-    {
+    if let Some(st) = explicit.filter(|&st| {
+        !matches!(
+            availability_with(target, st, rules),
+            Availability::Available
+        )
+    }) {
         return Err(EngineError::Usage(format!(
-            "--subtype {} is unavailable under {target:?} (CFG-UNAVAILABLE)",
-            st.id()
+            "--subtype {} is unavailable under {} (CFG-UNAVAILABLE)",
+            st.id(),
+            rules.map_or_else(|| format!("{target:?}"), |r| r.name.clone())
         )));
     }
     let explicit_policy: Option<AlphaPolicy> = a
@@ -846,6 +874,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                 say(json, format!("FAIL  {path_s}: cannot be read: {e}"));
                 if json {
                     let rec = DdsValidation::Unreadable(DdsValidationUnreadable {
+                        target: chosen.id(),
                         kind: DdsValidationKind::DdsValidation,
                         schema: REPORT_SCHEMA,
                         path: path_s,
@@ -863,7 +892,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
         let alpha_min = alpha.map(|a| a.min);
         let (st, mut note) = match explicit {
             Some(st) => (st, None),
-            None => available_or_fallback(infer_subtype(path, &file, target, alpha), target),
+            None => available_or_fallback(infer_subtype(path, &file, target, alpha), target, rules),
         };
         let mut policy = None;
         let mut judged = true;
@@ -902,6 +931,49 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
                 })
             }
         };
+        if let Some(r) = rules {
+            // The exporter writes blue first. The target accepts either legacy channel order.
+            let format = match file.format {
+                DdsPixelFormat::Rgba8 { .. } if file.dx10.is_none() => Some(Format::Rgba8),
+                other => other.as_format().map(|(f, _)| f),
+            };
+            let problem = if availability_with(target, st, rules) != Availability::Available {
+                Some(Warning::new(
+                    Code::CfgUnavailable,
+                    format!(
+                        "{} is unavailable under {}. Choose another type or target.",
+                        st.id(),
+                        r.name
+                    ),
+                ))
+            } else if format.is_none_or(|f| !r.allows(f)) || r.legacy_only() && file.dx10.is_some()
+            {
+                let header = if r.legacy_only() {
+                    " with a legacy header"
+                } else {
+                    ""
+                };
+                Some(Warning::new(
+                    Code::FmtTargetForbids,
+                    format!(
+                        "{} needs one of these formats{header}: {}. Export this file again for {}.",
+                        r.name,
+                        r.formats_for(st),
+                        r.name
+                    ),
+                ))
+            } else {
+                None
+            };
+            if let Some(w) = problem {
+                if !judged {
+                    judged = true;
+                    note = None;
+                }
+                report.summary.passed = false;
+                report.warnings.push(w);
+            }
+        }
         // A 2D file where a cube is expected fails, as a cube's own issues do (FM).
         for m in engine::cube::checks::inspect_issues(&path_s, &file) {
             report.summary.passed = false;
@@ -934,6 +1006,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
         }
         if json {
             let rec = DdsValidation::Validated(DdsVerdict {
+                target: chosen.id(),
                 kind: DdsValidationKind::DdsValidation,
                 schema: REPORT_SCHEMA,
                 path: path_s,
@@ -987,10 +1060,20 @@ fn shown_types(subtype: Option<&str>) -> Result<Vec<Subtype>, EngineError> {
     }
 }
 
-/// The target that `presets show` prints the last preset of `chain` for.
-fn shown_target(given: Option<TargetArg>, chain: &[&PresetFile]) -> Target {
-    let own = chain.last().and_then(|p| p.target);
-    given.map(Target::from).or(own).unwrap_or(Target::Cs)
+/// Standalone commands have no project. Only an explicit flag selects a target file.
+fn standalone_target(id: Option<&TargetId>) -> Result<Option<Chosen>, EngineError> {
+    let Some(id) = id else { return Ok(None) };
+    let dir = crate::targets_dir().map_err(EngineError::Config)?;
+    id.resolve(Some(&dir))
+        .map(Some)
+        .map_err(|e| EngineError::Config(format!("--target {}: {e}", id.as_str())))
+}
+
+fn shown_target(given: Option<&Chosen>, chain: &[&PresetFile]) -> Target {
+    given
+        .map(Chosen::base)
+        .or_else(|| chain.last().and_then(|p| p.target))
+        .unwrap_or(Target::Cs)
 }
 
 /// `sdc presets …`. Result verb: the report goes to stdout (DECISIONS Note J); skipped user presets go to stderr.
@@ -1003,17 +1086,19 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
         .add_user(dir.as_deref(), &args.preset_file)
         .map_err(config)?;
     let mut cleaned = Ok(false);
+    let mut chosen = None;
     if let PresetsCmd::Show {
         id,
         subtype,
         target,
     } = &args.cmd
     {
+        chosen = standalone_target(target.as_ref())?;
         if let Some(lost) = reg.missing_from(id) {
             warnings = reg.warnings_without(&reg.said_of(lost));
         } else if let (Ok(chain), Ok(types)) = (reg.chain(id), shown_types(subtype.as_deref())) {
             // A `--preset-file` with a fault that only its use finds, as `convert` reads it.
-            let target = shown_target(*target, &chain);
+            let target = shown_target(chosen.as_ref(), &chain);
             let ids = chain.iter().map(|p| p.id.clone()).collect();
             let passes = |chain: &[&PresetFile]| {
                 let mut types = types.iter();
@@ -1066,20 +1151,39 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
         PresetsCmd::Show {
             id,
             subtype,
-            target,
+            target: _,
         } => {
             let usage = |e: engine::presets::PresetError| EngineError::Usage(e.to_string());
             let chain = reg.chain(&id).map_err(|e| usage(reg.name_refused(e)))?;
             let preset = reg
                 .get(&id)
                 .ok_or_else(|| EngineError::Usage(format!("unknown preset '{id}'")))?;
-            let target = shown_target(target, &chain);
-            let subtypes = shown_types(subtype.as_deref())?;
-            if let Some(a) = alias_list(&preset.suffix_aliases) {
-                out!("suffix aliases: {a}");
+            let target = shown_target(chosen.as_ref(), &chain);
+            let rules = chosen.as_ref().and_then(Chosen::rules);
+            let selected = chosen.as_ref().map_or_else(|| target.into(), Chosen::id);
+            if let Some(r) = rules {
+                r.check_preset(&id, &chain).map_err(EngineError::Config)?;
             }
+            let subtypes = shown_types(subtype.as_deref())?;
+            let mut profiles = Vec::with_capacity(subtypes.len());
             for st in subtypes {
-                let profile = reg.profile(&id, target, st).map_err(usage)?;
+                let mut profile = reg.profile(&id, target, st).map_err(usage)?;
+                if let Some(r) = rules {
+                    if availability_with(target, st, rules) != Availability::Available {
+                        if subtype.is_none() {
+                            continue;
+                        }
+                        return Err(EngineError::Usage(format!(
+                            "{} is unavailable under {} (CFG-UNAVAILABLE)",
+                            st.id(),
+                            r.name
+                        )));
+                    }
+                    r.apply_preset(&mut profile);
+                    if !r.allows(profile.format) {
+                        return Err(EngineError::Config(format!("Choose a preset with a format that {} supports for {}. Allowed formats: {}",r.name,st.id(),r.formats_for(st))));
+                    }
+                }
                 let mut prov = BTreeMap::new();
                 for (source, patch) in reg.layers(&id, st).map_err(usage)? {
                     let mut paths = vec![];
@@ -1088,7 +1192,16 @@ pub fn presets(args: PresetsArgs) -> Result<i32, EngineError> {
                         prov.insert(p, source.to_string());
                     }
                 }
-                let shown = json!({ "subtype": st, "profile": profile, "provenance": prov });
+                let mut shown = json!({ "target":selected,"subtype": st, "profile": profile, "provenance": prov });
+                if let Some(r) = rules {
+                    shown["target_name"] = json!(r.name);
+                }
+                profiles.push(shown);
+            }
+            if let Some(a) = alias_list(&preset.suffix_aliases) {
+                out!("suffix aliases: {a}");
+            }
+            for shown in profiles {
                 out!(
                     "{}",
                     serde_json::to_string_pretty(&shown).unwrap_or_default()
@@ -1151,6 +1264,9 @@ fn alias_list(aliases: &BTreeMap<String, String>) -> Option<String> {
 /// `sdc cubemap-marker`: 0 written, 1 kept (a file Tessalith did not write), 2 usage, 3 write failed.
 pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
     use engine::cube::marker::{alpha_of, write_marker, MarkerOverwrite};
+    if let Some(Chosen::Custom(r)) = standalone_target(a.target.as_ref())? {
+        out!("Target {} ({})", r.name, r.id.as_str());
+    }
     let alpha = alpha_of(a.roughness).map_err(EngineError::Usage)?;
     let overwrite = if a.overwrite {
         MarkerOverwrite::Any
@@ -1172,6 +1288,44 @@ pub fn cubemap_marker(a: MarkerArgs) -> Result<i32, EngineError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn named_target_inspect_keeps_the_preflight_rules_through_discovery() {
+        use clap::Parser;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let file = root.join("Trial.toml");
+        std::fs::write(&file, include_str!("../../../targets/classic-skyrim.toml")).unwrap();
+        std::fs::write(root.join("x.dds"), b"not a dds").unwrap();
+        let cli = Cli::try_parse_from([
+            "sdc",
+            "inspect",
+            root.to_str().unwrap(),
+            "--target",
+            "trial",
+        ])
+        .unwrap();
+        let Command::Inspect(a) = cli.cmd else {
+            unreachable!()
+        };
+        let mut req = build_request(&a.batch, root.join("out")).unwrap();
+        req.targets_dir = Some(root.into());
+        let engine = Engine::new().unwrap();
+        let checked = engine.preflight(&req).unwrap();
+        let found = engine.find_inputs(&req).unwrap();
+        std::fs::write(file, "broken").unwrap();
+        let rep = Reporter::new(std::sync::Arc::new(NullSink), "inspect");
+        let plan = engine
+            .plan_found(req, found, &rep, &CancelToken::default())
+            .unwrap();
+        let Chosen::Custom(before) = checked.target else {
+            unreachable!()
+        };
+        assert!(std::sync::Arc::ptr_eq(
+            &before,
+            plan.rules.as_ref().unwrap()
+        ));
+    }
 
     /// A plan of a DDS-only folder costs as much as the report, so it runs only when it can have a notice. Counted by the
     /// override lists a plan ranks for each file, on this thread.

@@ -50,6 +50,7 @@ fn job(f: &InputFile, subtype: Subtype, status: JobStatus, n: u64) -> ResolvedJo
         entries: vec![],
         unknown_suffix: false,
         format_from_preset: false,
+        target_replacement: None,
         flip_green_forced: false,
         bc1_alpha_before_storage: None,
         read_by_non_pbr: false,
@@ -165,6 +166,7 @@ fn fills_and_reports_pin_first_match_order() {
     let overrides = vec![parse_set("file:**/x_spec.png.helper.fills=[\"n.a\"]").unwrap()];
     let allow = Default::default();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",
@@ -344,6 +346,7 @@ fn reports_sort_by_file_name_and_keep_member_order_for_equal_names() {
     let reg = PresetRegistry::builtin().unwrap();
     let (overrides, allow) = (vec![], Default::default());
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: &reg,
         preset: "cs-quality",

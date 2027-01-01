@@ -258,8 +258,9 @@ pub struct ConfigFile {
     pub schema_version: Option<u32>,
     #[serde(default)]
     pub preset: Option<String>,
+    /// Target id. Use cs, vanilla or an installed target file name without .toml.
     #[serde(default)]
-    pub target: Option<Target>,
+    pub target: Option<crate::target_file::TargetId>,
     #[schemars(schema_with = "crate::schemas::defaults_schema")]
     #[serde(default)]
     pub defaults: Value,
@@ -315,6 +316,26 @@ pub struct ExportConfig {
     pub legacy: crate::derive::recipe::LegacyParams,
 }
 
+pub(crate) fn plain_name(v: &str) -> bool {
+    !v.is_empty()
+        && !v.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        && !v.chars().any(char::is_control)
+        && !v.ends_with(['.', ' '])
+}
+
+/// Windows reserves these device names with any extension.
+pub(crate) fn device_name(v: &str) -> bool {
+    let stem = v.split('.').next().unwrap_or_default().trim_end();
+    ["CON", "PRN", "AUX", "NUL"]
+        .iter()
+        .any(|r| stem.eq_ignore_ascii_case(r))
+        || (stem.len() == 4
+            && stem
+                .get(..3)
+                .is_some_and(|p| p.eq_ignore_ascii_case("COM") || p.eq_ignore_ascii_case("LPT"))
+            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+}
+
 impl ExportConfig {
     /// Every value in range and [`Self::check_names`]. Run by `run_also`, not by planning.
     pub fn check(&self) -> Result<(), String> {
@@ -327,26 +348,12 @@ impl ExportConfig {
         let n = &self.names;
         for (key, v) in [("pbr", &n.pbr), ("vanilla", &n.vanilla), ("cm", &n.cm)] {
             let Some(v) = v else { continue };
-            if v.is_empty()
-                || v.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-                || v.chars().any(char::is_control)
-                || v.ends_with(['.', ' '])
-            {
+            if !plain_name(v) {
                 return Err(format!(
                     "export.names.{key} = {v:?}: must be a folder name (not empty, none of / \\ : * ? \" < > |, not ending in a dot or space)"
                 ));
             }
-            // Windows reserves these device names, with any extension (`nul.txt`).
-            let stem = v.split('.').next().unwrap_or_default().trim_end();
-            let reserved = ["CON", "PRN", "AUX", "NUL"]
-                .iter()
-                .any(|r| stem.eq_ignore_ascii_case(r))
-                || (stem.len() == 4
-                    && stem.get(..3).is_some_and(|p| {
-                        p.eq_ignore_ascii_case("COM") || p.eq_ignore_ascii_case("LPT")
-                    })
-                    && matches!(stem.as_bytes()[3], b'1'..=b'9'));
-            if reserved {
+            if device_name(v) {
                 return Err(format!(
                     "export.names.{key} = {v:?}: a name Windows reserves for a device"
                 ));
@@ -386,6 +393,51 @@ pub struct ReadAs {
 /// What `ConfigFile::file_entries` returns: the `[files]` overrides and the per-file `allow` codes by key.
 pub type FileEntries = (Vec<SetOverride>, BTreeMap<String, BTreeSet<Code>>);
 
+pub(crate) fn check_target(table: &toml::Table) -> Result<(), String> {
+    if let Some(value) = table.get("target") {
+        let id = value
+            .as_str()
+            .ok_or("Set target to a quoted name such as \"cs\" or \"vanilla\".")?;
+        id.parse::<crate::target_file::TargetId>()
+            .map_err(|why| format!("Invalid target. {why}"))?;
+    }
+    Ok(())
+}
+
+/// Locate the target only on an error. TOML spans count bytes after the optional BOM.
+pub(crate) fn target_location(text: &str, file: &str) -> String {
+    #[derive(Deserialize)]
+    struct At {
+        target: toml::Spanned<toml::Value>,
+    }
+    let text = without_bom(text);
+    match toml::from_str::<At>(text) {
+        Ok(at) => format!(
+            "{file}:{}",
+            1 + text[..at.target.span().start]
+                .bytes()
+                .filter(|&b| b == b'\n')
+                .count()
+        ),
+        Err(_) => file.into(),
+    }
+}
+
+/// With no named target the nearest preset wins, then the built-in cs default.
+pub fn preset_target(chain: &[&PresetFile]) -> (Target, Provenance) {
+    for p in chain.iter().rev() {
+        if let Some(target) = p.target {
+            let from = if p.id == BASE_ID {
+                Provenance::Builtin
+            } else {
+                Provenance::Preset(p.id.clone())
+            };
+            return (target, from);
+        }
+    }
+    (Target::Cs, Provenance::Builtin)
+}
+
 impl ConfigFile {
     /// The strict reading: one setting that can't be used refuses the file.
     pub fn load(path: &Path) -> Result<ConfigFile, PresetError> {
@@ -394,7 +446,14 @@ impl ConfigFile {
 
     /// A config file's text (`origin` names it in errors), BOM stripped. Strict, as [`Self::load`] is.
     pub fn parse(text: &str, origin: &str) -> Result<ConfigFile, PresetError> {
-        Self::from_table(config_table(text, origin)?, origin)
+        let table = config_table(text, origin)?;
+        if let Err(reason) = check_target(&table) {
+            return Err(PresetError::Parse(format!(
+                "{}: {reason}",
+                target_location(text, origin)
+            )));
+        }
+        Self::from_table(table, origin)
     }
 
     /// The text of the config file `file` as [`Self::parse`] and `config_clean::judge` take it. A file they refuse is read
@@ -471,10 +530,13 @@ pub(crate) fn config_text(path: &Path) -> Result<String, PresetError> {
         .map_err(|e| PresetError::Parse(format!("{}: {e}", path.display())))
 }
 
+pub(crate) fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
 /// A config file's text as TOML, BOM stripped. `origin` names it in the error.
 pub(crate) fn config_table(text: &str, origin: &str) -> Result<toml::Table, PresetError> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    toml::from_str(text).map_err(|e| PresetError::Parse(format!("{origin}: {e}")))
+    toml::from_str(without_bom(text)).map_err(|e| PresetError::Parse(format!("{origin}: {e}")))
 }
 
 /// A skip reason without the `preset parse error: ` lead-in of `PresetError::Parse` and the `<file>: ` that `add_file`
@@ -1185,8 +1247,7 @@ impl PresetRegistry {
     }
 
     fn insert_toml(&mut self, text: &str, source: Source) -> Result<String, PresetError> {
-        // Review Focus 1: a Windows editor's BOM (CRLF is valid TOML).
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let text = without_bom(text);
         let raw: toml::Table =
             toml::from_str(text).map_err(|e| PresetError::Parse(e.to_string()))?;
         let id = raw.get("id").and_then(toml::Value::as_str);

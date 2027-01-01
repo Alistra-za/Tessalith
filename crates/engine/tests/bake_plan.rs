@@ -1092,7 +1092,7 @@ fn vanilla_neither_bakes_nor_reports_bake_companions() {
     let d = tempfile::tempdir().unwrap();
     normal(d.path(), "textures/pbr/iron_n.png", 64, 64);
     let mut r = req(d.path(), &[]);
-    r.target = Some(Target::Vanilla);
+    r.target = Some(Target::Vanilla.into());
     let (p, _) = plan(r);
     let n = job(&p, "iron_n.png");
     assert_eq!(n.profile.subtype, Subtype::Normal);
@@ -1107,7 +1107,7 @@ fn an_unavailable_flow_reports_no_missing_companion() {
     let d = tempfile::tempdir().unwrap();
     normal(d.path(), "textures/hair/h_flow.png", 64, 64);
     let mut r = req(d.path(), &[]);
-    r.target = Some(target);
+    r.target = Some(target.into());
     let (p, _) = plan(r);
     let j = job(&p, "h_flow.png");
     assert_eq!(j.profile.subtype, Subtype::Flow, "{target:?}");
@@ -1301,7 +1301,7 @@ fn an_eye_shader_msn_is_not_set_missing_companion() {
     normal(d.path(), "textures/eyes/eye_n.png", 64, 64);
     for t in [Target::Cs, Target::Vanilla] {
         let mut r = req(d.path(), &[]);
-        r.target = Some(t);
+        r.target = Some(t.into());
         let (p, _) = plan(r);
         let n = job(&p, "eye_n.png");
         assert_eq!(n.profile.subtype, Subtype::Msn, "{t:?}");

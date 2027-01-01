@@ -284,7 +284,7 @@ fn a_set_without_a_normal_has_no_stack_and_a_note() {
         let sets = engine::also::derive_sets(&cs, &Default::default()).0;
         assert_eq!(sets[0].shader, Shader::PbrGrass, "premise");
         let mut req = cs.request.clone();
-        req.target = Some(Target::Vanilla);
+        req.target = Some(Target::Vanilla.into());
         req.derive = Some(DeriveRequest {
             mode,
             params: Default::default(),

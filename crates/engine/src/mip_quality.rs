@@ -3003,7 +3003,7 @@ fn complex_m_gate_census() {
     req.skip_root = Some(mods.clone());
     let (derive_sets, drop, _) =
         crate::also::derive_sets(&plan_of(req.clone()), &Default::default());
-    req.target = Some(Target::Vanilla);
+    req.target = Some(Target::Vanilla.into());
     req.set_export(summary.folders[2].clone());
     req.skip_root = Some(mods.clone());
     req.derive = Some(crate::derive::DeriveRequest {

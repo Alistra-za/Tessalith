@@ -876,6 +876,7 @@ fn raw_sentence(code: Code) -> &'static str {
         DimFlowSmall => "This flow map is small - use a bigger image, or leave it",
         PackAlphaReplaced => "The flow map replaces the specular mask in this normal map's alpha - remove helper.role from the flow to keep the mask, or leave it",
         AlsoPhaseFailed => "An extra export step stopped with an error - fix the cause named here and run again",
+        FmtTargetReplaced => "The target substituted a format it supports",
         FmtBc3AsBc1 => "BC3 with its alpha removed is stored as BC1 - nothing to do",
         CfgFilterIgnored => "The mip filter can't be used on this texture, so it uses box - nothing to do",
         CfgFilterRange => "Kaiser can't be used on values above 1, so this texture uses tent - nothing to do",
@@ -942,7 +943,8 @@ mod tests {
 
     fn started() -> EngineEvent {
         let kind = EventKind::BatchStarted {
-            target: engine::config::Target::Cs,
+            target: engine::config::Target::Cs.into(),
+            target_name: None,
             preset: "cs-quality".into(),
             inputs: 9,
         };
@@ -1421,6 +1423,7 @@ mod tests {
         };
         let kind = EventKind::BatchStarted {
             target,
+            target_name: None,
             preset,
             inputs: 510,
         };

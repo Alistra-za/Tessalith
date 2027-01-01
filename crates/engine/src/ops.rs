@@ -246,6 +246,12 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
     let domain = domain_for(p);
     let alpha_present = p.alpha.policy != AlphaPolicy::Remove;
     let grayscale = p.category == Category::Grayscale;
+    // XE18: float sources are linear except for stored half-float DDS colour. Leave stored
+    // data alone (mip_edit uses it for signed halves), and keep the ranges used by cubes,
+    // heights and the roughness/gloss filters.
+    let clip_sdr = (transfer == SourceTransfer::Linear || encoded_colour(p.subtype))
+        && !matches!(p.subtype, Subtype::Cubemap | Subtype::Height)
+        && !p.subtype.receives_variance();
     let keep_a = reads_source_alpha(p);
     let nonfinite_samples = sanitize_non_finite(&mut img, domain.is_hdr(), keep_a);
     for px in &mut img.px {
@@ -306,6 +312,9 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
                     px[1] = 1.0 - px[1];
                 }
             }
+            Domain::LinearLight | Domain::Stored if clip_sdr => {
+                *px = px.map(|c| c.clamp(0.0, 1.0));
+            }
             _ => {}
         }
     }
@@ -355,6 +364,58 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
 pub(crate) mod tests {
     use super::*;
     use crate::test_support::profile;
+
+    #[test]
+    fn sdr_filters_see_the_same_samples_as_a_preclipped_source() {
+        let mut src = Rgba32F::new(16, 16, [0.0, 1.0, 0.5, 0.25]);
+        src.px[68] = [10.0, -5.0, 0.5, 2.0];
+        let mut clipped = src.clone();
+        clipped.px[68] = [1.0, 0.0, 0.5, 1.0];
+        for st in [
+            Subtype::Diffuse,
+            Subtype::HdrSky,
+            Subtype::Gray,
+            Subtype::GenericData,
+        ] {
+            let mut p = profile(st);
+            if st == Subtype::HdrSky {
+                p.format = Format::Bc7;
+            }
+            if st == Subtype::Diffuse {
+                p.alpha.policy = AlphaPolicy::Blend;
+                p.mips.filter = MipFilter::Kaiser;
+                let stored = |img| preprocess_with(img, &p, SourceTransfer::Stored);
+                assert!(stored(src.clone()) == stored(clipped.clone()));
+            }
+            for resize in [ResizeMode::Half, ResizeMode::None] {
+                p.resize = resize;
+                let chain = |img| {
+                    let w = preprocess_with(img, &p, SourceTransfer::Linear);
+                    crate::mips::build_chain(&w, &p)
+                };
+                let got = chain(src.clone());
+                let expected = chain(clipped.clone());
+                assert!(got[1] == expected[1], "mip 1 of {st:?} {resize:?}");
+                assert!(got == expected, "{st:?} {resize:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn sdr_clipping_leaves_cube_height_and_material_ranges_alone() {
+        for st in [
+            Subtype::Cubemap,
+            Subtype::Height,
+            Subtype::ComplexMaterial,
+            Subtype::Rmaos,
+            Subtype::SkinRfaos,
+        ] {
+            let p = profile(st);
+            let src = Rgba32F::new(8, 8, [2.0, 2.0, 2.0, 1.0]);
+            let w = preprocess_with(src, &p, SourceTransfer::Linear);
+            assert_eq!(w.img.px[0][0], 2.0, "{st:?}");
+        }
+    }
 
     #[test]
     fn hidden_colour_on_data_maps_uses_a_plain_average() {

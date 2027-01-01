@@ -189,10 +189,10 @@ fn a_clean_project_lists_nothing() {
 fn one_argument_settles_one_choice() {
     let d = tempfile::tempdir().unwrap();
     png(&d.path().join("in/wall.png"));
-    write(d.path(), "target = \"skyrim\"\npreset = 3\n", "");
+    write(d.path(), "targt = \"skyrim\"\npreset = 3\n", "");
     for (settled, open) in [
         (["--target", "cs"], "\"preset = 3\""),
-        (["--preset", "cs-quality"], "\"target = skyrim\""),
+        (["--preset", "cs-quality"], "\"targt\""),
     ] {
         for more in [&[][..], &["--dry-run"]] {
             let args = [&["convert", "in", "-o", "out"], &settled[..], more].concat();
@@ -205,10 +205,10 @@ fn one_argument_settles_one_choice() {
         }
     }
     // Not what was inside the mode's own table.
-    write(d.path(), "target = { validation.mips = \"all\" }\n", "");
+    write(d.path(), "targt = { validation.mips = \"all\" }\n", "");
     let args = ["convert", "in", "-o", "out", "--target", "cs"];
     let e = text(&run(d.path(), &args, 2).stderr);
-    assert!(e.contains("write validation.mips = \"all\""), "{e}");
+    assert!(e.contains("Write validation.mips = \"all\""), "{e}");
     assert!(!d.path().join("out").exists());
 }
 
@@ -346,9 +346,9 @@ fn an_open_choice_stops_every_command() {
         ),
         (
             "[inputs.\"wall.png\"]\nsa = \"door.png\"\n",
-            "target = \"skyrim\"\n",
+            "targt = \"skyrim\"\n",
             &[
-                "config.toml: skipped \"target = skyrim\": not a value for this setting; write target = \"cs\" or target = \"vanilla\", or remove it",
+                "config.toml: skipped \"targt\": unknown setting; did you mean \"target\"? Write target = \"cs\" or target = \"vanilla\", or remove it",
                 "sdc.toml [inputs.\"wall.png\"]: skipped the whole entry: \"as\" is missing; write as = \"<path>\" in [inputs.\"<file>\"], or remove it",
             ],
         ),

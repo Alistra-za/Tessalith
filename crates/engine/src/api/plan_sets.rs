@@ -74,7 +74,7 @@ impl Engine {
         let key = |out: &Path| output_key(&req.output_root, out);
         let ctx = base_ctx(
             req,
-            target,
+            (target, p.rules.as_deref()),
             registry,
             preset_id,
             p.user_config.as_deref(),
@@ -435,6 +435,7 @@ impl Engine {
                 target,
                 pass1_jobs,
             );
+            plan.rules.clone_from(&p.rules);
             plan.skipped = skipped;
             plan.kept_dds = kept_paths;
             plan.failed = failed;
@@ -457,6 +458,9 @@ impl Engine {
                     .extend(crate::discover::skipped_sources(p, &mut vec![], cancel));
             }
             super::manual::finish(&mut plan, rep);
+            if p.rules.is_some() {
+                replacement_notices(plan.jobs.iter(), rep);
+            }
             return Ok((plan, BTreeSet::new(), BTreeSet::new()));
         }
         // 6a. Explicit shader choices: the GUI map, then `--set set:<id>.shader` (the command line wins).
@@ -682,7 +686,9 @@ impl Engine {
                     } else {
                         rebuilds
                             && !read_as_stored
-                            && old.profile.format == Format::Bc7
+                            // Pass one may already have replaced the preset's BC7.
+                            && (old.profile.format == Format::Bc7
+                                || ctx.rules.is_some_and(|r| !r.allows(Format::Bc7)))
                             && old.profile.mips.normal_base != crate::config::NormalBase::Keep
                             && !crate::policy::field_explicit(&ctx, &old.provenance, "format")
                     }
@@ -1822,6 +1828,9 @@ impl Engine {
         }));
         // Note NQ9: one run-level note for an ignored key, naming the layers that set it. A partial keeps the full plan's.
         if scope.is_none() {
+            if p.rules.is_some() {
+                replacement_notices(jobs.iter().filter(|j| written(&j.set_key)), rep);
+            }
             let from: BTreeSet<String> = jobs
                 .iter()
                 .filter_map(|j| j.provenance.get("mips.anti_ringing"))
@@ -2036,6 +2045,7 @@ impl Engine {
             registry: PresetRegistry::clone(registry),
             preset_id: preset_id.clone(),
             target,
+            rules: p.rules.clone(),
             jobs,
             skipped,
             no_set_inputs,
@@ -2091,5 +2101,28 @@ pub(super) fn emit_job(req: &super::BatchRequest, rep: &Reporter, job: &Resolved
             Some(&job.input),
             EventKind::Warning(w.clone()),
         );
+    }
+}
+
+/// The final jobs alone count. Shader and recipe passes may discard earlier choices.
+fn replacement_notices<'a>(jobs: impl Iterator<Item = &'a ResolvedJob>, rep: &Reporter) {
+    let mut seen = BTreeSet::new();
+    for (from, to) in jobs
+        .filter(|j| j.status == JobStatus::Ready)
+        .filter_map(|j| j.target_replacement)
+    {
+        if seen.insert((from, to)) {
+            rep.emit(
+                None,
+                None,
+                EventKind::Warning(
+                    Warning::new(
+                        Code::FmtTargetReplaced,
+                        format!("The target replaces {} with {}.", from.id(), to.id()),
+                    )
+                    .with_data(serde_json::json!({"from": from, "to": to})),
+                ),
+            );
+        }
     }
 }

@@ -531,6 +531,7 @@ pub struct PresetsModel {
     unusable_text: Vec<String>,
     /// `suffixes_of` for every sub-type under `.0` (thousands of `suggest` calls, so once per target).
     suffixes: (Option<Target>, Vec<Vec<&'static str>>),
+    mode: Option<super::ModeKey>,
     /// Note JG4: what loading the draft changed so no row keeps a format its type does not allow, until the next load.
     note: Option<String>,
 }
@@ -625,6 +626,7 @@ impl PresetsModel {
             unusable: vec![],
             unusable_text: vec![],
             suffixes: (None, vec![]),
+            mode: None,
             note: None,
         };
         m.rescan();
@@ -1428,6 +1430,13 @@ impl PresetsModel {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn project_mode(&mut self, key: super::ModeKey) {
+        if self.mode.as_ref().is_some_and(|old| *old != key) && self.suffixes.0.is_some() {
+            self.suffixes.1 = Subtype::ALL.map(|st| suffixes_of(st, self.target)).to_vec();
+        }
+        self.mode = Some(key);
     }
 
     fn refresh(&mut self) {

@@ -3,8 +3,7 @@
 use super::settings_panel::subtype_groups;
 use crate::model::labels::{type_hover, type_info};
 use eframe::egui;
-use engine::config::{Subtype, Target};
-use engine::policy::offered_for;
+use engine::config::Subtype;
 
 /// Which control the picker serves. Not `PickerKind`: `model::picker` names its file pickers that.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,17 +42,17 @@ fn type_row(ui: &mut egui::Ui, st: Subtype, selected: bool, label: &str) -> egui
     clippy::too_many_arguments,
     reason = "the Ui, popup id and anchor button, then the current and suggested type, the kind, target and grass flag that decide which types are offered; each comes from the caller's row, so a struct would be built per picker only to be taken apart here"
 )]
-pub fn show(
+pub fn show<'a>(
     ui: &mut egui::Ui,
     id: egui::Id,
     anchor: &egui::Response,
     current: Option<Subtype>,
     suggested: Option<Subtype>,
     kind: TypeKind,
-    target: Target,
+    target: impl Into<crate::model::Mode<'a>>,
     grass: bool,
 ) -> Option<Subtype> {
-    let offered = |t: Target, s: Subtype| offered_for(t, s, grass);
+    let mode = target.into();
     let query_id = id.with("query");
     let was_open = egui::Popup::is_id_open(ui.ctx(), id);
     let mut picked = None;
@@ -95,7 +94,7 @@ pub fn show(
                         .any(|text| text.to_lowercase().replace('_', " ").contains(&needle))
             };
             // A suggestion the target doesn't offer is not pinned: picking it would be refused.
-            if let Some(s) = suggested.filter(|s| hit(*s) && offered(target, *s)) {
+            if let Some(s) = suggested.filter(|s| hit(*s) && mode.offered(*s, grass)) {
                 let text = format!("{} (suggested)", type_info(s).label);
                 if type_row(ui, s, current == Some(s), &text).clicked() {
                     picked = Some(s);
@@ -103,7 +102,7 @@ pub fn show(
                 ui.separator();
             }
             let groups = subtype_groups(|s| {
-                offered(target, s) || (kind == TypeKind::SubType && current == Some(s))
+                mode.offered(s, grass) || (kind == TypeKind::SubType && current == Some(s))
             });
             // ui-rules 3.2: a bar drawn without hover, so a list that overflows says so.
             ui.spacing_mut().scroll = crate::look::thin_scroll();

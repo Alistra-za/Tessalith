@@ -38,6 +38,21 @@ fn two_sets(dir: &std::path::Path) -> (AppModel, String, String) {
 }
 
 #[test]
+fn custom_mode_refusal_disables_export_sets() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut m, _, _) = two_sets(d.path());
+    m.targets_dir = Some(d.path().join("targets"));
+    m.set_target_id("Lost".parse().unwrap());
+    assert!(m.wait_idle(Duration::from_secs(60)));
+    let menu = m.set_menu();
+    let export = menu.iter().find(|e| e.label == "Export 2 sets").unwrap();
+    assert!(export
+        .disabled
+        .as_ref()
+        .is_some_and(|why| why.contains("Lost.toml")));
+}
+
+#[test]
 fn chips_list_the_kinds_present_with_counts_and_set_coverage() {
     let d = tempfile::tempdir().unwrap();
     let (m, rock, _) = two_sets(d.path());

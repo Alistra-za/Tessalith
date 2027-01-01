@@ -794,6 +794,51 @@ fn validate_falls_back_when_the_inferred_subtype_is_unavailable_but_not_an_expli
 }
 
 #[test]
+fn standalone_commands_ignore_project_and_user_targets() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let app = root.join("app");
+    std::fs::create_dir_all(app.join("sdc/presets")).unwrap();
+    let dds = converted_normal(root);
+    std::fs::write(
+        app.join("sdc/presets/child.toml"),
+        "schema_version=1\nid='child'\nversion='1'\nbase='vanilla-quality'\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let o = sdc()
+            .current_dir(root)
+            .env("APPDATA", &app)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), 0, "{args:?}: {}", text(&o.stderr));
+        o.stdout
+    };
+    for path in [root.join("sdc.toml"), app.join("sdc/config.toml")] {
+        std::fs::write(&path, "target='Missing'\n").unwrap();
+        let report = run(&["validate", dds.to_str().unwrap(), "--json"]);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&report).unwrap()["target"],
+            "cs"
+        );
+        for (id, target) in [("vanilla-quality", "vanilla"), ("child", "cs")] {
+            let show = run(&["presets", "show", id, "--subtype", "diffuse"]);
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&show).unwrap()["target"],
+                target
+            );
+        }
+        run(&["cubemap-marker", "-o", "marker.dds", "--overwrite"]);
+        assert_eq!(
+            std::fs::metadata(root.join("marker.dds")).unwrap().len(),
+            152
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
 fn validate_target_help_states_the_default() {
     let o = sdc().args(["validate", "--help"]).output().unwrap();
     assert!(
@@ -1064,6 +1109,27 @@ fn validate_judges_an_rgba16f_output_with_tag_na() {
         (Some(true), Some(true)),
         "{v}"
     );
+    let exe = custom_validator(d.path());
+    let path = d.path().join("targets/test.toml");
+    let cs = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace("vanilla", "cs");
+    for (level, expected) in [("bc7", 4), ("bc5", 4), ("bc6h", 0)] {
+        std::fs::write(&path, cs.replace("bc3", level)).unwrap();
+        let o = std::process::Command::new(&exe)
+            .args([
+                "validate",
+                "--target",
+                "test",
+                "--subtype",
+                "pbr_emissive",
+                "--json",
+            ])
+            .arg(out.join("lamp_g.dds"))
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), expected, "{level}: {}", text(&o.stdout));
+    }
 }
 
 /// DECISIONS S5: sdc's own uncompressed output is judged fully by `validate`, not header-only.
@@ -1486,4 +1552,159 @@ fn inspect_names_the_set_of_a_failed_recipe() {
     assert_eq!(failed.len(), 1, "{} {}", text(&o.stdout), text(&o.stderr));
     let set = failed[0]["set"].as_str().unwrap_or_default();
     assert!(set.ends_with("boomiron"), "{set:?}");
+}
+
+#[test]
+fn validate_checks_the_actual_format_and_header_against_the_target_file() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let exe = custom_validator(root);
+    for (name, fmt, form, exit) in [
+        ("opaque", "bc1", "auto", 0),
+        ("wrong", "bc1", "dx10", 4),
+        ("excluded", "bc7", "auto", 4),
+        ("bgra", "rgba8", "legacy", 0),
+    ] {
+        let dds = converted_rgba(
+            root,
+            name,
+            |_, _| 255,
+            &[
+                "--set",
+                "subtype=diffuse",
+                "--set",
+                &format!("format={fmt}"),
+                "--set",
+                &format!("header={form}"),
+            ],
+        );
+        let o = std::process::Command::new(&exe)
+            .args(["validate", "--target", "test", "--subtype", "diffuse"])
+            .arg(dds)
+            .output()
+            .unwrap();
+        assert_eq!(code(&o), exit, "{} {}", text(&o.stdout), text(&o.stderr));
+        assert_eq!(text(&o.stdout).contains("FMT-TARGET-FORBIDS"), exit == 4);
+    }
+}
+
+fn custom_validator(root: &Path) -> PathBuf {
+    let exe = root.join("sdc.exe");
+    std::fs::copy(env!("CARGO_BIN_EXE_sdc"), &exe).unwrap();
+    std::fs::create_dir(root.join("targets")).unwrap();
+    std::fs::write(
+        root.join("targets/test.toml"),
+        r#"schema_version=1
+name="Test"
+based_on="vanilla"
+newest_format="bc3"
+"#,
+    )
+    .unwrap();
+    exe
+}
+
+#[test]
+fn named_target_show_prints_nothing_when_a_later_type_fails() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = custom_validator(d.path());
+    let preset = d.path().join("check.toml");
+    std::fs::write(
+        &preset,
+        r#"schema_version=1
+id="check"
+version="1.0.0"
+base="vanilla-quality"
+[suffix_aliases]
+wallultra="n"
+[subtypes.gray]
+format="l16"
+alpha={policy="data"}
+"#,
+    )
+    .unwrap();
+    let o = std::process::Command::new(exe)
+        .args(["presets", "--preset-file"])
+        .arg(preset)
+        .args(["show", "check", "--target", "test"])
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 2, "{}", text(&o.stderr));
+    assert!(text(&o.stderr).contains("gray"), "{}", text(&o.stderr));
+    assert!(
+        o.stdout.is_empty(),
+        "{}",
+        text(&o.stdout).lines().next().unwrap()
+    );
+}
+
+#[test]
+fn a_target_refusal_is_a_judgement_even_for_third_party_formats() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = custom_validator(d.path());
+    let bc2 = bc2_file(d.path(), "stone.dds", false);
+    for json in [true, false] {
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["validate", "--target", "test", "--subtype", "diffuse"]);
+        if json {
+            cmd.arg("--json");
+        }
+        let o = cmd.arg(&bc2).output().unwrap();
+        let out = text(&o.stdout);
+        assert_eq!(code(&o), 4, "{out}");
+        assert!(
+            out.contains("FMT-TARGET-FORBIDS") && !out.contains("not judged"),
+            "{out}"
+        );
+        if json {
+            let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+            assert_eq!(v["judged"], true);
+            assert_eq!(v["passed"], false);
+        }
+    }
+}
+
+#[test]
+fn bc7_leaves_third_party_formats_to_the_base_validator() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = custom_validator(d.path());
+    let path = d.path().join("targets/test.toml");
+    let file = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(path, file.replace("bc3", "bc7")).unwrap();
+    let bc2 = bc2_file(d.path(), "stone.dds", false);
+    let o = std::process::Command::new(&exe)
+        .args([
+            "validate",
+            "--target",
+            "test",
+            "--subtype",
+            "diffuse",
+            "--json",
+        ])
+        .arg(bc2)
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0, "{}", text(&o.stdout));
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(report["judged"], false);
+}
+
+#[test]
+fn a_custom_target_accepts_legacy_rgba_in_red_first_order() {
+    let d = tempfile::tempdir().unwrap();
+    let exe = custom_validator(d.path());
+    let rgba = rgba8_file(d.path(), "stone.dds", 16);
+    let o = std::process::Command::new(&exe)
+        .args([
+            "validate",
+            "--target",
+            "test",
+            "--subtype",
+            "diffuse",
+            "--json",
+        ])
+        .arg(rgba)
+        .output()
+        .unwrap();
+    assert_eq!(code(&o), 0, "{}", text(&o.stdout));
 }

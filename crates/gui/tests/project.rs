@@ -99,7 +99,7 @@ fn edits_keep_every_hand_written_byte() {
         "{text}"
     );
     let cfg = ProjectDoc::open(d.path()).config().unwrap();
-    assert_eq!(cfg.target, Some(Target::Vanilla));
+    assert_eq!(cfg.target, Some(Target::Vanilla.into()));
     assert_eq!(cfg.files["landscape/rock01_n.png"]["format"], "bc7");
     assert_eq!(
         cfg.files["landscape/rock01_n.png"]["allow"],
@@ -311,7 +311,7 @@ fn a_write_leaves_the_text_beside_it_alone() {
     const RULES: &str = "rules = [{ match = { glob = \"[\" }, overrides = { validation = { mips = \"all\" } } },\n  # Keep this rule for the armour textures\n  { match = {}, overrides = { format = \"bc7\" } }]\n";
     const INNER: &str =
         "[files.\"a.png\"]\nformat = \"bc7\"\ncolor.tag = { \"future.key\" = 1 } # mine\n";
-    let vanilla: Edit = |p| p.set_target(engine::config::Target::Vanilla);
+    let preset: Edit = |p| p.set_preset(Some("vanilla-quality"));
     let cases: [(&str, Edit, String); 20] = [
         (
             RULES,
@@ -320,23 +320,23 @@ fn a_write_leaves_the_text_beside_it_alone() {
         ),
         // The comments of a table, of tables and inside a list, when one value takes their place.
         (
-            "# Why this project needs its own mode\n[target] # Check with the author\nvalue = \"vanilla\" # old\n",
-            vanilla,
-            "# Why this project needs its own mode\n# Check with the author\n# old\ntarget = \"vanilla\"\n".into(),
+            "# Why this project needs its own mode\n[preset] # Check with the author\nvalue = \"vanilla-quality\" # old\n",
+            preset,
+            "# Why this project needs its own mode\n# Check with the author\n# old\npreset = \"vanilla-quality\"\n".into(),
         ),
         (
-            "[[target]] # one\na = 1\n# two\n[[target]]\n",
-            vanilla,
-            "# one\n# two\ntarget = \"vanilla\"\n".into(),
+            "[[preset]] # one\na = 1\n# two\n[[preset]]\n",
+            preset,
+            "# one\n# two\npreset = \"vanilla-quality\"\n".into(),
         ),
         (
-            "target = [ # which\n  \"vanilla\", # this\n] # beside\n",
-            vanilla,
-            "# which\n# this\ntarget = \"vanilla\" # beside\n".into(),
+            "preset = [ # which\n  \"vanilla-quality\", # this\n] # beside\n",
+            preset,
+            "# which\n# this\npreset = \"vanilla-quality\" # beside\n".into(),
         ),
         (
-            "target = [ # which\n  \"vanilla\", # this\n] # beside\n",
-            |p| p.remove_written(&["target".into()]),
+            "preset = [ # which\n  \"vanilla-quality\", # this\n] # beside\n",
+            |p| p.remove_written(&["preset".into()]),
             "# beside\n# which\n# this\n".into(),
         ),
         // Nobody asked for the setting with the quoted key to go.

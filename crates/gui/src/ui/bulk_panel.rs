@@ -18,7 +18,7 @@ use crate::model::panel_groups::{self, PanelGroup};
 use crate::model::sets::SlotKind;
 use crate::model::AppModel;
 use eframe::egui;
-use engine::config::{GreenConvention, Subtype, Target};
+use engine::config::{GreenConvention, Subtype};
 use engine::policy::ResolvedJob;
 use serde::Deserialize as _;
 use serde_json::Value;
@@ -94,7 +94,7 @@ fn undecided_card(
             .show_ui_036(ui, |ui| {
                 // The list starts from the grass one, since `complex_grass` is the one type
                 // that depends on the texture; `offered` keeps what every selected texture is offered.
-                let groups: Vec<(&str, Vec<Subtype>)> = offered_groups(model.type_target(), true)
+                let groups: Vec<(&str, Vec<Subtype>)> = offered_groups(model.type_mode(), true)
                     .into_iter()
                     .map(|(h, ms)| {
                         (
@@ -242,7 +242,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, to_top: bool) {
             if let Some(why) = &read_only {
                 ui.colored_label(ui.visuals().warn_fg_color, why);
             }
-            let target = model.type_target();
+            let target = model.type_mode();
             let rows = &view.rows;
             // Slider state is per selection, not shared by every bulk selection.
             let id = format!(
@@ -390,7 +390,7 @@ fn type_combo(
     ui: &mut egui::Ui,
     id: egui::Id,
     model: &AppModel,
-    target: Target,
+    target: crate::model::Mode<'_>,
     bulk: &std::sync::Arc<BulkView>,
     r: &BulkField,
     mixed: bool,
@@ -456,7 +456,7 @@ fn row(
     id: &str,
     model: &AppModel,
     job: &ResolvedJob,
-    target: Target,
+    target: crate::model::Mode<'_>,
     r: &BulkField,
     bulk: &std::sync::Arc<BulkView>,
 ) -> Option<RowEdit> {

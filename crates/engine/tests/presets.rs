@@ -1134,7 +1134,9 @@ fn cpm_target_and_preset_are_rejected() {
         .add_toml("schema_version = 1\nid = \"b\"\nversion = \"1\"\nbase = \"cpm-quality\"\n")
         .and_then(|id| r.chain(&id).map(|_| ()));
     assert!(added.unwrap_err().to_string().contains("cpm-quality"));
-    assert!(toml::from_str::<engine::presets::ConfigFile>("target = \"cpm\"\n").is_err());
+    let cfg = engine::presets::ConfigFile::parse("target = \"cpm\"\n", "sdc.toml").unwrap();
+    let id = cfg.target.unwrap();
+    assert!(id.builtin().is_none() && id.resolve(None).is_err());
 }
 
 /// Note AZ1 (review M3): a user preset with `target = "cpm"` in the presets folder is skipped with CFG-PRESET-SKIPPED

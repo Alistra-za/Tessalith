@@ -97,6 +97,7 @@ fn resolve_img(
     let overrides: Vec<_> = sets_cli.iter().map(|s| parse_set(s).unwrap()).collect();
     let allow = BTreeSet::new();
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Cs,
         registry: reg,
         preset: "cs-quality",
@@ -483,6 +484,7 @@ fn accepted_fallback_keeps_the_alias_preset() {
     let overrides = vec![];
     let allow = BTreeSet::from([engine::codes::Code::CfgUnavailable]);
     let ctx = ResolveCtx {
+        rules: None,
         target: Target::Vanilla,
         registry: &reg,
         preset: "vanilla-quality",
