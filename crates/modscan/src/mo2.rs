@@ -11,6 +11,22 @@ pub struct Instance {
     pub overwrite: PathBuf,
     pub profiles: PathBuf,
     pub profile: String,
+    /// A mod folder (or overwrite) that scans and readers of this instance take as not there: its loose files, its
+    /// archives and its plugins. A program leaves out its own output here. `None` from [`Instance::load`].
+    pub leave_out: Option<PathBuf>,
+}
+
+/// The folder `p` names, however it is written; `None` when there is none. Any other failure is an error: taken as
+/// "another folder", it would read what was to be left out.
+fn identity(p: &Path) -> Result<Option<PathBuf>, ScanError> {
+    match std::fs::canonicalize(p) {
+        Ok(c) => Ok(Some(c)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(ScanError::Io(std::io::Error::new(
+            e.kind(),
+            format!("{}: {e}", p.display()),
+        ))),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,14 +44,15 @@ pub struct LooseOrigin {
     pub priority: i32,
 }
 
+/// An MO2 folder setting. A missing or empty line is `default` under `base`.
 fn resolve(base: &Path, v: Option<String>, default: &str) -> PathBuf {
-    let v = v.unwrap_or_else(|| format!("%BASE_DIR%/{default}"));
-    let v = v.replace("%BASE_DIR%", &base.to_string_lossy());
-    let p = PathBuf::from(v);
-    if p.is_absolute() {
-        p
-    } else {
-        base.join(p)
+    let Some(v) = v.filter(|v| !v.is_empty()) else {
+        return base.join(default);
+    };
+    // With the variable the value starts at `base` already: a second join would double a relative one.
+    match v.contains("%BASE_DIR%") {
+        true => PathBuf::from(v.replace("%BASE_DIR%", &base.to_string_lossy())),
+        false => base.join(v),
     }
 }
 
@@ -75,6 +92,7 @@ impl Instance {
             ),
             profiles,
             profile,
+            leave_out: None,
         })
     }
 }
@@ -83,6 +101,16 @@ impl Instance {
 pub fn loose_origins(inst: &Instance) -> Result<(Vec<LooseOrigin>, Vec<String>), ScanError> {
     let text = crate::read_text(&inst.profiles.join(&inst.profile).join("modlist.txt"))
         .map_err(ScanError::Io)?;
+    let out_folder = match &inst.leave_out {
+        Some(p) => identity(p)?,
+        None => None,
+    };
+    let leaves_out = |root: &Path| -> Result<bool, ScanError> {
+        Ok(match &out_folder {
+            Some(left) => identity(root)?.as_ref() == Some(left),
+            None => false,
+        })
+    };
     let mut enabled = vec![];
     let mut missing = vec![];
     for line in text.lines() {
@@ -101,7 +129,9 @@ pub fn loose_origins(inst: &Instance) -> Result<(Vec<LooseOrigin>, Vec<String>),
             (Some(std::path::Component::Normal(_)), None)
         );
         if plain && root.is_dir() {
-            enabled.push((name.to_string(), root));
+            if !leaves_out(&root)? {
+                enabled.push((name.to_string(), root));
+            }
         } else {
             missing.push(name.to_string());
         }
@@ -120,13 +150,62 @@ pub fn loose_origins(inst: &Instance) -> Result<(Vec<LooseOrigin>, Vec<String>),
             priority: i as i32,
         });
     }
-    out.push(LooseOrigin {
-        kind: OriginKind::Overwrite,
-        name: "overwrite".into(),
-        root: inst.overwrite.clone(),
-        priority: i32::MAX,
-    });
+    if !leaves_out(&inst.overwrite)? {
+        out.push(LooseOrigin {
+            kind: OriginKind::Overwrite,
+            name: "overwrite".into(),
+            root: inst.overwrite.clone(),
+            priority: i32::MAX,
+        });
+    }
     Ok((out, missing))
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_directory_line_is_the_default_folder() {
+        assert_eq!(
+            resolve(Path::new("inst"), Some(String::new()), "profiles"),
+            Path::new("inst").join("profiles")
+        );
+    }
+
+    #[test]
+    fn empty_mod_and_overwrite_lines_are_the_default_folders() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("ModOrganizer.ini"),
+            "[General]\ngamePath=C:/game\nselected_profile=Default\n\
+             [Settings]\nmod_directory=\noverwrite_directory=\nprofiles_directory=\n",
+        )
+        .unwrap();
+        let profile = d.path().join("profiles").join("Default");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(profile.join("modlist.txt"), "").unwrap();
+        let i = Instance::load(d.path(), None).unwrap();
+        assert_eq!(i.mods, d.path().join("mods"));
+        assert_eq!(i.overwrite, d.path().join("overwrite"));
+    }
+
+    #[test]
+    fn a_relative_instance_is_joined_once() {
+        let want = Path::new("inst").join("mods");
+        assert_eq!(resolve(Path::new("inst"), None, "mods"), want);
+        let set = Some("%BASE_DIR%/mods".to_string());
+        assert_eq!(resolve(Path::new("inst"), set, "mods"), want);
+    }
+
+    #[test]
+    fn a_folder_without_the_variable_stays_under_the_instance() {
+        let set = Some("elsewhere".to_string());
+        assert_eq!(
+            resolve(Path::new("inst"), set, "mods"),
+            Path::new("inst").join("elsewhere")
+        );
+    }
 }
 
 /// MO2 launch detection (plan 02 §1.2): usvfs loaded in this process, or parent process is ModOrganizer.exe.

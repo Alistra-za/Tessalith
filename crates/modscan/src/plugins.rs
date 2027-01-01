@@ -1,5 +1,6 @@
 //! The plugin pass (esp scanner spec §2.2): active plugins found through the MO2 origins, load-order FormIDs.
 use crate::archives::{top_level_files, ActivePlugin};
+use crate::facts::MissingKind;
 use crate::mo2::LooseOrigin;
 use crate::plugin_store::{PluginFile, PluginRow};
 use crate::scan::{md_mtime, Progress};
@@ -116,6 +117,9 @@ fn read_plugin(a: &Found, cancel: &AtomicBool) -> Result<PluginFacts, String> {
         .map_err(|_| "plugin parser panic".to_string())
 }
 
+/// What is said of an active plugin that no folder provides.
+pub(crate) const NOT_FOUND: &str = "not found in the game Data folder or any enabled mod";
+
 /// The plugin pass (spec §2.2): find the active plugins through the MO2 origins, parse the changed ones in parallel
 /// (one plugin per rayon task), drop the ones that left, then resolve load-order FormIDs and winners (ruling R1).
 pub fn scan_plugins(
@@ -135,10 +139,8 @@ pub fn scan_plugins(
     for p in order {
         let Some((path, name)) = files.get(&p.name) else {
             if !p.optional {
-                st.problems.push((
-                    p.name.clone(),
-                    "not found in the game Data folder or any enabled mod".into(),
-                ));
+                store.add_missing(MissingKind::Plugin, &p.name, NOT_FOUND)?;
+                st.problems.push((p.name.clone(), NOT_FOUND.into()));
             }
             continue;
         };
@@ -149,7 +151,10 @@ pub fn scan_plugins(
                 size: md.len(),
                 mtime: md_mtime(&md),
             }),
-            Err(e) => st.problems.push((name.clone(), e.to_string())),
+            Err(e) => {
+                store.add_missing(MissingKind::Plugin, name, &e.to_string())?;
+                st.problems.push((name.clone(), e.to_string()));
+            }
         }
     }
     st.n = active.len();
@@ -189,6 +194,7 @@ pub fn scan_plugins(
             let a = &active[i];
             let (facts, size) = match r {
                 Ok(f) => (f, Some(a.size)),
+                // A failed read is never cached, so it is tried, and said, again.
                 Err(e) => (
                     PluginFacts {
                         name: a.name.clone(),
@@ -237,25 +243,39 @@ pub fn scan_plugins(
         for e in r.error_text.iter().flat_map(|t| t.lines()) {
             st.problems.push((r.name.clone(), e.to_string()));
         }
+        // Read, but the read failed (no size kept).
+        if r.size.is_none() {
+            let why = r.error_text.as_deref().unwrap_or("not read");
+            store.add_missing(MissingKind::Plugin, &r.name, why)?;
+        }
         let Some((base, mask)) = pre[i] else {
-            st.problems.push((
-                r.name.clone(),
-                "past the load-order limit (254 full / 4096 light plugins): its records are not mapped".into(),
-            ));
+            let why = "past the load-order limit (254 full / 4096 light plugins): its records are not mapped";
+            store.add_missing(MissingKind::Plugin, &r.name, why)?;
+            st.problems.push((r.name.clone(), why.into()));
             continue;
         };
         for (idx, m) in r.masters.iter().enumerate() {
             match index.get(&m.to_ascii_lowercase()) {
                 Some(&j) => match pre[j] {
                     Some((b, k)) => map.push([r.id, idx as i64, i64::from(b), i64::from(k)]),
-                    None => st.problems.push((
-                        r.name.clone(),
-                        format!("master {m} is past the load-order limit"),
-                    )),
+                    None => {
+                        let of = format!("a master of {}, past the load-order limit", r.name);
+                        store.add_missing(MissingKind::Master, m, &of)?;
+                        st.problems.push((
+                            r.name.clone(),
+                            format!("master {m} is past the load-order limit"),
+                        ));
+                    }
                 },
-                None => st
-                    .problems
-                    .push((r.name.clone(), format!("missing master {m}"))),
+                None => {
+                    store.add_missing(
+                        MissingKind::Master,
+                        m,
+                        &format!("a master of {}", r.name),
+                    )?;
+                    st.problems
+                        .push((r.name.clone(), format!("missing master {m}")));
+                }
             }
         }
         map.push([

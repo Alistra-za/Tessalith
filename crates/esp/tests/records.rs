@@ -228,23 +228,14 @@ fn unlisted_subrecords_and_orphan_lists_are_skipped() {
     assert!(r.payload.models.is_empty() && r.payload.txst.is_none());
 }
 
-/// Note GJ7: types whose only facts fed the dropped reference tables (LTEX, NPC_, EFSH, FLST) are not read at all.
+/// Note GJ7: a type whose only facts fed the dropped reference tables (FLST) is not read at all.
 #[test]
 fn reference_only_record_types_are_skipped() {
-    for sig in [b"LTEX", b"NPC_", b"EFSH", b"FLST"] {
-        let f = parse(
-            "x.esp",
-            &plugin(
-                0,
-                &[],
-                &[top(sig, &[rec(sig, 1, &[edid("X"), form(b"TNAM", 0xABC)])])],
-            ),
-        );
-        assert!(f.errors.is_empty(), "{:?}", f.errors);
-        assert!(f.records.is_empty(), "{}", String::from_utf8_lossy(sig));
-    }
+    let flst = rec(b"FLST", 1, &[edid("X"), form(b"TNAM", 0xABC)]);
+    let f = parse("x.esp", &plugin(0, &[], &[top(b"FLST", &[flst])]));
+    assert!(f.errors.is_empty(), "{:?}", f.errors);
+    assert!(f.records.is_empty());
 }
-
 #[test]
 fn head_part_model_is_read_and_tri_parts_are_not() {
     let h = one(
@@ -268,7 +259,7 @@ fn head_part_model_is_read_and_tri_parts_are_not() {
 }
 
 #[test]
-fn race_models_are_read_and_dds_paths_are_not() {
+fn race_dds_paths_are_record_textures_and_not_models() {
     let r = one(
         b"RACE",
         rec(
@@ -308,9 +299,28 @@ fn race_models_are_read_and_dds_paths_are_not() {
             "meshes/actors/character/character assets/head.nif"
         ]
     );
+    let textures: Vec<_> = r
+        .payload
+        .textures
+        .iter()
+        .map(|(sub, path)| (sub, path.as_str()))
+        .collect();
+    assert_eq!(
+        textures,
+        [
+            (
+                b"MODL",
+                "textures/actors/character/character assets/malebody.dds"
+            ),
+            (
+                b"TINT",
+                "textures/actors/character/character assets/tintmasks/cheek.dds"
+            ),
+        ]
+    );
 }
 
-/// WTHR is read for its aurora model only (Note GJ7: the cloud-layer textures are not read).
+/// A cloud layer is a texture, not a model.
 #[test]
 fn weather_aurora_model_is_read() {
     let subs = [
@@ -484,4 +494,140 @@ fn mato_data_flags_are_read_when_present() {
     assert_eq!(r.payload.mato_flags, None);
     let r = one(b"MATO", rec(b"MATO", 0x0100_0A03, &[edid("NoData")]));
     assert_eq!(r.payload.mato_flags, None);
+}
+
+/// NB-28 review I3: the deletion flag leaves a record that wins and says nothing.
+#[test]
+fn a_deleted_record_has_no_content() {
+    let subs = [
+        edid("Gone"),
+        sub(b"TX00", &zstr("a.dds")),
+        sub(b"MODL", &zstr("a.nif")),
+    ];
+    let r = one(b"TXST", rec_raw(b"TXST", 7, 0x20, &subs.concat()));
+    assert_eq!((r.local_formid, r.edid), (7, None));
+    assert_eq!(
+        r.payload,
+        esp::Payload {
+            deleted: true,
+            ..Default::default()
+        }
+    );
+}
+
+/// NB-28 review I7: a MATO string is what its length prefix delimits.
+#[test]
+fn a_mato_string_is_read_by_its_length() {
+    let prop = |s: &[u8]| {
+        let mut d = 9u32.to_le_bytes().to_vec();
+        d.extend((s.len() as u32).to_le_bytes());
+        d.extend(s);
+        sub(b"DNAM", &d)
+    };
+    let mut cut = prop(b"textures\\cut.dds.more");
+    // The declared length now runs past the data.
+    cut.truncate(cut.len() - 5);
+    cut[4] = (cut.len() - 6) as u8;
+    let r = one(
+        b"MATO",
+        rec(
+            b"MATO",
+            1,
+            &[
+                prop(b"textures\\a.dds.backup"),
+                prop(b"textures\\b.dds.v2.dds"),
+                prop(b"textures\\c.dds\0"),
+                cut,
+            ],
+        ),
+    );
+    let got: Vec<_> = r.payload.textures.iter().map(|t| t.1.as_str()).collect();
+    assert_eq!(got, ["textures/b.dds.v2.dds", "textures/c.dds"]);
+}
+
+/// NB-28 review I14: a fixed-width field of another width is an error and counts as absent.
+#[test]
+fn a_fixed_width_field_of_another_width_is_an_error() {
+    for (kind, field) in [
+        (b"HDPT", b"TNAM"),
+        (b"HDPT", b"PNAM"),
+        (b"LTEX", b"TNAM"),
+        (b"NPC_", b"FTST"),
+        (b"ARMA", b"NAM0"),
+        (b"ARMA", b"NAM1"),
+    ] {
+        for width in [3usize, 5] {
+            let subs = [edid("Kept"), sub(field, &[1, 0, 0, 0, 0][..width])];
+            let p = plugin(0, &[], &[top(kind, &[rec(kind, 9, &subs)])]);
+            let f = esp::parse("a.esp", &p);
+            let r = &f.records[0];
+            assert_eq!(r.edid.as_deref(), Some("Kept"));
+            assert_eq!(
+                (
+                    &r.payload.links[..],
+                    r.payload.part_type,
+                    r.payload.skin_txst
+                ),
+                (&[][..], None, [0, 0])
+            );
+            let named = format!(
+                "{} 00000009: {} is {width} bytes, not 4",
+                String::from_utf8_lossy(kind),
+                String::from_utf8_lossy(field)
+            );
+            assert!(
+                f.errors.len() == 1 && f.errors[0].contains(&named),
+                "{:?}",
+                f.errors
+            );
+        }
+    }
+}
+
+/// NB-28 review 2 G: the header alone says a record is deleted.
+#[test]
+fn a_deleted_record_with_a_damaged_body_is_still_deleted() {
+    let p = plugin(
+        0,
+        &[],
+        &[top(
+            b"TXST",
+            &[rec_raw(b"TXST", 7, 0x0004_0020, b"\x10\0\0\0junk")],
+        )],
+    );
+    let f = parse("a.esp", &p);
+    assert_eq!(f.errors, Vec::<String>::new());
+    assert_eq!(f.records.len(), 1);
+    assert!(f.records[0].payload.deleted);
+}
+
+/// NB-28 review 2 J: swaps of a model that is left out belong to no model.
+#[test]
+fn swaps_after_a_lod_model_do_not_go_to_the_model_before() {
+    let dmdl = |p: &str| sub(b"DMDL", &zstr(p));
+    let dmds = |n: &str| sub(b"DMDS", &alt(&[(n, 9, 0)]));
+    let r = one(
+        b"ACTI",
+        rec(
+            b"ACTI",
+            1,
+            &[
+                dmdl("a.nif"),
+                dmdl("lod\\b.nif"),
+                dmds("Lod"),
+                dmdl("c.nif"),
+                dmds("C"),
+            ],
+        ),
+    );
+    let got: Vec<_> = r
+        .payload
+        .models
+        .iter()
+        .map(|m| {
+            let swaps: Vec<_> = m.alt.iter().map(|a| a.shape_name.as_str()).collect();
+            (m.path.as_str(), swaps)
+        })
+        .collect();
+    assert_eq!(got, [("meshes/a.nif", vec![]), ("meshes/c.nif", vec!["C"])]);
 }

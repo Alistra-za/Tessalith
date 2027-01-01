@@ -1,8 +1,10 @@
-//! Spec §2 "Results must not change": a fixture modlist scanned cold, then warm, dumps every schema-4 table (ids
+//! Spec §2 "Results must not change": a fixture modlist scanned cold, then warm, dumps every scan table (ids
 //! replaced by natural keys, mtimes by presence) identical to `fixtures/scan_dump.txt`, written once on the baseline
 //! code (nif/main 9cb9954) with `SDC_BLESS=1`.
 #[path = "../../esp/tests/common/mod.rs"]
 mod b;
+#[path = "../../nif/tests/builder/mod.rs"]
+mod builder;
 mod common;
 use b::{alt, edid, form, plugin, rec, sub, top, zstr};
 use common::{bsa, instance_fixture, put};
@@ -20,6 +22,20 @@ fn nif() -> Vec<u8> {
         "/../nif/tests/fixtures/TestNifFile_Skinned_SE.nif"
     ))
     .unwrap()
+}
+
+/// A sky shader alone: a texture the mesh names outside every texture set.
+fn sky_nif() -> Vec<u8> {
+    let mut n = builder::Nif::new(100);
+    let body = builder::scenes::net(-1)
+        .u32(0)
+        .u32(0)
+        .fs(&[0.0, 0.0, 1.0, 1.0]);
+    n.block(
+        "BSSkyShaderProperty",
+        body.sized("textures\\sky\\s.dds").u32(0).0,
+    );
+    n.bytes()
 }
 
 fn fixture_nif(name: &str) -> Vec<u8> {
@@ -78,6 +94,7 @@ fn fixture() -> tempfile::TempDir {
         "mods/B/meshes/le.nif",
         &fixture_nif("TestNifFile_Animated_LE.nif"),
     );
+    put(r, "mods/B/meshes/sky.nif", &sky_nif());
     put(r, "mods/PGP/meshes/x.nif", &n);
     put(r, "mods/PGP/PGPatcher.esp", b"e");
     put(
@@ -123,13 +140,21 @@ fn fixture() -> tempfile::TempDir {
                     )],
                 ),
                 top(
+                    b"HDPT",
+                    &[rec(
+                        b"HDPT",
+                        0x803,
+                        &[edid("AHair"), sub(b"PNAM", &3u32.to_le_bytes())],
+                    )],
+                ),
+                top(
                     b"LTEX",
                     &[rec(b"LTEX", 0x802, &[edid("ALtex"), form(b"TNAM", 0x800)])],
                 ),
             ],
         ),
     );
-    // Bar overrides Foo's TXST (master index 0); its EFSH (and Baz's, a light plugin) is a type the parser skips (Note GJ7).
+    // Bar overrides Foo's TXST (master index 0); its EFSH (and Baz's, a light plugin) has no model and is read for its textures (Note QK).
     put(
         r,
         "mods/B/Bar.esp",
@@ -194,7 +219,7 @@ fn texset_cte() -> String {
     )
 }
 
-/// Every schema-4 table, ids replaced by natural keys, as sorted `table|col|col…` lines.
+/// Every scan table, ids replaced by natural keys, as sorted `table|col|col…` lines.
 fn dump(s: &Store, root: &std::path::Path) -> String {
     let ts = texset_cte();
     let copy = |k: &str| {
@@ -214,11 +239,16 @@ fn dump(s: &Store, root: &std::path::Path) -> String {
         ("nif_winner_src", format!("SELECT p.p, cp.p, co.root FROM nif_winner_src w JOIN path p ON p.id = w.path_id {}", copy("w.copy_id"))),
         ("tex_winner", "SELECT p.p, o.root, w.n_copies FROM tex_winner w JOIN path p ON p.id = w.path_id JOIN origin o ON o.id = w.origin_id".into()),
         ("plugin", "SELECT name, path, size, lo_index, light, flags, masters_json, error_text FROM plugin".into()),
-        ("rec", "SELECT pl.name, r.local, r.formid, r.sig, r.edid, r.owner_ok, r.txst_flags, r.decal FROM rec r JOIN plugin pl ON pl.id = r.plugin_id".into()),
+        ("rec", "SELECT pl.name, r.local, r.formid, r.sig, r.edid, r.owner_ok, r.txst_flags, r.decal, r.part_type, r.deleted FROM rec r JOIN plugin pl ON pl.id = r.plugin_id".into()),
         ("rec_winner", "SELECT w.formid, pl.name, w.n_overrides FROM rec_winner w JOIN plugin pl ON pl.id = w.plugin_id".into()),
         ("txst_slot", "SELECT pl.name, t.local, t.formid, t.slot, p.p FROM txst_slot t JOIN plugin pl ON pl.id = t.plugin_id JOIN path p ON p.id = t.path_id".into()),
-        ("model_ref", "SELECT pl.name, m.local, m.formid, m.slot, p.p FROM model_ref m JOIN plugin pl ON pl.id = m.plugin_id JOIN path p ON p.id = m.path_id".into()),
-        ("alt_tex", "SELECT pl.name, a.local, a.formid, a.model_slot, a.shape_name, a.txst_formid, a.txst_local, a.idx FROM alt_tex a JOIN plugin pl ON pl.id = a.plugin_id".into()),
+        ("model_ref", "SELECT pl.name, m.local, m.formid, m.slot, m.occ, p.p FROM model_ref m JOIN plugin pl ON pl.id = m.plugin_id JOIN path p ON p.id = m.path_id".into()),
+        ("alt_tex", "SELECT pl.name, a.local, a.formid, a.model_slot, a.shape_name, a.txst_formid, a.txst_local, a.idx, a.occ FROM alt_tex a JOIN plugin pl ON pl.id = a.plugin_id".into()),
+        ("mesh_tex", format!("SELECT cp.p, co.root, m.block, m.kind, p.p FROM mesh_tex m JOIN path p ON p.id = m.path_id {}", copy("m.copy_id"))),
+        ("rec_tex", "SELECT pl.name, t.local, t.formid, t.sub, p.p FROM rec_tex t JOIN plugin pl ON pl.id = t.plugin_id JOIN path p ON p.id = t.path_id".into()),
+        ("rec_ref", "SELECT pl.name, t.local, t.formid, t.sub, t.to_local, t.to_formid FROM rec_ref t JOIN plugin pl ON pl.id = t.plugin_id".into()),
+        ("scan_state", "SELECT state FROM scan_state".into()),
+        ("scan_gap", "SELECT kind, name, detail FROM scan_gap".into()),
     ];
     let roots = [
         root.display().to_string(),

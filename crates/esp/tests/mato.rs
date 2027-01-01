@@ -345,3 +345,18 @@ fn a_good_data_then_a_short_data_gives_none_like_the_scan() {
     assert_eq!(f.records[0].edid.as_deref(), Some("Snow"));
     assert_eq!(f.records[0].payload.mato_flags, None);
 }
+
+/// NB-28 review 2 H: a deleted material object is not one, whatever it keeps.
+#[test]
+fn a_deleted_mato_is_passed_over() {
+    let body = [edid("SnowMaterialObject1P"), sub(b"DATA", &data48())].concat();
+    let dead = rec_raw(b"MATO", 0x800, 0x20, &body);
+    let damaged = rec_raw(b"MATO", 0x801, FLAG_COMPRESSED | 0x20, b"junk");
+    let read = |records: &[Vec<u8>]| {
+        let p = plugin(0, &[], &[top(b"MATO", records)]);
+        mato_data(&p, "SnowMaterialObject1P")
+    };
+    assert_eq!(read(&[dead.clone(), damaged.clone()]), None);
+    let live = read(&[snow()]).unwrap();
+    assert_eq!(read(&[dead, damaged, snow()]), Some(live));
+}

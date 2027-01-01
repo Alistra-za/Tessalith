@@ -158,7 +158,7 @@ fn txst_users_and_mesh_overrides() {
         shape_name: "Shape0".into(),
         txst_formid: DIRT,
         txst_edid: Some("DirtTXST".into()),
-        index: 0,
+        index: Some(0),
     };
     let uses = s.plugin_uses_of_mesh("meshes/x.nif").unwrap();
     assert_eq!(uses.len(), 1);
@@ -187,11 +187,10 @@ fn txst_textures_are_the_winning_copys_in_nif_slot_order() {
     assert_eq!(s.txst_textures(0x1234).unwrap(), None);
 }
 
-/// Note GO4: an ARMA's skin textures are swaps marked SKIN_TEXTURE, NAM1 on the female models (MOD3), NAM0 on the
+/// Note GO4: an ARMA's skin textures are swaps without a 3D index, NAM1 on the female models (MOD3), NAM0 on the
 /// male ones (MOD2), next to its alternate textures.
 #[test]
 fn arma_skin_textures_are_skin_swaps_of_their_sexs_models() {
-    use modscan::plugin_store::SKIN_TEXTURE;
     let d = instance_fixture("+A\n");
     let r = d.path();
     let txst = |id: u32, e: &str| rec(b"TXST", id, &[edid(e), sub(b"TX00", &zstr("a.dds"))]);
@@ -228,16 +227,16 @@ fn arma_skin_textures_are_skin_swaps_of_their_sexs_models() {
         shape_name: String::new(),
         txst_formid: DIRT,
         txst_edid: Some("DirtTXST".into()),
-        index: SKIN_TEXTURE,
+        index: None,
     };
     assert_eq!(f[0].swaps[0], skin, "the skin texture sorts first");
     assert!(f[0].swaps[0].is_skin());
-    assert_eq!(f[0].swaps[1].index, 0, "MO3S kept");
+    assert_eq!(f[0].swaps[1].index, Some(0), "MO3S kept");
     let m = s.plugin_uses_of_mesh("meshes/m.nif").unwrap();
     assert_eq!(m[0].swaps.len(), 1);
     assert_eq!(
         (m[0].swaps[0].txst_formid, m[0].swaps[0].index),
-        (GHOST, SKIN_TEXTURE)
+        (GHOST, None)
     );
 }
 

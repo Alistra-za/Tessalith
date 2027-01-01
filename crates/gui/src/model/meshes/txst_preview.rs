@@ -32,7 +32,8 @@ impl MeshesModel {
                 let hit = match s.is_skin() {
                     true => skin_shape,
                     false => {
-                        shape.index3d.is_some() && u32::try_from(s.index).ok() == shape.index3d
+                        shape.index3d.is_some()
+                            && s.index.and_then(|i| u32::try_from(i).ok()) == shape.index3d
                     }
                 };
                 if s.txst_formid == 0 || !hit {

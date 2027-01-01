@@ -1716,15 +1716,13 @@ fn plugin_overrides(ui: &mut egui::Ui, m: &MeshesModel) {
                                     let miss = "No Skin Tint shape in this NIF".to_string();
                                     (format!("{field} → {target}"), hit, miss)
                                 } else {
-                                    let hit = u32::try_from(s.index).is_ok_and(|i| {
+                                    // Only a skin texture has none.
+                                    let index = s.index.unwrap_or_default();
+                                    let hit = u32::try_from(index).is_ok_and(|i| {
                                         m.shapes.iter().any(|v| v.index3d == Some(i))
                                     });
-                                    let miss = format!("No shape #{} in this NIF", s.index);
-                                    (
-                                        format!("#{} {} → {target}", s.index, s.shape_name),
-                                        hit,
-                                        miss,
-                                    )
+                                    let miss = format!("No shape #{index} in this NIF");
+                                    (format!("#{index} {} → {target}", s.shape_name), hit, miss)
                                 };
                                 ui.label(line);
                                 // No shapes read (a NIF that failed to read): nothing to judge against.

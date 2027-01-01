@@ -1,6 +1,7 @@
 //! Scan orchestrator (plan 02 §2/§6, 05 §5): walk origins, parse NIFs, store shapes, resolve game and source
 //! winners, link PGPatcher-derived copies to their sources.
-use crate::archives::{active_bsas, ActiveBsa};
+use crate::archives::{active_bsas, ActiveBsa, ActivePlugin};
+use crate::facts::MissingKind;
 use crate::mo2::{loose_origins, Instance, LooseOrigin, OriginKind};
 use crate::pgp::{self, Diff, Signature};
 use crate::resolve::{winner_indices, Copy, OriginRef};
@@ -183,6 +184,27 @@ mod corrupt_tests {
     }
 }
 
+/// (name in the load order, note) per plugin of the left-out folder that the profile has active.
+fn left_out_plugins(dir: &std::path::Path, order: &[ActivePlugin]) -> Vec<(String, String)> {
+    let folder = LooseOrigin {
+        kind: OriginKind::Mod,
+        name: String::new(),
+        root: dir.to_path_buf(),
+        priority: 0,
+    };
+    let there = crate::plugins::plugin_files(&[folder]);
+    order
+        .iter()
+        .filter_map(|p| there.get(&p.name).map(|(_, name)| (p, name)))
+        .map(|(p, name)| {
+            let dir = dir.display();
+            let note =
+                format!("{name} is active in the profile, but {dir} is left out of this scan");
+            (p.name.clone(), note)
+        })
+        .collect()
+}
+
 /// The scan itself; `run` adds `Store::end_scan` on every outcome.
 fn scan_body(
     src: &Source,
@@ -199,14 +221,32 @@ fn scan_body(
     let mut t = Instant::now();
     let not_started = |e| ScanError::NotStarted(Box::new(e));
 
+    let mut left_out = vec![];
+    // Listed mods whose folder can't be looked at (a folder that is not there is MO2's business).
+    let mut unlisted = vec![];
+
     // 2. Origins.
     // The load order is read here alone, so archives and records can't come from two.
     let (loose, bsas, order) = match src {
         Source::Mo2(inst) => {
             let (l, missing) = loose_origins(inst).map_err(not_started)?;
+            for name in &missing {
+                let path = inst.mods.join(name);
+                if let Err(e) = std::fs::metadata(&path) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        unlisted.push((path.display().to_string(), e.to_string()));
+                    }
+                }
+            }
             report.missing_mods = missing;
             let (b, notes, order) = active_bsas(inst, &l).map_err(|e| not_started(e.into()))?;
             report.notes = notes;
+            if let Some(dir) = &inst.leave_out {
+                for (name, note) in left_out_plugins(dir, &order) {
+                    left_out.push(name);
+                    report.notes.push(note);
+                }
+            }
             (l, b, order)
         }
         // An unplugged drive must not read as an empty folder, which would drop its cached rows.
@@ -312,6 +352,17 @@ fn scan_body(
         progress,
     )?;
     report.phase_ms.push(("walk", lap(&mut t)));
+    // So far the problems are what the walk could not open.
+    for (path, error) in unlisted.iter().chain(&report.problems) {
+        let archive = failed_bsas
+            .iter()
+            .any(|&i| bsas[i].path.display().to_string() == *path);
+        let kind = match archive {
+            true => MissingKind::Archive,
+            false => MissingKind::Folder,
+        };
+        store.add_missing(kind, path, error)?;
+    }
     // A BSA that failed to open (locked, being redeployed) is not enabled, so delete_unseen keeps its cached rows.
     let enable_bsa_ids: Vec<i64> = bsa_ids
         .iter()
@@ -556,6 +607,10 @@ fn scan_body(
         Source::Mo2(_) => {
             match crate::plugins::scan_plugins(&order, &loose, store, cancel, progress) {
                 Ok(p) => {
+                    for name in &left_out {
+                        store.forget_missing_plugin(name)?;
+                    }
+                    store.finish_scan(false)?;
                     report.phase_ms.push(("plugins", p.ms));
                     report.plugins = Some(p);
                 }
@@ -568,7 +623,7 @@ fn scan_body(
                 }
             }
         }
-        Source::Folder(_) => {}
+        Source::Folder(_) => store.finish_scan(true)?,
     }
     Ok(report)
 }

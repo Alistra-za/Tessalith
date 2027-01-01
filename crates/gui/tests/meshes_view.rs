@@ -2314,7 +2314,7 @@ fn plugin_overrides_list_records_and_shape_swaps() {
             shape_name: "Shape0".into(),
             txst_formid: 0xABC,
             txst_edid: Some("DirtTXST".into()),
-            index: 0,
+            index: Some(0),
         }],
     }];
     let mut h = harness(m);
@@ -2342,7 +2342,7 @@ fn an_unresolved_swap_target_is_labelled() {
             shape_name: "Shape0".into(),
             txst_formid: 0,
             txst_edid: None,
-            index: 0,
+            index: Some(0),
         }],
     }];
     let mut h = harness(m);
@@ -2521,7 +2521,7 @@ fn long_override_labels_wrap_inside_the_column() {
             shape_name: "S".repeat(600),
             txst_formid: 2,
             txst_edid: Some("T".into()),
-            index: 0,
+            index: Some(0),
         }],
     }];
     let mut h = harness(m);

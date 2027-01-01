@@ -500,13 +500,21 @@ fn collect(a: DilateArgs) -> Result<(i32, Vec<NotWritten>), EngineError> {
     Ok(batch.finish())
 }
 
+pub enum Report {
+    Line(String),
+    Kept(NotWritten),
+    Conflict(String, Option<NotWritten>),
+}
+
+pub type EditResult = Result<Report, (i32, String)>;
+
 /// The run's input protection and output claims. Pixel buffers live for one edit.
 pub struct Batch {
     overwrite: bool,
     inputs: HashSet<PathBuf>,
     unread: Option<PathBuf>,
     reported: HashSet<String>,
-    claims: Claims,
+    claims: std::sync::Mutex<Claims>,
     kept: Vec<NotWritten>,
     code: i32,
 }
@@ -576,7 +584,7 @@ impl Batch {
             inputs,
             unread,
             reported: HashSet::new(),
-            claims: Claims::default(),
+            claims: std::sync::Mutex::default(),
             kept: vec![],
             code,
         }
@@ -595,28 +603,43 @@ impl Batch {
         dest: &Path,
         edit: impl FnOnce() -> Result<Edit, (i32, String)>,
     ) {
-        if let Err((code, message)) = self.try_one(src, dest, edit) {
-            self.error(code, message);
+        let result = self.try_one(src, dest, edit);
+        self.report(result);
+    }
+
+    pub fn report(&mut self, result: EditResult) {
+        match result {
+            Ok(Report::Line(line)) => out!("{line}"),
+            Ok(Report::Kept(nw)) => {
+                self.kept.push(nw);
+                self.code = self.code.max(1);
+            }
+            Ok(Report::Conflict(message, row)) => {
+                err!("{message}");
+                self.kept.extend(row);
+                self.code = self.code.max(1);
+            }
+            Err((code, message)) => self.error(code, message),
         }
     }
 
-    fn try_one(
-        &mut self,
+    /// Concurrent calls must have disjoint destinations. Record claims at
+    /// publication, while the file identity still belongs to this write.
+    pub fn try_one(
+        &self,
         src: &Path,
         dest: &Path,
         edit: impl FnOnce() -> Result<Edit, (i32, String)>,
-    ) -> Result<(), (i32, String)> {
+    ) -> EditResult {
         // Before the claims, which would list the folder as a file kept.
         folder_at(dest)?;
-        if self.claims.skip(src, dest, &mut self.kept) {
-            self.code = self.code.max(1);
-            return Ok(());
+        if let Some((message, row)) = self.claims.lock().unwrap().conflict(src, dest) {
+            return Ok(Report::Conflict(message, row));
         }
         let overwrite = self.overwrite;
         // Dilate needs neither the image nor its mask for a kept output (Note SF2).
         if let Some(nw) = kept_at(src, dest, overwrite, &self.inputs, self.unread.as_deref())? {
-            self.keep(src, nw);
-            return Ok(());
+            return Ok(self.keep(src, nw));
         }
         let first = publish::observe(dest);
         let line = match edit()? {
@@ -626,21 +649,18 @@ impl Batch {
                     write_output(dest, &bytes, overwrite, self.unread.is_some(), first)
                         .map_err(|e| (3, e))?
                 {
-                    self.keep(src, nw);
-                    return Ok(());
+                    return Ok(self.keep(src, nw));
                 }
                 line
             }
         };
-        self.claims.wrote(dest, src);
-        out!("{line}");
-        Ok(())
+        self.claims.lock().unwrap().wrote(dest, src);
+        Ok(Report::Line(line))
     }
 
-    fn keep(&mut self, src: &Path, nw: NotWritten) {
-        self.claims.kept(&nw.path, src, &nw);
-        self.kept.push(nw);
-        self.code = self.code.max(1);
+    fn keep(&self, src: &Path, nw: NotWritten) -> Report {
+        self.claims.lock().unwrap().kept(&nw.path, src, &nw);
+        Report::Kept(nw)
     }
 
     pub fn finish(self) -> (i32, Vec<NotWritten>) {
