@@ -299,7 +299,7 @@ mod tests {
     fn ini_lists_read_past_a_bom_and_an_ansi_byte() {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(
-            d.path().join("Skyrim.ini"),
+            d.path().join("skyrim.ini"),
             b"\xEF\xBB\xBF[Archive]\nsResourceArchiveList=A.bsa, B.bsa\n[Other]\nsName=Caf\xE9\n",
         )
         .unwrap();
