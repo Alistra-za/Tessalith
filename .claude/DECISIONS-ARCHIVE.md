@@ -4984,3 +4984,8 @@ ARCHIVED (wording before the edit; superseded in part by the current XC2 and XC3
 ARCHIVED (wording before the edit; superseded in part by the current XE6 and XE15, 2026-12-31)
 - **XE6** Replace a forbidden preset or automatic format by the profile's final alpha policy, using the opaque arm for `remove` and the alpha arm otherwise. Do this before BC3 colour storage (NH5). Skip automatic BC5 for a PBR normal where the target excludes it. Check both the request after replacement and the stored format. Report `FMT-TARGET-REPLACED` once per pair among the final jobs. Keep that pair on the job for the notice. Only the resulting settings enter the profile hash.
 - **XE15** Open the set of target strings in configs, command settings, status and batch events. Protocol 3 keeps a program that knows only two targets from serving those requests. Keep result schema 1 and event schema 2. Include the installed id in reports and the name for display. A profile still records only the base. Standalone validation, preset display and the marker read the working directory's project and the user config. Archive packing copies existing bytes.
+
+## Note QF - Hair and cloth in motion in the Meshes view (builder, 2026-12-30)
+
+ARCHIVED (wording before the edit; superseded in part by Note QJ, 2026-12-31)
+- **QF7 Not there:** the body and other worn meshes (told by a note when the physics file names them), clips, physics during Edit, changing or saving values, `defaultBBPs.xml`, patterns in an archive. A file made to do harm can end the program: a physics file nested thousands deep, a skeleton whose nodes form a ring of 260 or more, two touching shapes with tens of thousands of bones, `<repeat>` in `<repeat>` by the thousand.

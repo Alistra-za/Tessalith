@@ -57,7 +57,9 @@ fn plain(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out += &rest[..at];
         rest = &rest[at..];
-        let known = rest.find(';').and_then(|end| {
+        // Not to the next `;`, however far: no name has a `&` in it.
+        let end = rest[1..].find(['&', ';']).map(|n| n + 1);
+        let known = end.filter(|n| rest.as_bytes()[*n] == b';').and_then(|end| {
             let c = match &rest[1..end] {
                 "lt" => '<',
                 "gt" => '>',

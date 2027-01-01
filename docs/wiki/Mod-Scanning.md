@@ -75,6 +75,42 @@ A Face Tint or Skin Tint shape also has an **Advanced Skin preview** card, for t
 
 On such a shape the 3D view takes Community Shaders' skin detail map, `Shaders\Skin\skin_detail_n.dds`, from your installed copy (the winning mod's, or the game's `Data`) unless the `.csskin.json` names its own. Without one it draws no detail. <!-- D:OT1 -->
 
+### Hair and cloth in motion
+
+To see how SMP hair or cloth swings before you start the game:
+
+1. Select the mesh. Skyrim LE meshes and a mesh open in **Edit** have no physics.
+2. Press **Physics** under the 3D view. It reads the files and holds the mesh still.
+3. Pick the **Actor** whose skeleton wears it, which a mesh doesn't say. Changing it later reads everything again and holds still.
+4. Press **Play**. Pick a **Motion** (the actor stands for a second first) and a **Wind**. <!-- D:QF5,QF6 -->
+
+It needs a processor with AVX2 and FMA, as the physics plugin's own build does; without them the button is off. <!-- D:QF3 -->
+
+It runs Faster HDT-SMP's own joints and collision. It takes the load order from your last scan and reads the files when you open **Physics**: the physics file that the mesh's root node names, and the actor's `skeleton_female.nif` and `.hkx` (or `skeleton.nif` and `.hkx`). **Change…** picks another file. <!-- D:QF2,QF5 -->
+
+What it leaves out:
+
+- A separate body and other worn meshes, so hair and cloth fall through them. A shape that the mesh itself brings collides when the physics file names it.
+- Game animations: the five motions are its own.
+- Changing or saving physics values.
+- `defaultBBPs.xml` and pattern files inside a BSA: it reads loose patterns only. <!-- D:QF7 -->
+
+When it can't go on, the panel says why in one line.
+
+| Message | What to do |
+|---|---|
+| This mesh names no physics file. Choose one. | Press **Change…** beside **Physics file**. |
+| … isn't found. Choose the file. | The preview couldn't find or open it in your load order, nor in the mesh's own mod or archive. Press **Change…**. |
+| This physics hangs on no bone of the actor. / This mesh has none of the actor's bones. | Check the **Actor**, the skeleton and the physics file. |
+| … is nowhere after N s: the physics blew up | The simulation gave a bone no valid position or rotation. Try the mesh's physics values in game before you trust them. |
+| …: it is larger than…, nested more than…, makes more than… | The file or mesh is over a limit of the preview. <!-- D:QJ1 --> |
+| … gets a value that is no number or too large | Fix that bone, joint or shape in the physics file. <!-- D:QJ2 --> |
+| …: the node … has no size or no place | Fix that node, or one above it, in the file that the message names. For a skeleton you can also pick another one. |
+| …: its nodes form a ring | The skeleton is broken: a node is its own ancestor. |
+| …: the physics stopped: … | Open **Physics** again. If it comes back, report it with the whole line. |
+
+Lines without an error are notes: what the file asks for that isn't done here, or what the plugin would skip too.
+
 ## Scan errors
 
 | Message | Meaning |

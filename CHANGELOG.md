@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `sdc export` and `sdc status` now identify `--target` in errors, including for `cs` and `vanilla`. In `file_planned` events, `job.provenance.target` now reads `user` when you pass the flag.
+- Fixed: Several crashes and hangs in the Meshes physics preview when it read broken or unusually large files. The panel says when a file is over one of the preview's limits.
 - Fixed: After a mod scan fails, Meshes clears outdated plugin overrides and texture-set previews. If the scan cannot start, it keeps the previous results, unless the scan database was rebuilt.
 - Fixed: MO2 scans and `sdc nif --mo2` report an unreadable load-order file, game INI or profile `settings.ini`. Before, archives were left out without a word, so another file could win. Missing files are allowed. `SkyrimCustom.ini` can supply both archive lists without `Skyrim.ini`.
 - New: `sdc mip` can resize a DDS using its existing levels, add missing mips or rebuild the smaller levels in a copy that keeps the original format.

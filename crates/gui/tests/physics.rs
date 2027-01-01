@@ -918,3 +918,87 @@ fn a_failed_scan_leaves_an_unpicked_mesh_in_motion() {
     assert!(s.m.physics.as_ref().is_some_and(|p| p.ready()));
     assert!(matches!(s.m.v3.content(), Some(Content::Parsed { .. })));
 }
+
+/// A file that asks too much is refused in one line that names it, and the mesh stays as it was (Note QJ).
+#[test]
+fn a_refused_file_is_named_and_the_mesh_stays() {
+    let deep = "<a>".repeat(50_000) + &"</a>".repeat(50_000);
+    let deep = format!("<system>{deep}</system>");
+    let (s, tips) = Stand::open(|put| put("B", XML, Some(deep.as_bytes())));
+    let why = s.error();
+    assert!(
+        why.contains("strand.xml: ") && why.contains("deep"),
+        "{why}"
+    );
+    assert!(!why.contains('\n') && tips.is_empty(), "{why}");
+    assert!(matches!(s.m.v3.content(), Some(Content::Mesh(_))));
+}
+
+/// A skeleton far larger than any is not read.
+#[test]
+fn a_skeleton_that_is_too_large_is_not_read() {
+    let mut s = Stand::new(|_| {});
+    let skeleton = s.own("B", &format!("{FEMALE}.nif"));
+    let open = std::fs::OpenOptions::new().write(true).open(skeleton);
+    open.unwrap().set_len(65 << 20).unwrap();
+    s.frame(0.0);
+    s.m.open_physics();
+    s.settle();
+    let why = s.error();
+    assert!(
+        why.contains("skeleton_female.nif: it is larger than 64 MB"),
+        "{why}"
+    );
+}
+
+/// The view is seen from the bone that the joints hang on, which needs a size: the node above it has none here.
+#[test]
+fn a_node_without_a_size_to_see_from_is_told_and_the_mesh_stays() {
+    let mut n = Nif::new(100);
+    let [root, npc, above, head] = ["skeleton.nif", "NPC", "Above", HEAD].map(|s| n.string(s));
+    n.block("NiNode", placed(root, [0.0; 3], &[1]));
+    n.block("NiNode", placed(npc, [0.0; 3], &[2]));
+    n.block("NiNode", in_size(0.0, above, [0.0; 3], &[3]));
+    n.block("NiNode", placed(head, [0.0, 0.0, 50.0], &[]));
+    let flat = n.bytes();
+    let (s, tips) = Stand::open(|put| put("B", &format!("{FEMALE}.nif"), Some(&flat)));
+    let why = s.error();
+    assert!(
+        why.contains("has no size") && why.contains("skeleton"),
+        "{why}"
+    );
+    assert!(tips.is_empty());
+    assert!(matches!(s.m.v3.content(), Some(Content::Mesh(_))));
+}
+
+/// The same when it is the mesh that has the bone without a size.
+#[test]
+fn a_bone_of_the_mesh_without_a_size_is_told_and_the_mesh_stays() {
+    let mut flat = hair(true, HEAD);
+    let size = 1.5_f32.to_le_bytes();
+    let at: Vec<usize> = (0..flat.len() - 3)
+        .filter(|i| flat[*i..i + 4] == size)
+        .collect();
+    assert_eq!(at.len(), 1, "the head's size");
+    flat[at[0]..at[0] + 4].fill(0);
+    let (s, tips) = Stand::open(|put| put("A", "meshes/hair.nif", Some(&flat)));
+    let why = s.error();
+    assert!(
+        why.contains("hair.nif: the node") && why.contains("has no size"),
+        "{why}"
+    );
+    assert!(tips.is_empty());
+    assert!(matches!(s.m.v3.content(), Some(Content::Mesh(_))));
+}
+
+/// A name from the file can hold a line's end.
+#[test]
+fn an_error_stays_on_one_line() {
+    let xml = "<system><pattern name='bad&#10;name'/></system>";
+    let (s, _) = Stand::open(|put| put("B", XML, Some(xml.as_bytes())));
+    let why = s.error();
+    assert!(
+        why.contains("bad name") && !why.contains(['\r', '\n']),
+        "{why:?}"
+    );
+}
