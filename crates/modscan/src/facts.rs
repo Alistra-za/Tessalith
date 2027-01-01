@@ -178,6 +178,13 @@ const TXST_LINKS: &str = "SELECT a.to_formid, r.sig, a.sub, a.formid, r.edid, r.
      WHERE a.sub <> 'MODL' AND a.to_formid IS NOT NULL
      ORDER BY a.to_formid, r.sig, a.formid, a.sub";
 
+fn swaps_sql() -> String {
+    format!(
+        "SELECT a.shape_name, a.txst_formid, tr.edid, a.idx, a.plugin_id, a.local, a.model_slot FROM {SWAP_JOINS}
+         ORDER BY a.idx, a.shape_name"
+    )
+}
+
 fn formid(r: &rusqlite::Row, i: usize) -> rusqlite::Result<u32> {
     Ok(r.get::<_, i64>(i)? as u32)
 }
@@ -259,10 +266,7 @@ impl Store {
     /// unread ([`Store::plugins_unread`]), and after a folder scan.
     pub fn mesh_records(&self) -> Result<Vec<MeshRecord>, ScanError> {
         let mut swaps: HashMap<(i64, i64, u32), Vec<ShapeSwap>> = HashMap::new();
-        let mut st = self.conn.prepare(&format!(
-            "SELECT a.shape_name, a.txst_formid, tr.edid, a.idx, a.plugin_id, a.local, a.model_slot FROM {SWAP_JOINS}
-             ORDER BY a.idx, a.shape_name"
-        ))?;
+        let mut st = self.conn.prepare(&swaps_sql())?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let key = (r.get(4)?, r.get(5)?, formid(r, 6)?);
@@ -368,12 +372,14 @@ impl Store {
     #[cfg(feature = "test-hooks")]
     #[doc(hidden)]
     pub fn fact_query_plans(&self) -> Result<Vec<(&'static str, Vec<String>)>, ScanError> {
+        let swaps = swaps_sql();
         [
             ("texture_uses", TEXTURE_USES),
             ("mesh_textures", MESH_TEXTURES),
             ("mesh_records", MESH_RECORDS),
             ("record_textures", RECORD_TEXTURES),
             ("txst_links", TXST_LINKS),
+            ("swaps", &swaps),
         ]
         .into_iter()
         .map(|(name, sql)| {

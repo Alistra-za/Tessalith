@@ -538,7 +538,9 @@ fn the_whole_list_queries_look_nothing_up_by_scanning() {
         ("mesh_records", &["SCAN m", "SCAN a"]),
         ("record_textures", &["SCAN t"]),
         ("txst_links", &["SCAN a"]),
+        ("swaps", &["SCAN a"]),
     ];
+    assert_eq!(plans.len(), walked.len());
     for ((name, plan), (want, scans)) in plans.iter().zip(walked) {
         assert_eq!(*name, want);
         for line in plan.iter().filter(|l| l.starts_with("SCAN")) {
@@ -551,6 +553,9 @@ fn the_whole_list_queries_look_nothing_up_by_scanning() {
             !plan.iter().any(|l| l.contains("AUTOMATIC")),
             "{name}: {plan:#?}"
         );
+        // A search by plugin alone walks that plugin's every record.
+        let whole_plugin = plan.iter().any(|l| l.contains("(plugin_id=?)"));
+        assert!(!whole_plugin, "{name}: {plan:#?}");
     }
     assert!(
         !plans[0].1.iter().any(|l| l.contains("TEMP B-TREE")),

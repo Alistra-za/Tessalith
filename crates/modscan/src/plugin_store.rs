@@ -461,10 +461,11 @@ pub struct WinRec {
     pub mato_flags: Option<u32>,
 }
 
-/// `alt_tex a` with its TXST's winning copy (`tr`); select list per query.
+/// `alt_tex a` with its TXST's winning copy (`tr`); select list per query. The `+` keeps the planner on the FormID
+/// index: by plugin it would walk every record of the plugin for each row.
 pub(crate) const SWAP_JOINS: &str = "alt_tex a
      LEFT JOIN rec_winner tw ON tw.formid = a.txst_formid
-     LEFT JOIN rec tr ON tr.plugin_id = tw.plugin_id AND tr.formid = tw.formid AND tr.owner_ok = 1";
+     LEFT JOIN rec tr ON +tr.plugin_id = tw.plugin_id AND tr.formid = tw.formid AND tr.owner_ok = 1";
 
 pub(crate) fn swap_row(r: &rusqlite::Row, at: usize) -> rusqlite::Result<ShapeSwap> {
     Ok(ShapeSwap {
