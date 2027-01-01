@@ -28,14 +28,15 @@ pub struct LooseOrigin {
     pub priority: i32,
 }
 
+/// An MO2 folder setting. A missing or empty line is `default` under `base`.
 fn resolve(base: &Path, v: Option<String>, default: &str) -> PathBuf {
-    let v = v.unwrap_or_else(|| format!("%BASE_DIR%/{default}"));
-    let v = v.replace("%BASE_DIR%", &base.to_string_lossy());
-    let p = PathBuf::from(v);
-    if p.is_absolute() {
-        p
-    } else {
-        base.join(p)
+    let Some(v) = v.filter(|v| !v.is_empty()) else {
+        return base.join(default);
+    };
+    // With the variable the value starts at `base` already: a second join would double a relative one.
+    match v.contains("%BASE_DIR%") {
+        true => PathBuf::from(v.replace("%BASE_DIR%", &base.to_string_lossy())),
+        false => base.join(v),
     }
 }
 
@@ -127,6 +128,36 @@ pub fn loose_origins(inst: &Instance) -> Result<(Vec<LooseOrigin>, Vec<String>),
         priority: i32::MAX,
     });
     Ok((out, missing))
+}
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_directory_line_is_the_default_folder() {
+        assert_eq!(
+            resolve(Path::new("inst"), Some(String::new()), "profiles"),
+            Path::new("inst").join("profiles")
+        );
+    }
+
+    #[test]
+    fn a_relative_instance_is_joined_once() {
+        let want = Path::new("inst").join("mods");
+        assert_eq!(resolve(Path::new("inst"), None, "mods"), want);
+        let set = Some("%BASE_DIR%/mods".to_string());
+        assert_eq!(resolve(Path::new("inst"), set, "mods"), want);
+    }
+
+    #[test]
+    fn a_folder_without_the_variable_stays_under_the_instance() {
+        let set = Some("elsewhere".to_string());
+        assert_eq!(
+            resolve(Path::new("inst"), set, "mods"),
+            Path::new("inst").join("elsewhere")
+        );
+    }
 }
 
 /// MO2 launch detection (plan 02 §1.2): usvfs loaded in this process, or parent process is ModOrganizer.exe.
