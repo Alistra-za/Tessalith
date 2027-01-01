@@ -4,8 +4,7 @@ use crate::files::{dds_inputs, image_dest, stem_of};
 use crate::not_written::{print, OVERWRITE_HINT};
 use clap::{Args, Subcommand, ValueEnum};
 use engine::api::EngineError;
-use engine::dds::{read_dds_header, DdsFile};
-use engine::decode::decode_input_level_rgba;
+use engine::dds::read_dds_header;
 use engine::mip_edit::{self, Alpha, Content};
 use std::path::{Path, PathBuf};
 
@@ -70,6 +69,9 @@ pub struct Build {
     /// For cutout only. Alpha above this value passes (default 127).
     #[arg(long)]
     threshold: Option<u8>,
+    /// Compression search effort (fast, default or max).
+    #[arg(long, default_value = "max", value_parser = mip_edit::parse_effort)]
+    effort: engine::config::Effort,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -144,32 +146,6 @@ pub fn run(command: Mip) -> Result<i32, EngineError> {
     Ok(code)
 }
 
-// Whole block rows keep the decoder's edge clipping and bound the scratch space
-// even when add only needs the last few pixels of a large DDS.
-fn require_opaque(dds: &DdsFile, bytes: &[u8], level: usize) -> Result<(), String> {
-    if !engine::dds_report::carries_alpha(dds.format) {
-        return Ok(());
-    }
-    let (width, mut remaining, ref range) = dds.levels[level];
-    let data = &bytes[dds.payload_offset()..][range.clone()];
-    for rows in data.chunks(dds.format.level_size(width, 64)) {
-        let h = remaining.min(64);
-        let px = decode_input_level_rgba(dds.format, width, h, rows).map_err(|e| e.to_string())?;
-        if let Some(p) = px.iter().find(|p| p[3].is_nan() || p[3] < 1.0) {
-            let found = if p[3].is_nan() {
-                "NaN alpha"
-            } else {
-                "alpha below 255"
-            };
-            return Err(format!(
-                "level {level} has {found}. Choose --alpha opaque to discard alpha, --alpha blend for smooth transparency, --alpha cutout for holes or --alpha data for a mask or gloss"
-            ));
-        }
-        remaining -= h;
-    }
-    Ok(())
-}
-
 fn edit(
     command: &Mip,
     content: Option<Content>,
@@ -208,12 +184,25 @@ fn edit(
         out!("{}: {sizes}, {reason}", src.display());
         return Ok(());
     }
-    if content.is_none() && !matches!(command, Mip::Resize { .. }) {
-        require_opaque(&dds, &bytes, 0)?;
-        if matches!(command, Mip::Add(_)) && old > 1 {
-            require_opaque(&dds, &bytes, old - 1)?;
+    // XC3 asks before destination checks, including on a preview. Retain the
+    // first box so a successful check need not decode the same pixels again.
+    let prepared = match command {
+        Mip::Add(b) | Mip::Replace(b)
+            if content.is_none() && engine::dds_report::carries_alpha(dds.format) =>
+        {
+            let rebuild = matches!(command, Mip::Replace(_));
+            if files.dry_run {
+                mip_edit::check_opaque(&bytes, rebuild).map_err(|e| e.to_string())?;
+                None
+            } else {
+                Some(
+                    mip_edit::prepare_opaque(&bytes, rebuild, b.effort)
+                        .map_err(|e| e.to_string())?,
+                )
+            }
         }
-    }
+        _ => None,
+    };
     let name = match stem_of(src) {
         Ok(stem) => format!("{stem}.dds"),
         Err(e) => {
@@ -228,10 +217,14 @@ fn edit(
             return Ok(Edit::Preview(line));
         }
         let content = content.unwrap_or(Content::Colour(Alpha::Opaque));
-        let output = match command {
-            Mip::Resize { max, .. } => mip_edit::resize(&bytes, *max),
-            Mip::Add(_) => mip_edit::add(&bytes, content),
-            Mip::Replace(_) => mip_edit::replace(&bytes, content),
+        let output = if let Some(edit) = prepared {
+            edit.finish()
+        } else {
+            match command {
+                Mip::Resize { max, .. } => mip_edit::resize(&bytes, *max),
+                Mip::Add(b) => mip_edit::add(&bytes, content, b.effort),
+                Mip::Replace(b) => mip_edit::replace(&bytes, content, b.effort),
+            }
         }
         .map_err(|e| (1, format!("{}: {e}", src.display())))?;
         Ok(Edit::Write(output, line))

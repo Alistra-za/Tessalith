@@ -1,6 +1,7 @@
 //! Exercise the mip commands on generated DDS files.
 mod common;
 
+use engine::config::Effort;
 use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
 use engine::mip_edit::{add, replace, resize, Alpha, Content};
 use std::fs;
@@ -94,7 +95,7 @@ fn alpha_choice_is_per_file_even_in_a_preview() {
     assert!(!root.join("mips/a.dds").exists());
     assert_eq!(
         fs::read(root.join("mips/b_n.dds")).unwrap(),
-        add(&opaque, Content::Colour(Alpha::Opaque)).unwrap()
+        add(&opaque, Content::Colour(Alpha::Opaque), Effort::Max).unwrap()
     );
     let mut leaf = leaf;
     for px in leaf[148..].as_chunks_mut::<4>().0 {
@@ -108,7 +109,12 @@ fn alpha_choice_is_per_file_even_in_a_preview() {
     );
     assert_eq!(
         fs::read(root.join("mips/a.dds")).unwrap(),
-        replace(&leaf, Content::Colour(Alpha::Cutout { threshold: 127 })).unwrap()
+        replace(
+            &leaf,
+            Content::Colour(Alpha::Cutout { threshold: 127 }),
+            Effort::Max
+        )
+        .unwrap()
     );
     run(
         root,
@@ -130,7 +136,12 @@ fn alpha_choice_is_per_file_even_in_a_preview() {
     assert_ne!(changed, fs::read(root.join("mips/a.dds")).unwrap());
     assert_eq!(
         changed,
-        replace(&leaf, Content::Colour(Alpha::Cutout { threshold: 128 })).unwrap()
+        replace(
+            &leaf,
+            Content::Colour(Alpha::Cutout { threshold: 128 }),
+            Effort::Max
+        )
+        .unwrap()
     );
 }
 
@@ -224,7 +235,7 @@ fn add_checks_the_smallest_level_but_replace_discards_it() {
     run(root, &["replace", "fade.dds", "--kind", "colour"], 0);
     assert_eq!(
         fs::read(root.join("mips/fade.dds")).unwrap(),
-        replace(&src, Content::Colour(Alpha::Opaque)).unwrap()
+        replace(&src, Content::Colour(Alpha::Opaque), Effort::Max).unwrap()
     );
     run(
         root,
@@ -241,7 +252,7 @@ fn add_checks_the_smallest_level_but_replace_discards_it() {
     );
     assert_eq!(
         fs::read(root.join("mips/fade.dds")).unwrap(),
-        add(&src, Content::Colour(Alpha::Blend)).unwrap()
+        add(&src, Content::Colour(Alpha::Blend), Effort::Max).unwrap()
     );
 }
 
@@ -535,5 +546,46 @@ fn premultiplied_files_are_refused_without_stopping_the_batch() {
             );
             assert!(!out.join(format!("{tag}.dds")).exists());
         }
+    }
+}
+
+#[test]
+fn effort_reaches_both_build_commands_and_defaults_to_max() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let blocks = (0..4096).map(|i| (i * 37 + i / 17 * 11) as u8).collect();
+    let src = dds(64, 64, Format::Bc5, &[blocks]);
+    fs::write(root.join("normal.dds"), &src).unwrap();
+    let expected = |effort| add(&src, Content::Normal, effort).unwrap();
+    assert_ne!(expected(Effort::Fast), expected(Effort::Max));
+    for verb in ["add", "replace"] {
+        for (value, effort) in [
+            ("", Effort::Max),
+            ("fast", Effort::Fast),
+            ("default", Effort::Default),
+            ("max", Effort::Max),
+        ] {
+            let mut args = vec![verb, "normal.dds", "--kind", "normal", "--overwrite"];
+            if !value.is_empty() {
+                args.extend(["--effort", value]);
+            }
+            run(root, &args, 0);
+            assert_eq!(
+                fs::read(root.join("mips/normal.dds")).unwrap(),
+                expected(effort)
+            );
+        }
+        run(
+            root,
+            &[
+                verb,
+                "normal.dds",
+                "--kind",
+                "normal",
+                "--effort",
+                "ultrafast",
+            ],
+            2,
+        );
     }
 }

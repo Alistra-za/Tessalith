@@ -1,5 +1,6 @@
 #[path = "../../texcore/tests/support/mip.rs"]
 mod mip;
+use engine::config::Effort;
 use engine::mip_edit::{
     add, levels_to_add, replace, resize, Alpha::*, Content, Content::*, Refused,
 };
@@ -19,13 +20,22 @@ fn preview_and_refusals() {
     put(&mut array, 140, 2);
     array.extend_from_within(148..);
     for edit in [add, replace] {
-        assert!(matches!(edit(&array, Linear), Err(Refused::Array)));
-        let cube = fixture(P::R8, true, true, 8, 8, 2);
-        assert!(matches!(edit(&cube, Linear), Err(Refused::Cube)));
-        let single = fixture(P::R8, true, false, 1, 1, 1);
-        assert!(matches!(edit(&single, Linear), Err(Refused::NothingToDo)));
         assert!(matches!(
-            edit(&b[..b.len() - 1], Linear),
+            edit(&array, Linear, Effort::Max),
+            Err(Refused::Array)
+        ));
+        let cube = fixture(P::R8, true, true, 8, 8, 2);
+        assert!(matches!(
+            edit(&cube, Linear, Effort::Max),
+            Err(Refused::Cube)
+        ));
+        let single = fixture(P::R8, true, false, 1, 1, 1);
+        assert!(matches!(
+            edit(&single, Linear, Effort::Max),
+            Err(Refused::NothingToDo)
+        ));
+        assert!(matches!(
+            edit(&b[..b.len() - 1], Linear, Effort::Max),
             Err(Refused::Invalid(_))
         ));
     }
@@ -49,8 +59,8 @@ fn replace_keeps_level_zero_and_builds_from_it_in_every_encodable_layout() {
         }
         let top = fixture(p, dx, false, 9, 7, 1);
         let input = fixture(p, dx, false, 9, 7, 4);
-        let output = replace(&input, Linear).unwrap();
-        assert_eq!(output, add(&top, Linear).unwrap(), "{p:?}");
+        let output = replace(&input, Linear, Effort::Max).unwrap();
+        assert_eq!(output, add(&top, Linear, Effort::Max).unwrap(), "{p:?}");
         let offset = read_dds(&top).unwrap().payload_offset();
         assert_eq!(&top[offset..], &output[offset..top.len()], "{p:?}");
     }
@@ -70,14 +80,17 @@ fn fills_only_missing_levels_in_every_encodable_layout() {
             put(&mut prefix, 28, count as u32);
             put(&mut prefix, 108, 0x401008);
             b.extend_from_slice(b"not pixels");
-            let out = add(&b, Linear).unwrap();
+            let out = add(&b, Linear, Effort::Max).unwrap();
             assert_eq!(&out[..prefix.len()], prefix);
             let f = read_dds(&out).unwrap();
             assert_eq!(f.format, p);
             assert_eq!(f.levels.len(), count);
             let (x, y, last) = f.levels.last().unwrap();
             assert_eq!((*x, *y, last.end), (1, 1, f.data.len()), "{p:?}");
-            assert!(matches!(add(&out, Linear), Err(Refused::NothingToDo)));
+            assert!(matches!(
+                add(&out, Linear, Effort::Max),
+                Err(Refused::NothingToDo)
+            ));
         }
     }
 }
@@ -95,7 +108,7 @@ fn checkerboard_respects_content_regardless_of_tag() {
             px.copy_from_slice(&[v, v, v, 255]);
         }
         for (content, grey) in [(Colour(Opaque), 188), (Linear, 128)] {
-            let out = add(&b, content).unwrap();
+            let out = add(&b, content, Effort::Max).unwrap();
             assert_eq!(&out[164..], &[grey, grey, grey, 255]);
         }
     }
@@ -106,8 +119,8 @@ fn colour_data_filters_rgb_like_opaque_and_alpha_like_linear() {
     let mut src = fixture(P::Rgba8 { srgb: true }, true, false, 4, 1, 1);
     src[148..].copy_from_slice(&[255, 0, 0, 0, 0, 0, 255, 128, 0, 255, 0, 0, 0, 255, 0, 0]);
     for edit in [add, replace] {
-        let out = edit(&src, Colour(Data)).unwrap();
-        let opaque = edit(&src, Colour(Opaque)).unwrap();
+        let out = edit(&src, Colour(Data), Effort::Max).unwrap();
+        let opaque = edit(&src, Colour(Opaque), Effort::Max).unwrap();
         let tail = out[src.len()..].as_chunks::<4>().0;
         assert_eq!(tail[0], [188, 0, 188, 64]);
         assert_eq!(tail[1], [0, 255, 0, 0]);
@@ -124,7 +137,7 @@ fn bc1_data_rounds_average_alpha_to_one_bit_without_fitting_coverage() {
     let mut src = fixture(p, false, false, 4, 1, 1);
     // Transparent, transparent, white, transparent. The second pair averages to half.
     src[128..].copy_from_slice(&[0, 0, 255, 255, 0xdf, 0, 0, 0]);
-    let out = add(&src, Colour(Data)).unwrap();
+    let out = add(&src, Colour(Data), Effort::Max).unwrap();
     let tail = &out[src.len()..];
     let pair = decode_level_rgba(p, 2, 1, &tail[..8]).unwrap();
     assert_eq!(pair[0][3], 0.);
@@ -134,7 +147,7 @@ fn bc1_data_rounds_average_alpha_to_one_bit_without_fitting_coverage() {
 
     // White, transparent, white, transparent. A coverage fit would drop one of the two halves.
     src[132] = 0xdd;
-    let out = add(&src, Colour(Data)).unwrap();
+    let out = add(&src, Colour(Data), Effort::Max).unwrap();
     let pair = decode_level_rgba(p, 2, 1, &out[src.len()..src.len() + 8]).unwrap();
     assert_eq!([pair[0][3], pair[1][3]], [1., 1.]);
 }
@@ -151,7 +164,7 @@ fn starts_at_smallest_and_keeps_channel_order() {
         for px in b[228..].as_chunks_mut::<4>().0 {
             px.copy_from_slice(&[17, 23, 95, 41]);
         }
-        let out = add(&b, Linear).unwrap();
+        let out = add(&b, Linear, Effort::Max).unwrap();
         assert_eq!(&out[b.len()..], [17, 23, 95, last].repeat(3));
     }
 }
@@ -165,7 +178,7 @@ fn linear_half_floats_average_signed_values_and_keep_hdr_range() {
     for (dst, value) in b[148..].as_chunks_mut::<2>().0.iter_mut().zip(halves) {
         *dst = value.to_le_bytes();
     }
-    let out = add(&b, Linear).unwrap();
+    let out = add(&b, Linear, Effort::Max).unwrap();
     let px = decode_level_rgba(P::Rgba16f, 1, 1, &out[b.len()..]).unwrap();
     assert_eq!(px[0], [-1., 0., 3., -0.5]);
 }
@@ -174,11 +187,11 @@ fn linear_half_floats_average_signed_values_and_keep_hdr_range() {
 fn model_space_keeps_negative_z_and_two_channel_normals_rebuild_z() {
     let mut b = fixture(P::Rgba8 { srgb: false }, true, false, 2, 1, 1);
     b[148..].copy_from_slice(&[128, 128, 0, 17, 128, 128, 0, 17]);
-    let out = add(&b, ModelSpaceNormal).unwrap();
+    let out = add(&b, ModelSpaceNormal, Effort::Max).unwrap();
     assert_eq!(&out[b.len()..], &[128, 128, 0, 17]);
     let mut b = fixture(P::Rg8, true, false, 2, 1, 1);
     b[148..].copy_from_slice(&[128, 128, 255, 128]);
-    let out = add(&b, Normal).unwrap();
+    let out = add(&b, Normal, Effort::Max).unwrap();
     assert!(out[b.len()].abs_diff(218) <= 1);
 }
 
@@ -193,7 +206,7 @@ fn vectors_are_unit_length_and_keep_data_alpha() {
                 &[128, 255, 128, 80]
             });
         }
-        let out = add(&b, content).unwrap();
+        let out = add(&b, content, Effort::Max).unwrap();
         for px in decode_level_rgba(P::Rgba8 { srgb: false }, 5, 1, &out[b.len()..]).unwrap() {
             let len = px[..3]
                 .iter()
@@ -210,7 +223,7 @@ fn vectors_are_unit_length_and_keep_data_alpha() {
 fn hdr_colour_and_linear_keep_highlights() {
     let mut b = fixture(P::Rgba16f, true, false, 2, 1, 1);
     b[148..].copy_from_slice(&[0, 64, 0, 68, 0, 60, 0, 60].repeat(2));
-    let out = add(&b, Colour(Opaque)).unwrap();
+    let out = add(&b, Colour(Opaque), Effort::Max).unwrap();
     assert_eq!(&out[b.len()..], &b[148..156]);
     let px = encoded_mip(P::Bc6hUf16, [0x4000, 0x4400, 0x3c00, 0x3c00], Linear);
     assert!(
@@ -237,7 +250,7 @@ fn encoded_mip(p: P, pixel: [u16; 4], content: Content) -> [f32; 4] {
     };
     let mut b = fixture(p, true, false, 4, 4, 1);
     b[148..].copy_from_slice(&encode_level(&input, 4, 4, &profile, &EncodeCtx::default()).unwrap());
-    let out = add(&b, content).unwrap();
+    let out = add(&b, content, Effort::Max).unwrap();
     decode_level_rgba(p, 2, 2, &out[b.len()..]).unwrap()[0]
 }
 
@@ -294,7 +307,7 @@ fn cutout_ranks_positive_alpha_and_keeps_the_margin() {
                 values[(i - 64) / 8 * 2 + i % 4 / 2]
             };
         }
-        let out = add(&b, Colour(Cutout { threshold: 127 })).unwrap();
+        let out = add(&b, Colour(Cutout { threshold: 127 }), Effort::Max).unwrap();
         assert_eq!(
             out[b.len()..][..16]
                 .as_chunks::<4>()
@@ -314,7 +327,7 @@ fn cutout_leaves_half_floats_already_two_codes_clear() {
         for pixel in b[148..].as_chunks_mut::<8>().0 {
             pixel[6..].copy_from_slice(&a.to_le_bytes());
         }
-        let out = add(&b, Colour(Cutout { threshold: 127 })).unwrap();
+        let out = add(&b, Colour(Cutout { threshold: 127 }), Effort::Max).unwrap();
         assert_eq!(&out[b.len() + 6..], &a.to_le_bytes());
     }
 }
@@ -325,7 +338,7 @@ fn tiny_cutout_keeps_box_alpha_when_target_rounds_to_zero() {
     for (i, px) in b[148..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
         px[3] = if i < 7 { 255 } else { 0 };
     }
-    let out = add(&b, Colour(Cutout { threshold: 64 })).unwrap();
+    let out = add(&b, Colour(Cutout { threshold: 64 }), Effort::Max).unwrap();
     assert_eq!(out.last(), Some(&112));
 }
 
@@ -334,7 +347,7 @@ fn threshold_255_leaves_opaque_alpha_alone() {
     for p in [P::Rgba8 { srgb: false }, P::Bc1 { srgb: false }] {
         let mut b = fixture(p, true, false, 2, 2, 1);
         b[148..].fill(if matches!(p, P::Bc1 { .. }) { 0 } else { 255 });
-        let out = add(&b, Colour(Cutout { threshold: 255 })).unwrap();
+        let out = add(&b, Colour(Cutout { threshold: 255 }), Effort::Max).unwrap();
         assert_eq!(
             decode_level_rgba(p, 1, 1, &out[b.len()..]).unwrap()[0][3],
             1.
@@ -360,7 +373,7 @@ fn bc1_transparency_requires_both_content_and_top_alpha() {
             Colour(Blend),
             Colour(Cutout { threshold: 127 }),
         ] {
-            let f = read_dds(&add(&b, content).unwrap()).unwrap();
+            let f = read_dds(&add(&b, content, Effort::Max).unwrap()).unwrap();
             for (w, h, r) in &f.levels[2..] {
                 let block = &f.data[r.clone()];
                 let px = decode_level_rgba(f.format, *w, *h, block).unwrap();
@@ -389,7 +402,7 @@ fn bc1_transparency_requires_both_content_and_top_alpha() {
 fn signed_half_nonfinite_samples_are_sanitized_before_filtering() {
     let mut b = fixture(P::Rgba16f, true, false, 2, 1, 1);
     b[148..].copy_from_slice(&[0, 124, 0, 252, 0, 126, 0, 124, 0, 0, 0, 0, 0, 64, 0, 124]);
-    let out = add(&b, Linear).unwrap();
+    let out = add(&b, Linear, Effort::Max).unwrap();
     assert_eq!(
         decode_level_rgba(P::Rgba16f, 1, 1, &out[b.len()..]).unwrap()[0],
         [32752., -32752., 1., 65504.]
@@ -410,7 +423,10 @@ fn check_premultiplied(src: &[u8], tag: &str) {
         Linear,
     ] {
         for edit in [add, replace] {
-            assert_eq!(edit(src, content).unwrap_err().to_string(), reason);
+            assert_eq!(
+                edit(src, content, Effort::Max).unwrap_err().to_string(),
+                reason
+            );
         }
     }
 }
@@ -419,7 +435,7 @@ fn check_premultiplied(src: &[u8], tag: &str) {
 fn dx10_premultiplied_mode_matters_only_for_formats_with_alpha() {
     let mut opaque = fixture(P::Rgba8 { srgb: false }, true, false, 8, 8, 1);
     put(&mut opaque, 144, 3);
-    add(&opaque, Colour(Opaque)).unwrap();
+    add(&opaque, Colour(Opaque), Effort::Max).unwrap();
     for (p, dx) in formats() {
         if !dx {
             continue;
@@ -443,7 +459,7 @@ fn dx10_premultiplied_mode_matters_only_for_formats_with_alpha() {
                 assert_eq!(smaller[144..148], src[144..148]);
                 assert_eq!(smaller[148..], src[148 + p.level_size(8, 8)..]);
             } else if p != P::Bc6hSf16 {
-                add(&src, Linear).unwrap();
+                add(&src, Linear, Effort::Max).unwrap();
             }
         }
     }
@@ -473,11 +489,11 @@ fn bc2_keeps_the_header_and_retained_blocks() {
             let src = make(n);
             let top = make(1);
             let full = make(full_chain_len(w, h));
-            let added = add(&src, Colour(Blend)).unwrap();
-            let replaced = replace(&src, Colour(Blend)).unwrap();
+            let added = add(&src, Colour(Blend), Effort::Max).unwrap();
+            let replaced = replace(&src, Colour(Blend), Effort::Max).unwrap();
             assert_eq!(&added[..src.len()], &full[..src.len()]);
             assert_eq!(&replaced[..top.len()], &full[..top.len()]);
-            assert_eq!(replaced, add(&top, Colour(Blend)).unwrap());
+            assert_eq!(replaced, add(&top, Colour(Blend), Effort::Max).unwrap());
             for bytes in [added, replaced] {
                 assert_eq!(bytes.len(), full.len());
                 assert_eq!(read_dds(&bytes).unwrap().format, p);
@@ -502,7 +518,7 @@ fn bc2_blend_decodes_all_sixteen_nibbles_in_texel_order() {
             values.copy_from_slice(&[first * 17, (first + 1) * 17]);
         }
     }
-    let bytes = add(&src, Colour(Blend)).unwrap();
+    let bytes = add(&src, Colour(Blend), Effort::Max).unwrap();
     let block = &bytes[src.len()..src.len() + 16];
     assert_eq!(block[..8], [0x10, 0x32, 0x54, 0x76, 0x98, 0xba, 0xdc, 0xfe]);
     let decoded = decode_level_rgba(p, 4, 4, block).unwrap();
@@ -512,7 +528,7 @@ fn bc2_blend_decodes_all_sixteen_nibbles_in_texel_order() {
     // Halfway between two nibbles rounds up at the 8-bit quantizer.
     let mut pair = fixture(p, false, false, 2, 1, 1);
     pair[128] = 0x10;
-    let tail = add(&pair, Colour(Blend)).unwrap();
+    let tail = add(&pair, Colour(Blend), Effort::Max).unwrap();
     assert_eq!(&tail[pair.len()..pair.len() + 8], &[0x11; 8]);
 
     // Fifteen texels at 17 and seventeen at zero average to 255/32.
@@ -521,7 +537,7 @@ fn bc2_blend_decodes_all_sixteen_nibbles_in_texel_order() {
     sparse[128..136].fill(0x11);
     sparse[135] = 0x01;
     sparse[144..152].fill(0);
-    let tail = add(&sparse, Colour(Blend)).unwrap();
+    let tail = add(&sparse, Colour(Blend), Effort::Max).unwrap();
     assert_eq!(&tail[tail.len() - 16..tail.len() - 8], &[0; 8]);
 }
 
@@ -534,18 +550,20 @@ fn bc2_colour_matches_the_best_bc3_colour_including_partial_blocks() {
             block[..8].fill(255);
         }
     }
-    for content in [Colour(Blend), Linear, Normal, ModelSpaceNormal] {
-        let bc2 = add(&src, content).unwrap();
-        let bc3 = add(&other, content).unwrap();
-        assert_eq!(&bc2[84..88], b"DXT3");
-        assert_eq!(bc2.len(), bc3.len());
-        for (a, b) in bc2[src.len()..]
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .zip(bc3[other.len()..].as_chunks::<16>().0)
-        {
-            assert_eq!(&a[8..], &b[8..], "{content:?}");
+    for effort in [Effort::Fast, Effort::Default, Effort::Max] {
+        for content in [Colour(Blend), Linear, Normal, ModelSpaceNormal] {
+            let bc2 = add(&src, content, effort).unwrap();
+            let bc3 = add(&other, content, effort).unwrap();
+            assert_eq!(&bc2[84..88], b"DXT3");
+            assert_eq!(bc2.len(), bc3.len());
+            for (a, b) in bc2[src.len()..]
+                .as_chunks::<16>()
+                .0
+                .iter()
+                .zip(bc3[other.len()..].as_chunks::<16>().0)
+            {
+                assert_eq!(&a[8..], &b[8..], "{content:?}");
+            }
         }
     }
 }
@@ -586,8 +604,8 @@ fn bc2_rounds_to_the_nearest_code_on_the_fitted_side() {
             Cutout { threshold: 254 },
             Cutout { threshold: 255 },
         ] {
-            let encoded = add(&src, Colour(alpha)).unwrap();
-            let fitted = add(&rgba, Colour(alpha)).unwrap();
+            let encoded = add(&src, Colour(alpha), Effort::Max).unwrap();
+            let fitted = add(&rgba, Colour(alpha), Effort::Max).unwrap();
             let mut reference = fitted[rgba.len()..]
                 .as_chunks::<4>()
                 .0
@@ -622,9 +640,9 @@ fn bc2_rounds_to_the_nearest_code_on_the_fitted_side() {
 fn resize_and_add_commute_on_shared_mips() {
     for p in [P::Bc2 { srgb: false }, P::Bc3 { srgb: false }, P::R8] {
         let b = fixture(p, true, false, 32, 16, 3);
-        let a = resize(&add(&b, Linear).unwrap(), 16).unwrap();
+        let a = resize(&add(&b, Linear, Effort::Max).unwrap(), 16).unwrap();
         let c = resize(&b, 16).unwrap();
-        let d = add(&c, Linear).unwrap();
+        let d = add(&c, Linear, Effort::Max).unwrap();
         assert_eq!(a, d);
         assert_eq!(&a[148..c.len()], &c[148..]);
     }

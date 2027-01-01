@@ -72,7 +72,11 @@ fn downsample_base(base: &Rgba32F, weighted: bool, square: Option<usize>) -> Rgb
     }
 }
 
-fn downsample_read(prev: &Rgba32F, weighted: bool, read: impl Fn([f32; 4]) -> [f32; 4]) -> Rgba32F {
+fn downsample_read(
+    prev: &Rgba32F,
+    weighted: bool,
+    read: impl Fn([f32; 4]) -> [f32; 4] + Sync,
+) -> Rgba32F {
     let odd = |n: u32| n > 1 && n % 2 == 1;
     if odd(prev.width) || odd(prev.height) {
         let size = ((prev.width / 2).max(1), (prev.height / 2).max(1));
@@ -80,10 +84,23 @@ fn downsample_read(prev: &Rgba32F, weighted: bool, read: impl Fn([f32; 4]) -> [f
     }
     let (w, h) = ((prev.width / 2).max(1), (prev.height / 2).max(1));
     let mut out = Rgba32F::new(w, h, [0.0; 4]);
-    for y in 0..h {
-        let ys = pair_footprint(y, prev.height);
-        for x in 0..w {
-            let xs = pair_footprint(x, prev.width);
+    box_pairs(prev, weighted, read, &mut out.px);
+    out
+}
+
+/// Both source axes are even or one. The destination holds exactly the halved rows.
+pub(crate) fn box_pairs(
+    prev: &Rgba32F,
+    weighted: bool,
+    read: impl Fn([f32; 4]) -> [f32; 4] + Sync,
+    out: &mut [[f32; 4]],
+) {
+    let w = (prev.width / 2).max(1);
+    debug_assert_eq!(out.len(), w as usize * (prev.height / 2).max(1) as usize);
+    rows(out, w, |y, row| {
+        let ys = pair_footprint(y as u32, prev.height);
+        for (x, px) in row.iter_mut().enumerate() {
+            let xs = pair_footprint(x as u32, prev.width);
             let n = (xs.len() * ys.len()) as f32;
             let mut sum = [0.0f32; 4];
             let mut sum_weighted = [0.0f32; 3];
@@ -101,7 +118,6 @@ fn downsample_read(prev: &Rgba32F, weighted: bool, read: impl Fn([f32; 4]) -> [f
                 }
             }
             let use_weights = weighted && sum[3] > 0.0;
-            let px = out.at_mut(x, y);
             for c in 0..3 {
                 px[c] = if use_weights {
                     sum_weighted[c] / sum[3]
@@ -111,8 +127,30 @@ fn downsample_read(prev: &Rgba32F, weighted: bool, read: impl Fn([f32; 4]) -> [f
             }
             px[3] = sum[3] / n;
         }
+    });
+}
+
+// Short strips and the tail of a chain cost less than a Rayon join.
+fn rows(px: &mut [[f32; 4]], width: u32, f: impl Fn(usize, &mut [[f32; 4]]) + Sync) {
+    use rayon::prelude::*;
+    let w = width as usize;
+    if px.len() >= 65_536 && px.len() / w > 16 {
+        px.par_chunks_mut(w)
+            .enumerate()
+            .for_each(|(y, row)| f(y, row));
+    } else {
+        for (y, row) in px.chunks_mut(w).enumerate() {
+            f(y, row);
+        }
     }
-    out
+}
+
+pub(crate) fn normalize_base(img: &mut Rgba32F, domain: Domain, base: NormalBase) {
+    rows(&mut img.px, img.width, |_, row| {
+        for px in row {
+            normalize_base_direction(px, domain, base);
+        }
+    });
 }
 
 /// One unweighted box step (the bake's length pyramid, `bake::LengthPyramid::build`).
@@ -206,9 +244,7 @@ pub(crate) fn base_level(work: &Work, p: &Profile, output: Subtype) -> Rgba32F {
     if (p.mips.normal_base == NormalBase::Renormalize || output.always_unit_base(p.format))
         && matches!(work.domain, Domain::Normal | Domain::Msn)
     {
-        for px in &mut out.px {
-            normalize_base_direction(px, work.domain, p.mips.normal_base);
-        }
+        normalize_base(&mut out, work.domain, p.mips.normal_base);
     }
     out
 }
@@ -496,16 +532,22 @@ pub(crate) fn clamp_to_footprint(px: &mut [f32; 4], lo: &[f32; 4], hi: &[f32; 4]
 /// vector renormalisation or clamp. `SignedRg` (`_flow`) is deliberately left alone.
 pub(crate) fn finalize(acc: &Rgba32F, work: &Work) -> Rgba32F {
     let mut img = acc.clone();
-    for px in &mut img.px {
-        if let Some(c) = work.squared_roughness {
-            px[c] = px[c].max(0.0).sqrt();
-        }
-        match work.domain {
-            Domain::Normal | Domain::Msn => normalize_vector(px, work.domain),
-            d => clamp_rgb(px, d),
-        }
-    }
+    finalize_in_place(&mut img, work.domain, work.squared_roughness);
     img
+}
+
+pub(crate) fn finalize_in_place(img: &mut Rgba32F, domain: Domain, square: Option<usize>) {
+    rows(&mut img.px, img.width, |_, row| {
+        for px in row {
+            if let Some(c) = square {
+                px[c] = px[c].max(0.0).sqrt();
+            }
+            match domain {
+                Domain::Normal | Domain::Msn => normalize_vector(px, domain),
+                d => clamp_rgb(px, d),
+            }
+        }
+    });
 }
 
 /// Finalised mip levels, level 0 first, in the Work's domain.

@@ -25,6 +25,8 @@ pub enum Refused {
     Unsupported(&'static str),
     #[error("{0} stores premultiplied alpha; sdc mip can only resize it")]
     Premultiplied(&'static str),
+    #[error("level {level} has {found}. Choose --alpha opaque to discard alpha, --alpha blend for smooth transparency, --alpha cutout for holes or --alpha data for a mask or gloss")]
+    AlphaRequired { level: usize, found: &'static str },
 }
 
 /// Accept a single 2D texture or one cube with six square faces.

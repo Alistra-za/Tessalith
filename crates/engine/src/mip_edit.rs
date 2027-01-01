@@ -10,8 +10,9 @@ use crate::{
     },
     encode::{encode_level, EncodeCtx},
     mips,
-    ops::{preprocess, Domain},
+    ops::{domain_for, preprocess, Domain, Work},
     presets::PresetRegistry,
+    profile::{span, Stage},
     quantize::{to_encoder_input, EncoderInput},
 };
 use texcore::{
@@ -79,7 +80,17 @@ pub fn levels_to_add(dds: &DdsFile) -> Result<usize, Refused> {
     Ok(full_chain_len(dds.width, dds.height) - dds.levels.len())
 }
 
-fn profile(content: Content, format: Format) -> Profile {
+/// The three search settings offered by the mip editor.
+pub fn parse_effort(value: &str) -> Result<Effort, &'static str> {
+    match value {
+        "fast" => Ok(Effort::Fast),
+        "default" => Ok(Effort::Default),
+        "max" => Ok(Effort::Max),
+        _ => Err("expected fast, default or max"),
+    }
+}
+
+fn profile(content: Content, format: Format, effort: Effort) -> Profile {
     static PRESETS: LazyLock<PresetRegistry> =
         LazyLock::new(|| PresetRegistry::builtin().expect("valid built-in presets"));
     let subtype = match content {
@@ -112,9 +123,12 @@ fn profile(content: Content, format: Format) -> Profile {
         }
         _ => AlphaPolicy::Data,
     };
-    p.encoder.effort = Effort::Max;
-    p.encoder.bc45_search_radius = SearchRadius::Max;
-    p.encoder.bc1_search = Bc1Search::Default;
+    p.encoder.effort = effort;
+    (p.encoder.bc1_search, p.encoder.bc45_search_radius) = match effort {
+        Effort::Fast | Effort::Ultrafast => (Bc1Search::Fast, SearchRadius::Fast),
+        Effort::Default => (Bc1Search::Default, SearchRadius::Default),
+        Effort::Max => (Bc1Search::Default, SearchRadius::Max),
+    };
     p
 }
 
@@ -167,6 +181,7 @@ fn append_bc2(out: &mut Vec<u8>, input: &EncoderInput, w: u32, h: u32, p: &Profi
     };
     let threshold = (p.alpha.policy == AlphaPolicy::Cutout).then_some(p.alpha.threshold);
     let channel = p.bc1_channel_applies();
+    let search = crate::encode::bc1_search(p.encoder.bc1_search);
     let gathered = encoders_sys::gather_blocks(px, w, h);
     let blocks = gathered.as_chunks::<16>().0;
     let start = out.len();
@@ -180,11 +195,10 @@ fn append_bc2(out: &mut Vec<u8>, input: &EncoderInput, w: u32, h: u32, p: &Profi
             for (byte, pair) in dst[..8].iter_mut().zip(src.as_chunks::<2>().0) {
                 *byte = bc2_alpha(pair[0][3], threshold) | (bc2_alpha(pair[1][3], threshold) << 4);
             }
-            // Both paths are the colour half of Max BC3, without searching for alpha endpoints.
             let colour = if channel {
-                bcenc::bc1_encode_block_channel_four_with(src, bcenc::Bc1Search::Default)
+                bcenc::bc1_encode_block_channel_four_with(src, search)
             } else {
-                bcenc::bc1_encode_block(src, false, p.encoder.perceptual)
+                bcenc::bc1_encode_block_with(src, false, p.encoder.perceptual, search)
             };
             dst[8..].copy_from_slice(&colour);
         });
@@ -192,66 +206,116 @@ fn append_bc2(out: &mut Vec<u8>, input: &EncoderInput, w: u32, h: u32, p: &Profi
 
 /// Add mips down to 1x1, returning [`Refused::NothingToDo`] for a full chain.
 /// Retain every existing level byte for byte.
-pub fn add(bytes: &[u8], content: Content) -> Result<Vec<u8>, Refused> {
-    build(bytes, read_dds_header(bytes, bytes.len() as u64)?, content)
+pub fn add(bytes: &[u8], content: Content, effort: Effort) -> Result<Vec<u8>, Refused> {
+    prepare(bytes, false, content, effort, false)?.finish()
 }
 
 /// Keep level zero and rebuild all smaller levels.
 /// A 1x1 texture returns [Refused::NothingToDo].
-pub fn replace(bytes: &[u8], content: Content) -> Result<Vec<u8>, Refused> {
-    let mut dds = read_dds_header(bytes, bytes.len() as u64)?;
-    dds.levels.truncate(1);
-    build(bytes, dds, content)
+pub fn replace(bytes: &[u8], content: Content, effort: Effort) -> Result<Vec<u8>, Refused> {
+    prepare(bytes, true, content, effort, false)?.finish()
 }
 
-fn build(bytes: &[u8], dds: DdsFile, content: Content) -> Result<Vec<u8>, Refused> {
-    let missing = levels_to_add(&dds)?;
-    if missing == 0 {
-        return Err(Refused::NothingToDo);
-    }
-    let format = encoder(dds.format)?;
-    let mut p = profile(content, format);
-    let offset = dds.payload_offset();
-    let decode = |i: usize| {
-        let (width, height, ref range) = dds.levels[i];
-        let px =
-            decode_input_level_rgba(dds.format, width, height, &bytes[offset..][range.clone()])?;
-        Ok::<_, Refused>(Rgba32F { width, height, px })
-    };
+/// Reject implicit opaque colour at the first offending level and texel (Note XC3).
+/// A preview needs no filtered pixels.
+pub fn check_opaque(bytes: &[u8], rebuild: bool) -> Result<(), Refused> {
+    let dds = read_dds_header(bytes, bytes.len() as u64)?;
     let last = dds.levels.len() - 1;
-    let mut base = decode(last)?;
-    let mut coverage = None;
-    let fit = p.alpha.policy == AlphaPolicy::Cutout && p.alpha.threshold < 255;
-    if fit
-        || (format == Format::Bc1
-            && matches!(p.alpha.policy, AlphaPolicy::Blend | AlphaPolicy::Cutout))
-    {
-        let top = if last == 0 { &base } else { &decode(0)? };
-        if fit {
-            let passing = top
-                .px
-                .iter()
-                .filter(|px| code8(px[3]) > p.alpha.threshold)
-                .count();
-            coverage = Some(passing as f64 / top.px.len() as f64);
+    if crate::dds_report::carries_alpha(dds.format) {
+        scan(&dds, bytes, 0, true, None)?;
+        if !rebuild && last > 0 {
+            scan(&dds, bytes, last, true, None)?;
         }
-        p.encoder.bc1_alpha = format == Format::Bc1 && top.px.iter().any(|px| px[3] == 0.);
     }
-    if format == Format::Bc1 && matches!(content, Content::Colour(Alpha::Data)) {
-        // A one-bit mask rounds the filtered value, independent of level zero's coverage.
-        p.encoder.bc1_alpha = base.px.iter().any(|px| px[3] == 0.);
-    }
-    if format == Format::Bc1 && !p.encoder.bc1_alpha {
-        // The engine's BC3 colour-only route guarantees four-colour BC1 blocks.
-        p.format_requested = Some(Format::Bc3);
-        p.alpha.policy = AlphaPolicy::Remove;
-        coverage = None;
+    Ok(())
+}
+
+/// As [check_opaque], retaining the first filtered level for [Prepared::finish].
+pub fn prepare_opaque(
+    bytes: &[u8],
+    rebuild: bool,
+    effort: Effort,
+) -> Result<Prepared<'_>, Refused> {
+    prepare(bytes, rebuild, Content::Colour(Alpha::Opaque), effort, true)
+}
+
+// Whole block rows keep the decoder's edge clipping on a partial last block.
+const ROWS: u32 = 16;
+
+#[derive(Default)]
+struct Counts {
+    passing: usize,
+    zero: bool,
+    issue: Option<(usize, &'static str)>,
+}
+
+impl Counts {
+    fn read(px: &[[f32; 4]], row: usize, check: bool, threshold: Option<u8>, bc1: bool) -> Self {
+        let issue = if check {
+            px.iter().find(|p| p[3].is_nan() || p[3] < 1.).map(|p| {
+                (
+                    row,
+                    if p[3].is_nan() {
+                        "NaN alpha"
+                    } else {
+                        "alpha below 255"
+                    },
+                )
+            })
+        } else {
+            None
+        };
+        Self {
+            passing: threshold.map_or(0, |t| px.iter().filter(|p| code8(p[3]) > t).count()),
+            zero: bc1 && px.iter().any(|p| p[3] == 0.),
+            issue,
+        }
     }
 
-    // Preprocess otherwise rounds the base to powers of two or whole blocks.
-    // Float output formats also override the vector domain for normals.
-    p.mips.levels = MipLevels::Keyword(MipKeyword::None);
-    let signed = format == Format::Rgba16f && matches!(content, Content::Linear);
+    fn merge(self, other: Self) -> Self {
+        Self {
+            passing: self.passing + other.passing,
+            zero: self.zero || other.zero,
+            issue: self.issue.into_iter().chain(other.issue).min(),
+        }
+    }
+
+    fn checked(self, level: usize) -> Result<Self, Refused> {
+        if let Some((_, found)) = self.issue {
+            return Err(Refused::AlphaRequired { level, found });
+        }
+        Ok(self)
+    }
+}
+
+fn scan(
+    dds: &DdsFile,
+    bytes: &[u8],
+    i: usize,
+    check: bool,
+    threshold: Option<u8>,
+) -> Result<Counts, Refused> {
+    let _span = span(Stage::Decode);
+    let (w, h, ref range) = dds.levels[i];
+    let data = &bytes[dds.payload_offset()..][range.clone()];
+    let mut counts = Counts::default();
+    for (j, rows) in data.chunks(dds.format.level_size(w, ROWS)).enumerate() {
+        let px = decode_input_level_rgba(dds.format, w, (h - j as u32 * ROWS).min(ROWS), rows)?;
+        counts = counts.merge(
+            Counts::read(
+                &px,
+                j,
+                check,
+                threshold,
+                matches!(dds.format, DdsPixelFormat::Bc1 { .. }),
+            )
+            .checked(i)?,
+        );
+    }
+    Ok(counts)
+}
+
+fn prepare_base(mut base: Rgba32F, p: &Profile, signed: bool, unorm8: bool) -> Work {
     if signed {
         // The stored domain would replace infinities with LDR endpoints.
         for v in base.px.as_flattened_mut() {
@@ -262,6 +326,159 @@ fn build(bytes: &[u8], dds: DdsFile, content: Content) -> Result<Vec<u8>, Refuse
             };
         }
     }
+    let mut work = if unorm8 {
+        crate::ops::preprocess_unorm8(base, p)
+    } else {
+        preprocess(base, p)
+    };
+    if matches!(work.domain, Domain::Normal | Domain::Msn) {
+        mips::normalize_base(&mut work.img, work.domain, p.mips.normal_base);
+    }
+    work
+}
+
+struct Source<'a> {
+    format: DdsPixelFormat,
+    width: u32,
+    height: u32,
+    data: &'a [u8],
+    check: bool,
+    threshold: Option<u8>,
+    signed: bool,
+}
+
+impl Source<'_> {
+    fn counts(&self, px: &[[f32; 4]], row: usize) -> Counts {
+        Counts::read(
+            px,
+            row,
+            self.check,
+            self.threshold,
+            matches!(self.format, DdsPixelFormat::Bc1 { .. }),
+        )
+    }
+
+    fn first(&self, p: &Profile) -> Result<(Rgba32F, Counts), Refused> {
+        let odd = |n: u32| n > 1 && n % 2 == 1;
+        if !odd(self.width) && !odd(self.height) && self.height > ROWS {
+            if let Some(result) = self.strips(p)? {
+                return Ok(result);
+            }
+        }
+        let (width, height) = (self.width, self.height);
+        let px = {
+            let _span = span(Stage::Decode);
+            decode_input_level_rgba(self.format, width, height, self.data)?
+        };
+        let counts = self.counts(&px, 0);
+        let work = {
+            let _span = span(Stage::Preprocess);
+            prepare_base(Rgba32F { width, height, px }, p, self.signed, false)
+        };
+        let _span = span(Stage::Mips);
+        Ok((
+            mips::downsample(&work.img, mips::weighted_rgb(&work, p)),
+            counts,
+        ))
+    }
+
+    fn strips(&self, p: &Profile) -> Result<Option<(Rgba32F, Counts)>, Refused> {
+        enum Stop {
+            Fill,
+            Decode(texcore::dds::DdsError),
+        }
+        let mut next = Rgba32F::new((self.width / 2).max(1), self.height / 2, [0.; 4]);
+        let capture = crate::profile::capture();
+        let timing = |stage| capture.as_ref().map(|c| c.span(stage));
+        let stride = self.format.level_size(self.width, ROWS);
+        let dst = next.width as usize * (ROWS / 2) as usize;
+        let _join = span(Stage::RowJoin);
+        let counts = next
+            .px
+            .par_chunks_mut(dst)
+            .zip_eq(self.data.par_chunks(stride))
+            .enumerate()
+            .map(|(i, (out, data))| {
+                let width = self.width;
+                let height = (self.height - i as u32 * ROWS).min(ROWS);
+                let px = {
+                    let _span = timing(Stage::Decode);
+                    decode_input_level_rgba(self.format, width, height, data)
+                        .map_err(Stop::Decode)?
+                };
+                // Push-pull can sample across any strip boundary, including when a
+                // half-float alpha rounds to code zero after sanitisation.
+                if p.dilates_under_zero_alpha() && px.iter().any(|q| code8(q[3]) == 0) {
+                    return Err(Stop::Fill);
+                }
+                let counts = self.counts(&px, i);
+                let work = {
+                    let _span = timing(Stage::Preprocess);
+                    let unorm8 = !matches!(
+                        self.format,
+                        DdsPixelFormat::R16 | DdsPixelFormat::Rgba16f | DdsPixelFormat::Bc6hUf16
+                    );
+                    prepare_base(Rgba32F { width, height, px }, p, self.signed, unorm8)
+                };
+                let _span = timing(Stage::Mips);
+                mips::box_pairs(&work.img, mips::weighted_rgb(&work, p), |q| q, out);
+                Ok(counts)
+            })
+            .try_reduce(Counts::default, |a, b| Ok(a.merge(b)));
+        match counts {
+            Ok(c) => Ok(Some((next, c))),
+            Err(Stop::Fill) => Ok(None),
+            Err(Stop::Decode(e)) => Err(e.into()),
+        }
+    }
+}
+
+/// A validated edit, borrowing the original DDS until it is encoded.
+pub struct Prepared<'a> {
+    bytes: &'a [u8],
+    dds: DdsFile,
+    missing: usize,
+    work: Work,
+    profile: Profile,
+    coverage: Option<f64>,
+    signed: bool,
+}
+
+fn prepare(
+    bytes: &[u8],
+    rebuild: bool,
+    content: Content,
+    effort: Effort,
+    check: bool,
+) -> Result<Prepared<'_>, Refused> {
+    let mut dds = read_dds_header(bytes, bytes.len() as u64)?;
+    if rebuild {
+        dds.levels.truncate(1);
+    }
+    let missing = levels_to_add(&dds)?;
+    if missing == 0 {
+        return Err(Refused::NothingToDo);
+    }
+    let format = encoder(dds.format)?;
+    let mut p = profile(content, format, effort);
+    let last = dds.levels.len() - 1;
+    let fit = (p.alpha.policy == AlphaPolicy::Cutout && p.alpha.threshold < 255)
+        .then_some(p.alpha.threshold);
+    let bc1_top =
+        format == Format::Bc1 && matches!(p.alpha.policy, AlphaPolicy::Blend | AlphaPolicy::Cutout);
+    let top = if last > 0 && (check || fit.is_some() || bc1_top) {
+        Some(scan(&dds, bytes, 0, check, fit)?)
+    } else {
+        None
+    };
+    // For add, an opaque BC1 top overrides even a transparent smallest level.
+    if bc1_top && top.as_ref().is_some_and(|c| !c.zero) {
+        p.alpha.policy = AlphaPolicy::Remove;
+    }
+    let signed = format == Format::Rgba16f && matches!(content, Content::Linear);
+    // Preprocess otherwise rounds the base to powers of two or whole blocks.
+    // Float output formats also override the vector domain for normals.
+    p.mips.levels = MipLevels::Keyword(MipKeyword::None);
     p.format = if format.is_hdr()
         && !signed
         && !matches!(content, Content::Normal | Content::ModelSpaceNormal)
@@ -270,57 +487,140 @@ fn build(bytes: &[u8], dds: DdsFile, content: Content) -> Result<Vec<u8>, Refuse
     } else {
         Format::Rgba8
     };
-    let mut work = preprocess(base, &p);
+    let (width, height, ref range) = dds.levels[last];
+    let source = Source {
+        width,
+        height,
+        format: dds.format,
+        data: &bytes[dds.payload_offset()..][range.clone()],
+        check,
+        threshold: if last == 0 { fit } else { None },
+        signed,
+    };
+    let (img, counts) = source.first(&p)?;
+    let base = counts.checked(last)?;
+    let top = top.as_ref().unwrap_or(&base);
+    let mut coverage = fit.map(|_| top.passing as f64 / (dds.width as f64 * dds.height as f64));
+    if bc1_top {
+        p.encoder.bc1_alpha = top.zero;
+    } else if format == Format::Bc1 && matches!(content, Content::Colour(Alpha::Data)) {
+        p.encoder.bc1_alpha = base.zero;
+    }
+    if format == Format::Bc1 && !p.encoder.bc1_alpha {
+        // With no transparent pixels all weights were one, so dropping alpha
+        // after the first box gives the same four-colour BC1 input.
+        p.format_requested = Some(Format::Bc3);
+        p.alpha.policy = AlphaPolicy::Remove;
+        coverage = None;
+    }
+    // SignedRg is the engine's unclamped box average. Its quantizer would drop B.
+    let work = Work {
+        img,
+        domain: if signed {
+            Domain::SignedRg
+        } else {
+            domain_for(&p)
+        },
+        alpha_present: p.alpha.policy != AlphaPolicy::Remove,
+        squared_roughness: None,
+        nonfinite_samples: 0,
+        source_coverage: None,
+    };
     p.format = format;
     p.mips.levels = MipLevels::Keyword(MipKeyword::Full);
-    // SignedRg is the engine's unclamped box average. Its quantizer would drop B.
-    if signed {
-        work.domain = Domain::SignedRg;
-    }
-    let chain = mips::build_chain(&work, &p);
-    if signed {
-        work.domain = Domain::Stored;
-    }
-    let end = offset + dds.levels[last].2.end;
-    let added: usize = chain[1..]
-        .iter()
-        .map(|m| dds.format.level_size(m.width, m.height))
-        .sum();
-    let mut out = Vec::with_capacity(end + added);
-    out.extend_from_slice(&bytes[..end]);
-    patch(&mut out, 8, dds.flags | DDSD_MIPMAPCOUNT);
-    patch(&mut out, 28, (dds.levels.len() + missing) as u32);
-    patch(&mut out, 108, dds.caps | DDSCAPS_COMPLEX | DDSCAPS_MIPMAP);
-    for mut level in chain.into_iter().skip(1) {
-        if let Some(target) = coverage {
-            preserve_coverage(&mut level, target, p.alpha.threshold);
-        }
-        // The engine quantizes half-float magnitudes but clamps negatives to zero.
-        let mut negative = Vec::new();
+    Ok(Prepared {
+        bytes,
+        dds,
+        missing,
+        work,
+        profile: p,
+        coverage,
+        signed,
+    })
+}
+
+impl Prepared<'_> {
+    /// Encode only after the caller has checked the destination.
+    pub fn finish(self) -> Result<Vec<u8>, Refused> {
+        let Self {
+            bytes,
+            dds,
+            missing,
+            mut work,
+            profile: p,
+            coverage,
+            signed,
+        } = self;
+        let offset = dds.payload_offset();
+        let last = dds.levels.len() - 1;
+        let chain = {
+            let _span = span(Stage::Mips);
+            // The raw mean feeds the next box, even for vectors whose stored direction must be normalised.
+            let weighted = mips::weighted_rgb(&work, &p);
+            let mut levels = Vec::with_capacity(missing);
+            for _ in 1..missing {
+                let next = mips::downsample(&work.img, weighted);
+                let mut level = std::mem::replace(&mut work.img, next);
+                mips::finalize_in_place(&mut level, work.domain, None);
+                levels.push(level);
+            }
+            levels.push(mips::finalize(&work.img, &work));
+            levels
+        };
         if signed {
-            for (i, v) in level.px.as_flattened_mut().iter_mut().enumerate() {
-                if *v < 0.0 {
-                    negative.push(i);
-                    *v = -*v;
+            work.domain = Domain::Stored;
+        }
+        let end = offset + dds.levels[last].2.end;
+        let added: usize = chain
+            .iter()
+            .map(|m| dds.format.level_size(m.width, m.height))
+            .sum();
+        let mut out = Vec::with_capacity(end + added);
+        out.extend_from_slice(&bytes[..end]);
+        patch(&mut out, 8, dds.flags | DDSD_MIPMAPCOUNT);
+        patch(&mut out, 28, (dds.levels.len() + missing) as u32);
+        patch(&mut out, 108, dds.caps | DDSCAPS_COMPLEX | DDSCAPS_MIPMAP);
+        for mut level in chain {
+            if let Some(target) = coverage {
+                let _span = span(Stage::Coverage);
+                preserve_coverage(&mut level, target, p.alpha.threshold);
+            }
+            // The engine quantizes half-float magnitudes but clamps negatives to zero.
+            let mut negative = Vec::new();
+            if signed {
+                for (i, v) in level.px.as_flattened_mut().iter_mut().enumerate() {
+                    if *v < 0.0 {
+                        negative.push(i);
+                        *v = -*v;
+                    }
                 }
             }
-        }
-        let input = to_encoder_input(&level, &work, &p);
-        if matches!(dds.format, DdsPixelFormat::Bc2 { .. }) {
-            append_bc2(&mut out, &input, level.width, level.height, &p);
-            continue;
-        }
-        let mut data = encode_level(&input, level.width, level.height, &p, &EncodeCtx::default())
-            .expect("no cancellation token");
-        for i in negative {
-            data[2 * i + 1] |= 0x80;
-        }
-        if matches!(dds.format, DdsPixelFormat::Rgba8 { .. }) {
-            for px in data.as_chunks_mut::<4>().0 {
-                px.swap(0, 2);
+            let input = {
+                let _span = span(Stage::Quantize);
+                to_encoder_input(&level, &work, &p)
+            };
+            let encoding = span(Stage::Encode);
+            if matches!(dds.format, DdsPixelFormat::Bc2 { .. }) {
+                append_bc2(&mut out, &input, level.width, level.height, &p);
+                continue;
             }
+            let mut data =
+                encode_level(&input, level.width, level.height, &p, &EncodeCtx::default())
+                    .expect("no cancellation token");
+            drop(encoding);
+            for i in negative {
+                data[2 * i + 1] |= 0x80;
+            }
+            if matches!(dds.format, DdsPixelFormat::Rgba8 { .. }) {
+                for px in data.as_chunks_mut::<4>().0 {
+                    px.swap(0, 2);
+                }
+            }
+            out.extend_from_slice(&data);
         }
-        out.extend_from_slice(&data);
+        Ok(out)
     }
-    Ok(out)
 }
+
+#[cfg(test)]
+mod reference;
