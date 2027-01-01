@@ -2695,20 +2695,27 @@ fn subtype_decision(
             "Type for this texture",
             Some(&subtype_label(chosen)),
         );
+        chosen
+    };
+    let confirm_button = |ui: &mut egui::Ui, st| {
+        let locked = cx.target.lock(st);
+        ui.add_enabled(locked.is_none(), egui::Button::new("Confirm"))
+            .on_disabled_hover_text(locked.unwrap_or_default())
+            .clicked()
     };
     let confirm = match left {
         Some(left) => {
             let mut ok = false;
             decision_row(ui, left, "", |ui, w| {
-                control_slot(ui, w, &mut controls);
-                ok = ui.button("Confirm").clicked();
+                let shown = control_slot(ui, w, &mut controls);
+                ok = confirm_button(ui, shown);
             });
             ok
         }
         None => {
             ui.horizontal(|ui| {
-                controls(ui);
-                ui.button("Confirm").clicked()
+                let shown = controls(ui);
+                confirm_button(ui, shown)
             })
             .inner
         }

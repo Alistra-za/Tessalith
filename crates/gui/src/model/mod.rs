@@ -1126,6 +1126,7 @@ pub(crate) type CachedReasons = (
 pub(crate) struct UndecidedSummary {
     pub indices: Vec<usize>,
     pub any_suggestion: bool,
+    pub suggestion_lock: Option<&'static str>,
     pub any_alpha: bool,
 }
 
@@ -3463,6 +3464,9 @@ impl AppModel {
     /// The engine can't use `sdc.toml`, and nothing is planned in its place: the running plan is given up, and the items
     /// stay those of the plan before it (none in a folder that was opening).
     fn stop_planning(&mut self) {
+        // The unreadable document supersedes the old plan's refusal, including its target problem.
+        self.clear_plan_failure();
+        self.targets = Default::default();
         if let Some(c) = self.planning.take() {
             c.cancel();
         }
@@ -3474,7 +3478,6 @@ impl AppModel {
             // The last folder's mode; a plan would have set this one's.
             let own = self.project.as_ref().and_then(ProjectDoc::target);
             self.target_rules = None;
-            self.targets = Default::default();
             if let Some(t) = own {
                 self.target = t;
             } else if self
@@ -5398,8 +5401,14 @@ impl AppModel {
                     // FI11: Accept all takes type suggestions only. Alpha needs the user's answer.
                     for d in &item.decisions {
                         match d {
-                            Decision::Subtype { suggested: Some(_) } => {
-                                summary.any_suggestion = true
+                            Decision::Subtype {
+                                suggested: Some(st),
+                            } => {
+                                if let Some(why) = self.type_mode().lock(*st) {
+                                    summary.suggestion_lock = Some(why);
+                                } else {
+                                    summary.any_suggestion = true;
+                                }
                             }
                             Decision::AlphaMeaning => summary.any_alpha = true,
                             _ => {}
@@ -5873,17 +5882,17 @@ impl AppModel {
         if self.export.running.is_some() {
             return;
         }
-        if let Some(why) = self.target_changed() {
-            self.dialog = Some(Dialog::Error(why));
+        self.expand_scope_hosts();
+        let (Some(session), Some(mut req)) = (self.session.clone(), self.export_request()) else {
+            return;
+        };
+        if let Err(why) = self.check_write_target(&mut req) {
+            self.raise_error(why);
             return;
         }
         if self.save().is_err() {
             return;
         }
-        self.expand_scope_hosts();
-        let (Some(session), Some(mut req)) = (self.session.clone(), self.export_request()) else {
-            return;
-        };
         // Note LY: the JSON finishers publish under the same approvals, after the engine.
         let approvals = match (&self.export_mode, &overwrite) {
             (Some(mode), _) => mode.approvals.clone(),
@@ -6703,15 +6712,13 @@ impl AppModel {
         let paths_changed = self.slot_paths != self.pending_slot_paths;
         self.slot_paths = std::mem::take(&mut self.pending_slot_paths);
         // An export waiting for a source replan still belongs to the rules on screen at the click.
-        if self.export_mode.is_none() && self.export_queued() && self.target_rules != view.rules {
-            if let Some(rules) = self.target_rules.as_ref().or(view.rules.as_ref()) {
-                let why = format!(
-                    "The plan for {}.toml changed. Check it before exporting again.",
-                    rules.id.as_str()
-                );
-                self.drop_waiting_export();
-                self.raise_error(why);
-            }
+        if self.export_mode.is_none()
+            && self.export_queued()
+            && (self.target != view.target || self.target_rules != view.rules)
+        {
+            let why = self.changed_mode_message(view.rules.as_deref());
+            self.drop_waiting_export();
+            self.raise_error(why);
         }
         self.clear_plan_failure();
         self.target = view.target;
@@ -9024,6 +9031,10 @@ impl AppModel {
         }
         if field == "subtype" {
             if let Ok(st) = serde_json::from_value::<Subtype>(value.clone()) {
+                // Check the pick here. A shader reset can restore the user's earlier type, even in Vanilla.
+                if self.type_refused(st) {
+                    return self.note_refused(item_key, field);
+                }
                 return self.edit_subtype("Change type", item_key, Some(st));
             }
         }
@@ -9143,7 +9154,7 @@ impl AppModel {
     pub fn decide(&mut self, item_key: &str, answer: Answer) {
         if let Answer::Subtype(st) = answer {
             if self.type_refused(st) {
-                return;
+                return self.note_refused(item_key, "subtype");
             }
             return self.edit_subtype("Decide", item_key, Some(st));
         }
@@ -9187,7 +9198,7 @@ impl AppModel {
 
     /// The preset creator's model over `user_presets` (`None` in tests: no folder, so nothing is ever written).
     pub fn presets_model(&mut self) -> &mut presets::PresetsModel {
-        let (dir, target) = (self.user_presets.clone(), self.target);
+        let (dir, target) = (self.user_presets.clone(), self.type_target());
         let mode = self.mode_key();
         let pm = self
             .presets
@@ -9200,7 +9211,7 @@ impl AppModel {
     /// "Presets…": open the creator on a fresh scan of the presets folder.
     pub fn open_presets(&mut self) {
         let preset = self.project_preset();
-        let default = engine::presets::default_preset_for(self.target);
+        let default = engine::presets::default_preset_for(self.type_target());
         let presets = self.presets_model();
         if presets.draft.is_none() {
             presets.select(preset.as_deref().unwrap_or(default));
@@ -9247,7 +9258,7 @@ impl AppModel {
 
     /// The header's Preset menu (AM12): every selectable preset whose chain targets this target, or none.
     pub fn preset_choices(&mut self) -> Vec<String> {
-        let t = self.target;
+        let t = self.type_target();
         let pm = self.presets_model();
         let r = pm.registry();
         pm.list()
@@ -9279,7 +9290,7 @@ impl AppModel {
             return Some(self.batch_preset.clone()).filter(|p| !p.is_empty());
         }
         own.or_else(|| self.inherited_preset.clone())
-            .or_else(|| Some(default_preset_for(self.target).to_string()))
+            .or_else(|| Some(default_preset_for(self.type_target()).to_string()))
     }
 
     /// The open choices of `skipped_settings` that are the project's preset, looked for once per list: the header asks on
@@ -9398,13 +9409,7 @@ impl AppModel {
         if let Some(why) = self.nif_export_hold() {
             return Some(why);
         }
-        if let Some(why) = self.target_changed() {
-            return Some(why);
-        }
-        let req = self.export_request()?;
-        let refused = self.session.as_ref()?.engine().preflight(&req).err()?;
-        self.replan();
-        Some(refused.to_string())
+        self.check_write_target(&mut self.export_request()?).err()
     }
 
     /// What a pick of the target's default preset writes: its id where removing `preset` would leave another one in
@@ -9418,7 +9423,7 @@ impl AppModel {
             table.contains_key("preset").then_some(())
         };
         (self.choice_open(ChoiceId::Preset) || user_names_one().is_some())
-            .then(|| default_preset_for(self.target).to_string())
+            .then(|| default_preset_for(self.type_target()).to_string())
     }
 
     /// Note PV, **Use the default**: take the text at `path` out of `sdc.toml`, one undo step.

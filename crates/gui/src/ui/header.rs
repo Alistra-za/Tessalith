@@ -903,7 +903,7 @@ fn undo_redo(ui: &mut egui::Ui, model: &mut AppModel) {
 
 /// `AppModel::shown_preset`, tagged where it is the target's default and the project doesn't name it.
 pub(super) fn preset_text(model: &AppModel) -> String {
-    let default = engine::presets::default_preset_for(model.target);
+    let default = engine::presets::default_preset_for(model.type_target());
     match model.shown_preset() {
         None => "Pick a preset".into(),
         Some(id) if id == default && model.project_preset().as_ref() != Some(&id) => {
@@ -921,7 +921,7 @@ fn default_text(id: &str) -> String {
 /// once saved); off with no project or a read-only `sdc.toml`. The header's combo and the Settings tab's (Note JI1) draw it. The pick (`None` =
 /// the default, by `default_preset_pick`), only when it differs from the project's preset or settles a choice.
 pub(super) fn preset_entries(ui: &mut egui::Ui, model: &mut AppModel) -> Option<Option<String>> {
-    let default = engine::presets::default_preset_for(model.target);
+    let default = engine::presets::default_preset_for(model.type_target());
     let (cur, shown) = (model.project_preset(), model.shown_preset());
     let choices = model.preset_choices();
     let mut picked = None;

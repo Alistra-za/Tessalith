@@ -917,7 +917,7 @@ fn unmatched_buttons(
         .toml_read_only_reason()
         .or_else(|| {
             let doc = doc?;
-            let now = match (doc.target(), m.custom_id()) {
+            let now = match (doc.target(), m.target_rules.as_ref()) {
                 (Some(t), None) if t == m.target => return None,
                 (Some(t), _) => code_text::target_name(t),
                 (None, _) => {
@@ -930,7 +930,7 @@ fn unmatched_buttons(
             };
             Some(format!(
                 "Checked in {}; the project is now {now}. Wait for the plan.",
-                m.mode_name()
+                m.planned_mode_name()
             ))
         })
         .or_else(|| off.map(str::to_string))

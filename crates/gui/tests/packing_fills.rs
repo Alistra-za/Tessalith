@@ -2369,8 +2369,9 @@ fn an_older_partial_brings_the_recipe_values_of_its_own_plan() {
     assert!(m.item(RMAOS).is_some(), "premise");
     m.hold_plan_results = true;
     m.undo();
-    // The full plan of this Undo has stored its skeleton, with both recipes back; it is not delivered.
-    collect(&mut m, 0, 1);
+    // Wait for both results of the recipe Undo. Its partial needs a full plan and can
+    // arrive after the full result, where it would be mistaken for the second Undo's.
+    collect(&mut m, 1, 1);
     m.undo();
     let (mut partials, _) = collect(&mut m, 1, 0);
     m.redo();

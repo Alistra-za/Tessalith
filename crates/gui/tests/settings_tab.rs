@@ -267,6 +267,79 @@ fn custom_mode_refusal_stays_through_replan_and_holds_set_exports() {
 }
 
 #[test]
+fn final_review_pick_a_matching_preset_before_or_after_the_refusal() {
+    use engine::config::Target;
+    let d = tempfile::tempdir().unwrap();
+    let root = game_project(d.path(), "cs");
+    std::fs::write(root.join("sdc.toml"), "target='cs'\npreset='cs-quality'").unwrap();
+    std::fs::write(
+        d.path().join("Classic.toml"),
+        include_str!("../../../targets/classic-skyrim.toml"),
+    )
+    .unwrap();
+    let mut m = target_window(&root, d.path());
+    m.set_target_id("Classic".parse().unwrap());
+    assert_eq!(m.target, Target::Cs);
+    assert!(m.preset_choices().iter().any(|s| s == "vanilla-quality"));
+    idle_long(&mut m);
+    assert!(m.export_hold().is_some());
+    assert!(!m.preset_choices().iter().any(|s| s == "cs-quality"));
+    assert_eq!(m.presets_model().fallback, Target::Vanilla);
+    m.dialog = None;
+    m.open_settings_tab();
+    let mut h = harness(m, 1280.);
+    h.get_by_role_and_label(Role::ComboBox, "Preset (this project): cs-quality")
+        .click();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::Button, "vanilla-quality · default")
+        .click();
+    h.run_steps(4);
+    idle_long(h.state_mut());
+    assert!(
+        h.state().export_hold().is_none(),
+        "{}",
+        h.state().status_line
+    );
+    assert_eq!(h.state().target, Target::Vanilla);
+    assert_eq!(h.state().shown_preset().as_deref(), Some("vanilla-quality"));
+}
+
+#[test]
+fn final_review_a_locked_suggestion_is_off_in_both_places() {
+    const ROCK: &str = "landscape/rock01.png";
+    for width in [1100., 1280., 1600.] {
+        let d = tempfile::tempdir().unwrap();
+        let mut m = opened(d.path());
+        assert!(m.subtype_question(ROCK).flatten().is_some());
+        m.targets_dir = Some(d.path().join("targets"));
+        m.set_target_id("Lost".parse().unwrap());
+        idle_long(&mut m);
+        m.dialog = None;
+        m.select_item(ROCK);
+        m.open_review();
+        idle_long(&mut m);
+        let mut h = harness_sized(m, egui::vec2(width, 1080.));
+        sdc_gui::ui::bottom::restore_height(&h.ctx, 510.);
+        h.ctx.global_style_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        h.run_steps(6);
+        for label in ["Confirm", "Accept all suggestions"] {
+            let button = h.get_by_role_and_label(Role::Button, label);
+            assert!(button.accesskit_node().is_disabled(), "{label}");
+        }
+        let pos = h
+            .get_by_role_and_label(Role::Button, "Confirm")
+            .rect()
+            .center();
+        h.hover_at(pos);
+        h.run_steps(4);
+        h.get_by_label("Choose a mode with a readable target file");
+    }
+}
+
+#[test]
 fn custom_mode_preset_refusal_has_a_problem() {
     let d = tempfile::tempdir().unwrap();
     let root = game_project(d.path(), "cs");

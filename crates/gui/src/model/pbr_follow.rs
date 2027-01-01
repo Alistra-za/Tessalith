@@ -138,14 +138,14 @@ enum Follow {
 impl AppModel {
     /// Note FC10 (X10, X3): `Tag as grass` writes `subtype = "complex_grass"`, an explicit user value (one undo step).
     pub fn tag_as_grass(&mut self, key: &str) {
+        if self.type_refused(Subtype::ComplexGrass) {
+            return self.note_refused(key, "subtype");
+        }
         self.edit_subtype("Tag as grass", key, Some(Subtype::ComplexGrass));
     }
 
     /// Change (`Some`) or reset (`None`) `key`'s sub-type, with the PBR follow-on for its set, as one step.
     pub(super) fn edit_subtype(&mut self, label: &str, key: &str, new: Option<Subtype>) {
-        if new.is_some_and(|st| self.type_refused(st)) {
-            return self.note_refused(key, "subtype");
-        }
         if new.is_some() && self.packed_job(key).is_some() {
             return self.refuse(key, "subtype", PACKED_TYPE);
         }

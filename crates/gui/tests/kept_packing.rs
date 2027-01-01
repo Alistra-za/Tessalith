@@ -437,6 +437,12 @@ fn every_packing_edit_keeps_the_text_it_is_not_for() {
         idle(&mut m);
         let start = both(&m);
         let bad = skipped_paths(&m);
+        // As in kept_text, the shared fault corpus includes malformed targets. They refuse the whole file.
+        if fault.starts_with("target = {") {
+            assert!(m.toml_unusable(), "{text}");
+            assert_eq!(std::fs::read_to_string(&toml).unwrap(), text);
+            continue;
+        }
         assert!(!m.toml_unusable(), "guard: {text}");
         if bad.is_empty() || m.item(RMAOS).is_none() {
             continue;
