@@ -25439,3 +25439,30 @@ fn dragging_a_tangent_handle_up_stores_its_slope() {
         }
     }
 }
+
+/// bug-261: an edit that can't close keeps its mesh over a reload, whose plugin results are the new scan's.
+#[test]
+fn a_rescan_reads_the_plugin_results_of_an_edit_it_keeps() {
+    let (d, mut m) = skin_mesh();
+    let store = modscan::store::Store::open_read_only(&d.path().join("scan.db")).unwrap();
+    let uses = store.plugin_uses_of_mesh("meshes/x.nif").unwrap();
+    let unread = store.plugins_unread().unwrap();
+    drop(store);
+    m.open_edit();
+    std::fs::write(d.path().join("nif-edits"), b"block autosave").unwrap();
+    gloss(&mut m, 12.5);
+    m.plugin_uses = vec![modscan::plugin_store::MeshUse {
+        formid: 1,
+        edid: Some("Gone".into()),
+        sig: "STAT".into(),
+        plugin: "Gone.esp".into(),
+        model_slot: 0,
+        n_overrides: 0,
+        swaps: vec![],
+    }];
+    m.plugins_unread = !unread;
+    run_scan_with(&mut m, sdc_gui::model::meshes::no_procs, false);
+    assert!(m.scan_completed && m.edit.is_some(), "premise");
+    assert_eq!(m.plugin_uses, uses);
+    assert_eq!(m.plugins_unread, unread);
+}

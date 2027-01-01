@@ -526,3 +526,34 @@ fn a_picked_texture_set_is_readable_in_both_themes() {
         crate::support::readable::assert_readable(&h, 15, &format!("{theme:?}"));
     }
 }
+
+/// bug-261: a scan that ends without its plugin results takes the picked texture set out of the picture too.
+#[test]
+fn a_failed_or_panicked_scan_takes_the_picked_texture_set_off() {
+    for panicked in [false, true] {
+        let (_inst, mut m, _copy, block) = scanned_rock();
+        m.set_txst(block, Some(DIRT)).unwrap();
+        m.v3.orbit.yaw = 0.73;
+        let orbit = m.v3.orbit;
+        assert!(m.report.as_ref().unwrap().plugins.is_some(), "premise");
+        if panicked {
+            m.send_for_test(sdc_gui::worker::WorkerMsg::Panicked {
+                what: "scan",
+                message: "boom".into(),
+            });
+            m.poll();
+        } else {
+            let e = std::io::Error::other("disk");
+            m.finish_scan_for_test(Err(modscan::ScanError::Io(e)));
+        }
+        let Some(Content::Mesh(spec)) = m.v3.content() else {
+            panic!("panicked {panicked}: no mesh");
+        };
+        assert!(spec.txst.is_empty(), "panicked {panicked}: still worn");
+        assert!(m.txst_pick(block).is_none(), "panicked {panicked}");
+        assert!(m.plugin_uses.is_empty(), "panicked {panicked}");
+        assert!(m.plugins_unread, "panicked {panicked}");
+        assert!(m.report.as_ref().unwrap().plugins.is_none(), "{panicked}");
+        assert_eq!(m.v3.orbit, orbit, "panicked {panicked}: the camera stays");
+    }
+}

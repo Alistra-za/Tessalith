@@ -5,7 +5,7 @@
 //! read-only `Store` connection and happen only on a selection change or when a scan ends, never per frame.
 use crate::model::code_text::counted;
 use crate::model::picker::PickerPurpose;
-use crate::model::viewport3d::{FileSource, MeshSpec, Viewport3d};
+use crate::model::viewport3d::{Content, FileSource, MeshSpec, Viewport3d};
 use crate::settings::MeshesSettings;
 use crate::worker::{start_scan, WorkerMsg};
 use engine::edge_evidence::{recordable, EdgeEvidence};
@@ -1104,6 +1104,12 @@ impl MeshesModel {
         self.finished(r);
     }
 
+    /// Tests: the next `poll` takes `msg` as a worker's.
+    #[cfg(feature = "test-hooks")]
+    pub fn send_for_test(&self, msg: WorkerMsg) {
+        let _ = self.tx.send(msg);
+    }
+
     /// Tests: show or hide the running-scan state without a scan thread racing the frame.
     #[cfg(feature = "test-hooks")]
     pub fn set_scanning_for_test(&mut self, on: bool) {
@@ -1247,6 +1253,7 @@ impl MeshesModel {
                     self.progress = None;
                     self.status.clear();
                     self.error = Some(format!("internal error in the scan: {message}"));
+                    self.drop_plugin_results();
                 }
                 _ => {}
             }
@@ -1330,13 +1337,10 @@ impl MeshesModel {
             }
             Err(e) => {
                 self.store_untouched = matches!(e, ScanError::NotStarted(_));
-                // Else the scan may have replaced the meshes and taken the records with them.
-                if !self.store_untouched {
-                    self.plugin_uses.clear();
-                    self.plugins_unread = true;
-                    if let Some(r) = &mut self.report {
-                        r.plugins = None;
-                    }
+                // Else the scan may have replaced the meshes and taken the records with them. Busy says nothing of what
+                // the other scan will leave, and this one changed nothing.
+                if !self.store_untouched && !matches!(e, ScanError::Busy) {
+                    self.drop_plugin_results();
                 }
                 self.status.clear();
                 self.error = Some(format!("Scan failed: {e}"));
@@ -1369,6 +1373,30 @@ impl MeshesModel {
         if !self.rows_loading() {
             self.apply_reselect();
             self.take_shape_request();
+        }
+    }
+
+    /// Drops what came from the plugin records, for a scan that did not finish: what is on screen may not be its own.
+    fn drop_plugin_results(&mut self) {
+        self.plugin_uses.clear();
+        self.plugins_unread = true;
+        if let Some(r) = &mut self.report {
+            r.plugins = None;
+        }
+        // A picked texture set has no list to change it from any more.
+        if self.txst_picks.is_empty() {
+            return;
+        }
+        #[cfg(feature = "physics")]
+        self.close_physics();
+        self.txst_picks.clear();
+        if let Some(Content::Mesh(spec)) = self.v3.content() {
+            let mut spec = (**spec).clone();
+            spec.txst.clear();
+            self.v3
+                .set_content(Some(Content::Mesh(Arc::new(spec))), true);
+            self.v3
+                .read_profiles(self.store_path.as_deref(), &self.shapes);
         }
     }
 
@@ -1449,6 +1477,10 @@ impl MeshesModel {
         let had_edit = self.edit.is_some();
         let ended = self.clear_nif();
         if !ended {
+            // The mesh stays, but its records are the new scan's.
+            if let Some(path) = self.selected_info.as_ref().map(|r| r.path.clone()) {
+                self.read_plugin_uses(Some(&path));
+            }
             self.v3
                 .read_profiles(self.store_path.as_deref(), &self.shapes);
         } else if had_edit {
@@ -2383,6 +2415,19 @@ impl MeshesModel {
         }
     }
 
+    /// Reads the plugin records that use mesh `path`, and whether the scan read the plugins.
+    fn read_plugin_uses(&mut self, path: Option<&str>) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let uses = path.map_or_else(|| Ok(vec![]), |p| store.plugin_uses_of_mesh(p));
+        self.plugins_unread = store.plugins_unread().unwrap_or(false);
+        self.plugin_uses = uses.unwrap_or_else(|e| {
+            self.error = Some(db_err(e));
+            vec![]
+        });
+    }
+
     /// Puts copy `copy`'s read shapes on the cards, with its plugin uses and its Controllers lines. `mesh`: the 3D
     /// view shows the copy too; without it the view keeps what it shows (an edit's preview).
     fn install_shapes(&mut self, copy: i64, (s, resolved): ShapesRead, mesh: bool) {
@@ -2391,17 +2436,15 @@ impl MeshesModel {
         let Some(store) = &self.store else {
             return;
         };
-        let uses = store.copy_location(copy).and_then(|l| match l {
-            Some((path, ..)) => store.plugin_uses_of_mesh(&path),
-            None => Ok(vec![]),
-        });
-        self.plugin_uses = uses.unwrap_or_else(|e| {
+        let location = store.copy_location(copy).unwrap_or_else(|e| {
             self.error = Some(db_err(e));
-            vec![]
+            None
         });
-        self.plugins_unread = store.plugins_unread().unwrap_or(false);
+        self.read_plugin_uses(location.as_ref().map(|l| l.0.as_str()));
+        let Some(store) = &self.store else {
+            return;
+        };
         let spec = mesh.then(|| mesh_spec(store, copy, &s));
-        let location = store.copy_location(copy).ok().flatten();
         self.shapes = s;
         self.resolved = resolved;
         if let Some((path, kind, root, _)) = location {

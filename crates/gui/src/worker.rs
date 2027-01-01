@@ -792,7 +792,7 @@ pub fn start_scan(
                 phase: p.phase,
             });
         };
-        let result = modscan::store::Store::open(&db).and_then(|mut store| {
+        let result = modscan::store::Store::open_to_scan(&db).and_then(|mut store| {
             modscan::scan::run(&source, &mut store, &cancel, &progress, &procs)
         });
         let _ = tx.send(WorkerMsg::Scanned(result));

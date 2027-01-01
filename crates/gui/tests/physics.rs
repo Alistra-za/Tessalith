@@ -851,3 +851,30 @@ fn real_meshes_are_drawn_in_motion() {
     }
     assert!(h.state().physics.as_ref().unwrap().playing);
 }
+
+/// bug-261: the same for a texture set worn by the mesh in motion.
+#[test]
+fn a_failed_scan_takes_the_picked_texture_set_off_the_moving_mesh() {
+    const DIRT: u32 = 0xABC;
+    let slots = esps::sub(b"TX00", &esps::zstr("dirt.dds"));
+    let set = esps::rec(b"TXST", DIRT, &[esps::edid("Dirt"), slots]);
+    let esm = esps::plugin(esp::FLAG_ESM, &[], &[esps::top(b"TXST", &[set])]);
+    let mut s = Stand::new(|put| {
+        put("..", "Game/Data/Skyrim.esm", Some(&esm));
+        put("..", "profiles/Default/plugins.txt", Some(b""));
+    });
+    let shape = s.m.shapes[0].block;
+    s.m.set_txst(shape, Some(DIRT)).unwrap();
+    s.frame(0.0);
+    s.m.open_physics();
+    s.settle();
+    assert!(s.m.txst_pick(shape).is_some(), "premise");
+    let e = std::io::Error::other("disk");
+    s.m.finish_scan_for_test(Err(modscan::ScanError::Io(e)));
+    s.frame(0.0);
+    assert!(s.m.txst_pick(shape).is_none());
+    let Some(Content::Mesh(spec)) = s.m.v3.content() else {
+        panic!("not the mesh at rest");
+    };
+    assert!(spec.txst.is_empty());
+}

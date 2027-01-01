@@ -1190,6 +1190,20 @@ fn clamp_of(modes: &[i64]) -> Option<ClampEvidence> {
 
 impl Store {
     pub fn open(path: &Path) -> Result<Store, ScanError> {
+        Self::open_or_rebuild(path, &mut false)
+    }
+
+    /// [`Store::open`] for a scan: an error that left the store as it was is [`ScanError::NotStarted`] (`Busy` stays).
+    /// One after an unreadable store began to be moved aside is bare.
+    pub fn open_to_scan(path: &Path) -> Result<Store, ScanError> {
+        let mut moved = false;
+        Self::open_or_rebuild(path, &mut moved).map_err(|e| match moved {
+            true => e,
+            false => e.untouched(),
+        })
+    }
+
+    fn open_or_rebuild(path: &Path, moved: &mut bool) -> Result<Store, ScanError> {
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             std::fs::create_dir_all(dir)?;
         }
@@ -1214,6 +1228,8 @@ impl Store {
         if !unreadable(&r) {
             return r;
         }
+        // Set before the move, which can fail with part of the set already gone.
+        *moved = true;
         move_set_aside(path).map_err(|e| cannot_rebuild(&e))?;
         Self::open_store(path, true)
     }

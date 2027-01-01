@@ -125,7 +125,7 @@ pub fn run(
     procs: &dyn Fn() -> Vec<String>,
 ) -> Result<Report, ScanError> {
     // Declared first so it drops last, after end_scan, on every path including a panic.
-    let _lock = ScanLock::take(store.conn.path(), Duration::ZERO)?;
+    let _lock = ScanLock::take(store.conn.path(), Duration::ZERO).map_err(ScanError::untouched)?;
     let r = scan_body(src, store, cancel, progress, procs);
     if let Err(e) = &r {
         // Pending rows must not outlive a failed run (first error wins). A crash after a cold direct write keeps
