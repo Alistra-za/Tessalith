@@ -15,6 +15,7 @@ use render3d::places::Rig;
 use render3d::{ParsedNif, Place};
 use smp_sim::build::build_with;
 use smp_sim::drive::{seen, wind, Act, Motion, Player};
+use smp_sim::limits::{self, ACTOR_BYTES, XML_BYTES};
 use smp_sim::pattern::shared;
 use smp_sim::system::Solver;
 use smp_sim::tree::Tree;
@@ -214,11 +215,7 @@ impl MeshesModel {
             setup: self.physics_setup.clone(),
         };
         let mesh = job.mesh.clone();
-        let file = match &job.mesh.nif {
-            FileSource::Loose(p) => p.display().to_string(),
-            FileSource::Bsa { norm, .. } => norm.clone(),
-            other => format!("{other:?}"),
-        };
+        let file = on_disk(&job.mesh.nif).map_or_else(|why| why, |p| p.display().to_string());
         let (asks, asked) = channel();
         let (tell, told) = channel();
         let to = tell.clone();
@@ -318,7 +315,9 @@ impl MeshesModel {
                 Told::Over(end) => {
                     p.waiting = 0;
                     p.playing = false;
-                    p.error = end.err().or(p.error);
+                    // One line, also when a name from a file holds a line's end.
+                    let why = end.err().map(|why| why.replace(['\r', '\n'], " "));
+                    p.error = why.or(p.error);
                 }
             }
         }
@@ -363,29 +362,38 @@ fn sized(m: &Mat3x4, size: f32) -> Mat3x4 {
     m.map(|[x, y, z, at]| [x * by[0], y * by[1], z * by[2], at])
 }
 
+/// The mesh as a path, which tells two archives' files of one name apart.
+fn on_disk(nif: &FileSource) -> Result<PathBuf, String> {
+    match nif {
+        FileSource::Loose(p) => Ok(p.clone()),
+        FileSource::Bsa { archive, norm } => Ok(archive.join(norm.replace('/', "\\"))),
+        other => Err(format!("{other:?} is no file")),
+    }
+}
+
 fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), String> {
     if !smp_sim::runs_here() {
         return Err(OLD_CPU.into());
     }
     let say = |t: Told| tell.send(t).map_err(|_| Gone);
-    let on_disk = match &job.mesh.nif {
-        FileSource::Loose(p) => p.clone(),
-        FileSource::Bsa { archive, norm } => archive.join(norm.replace('/', "\\")),
-        other => return Err(format!("{other:?} is no file")),
-    };
+    let on_disk = on_disk(&job.mesh.nif)?;
     let bytes = read_file(&job.mesh.nif)?;
     let worn = Worn::new(&on_disk, job.order.clone())?;
     let read = |role: Role, game: &str| -> Result<(PathBuf, Vec<u8>), String> {
+        let most = match role {
+            Role::Physics => XML_BYTES,
+            Role::Skeleton | Role::Pose => ACTOR_BYTES,
+        };
         let (path, bytes) = match &job.setup.picks[role as usize] {
             Some(p) => {
-                let read = std::fs::read(p);
+                let read = limits::read(p, most);
                 (
                     p.clone(),
                     read.map_err(|e| format!("{}: {e}", p.display()))?,
                 )
             }
             None => {
-                let hit = worn.find(game)?;
+                let hit = worn.find(game, most)?;
                 let hit = hit.ok_or_else(|| format!("{game} isn't found. Choose the file."))?;
                 (hit.path, hit.bytes)
             }
@@ -457,6 +465,24 @@ fn run(job: &Job, asked: &Receiver<Ask>, tell: &Sender<Told>) -> Result<(), Stri
         .ok_or("a node without a place")?;
     // As the actor has it: the mesh may have it in another size, and `seen` leaves a stretch out.
     let rest = sized(&world(&rig.graph, block, rest), tree.place(near, 1.0).scale);
+
+    // The view is seen from these two: a size of nothing would leave no picture.
+    for node in [anchor, near] {
+        let at = tree.place(node, 1.0);
+        let numbers = at
+            .at
+            .pos
+            .iter()
+            .chain(&at.rigid().rot)
+            .all(|v| v.is_finite());
+        if !(numbers && at.scale > 1e-6 && at.scale.is_finite()) {
+            return Err(format!(
+                "{}: the node {} has no size or no place, so the mesh can't be shown from it",
+                skeleton.0.display(),
+                tree.nodes[node].name
+            ));
+        }
+    }
 
     let notes = system.notes.iter().chain(&rig.notes).cloned().collect();
     let nif = Arc::new(parsed);

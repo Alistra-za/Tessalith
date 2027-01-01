@@ -933,3 +933,52 @@ fn a_refused_file_is_named_and_the_mesh_stays() {
     assert!(!why.contains('\n') && tips.is_empty(), "{why}");
     assert!(matches!(s.m.v3.content(), Some(Content::Mesh(_))));
 }
+
+/// A skeleton far larger than any is not read.
+#[test]
+fn a_skeleton_that_is_too_large_is_not_read() {
+    let mut s = Stand::new(|_| {});
+    let skeleton = s.own("B", &format!("{FEMALE}.nif"));
+    let open = std::fs::OpenOptions::new().write(true).open(skeleton);
+    open.unwrap().set_len(65 << 20).unwrap();
+    s.frame(0.0);
+    s.m.open_physics();
+    s.settle();
+    let why = s.error();
+    assert!(
+        why.contains("skeleton_female.nif: it is larger than 64 MB"),
+        "{why}"
+    );
+}
+
+/// The view is seen from the bone that the joints hang on, which needs a size: the node above it has none here.
+#[test]
+fn a_node_without_a_size_to_see_from_is_told_and_the_mesh_stays() {
+    let mut n = Nif::new(100);
+    let [root, npc, above, head] = ["skeleton.nif", "NPC", "Above", HEAD].map(|s| n.string(s));
+    n.block("NiNode", placed(root, [0.0; 3], &[1]));
+    n.block("NiNode", placed(npc, [0.0; 3], &[2]));
+    n.block("NiNode", in_size(0.0, above, [0.0; 3], &[3]));
+    n.block("NiNode", placed(head, [0.0, 0.0, 50.0], &[]));
+    let flat = n.bytes();
+    let (s, tips) = Stand::open(|put| put("B", &format!("{FEMALE}.nif"), Some(&flat)));
+    let why = s.error();
+    assert!(
+        why.contains("has no size") && why.contains("skeleton"),
+        "{why}"
+    );
+    assert!(tips.is_empty());
+    assert!(matches!(s.m.v3.content(), Some(Content::Mesh(_))));
+}
+
+/// A name from the file can hold a line's end.
+#[test]
+fn an_error_stays_on_one_line() {
+    let xml = "<system><pattern name='bad&#10;name'/></system>";
+    let (s, _) = Stand::open(|put| put("B", XML, Some(xml.as_bytes())));
+    let why = s.error();
+    assert!(
+        why.contains("bad name") && !why.contains(['\r', '\n']),
+        "{why:?}"
+    );
+}
