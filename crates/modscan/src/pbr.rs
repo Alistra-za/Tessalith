@@ -1,6 +1,6 @@
 //! The PBR JSON of an MO2 instance: PGPatcher's `PBRNifPatcher` and Community Shaders' `PBRTextureSets` and
 //! `PBRMaterialObjects`. The winning loose copy of each file, its content as it stands, and what could not be read.
-//! JSON packed in an archive is not read. A link, to a file or a folder, is not followed: it takes its place among the
+//! JSON packed in an archive is not read. A link below a mod folder, to a file or a folder, is not followed (a mod folder that is itself a link is): it takes its place among the
 //! copies and is a problem, so no copy below it is given out in its place.
 use crate::mo2::{loose_origins, Instance};
 use crate::ScanError;

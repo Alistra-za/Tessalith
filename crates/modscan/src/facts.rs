@@ -1,6 +1,7 @@
 //! Whole-list reads of a scan: every winning texture, everything that names one, and what could not be read. Facts as
 //! the files state them; what a texture or a mesh is, the caller judges (Note QK). Ask [`Store::scan_outcome`] first:
-//! after anything but a finished scan, an absent row says nothing.
+//! after anything but a finished scan, an absent row says nothing, and `Finished` is not a proof that none is missing
+//! ([`ScanOutcome::Finished`]).
 use crate::plugin_store::{swap_row, ShapeSwap, SWAP_JOINS};
 use crate::plugins::NOT_FOUND;
 use crate::store::{Store, KIND_BSA, PARSE_OK, PARSE_PARTIAL};
@@ -11,7 +12,7 @@ use std::collections::HashMap;
 /// A `.dds` the game loads, and where its winning copy lies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WinningTexture {
-    /// Canonical: `textures/…`, lower case, `/`.
+    /// Canonical: lower case, `/`; under `textures/` but for the one file [`Store::winning_textures`] names.
     pub path: String,
     /// The mod's name, `Data`, `overwrite`, or an archive's file name.
     pub origin: String,
@@ -125,7 +126,10 @@ pub enum ScanOutcome {
     Never,
     /// A scan started and did not finish: still running, cancelled, failed, or PGPatcher ran during it.
     Unfinished,
-    /// Finished, every input read.
+    /// Finished, and the scan saw no gap. Not a proof that nothing is missing: it does not see a mod folder that
+    /// vanishes or cannot be looked at, or is itself a link whose target is gone; read errors while it looks for
+    /// archives, plugins, the skin detail file and PGPatcher's Diff (a lower copy then wins without a word); or
+    /// PGPatcher starting after the meshes were parsed.
     Finished,
     /// Finished without these inputs: what they hold is missing, and a lower copy may show as the winner.
     Incomplete(Vec<Missing>),
@@ -326,7 +330,7 @@ impl Store {
     }
 
     /// Every winning `.dds` of the latest scan, by path: under `textures/`, and Community Shaders' one file outside it,
-    /// `shaders/skin/skin_detail_n.dds`. FaceGen textures are not listed.
+    /// `shaders/skin/skin_detail_n.dds`. FaceGen textures are not listed, though a record may name one.
     pub fn winning_textures(&self) -> Result<Vec<WinningTexture>, ScanError> {
         let mut st = self.conn.prepare(
             "SELECT p.p, o.name, o.kind, o.root, w.n_copies FROM path p
@@ -479,7 +483,8 @@ impl Store {
 
     /// The winning meshes that could not be read, or only in part, by path. After a finished scan
     /// ([`Store::scan_outcome`]), a mesh not listed here that gives no [`Store::texture_uses`] and no
-    /// [`Store::mesh_textures`] row names no texture.
+    /// [`Store::mesh_textures`] row names no texture the scan takes. That is about the meshes it scans (LOD and FaceGen
+    /// ones are not) and the references it reads (a `.tga` outside a texture set or effect shader is dropped).
     pub fn unread_meshes(&self) -> Result<Vec<UnreadMesh>, ScanError> {
         let mut st = self.conn.prepare(
             "SELECT p.p, o.name, c.parse_status = ?1, ifnull(c.problem, '') FROM nif_winner w
