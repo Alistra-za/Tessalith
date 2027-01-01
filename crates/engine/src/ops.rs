@@ -242,7 +242,17 @@ pub(crate) fn reads_source_alpha(p: &Profile) -> bool {
         || (p.category == Category::Grayscale && p.channels.grayscale_source == GraySource::A)
 }
 
-pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) -> Work {
+pub fn preprocess_with(img: Rgba32F, p: &Profile, transfer: SourceTransfer) -> Work {
+    prepare(img, p, transfer, false)
+}
+
+/// A strip decoded from 8-bit codes. The caller has ruled out hidden-colour fill,
+/// which would create intermediate values between codes.
+pub(crate) fn preprocess_unorm8(img: Rgba32F, p: &Profile) -> Work {
+    prepare(img, p, SourceTransfer::Stored, true)
+}
+
+fn prepare(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer, unorm8: bool) -> Work {
     let domain = domain_for(p);
     let alpha_present = p.alpha.policy != AlphaPolicy::Remove;
     let grayscale = p.category == Category::Grayscale;
@@ -256,10 +266,10 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
     let nonfinite_samples = sanitize_non_finite(&mut img, domain.is_hdr(), keep_a);
     for px in &mut img.px {
         if !keep_a {
-            px[3] = 1.0; // (1) the channel is dropped; A = 255 is synthesised when the block input is built
+            px[3] = 1.0;
         }
         if let Some(s) = &p.channels.swizzle {
-            *px = swizzle(*px, s); // (2)
+            *px = swizzle(*px, s);
             if !keep_a {
                 px[3] = 1.0; // a swizzle such as `rgb0` must not bring back a dropped alpha
             }
@@ -318,23 +328,40 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
             _ => {}
         }
     }
-    if p.dilates_under_zero_alpha() && !dilate_skipped_for_test() {
+    if !unorm8 && p.dilates_under_zero_alpha() && !dilate_skipped_for_test() {
         let _span = profile::span(Timing::Dilate);
-        dilate_under_zero_alpha(&mut img); // (4)
+        dilate_under_zero_alpha(&mut img);
     }
     if p.color.content == ColorContent::Srgb
         && transfer == SourceTransfer::Stored
         && matches!(domain, Domain::LinearLight | Domain::Hdr | Domain::HdrSrgb)
     {
         let _span = profile::span(Timing::SrgbDecode);
-        let rows = img.px.par_chunks_mut(img.width as usize);
-        profile::for_each_row(rows, Timing::SrgbDecode, |row| {
+        let decode = |row: &mut [[f32; 4]]| {
             for px in row {
                 for c in &mut px[..3] {
                     *c = srgb_to_linear(*c);
                 }
             }
-        });
+        };
+        if unorm8 {
+            // All 256 codes round-trip through f32 / 255 and back by multiplication.
+            // Dilation and higher precision sources must use the continuous curve.
+            static LINEAR: std::sync::LazyLock<[f32; 256]> = std::sync::LazyLock::new(|| {
+                std::array::from_fn(|i| srgb_to_linear(i as f32 / 255.))
+            });
+            let table = &*LINEAR;
+            for px in &mut img.px {
+                for v in &mut px[..3] {
+                    *v = table[(*v * 255.) as usize];
+                }
+            }
+        } else if img.px.len() < 16_384 || img.height <= 16 {
+            decode(&mut img.px);
+        } else {
+            let rows = img.px.par_chunks_mut(img.width as usize);
+            profile::for_each_row(rows, Timing::SrgbDecode, decode);
+        }
     }
     if domain.is_hdr() {
         // BC6H UF16 has no negatives: clamp the base so mip 0 and the accumulated levels agree.
@@ -356,7 +383,7 @@ pub fn preprocess_with(mut img: Rgba32F, p: &Profile, transfer: SourceTransfer) 
         source_coverage,
     };
     let _span = profile::span(Timing::Resize);
-    crate::resize::resize_work(&mut work, p); // (6)
+    crate::resize::resize_work(&mut work, p);
     work
 }
 
@@ -685,13 +712,13 @@ pub(crate) mod tests {
     fn transfer_rows_decode_rgb_and_keep_alpha() {
         let mut p = profile(Subtype::Diffuse);
         p.alpha.policy = AlphaPolicy::Blend;
-        let mut img = Rgba32F::new(64, 32, [0.0; 4]);
+        let mut img = Rgba32F::new(256, 128, [0.0; 4]);
         for (i, q) in img.px.iter_mut().enumerate() {
-            let v = (i + 1) as f32 / 2048.0;
+            let v = (i + 1) as f32 / (256. * 128.);
             *q = [v, v * v, 1.0 - v, 0.25 + 0.5 * v];
         }
         let out = preprocess(img.clone(), &p).img;
-        assert_eq!((out.width, out.height), (64, 32));
+        assert_eq!((out.width, out.height), (256, 128));
         for ([r, g, b, a], actual) in img.px.into_iter().zip(out.px) {
             let want = [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b), a];
             assert_eq!(actual.map(f32::to_bits), want.map(f32::to_bits));

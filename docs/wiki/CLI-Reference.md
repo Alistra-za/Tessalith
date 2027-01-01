@@ -945,7 +945,7 @@ Exit codes: 0 every image written; 1 an input wrote nothing (no mask, a mask of 
 ```powershell
 sdc mip resize textures --recursive --max 1024 --out smaller
 sdc mip add textures\leaves.dds --kind colour --alpha cutout
-sdc mip replace textures\rock_n.dds --kind normal
+sdc mip replace textures\rock_n.dds --kind normal --effort fast
 ```
 
 The first command writes `textures\armor\iron.dds` to `smaller\armor\iron.dds` if it needs resizing. `resize` drops whole levels, so you can only use sizes the file already holds. For block compression both sides of the new top level must be multiples of 4. Only `resize` supports cubemaps. All three commands refuse arrays. <!-- D:XC1 -->
@@ -963,10 +963,13 @@ Only `resize` accepts DXT2, DXT4 and DX10 files marked premultiplied. Tessalith 
 | `--max <pixels>` | Required for `resize`. Limit the longer side to this many pixels, at least 1. |
 | `--kind` | Required for `add` and `replace`. Use `colour` for linear-light filtering, `normal` for tangent-space normals, `msn` for model-space normals or `data` to average stored values. |
 | `--alpha` | Colour only. Choose `opaque` to discard transparency in new levels, `blend` for smooth transparency, `cutout` to preserve coverage or `data` for a mask or gloss. When building levels, you must choose if alpha is below 255 or NaN at level 0 or, for `add`, at the smallest existing level. Otherwise Tessalith assumes opaque. |
+| `--effort` | For `add` and `replace`, choose `fast`, `default` or `max` for block compression. Omit the flag for `max`. Uncompressed formats ignore it. | <!-- D:XF2 -->
 | `--threshold` | With `--alpha cutout` only. Alpha above this value passes. Default 127, range 0–255. |
 | `--out <dir>` | Keep the tree below the folder you name. For a glob the tree starts at the last folder before the first `*` or `?`. A single file goes directly in `<dir>`. Without `--out`, copies go beside each input in `resized` for resize or `mips` for add and replace. |
 | `--overwrite` | Replace existing outputs. No output can replace an input or another output of this run. |
 | `--dry-run` | Print the same sizes and mip counts without writing. |
+
+Tessalith can work on up to four files at once. It estimates memory use from the DDS headers and reports results in input order. <!-- D:XF3 -->
 
 Searches starting outside `--out` skip that tree, even through folder links. A file link found outside `--out` still protects its target from `--overwrite`. To keep copies inside `--out`, Tessalith refuses `..` after a wildcard and links in the folders it mirrors below `--out`. <!-- D:XC4 -->
 

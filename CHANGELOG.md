@@ -10,7 +10,7 @@
 - Fixed: Several crashes and hangs in the Meshes physics preview when it read broken or unusually large files. The panel says when a file is over one of the preview's limits.
 - Fixed: After a mod scan fails, Meshes clears outdated plugin overrides and texture-set previews. If the scan cannot start, it keeps the previous results, unless the scan database was rebuilt.
 - Fixed: MO2 scans and `sdc nif --mo2` report an unreadable load-order file, game INI or profile `settings.ini`. Before, archives were left out without a word, so another file could win. Missing files are allowed. `SkyrimCustom.ini` can supply both archive lists without `Skyrim.ini`.
-- New: `sdc mip` can resize a DDS using its existing levels, add missing mips or rebuild the smaller levels in a copy that keeps the original format.
+- New: `sdc mip` can resize a DDS using its existing levels, add missing mips or rebuild the smaller levels in a copy that keeps the original format. It handles several files at once. For `add` and `replace`, choose the compression effort with `--effort fast`, `--effort default` or `--effort max`.
 - New: Try `mips.coverage_target = "sampled"` in `sdc.toml` if hair thins out at a distance. It accounts for the way the game blends alpha between texels. In our test it helped distant hair but not leaves, so the default is still `"texels"`.
 - Set `format = "r8"` and `header = "legacy"` to write an L8 DDS. With `header = "auto"`, R8 keeps its DX10 header.
 - Pick **Classic Skyrim** under **Settings** → **Mode** or use `sdc export --target classic-skyrim` for legacy DDS headers and DXT1, DXT5 or uncompressed textures. Copy `targets\classic-skyrim.toml` under another name to set your own format limits.

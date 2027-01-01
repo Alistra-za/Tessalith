@@ -170,7 +170,7 @@ fn bc3_cut(cut: u8) -> NonZeroU8 {
 }
 
 /// The BC1 search depth `bcenc` encodes with (Note HY17).
-fn bc1_search(s: Bc1Search) -> bcenc::Bc1Search {
+pub(crate) fn bc1_search(s: Bc1Search) -> bcenc::Bc1Search {
     match s {
         Bc1Search::Default => bcenc::Bc1Search::Default,
         Bc1Search::Fast => bcenc::Bc1Search::Fast,
