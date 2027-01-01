@@ -225,7 +225,7 @@ fn hdr_colour_and_linear_keep_highlights() {
     );
 }
 
-fn encoded_mip(p: P, pixel: [u16; 4], content: Content) -> [f32; 4] {
+fn encoded_base(p: P, pixel: [u16; 4]) -> Vec<u8> {
     use engine::{
         config::{Subtype, Target},
         encode::{encode_level, EncodeCtx},
@@ -243,6 +243,11 @@ fn encoded_mip(p: P, pixel: [u16; 4], content: Content) -> [f32; 4] {
     };
     let mut b = fixture(p, true, false, 4, 4, 1);
     b[148..].copy_from_slice(&encode_level(&input, 4, 4, &profile, &EncodeCtx::default()).unwrap());
+    b
+}
+
+fn encoded_mip(p: P, pixel: [u16; 4], content: Content) -> [f32; 4] {
+    let b = encoded_base(p, pixel);
     let out = add(&b, content, MAX).unwrap();
     decode_level_rgba(p, 2, 2, &out[b.len()..]).unwrap()[0]
 }
@@ -705,14 +710,83 @@ fn grass_needs_both_the_corner_and_the_bottom_share() {
     assert!(!is_complex_grass(&fixture(p, true, false, 10, 19, 1)).unwrap());
     assert!(is_complex_grass(&fixture(p, true, true, 8, 8, 1)).is_err());
     assert!(is_complex_grass(&src[..160]).is_err());
+}
+
+#[test]
+fn grass_bc1_uses_the_last_real_row_of_the_bottom_left_block() {
+    use engine::mip_edit::is_complex_grass;
     let mut bc = fixture(P::Bc1 { srgb: false }, false, false, 5, 10, 1);
-    bc[128..]
-        .as_chunks_mut::<8>()
-        .0
-        .fill([0x1f, 0x84, 0, 0, 0, 0, 0, 0]);
+    let blocks = bc[128..].as_chunks_mut::<8>().0;
+    // Blue endpoints 255 and 231. Selector 2 gives 247, within the bottom
+    // half's 0.1 tolerance but outside the corner's 0.03 tolerance.
+    blocks.fill([0x1f, 0x84, 0x1c, 0x84, 0x55, 0x55, 0x55, 0x55]);
+    for block in &mut blocks[2..4] {
+        block[5..].fill(0); // rows 5..8
+    }
+    for block in &mut blocks[4..] {
+        block[4..6].copy_from_slice(&[2, 0]); // rows 8 and 9, then padding
+    }
     assert!(is_complex_grass(&bc).unwrap());
-    bc[128 + 4 * 8 + 5] = 1;
+    bc[128 + 4 * 8 + 5] = 2;
     assert!(!is_complex_grass(&bc).unwrap());
+}
+
+#[test]
+fn grass_needs_three_stored_colour_channels() {
+    use engine::mip_edit::is_complex_grass;
+    // Missing blue decodes as zero for XY. Replicated grey 201 also
+    // looks unit length after mapping to signed components.
+    let mut positives = Vec::new();
+    for (p, dx, code) in [
+        (P::Bc5, true, 128),
+        (P::Rg8, true, 128),
+        (P::Bc4, true, 201),
+        (P::R8, true, 201),
+        (P::R8, false, 201), // legacy L8
+        (P::R16, false, 201),
+        (P::La8, false, 201),
+    ] {
+        let mut src = fixture(p, dx, false, 4, 8, 1);
+        let data = &mut src[if dx { 148 } else { 128 }..];
+        if p.block_bytes().is_some() {
+            data.as_chunks_mut::<8>()
+                .0
+                .fill([code, 0, 0, 0, 0, 0, 0, 0]);
+        } else {
+            data.fill(code);
+        }
+        if is_complex_grass(&src).unwrap() {
+            positives.push((p, dx));
+        }
+    }
+    assert!(
+        positives.is_empty(),
+        "false positives (format, DX10): {positives:?}"
+    );
+}
+
+#[test]
+fn bake_refuses_float_destinations() {
+    use engine::mip_edit::Bake;
+    let mut normal = fixture(P::Rg8, true, false, 4, 4, 1);
+    normal[148..].fill(128);
+    for p in [P::Rgba16f, P::Bc6hUf16] {
+        let src = encoded_base(p, [0x4000, 0x4000, 0x3800, 0x3c00]);
+        for edit in [add, replace] {
+            edit(&src, Linear, MAX).unwrap();
+            for bake in [Bake::Roughness(&normal), Bake::Gloss(&normal)] {
+                let opt = Options {
+                    bake: Some(bake),
+                    ..MAX
+                };
+                let err = edit(&src, Linear, opt).unwrap_err();
+                assert_eq!(
+                    err.to_string(),
+                    "Cannot bake variance into a floating-point texture (RGBA16F or BC6H)."
+                );
+            }
+        }
+    }
 }
 
 #[test]

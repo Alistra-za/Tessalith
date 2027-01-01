@@ -44,7 +44,7 @@ pub struct Options<'a> {
     pub effort: Effort,
     /// Skip the fill beneath zero alpha for Blend and Cutout.
     pub keep_hidden_colour: bool,
-    /// Requires [Content::Linear].
+    /// Requires [Content::Linear] and a non-floating-point destination.
     pub bake: Option<Bake<'a>>,
 }
 
@@ -551,10 +551,13 @@ fn prepare<'a>(
         dds.levels.truncate(1);
     }
     let missing = levels_to_add(&dds)?;
+    let format = encoder(dds.format)?;
+    if options.bake.is_some() && format.is_hdr() {
+        return Err(Refused::BakeFloat);
+    }
     if missing == 0 {
         return Err(Refused::NothingToDo);
     }
-    let format = encoder(dds.format)?;
     let mut p = profile(content, format, options.effort);
     p.alpha.keep_hidden_color = options.keep_hidden_colour;
     let last = dds.levels.len() - 1;

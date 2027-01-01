@@ -98,6 +98,7 @@ pub fn compress(bytes: &[u8], content: Content, effort: Effort) -> Result<Vec<u8
 
 /// Test the 2D top level against the export's complex grass pixel criteria.
 pub fn is_complex_grass(bytes: &[u8]) -> Result<bool, Refused> {
+    use DdsPixelFormat::*;
     let dds = read_dds_header(bytes, bytes.len() as u64)?;
     check_shape(&dds)?;
     if dds.is_cubemap {
@@ -107,8 +108,12 @@ pub fn is_complex_grass(bytes: &[u8]) -> Result<bool, Refused> {
     if width.checked_mul(2) != Some(height) {
         return Ok(false);
     }
-    let data = &bytes[dds.payload_offset()..][r.clone()];
     let fmt = dds.format;
+    // Zero-filled blue and replicated grey can both pass the unit-vector test.
+    if matches!(fmt, Bc5 | Rg8 | Bc4 | R8 | R16 | La8) {
+        return Ok(false);
+    }
+    let data = &bytes[dds.payload_offset()..][r.clone()];
     // A partial last block still has four rows. CS reads the last real row.
     let corner = if let Some(size) = fmt.block_bytes() {
         let y = (height - 1) as usize;

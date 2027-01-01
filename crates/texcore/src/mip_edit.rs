@@ -25,6 +25,8 @@ pub enum Refused {
     Compression(&'static str),
     #[error("A variance bake needs linear data.")]
     BakeContent,
+    #[error("Cannot bake variance into a floating-point texture (RGBA16F or BC6H).")]
+    BakeFloat,
     #[error("Cannot use the normal DDS: {0}")]
     Normal(String),
     #[error("Expected a 2D texture for complex grass.")]
