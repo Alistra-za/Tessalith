@@ -2,6 +2,7 @@
 //! `SkyrimSystemCreator`.
 //!
 //! The file is read once from top to bottom, because order counts: a default holds for what comes after it.
+use crate::limits::{self, BONES, JOINTS, POINTS, SHAPES, TRIANGLES, WRITTEN_BYTES, XML_BYTES};
 use crate::pattern::{expand, Shared as Patterns, LINE};
 use crate::place::{around, between, length, times, unit, Place, NO_TURN, V3};
 use crate::system::{Axis, Body, Cone, Frame, Joint, Solver, Spring, Tie, World};
@@ -59,9 +60,9 @@ impl System {
 
     /// Pieces worn together, in the order they were put on. All must be built on one tree. As in the plugin each keeps
     /// its own bodies, also for a bone of the skeleton that several follow, and they share the world.
-    pub fn worn(mut pieces: Vec<(String, System)>) -> System {
+    pub fn worn(mut pieces: Vec<(String, System)>) -> Result<System, String> {
         if pieces.len() == 1 {
-            return pieces.remove(0).1;
+            return Ok(pieces.remove(0).1);
         }
         let mut all = System {
             bones: vec![],
@@ -93,9 +94,10 @@ impl System {
             );
         }
         settle(&mut all.meshes);
+        counted(&all)?;
         let told = all.together();
         all.notes.extend(told);
-        all
+        Ok(all)
     }
 
     /// What there is to say about pieces that are worn together.
@@ -978,6 +980,24 @@ impl Maker<'_> {
                 _ => self.unknown(c),
             }
         }
+        if let Ok(s) = &shape.touch {
+            if self.meshes.len() == SHAPES {
+                return Err(format!("it makes more than {SHAPES} collision shapes"));
+            }
+            let points: usize = self.meshes.iter().map(|m| m.points.len()).sum();
+            if points + s.points.len() > POINTS {
+                return Err(format!(
+                    "its collision shapes have more than {POINTS} points"
+                ));
+            }
+            let of = |m: &Mesh| m.triangles.as_ref().map_or(0, Vec::len);
+            let all: usize = self.meshes.iter().map(of).sum();
+            if triangles && all + s.triangles.len() > TRIANGLES {
+                return Err(format!(
+                    "its collision shapes have more than {TRIANGLES} triangles"
+                ));
+            }
+        }
         match &shape.touch {
             Ok(s) => {
                 (m.bones, m.points) = (s.bones.clone(), s.points.clone());
@@ -1048,8 +1068,121 @@ pub fn build_with(
     patterns: &[Patterns],
     scale: f32,
 ) -> Result<System, String> {
+    let system = made_from(tree, part, xml, patterns, scale)?;
+    sound(tree, &system, scale)?;
+    Ok(system)
+}
+
+/// Whether the system is of a size that is taken on; also one that is put together from several files.
+fn counted(s: &System) -> Res<()> {
+    let points = s.meshes.iter().map(|m| m.points.len()).sum();
+    let of = |m: &Mesh| m.triangles.as_ref().map_or(0, Vec::len);
+    for (n, most, what) in [
+        (s.bones.len(), BONES, "bones"),
+        (s.ties.len(), JOINTS, "joints"),
+        (s.meshes.len(), SHAPES, "collision shapes"),
+        (points, POINTS, "points in collision shapes"),
+        (
+            s.meshes.iter().map(of).sum(),
+            TRIANGLES,
+            "triangles in collision shapes",
+        ),
+    ] {
+        if n > most {
+            return Err(format!("it makes more than {most} {what}"));
+        }
+    }
+    Ok(())
+}
+
+/// Whether the system is of a size that is taken on, and what goes into the C++ is a number: as it stands in the file,
+/// and as it is put together there. Forces of the wind and what Bullet works out from these aren't looked at.
+fn sound(tree: &Tree, s: &System, scale: f32) -> Res<()> {
+    counted(s)?;
+    const NO_NUMBER: &str = "gets a value that is no number or too large";
+    let finite = |v: &[f32]| v.iter().all(|v| v.is_finite());
+    // A turn of no length, or of one too large to square, is none: Bullet divides by it.
+    let frame = |f: &Frame| finite(&f.pos) && f.rot.iter().map(|v| v * v).sum::<f32>().is_normal();
+    for b in &s.bones {
+        let (body, t) = (&b.body, &b.touch);
+        let good = frame(&t.middle)
+            // Where the body is: the node with the centre of mass.
+            && frame(&tree.place(b.node, scale).rigid().then(&t.middle))
+            && finite(&body.inv_inertia)
+            && finite(&body.angular_factor)
+            && finite(&[body.inv_mass, body.linear_damping, body.angular_damping])
+            && finite(&[t.friction, t.restitution, t.rolling_friction, t.margin, t.scale])
+            && finite(&[b.gravity, b.wind, b.twist])
+            // The force of gravity is by the mass.
+            && (body.kinematic != 0
+                || body.inv_mass.is_normal()
+                    && (crate::drive::GRAVITY * b.gravity / body.inv_mass).is_finite());
+        if !good {
+            return Err(format!("the bone {} {NO_NUMBER}", b.name));
+        }
+    }
+    for t in &s.ties {
+        let good = match t {
+            Tie::Generic(j) => {
+                let of = |a: &Axis| {
+                    finite(&[
+                        a.lower,
+                        a.upper,
+                        a.bounce,
+                        a.stiffness,
+                        a.damping,
+                        a.equilibrium,
+                    ]) && finite(&[a.stop_erp, a.stop_cfm, a.motor_erp, a.motor_cfm])
+                        && finite(&[a.nh_stiffness, a.nh_damping, a.servo_target])
+                        && finite(&[a.target_velocity, a.max_motor_force])
+                };
+                frame(&j.frame_a) && frame(&j.frame_b) && j.axes.iter().all(of)
+            }
+            Tie::Spring(p) => finite(&[p.shortest, p.longest, p.rest, p.stiffness, p.damping]),
+            Tie::Cone(c) => {
+                frame(&c.frame_a)
+                    && frame(&c.frame_b)
+                    && finite(&c.swing)
+                    && finite(&[c.twist, c.softness, c.bias, c.relaxation, c.damping])
+            }
+        };
+        if !good {
+            let [a, b] = t.ends().map(|i| &s.bones[i].name);
+            return Err(format!("the joint of {a} and {b} {NO_NUMBER}"));
+        }
+    }
+    for m in &s.meshes {
+        let good = finite(&[m.margin, m.penetration])
+            && m.bones.iter().all(|b| {
+                // The mesh's margin by the bone's, and the ball by the node's size.
+                let t = &s.bones[b.body as usize].touch;
+                let by = t.scale * t.margin;
+                frame(&b.to_bone)
+                    && finite(&b.centre)
+                    && finite(&[b.scale, b.radius, b.threshold])
+                    && finite(&[by * m.margin, by * m.penetration, t.scale * b.radius])
+            });
+        if !good {
+            return Err(format!("the collision shape {} {NO_NUMBER}", m.name));
+        }
+    }
+    Ok(())
+}
+
+fn made_from(
+    tree: &Tree,
+    part: &Part,
+    xml: &[u8],
+    patterns: &[Patterns],
+    scale: f32,
+) -> Result<System, String> {
     let source = decode(xml)?;
+    limits::xml(&source, XML_BYTES)?;
     let (written_out, told) = expand(&source, patterns)?;
+    if let Some(text) = &written_out {
+        let told = |e| format!("with its patterns written out: {e}");
+        limits::xml(text, WRITTEN_BYTES).map_err(told)?;
+    }
     let after = if written_out.is_some() {
         "with its patterns written out "
     } else {

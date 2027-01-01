@@ -23,7 +23,8 @@ impl Worn {
     }
 
     /// What the game loads for `game`, else what the mesh's own mod has. None: neither has it.
-    pub fn find(&self, game: &str) -> Result<Option<File>, String> {
+    /// A loose file of more than `most` bytes is not read.
+    pub fn find(&self, game: &str, most: usize) -> Result<Option<File>, String> {
         let bad = |e: String| format!("{game}: {e}");
         let parts: Vec<&str> = game.split(['\\', '/']).filter(|p| !p.is_empty()).collect();
         let Some(hit) = self
@@ -33,7 +34,10 @@ impl Worn {
         else {
             return Ok(None);
         };
-        let bytes = hit.read();
+        let bytes = match hit.packed {
+            None => smp_sim::limits::read(&hit.path, most),
+            Some(_) => hit.read(),
+        };
         let bytes = bytes.map_err(|e| format!("{}: {e}", hit.path.display()))?;
         Ok(Some(File {
             path: hit.path,

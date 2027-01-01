@@ -2,6 +2,7 @@
 #[path = "../../../nif/tests/builder/mod.rs"]
 mod builder;
 mod formulas;
+mod limits;
 mod pattern;
 mod run;
 mod springs;

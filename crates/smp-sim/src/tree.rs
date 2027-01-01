@@ -1,4 +1,5 @@
 //! The actor's nodes: the skeleton in its rest pose, and what a mesh adds to it.
+use crate::limits::{MESH_POINTS, SHAPE_BONES};
 use crate::place::{Place, Spot};
 use crate::touch::{Point, SkinBone};
 use nif::cursor::Cursor;
@@ -79,6 +80,15 @@ pub fn spot_of(mut l: nif::hkx::Local) -> Option<Spot> {
         scale,
     };
     (spot.is_finite() && scale > 1e-6).then_some(spot)
+}
+
+fn few_bones(skin: &Skin) -> Result<(), String> {
+    if skin.bones.len() > SHAPE_BONES {
+        return Err(format!(
+            "a shape of it hangs on more than {SHAPE_BONES} bones"
+        ));
+    }
+    Ok(())
 }
 
 fn key(name: &str) -> String {
@@ -264,6 +274,8 @@ impl<'a> File<'a> {
                 .iter()
                 .chain(&b.to_bone.rot)
                 .chain([&b.scale])
+                .chain(&b.centre)
+                .chain([&b.radius])
                 .all(|v| v.is_finite())
         };
         if !bones.iter().all(whole) {
@@ -377,7 +389,12 @@ impl Tree {
         met: &mut dyn FnMut(&mut Tree, u32, &str, usize),
     ) -> Result<(), String> {
         let mut todo = vec![(block, parent)];
+        let mut been = std::collections::HashSet::new();
         while let Some((block, parent)) = todo.pop() {
+            // Met twice, it would be copied without end.
+            if !been.insert(block) {
+                return Err("its nodes form a ring".into());
+            }
             let at = self.nodes.len();
             let name = f.name(block);
             self.nodes.push(Node {
@@ -430,10 +447,18 @@ impl Tree {
         let f = File::read(nif)?;
         let mut part = Part::default();
         self.hang(&f, &mut part)?;
+        let mut points = 0;
         for block in 0..f.header.sizes.len() {
             // Not every block is a shape, and a shape without a skin moves with its node.
             if let Ok(Some(skin)) = read_skin(&f.header, nif, block) {
+                few_bones(&skin)?;
                 let shape = self.shape(&part, &f, &skin, block);
+                points += shape.touch.as_ref().map_or(0, |s| s.points.len());
+                if points > MESH_POINTS {
+                    return Err(format!(
+                        "its skinned shapes have more than {MESH_POINTS} points"
+                    ));
+                }
                 part.shapes
                     .entry(key(&f.name(block as u32)))
                     .or_insert(shape);
@@ -450,6 +475,7 @@ impl Tree {
         let mut skins = (0..f.header.sizes.len())
             .filter_map(|b| Some((b, read_skin(&f.header, nif, b).ok()??)));
         let (block, skin) = skins.next().ok_or("it has no skinned shape")?;
+        few_bones(&skin)?;
         let mut shape = self.shape(part, &f, &skin, block);
         if shape.nodes.len() < skin.bones.len() {
             self.hang(&f, part)?;
