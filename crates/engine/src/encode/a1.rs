@@ -98,15 +98,14 @@ fn landscape_normal(row: A1Row, game_path: &str) -> bool {
 /// data in alpha, and on opaque `rmaos` and generic data. `skin_rfaos` and the opaque `_m` take it on the same estimate,
 /// unmeasured. The kernel takes it only in a linear encode with equal R, G and B weights. An RDO level keeps the stock
 /// route, as Note NR2 has it for `Nm` (the complex `_m` has no RDO class, so `encoder.rdo` leaves it signed).
-fn signed(job: &ResolvedJob, effort: Effort) -> bool {
-    let p = &job.profile;
+fn signed(p: &Profile, effort: Effort, opaque_or_data: bool) -> bool {
     p.format == Format::Bc7
         && effort == Effort::Max
         && matches!(
             p.subtype,
             Subtype::Rmaos | Subtype::SkinRfaos | Subtype::ComplexMaterial | Subtype::GenericData
         )
-        && (job.opaque_alpha || job.data_alpha)
+        && opaque_or_data
         && !p.encoder.perceptual
         && matches!(p.encoder.bc7_weights, None | Some(Bc7Weights::Linear))
         && crate::rdo::lambda(p).is_none()
@@ -114,11 +113,12 @@ fn signed(job: &ResolvedJob, effort: Effort) -> bool {
 
 /// The route `job` takes at `effort`: `PdmSigned` where [`signed`] holds, else [`unsigned_route_at`].
 pub fn route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
-    if signed(job, effort) {
-        Bc7Route::PdmSigned
-    } else {
-        unsigned_route_at(job, effort)
-    }
+    profile_route(
+        &job.profile,
+        &job.game_path,
+        effort,
+        job.opaque_alpha || job.data_alpha,
+    )
 }
 
 /// The route `job` takes at `effort` without the signed estimate: what 3.5.0 recorded for a job that takes it now.
@@ -128,15 +128,27 @@ pub fn route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
 /// `rmaos`, `skin_rfaos` or `complex_material`, else `Std` (every non-BC7 output included). A cell whose RDO has a level is `Std`: RDO over the weighted route overran the angle budget
 /// (Note NR2).
 pub(crate) fn unsigned_route_at(job: &ResolvedJob, effort: Effort) -> Bc7Route {
-    let p = &job.profile;
+    profile_route(&job.profile, &job.game_path, effort, false)
+}
+
+/// A finished DDS has no game path. Its retained alpha is opaque or data.
+pub(crate) fn profile_route(
+    p: &Profile,
+    game_path: &str,
+    effort: Effort,
+    opaque_or_data: bool,
+) -> Bc7Route {
+    if signed(p, effort, opaque_or_data) {
+        return Bc7Route::PdmSigned;
+    }
     if p.format != Format::Bc7 {
         return Bc7Route::Std;
     }
-    let admitted = row(p).is_some_and(|r| {
-        A1_ADMITTED.contains(&(r, effort)) && !landscape_normal(r, &job.game_path)
-    }) && !p.encoder.perceptual
+    let admitted = row(p)
+        .is_some_and(|r| A1_ADMITTED.contains(&(r, effort)) && !landscape_normal(r, game_path))
+        && !p.encoder.perceptual
         && crate::rdo::lambda(p).is_none()
-        && !terrain(&job.game_path);
+        && !terrain(game_path);
     if admitted {
         Bc7Route::Nm
     } else if matches!(

@@ -1,12 +1,16 @@
-//! Build missing DDS levels or rebuild everything below level zero (Note XC).
+//! Edit mip chains, compress stored DDS surfaces and detect complex grass (Notes XC, XF, XH).
+mod finished;
+mod variance;
+pub use finished::{compress, is_complex_grass};
+use variance::Variance;
 
 use rayon::prelude::*;
 use std::sync::LazyLock;
 
 use crate::{
     config::{
-        stores_two_channels, AlphaCompare, AlphaPolicy, Bc1Search, ColorContent, Effort, MipFilter,
-        MipKeyword, MipLevels, NormalBase, Profile, SearchRadius, Subtype, Target,
+        stores_two_channels, AlphaCompare, AlphaPolicy, BakeRule, Bc1Search, ColorContent, Effort,
+        MipFilter, MipKeyword, MipLevels, NormalBase, Profile, SearchRadius, Subtype, Target,
     },
     encode::{encode_level, EncodeCtx},
     mips,
@@ -24,6 +28,36 @@ use texcore::{
 use texcore::dds::{full_chain_len, read_dds_header, DdsFile};
 use texcore::mip_edit::{check_shape, patch};
 pub use texcore::mip_edit::{levels_to_drop, resize, Refused};
+
+/// A tangent normal DDS supplying variance for one linear material channel.
+#[derive(Clone, Copy, Debug)]
+pub enum Bake<'a> {
+    /// RMAOS red.
+    Roughness(&'a [u8]),
+    /// Complex material green.
+    Gloss(&'a [u8]),
+}
+
+/// Settings for the new levels only.
+#[derive(Clone, Copy, Debug)]
+pub struct Options<'a> {
+    pub effort: Effort,
+    /// Skip the fill beneath zero alpha for Blend and Cutout.
+    pub keep_hidden_colour: bool,
+    /// Requires [Content::Linear].
+    pub bake: Option<Bake<'a>>,
+}
+
+impl Options<'_> {
+    /// Fill hidden colour and leave variance baking off.
+    pub const fn new(effort: Effort) -> Self {
+        Self {
+            effort,
+            keep_hidden_colour: false,
+            bake: None,
+        }
+    }
+}
 
 /// How to filter the stored pixels when making smaller levels.
 #[derive(Clone, Copy, Debug)]
@@ -206,14 +240,14 @@ fn append_bc2(out: &mut Vec<u8>, input: &EncoderInput, w: u32, h: u32, p: &Profi
 
 /// Add mips down to 1x1, returning [`Refused::NothingToDo`] for a full chain.
 /// Retain every existing level byte for byte.
-pub fn add(bytes: &[u8], content: Content, effort: Effort) -> Result<Vec<u8>, Refused> {
-    prepare(bytes, false, content, effort, false)?.finish()
+pub fn add(bytes: &[u8], content: Content, options: Options<'_>) -> Result<Vec<u8>, Refused> {
+    prepare(bytes, false, content, options, false)?.finish()
 }
 
 /// Keep level zero and rebuild all smaller levels.
 /// A 1x1 texture returns [Refused::NothingToDo].
-pub fn replace(bytes: &[u8], content: Content, effort: Effort) -> Result<Vec<u8>, Refused> {
-    prepare(bytes, true, content, effort, false)?.finish()
+pub fn replace(bytes: &[u8], content: Content, options: Options<'_>) -> Result<Vec<u8>, Refused> {
+    prepare(bytes, true, content, options, false)?.finish()
 }
 
 /// Reject implicit opaque colour at the first offending level and texel (Note XC3).
@@ -231,12 +265,18 @@ pub fn check_opaque(bytes: &[u8], rebuild: bool) -> Result<(), Refused> {
 }
 
 /// As [check_opaque], retaining the first filtered level for [Prepared::finish].
-pub fn prepare_opaque(
-    bytes: &[u8],
+pub fn prepare_opaque<'a>(
+    bytes: &'a [u8],
     rebuild: bool,
-    effort: Effort,
-) -> Result<Prepared<'_>, Refused> {
-    prepare(bytes, rebuild, Content::Colour(Alpha::Opaque), effort, true)
+    options: Options<'_>,
+) -> Result<Prepared<'a>, Refused> {
+    prepare(
+        bytes,
+        rebuild,
+        Content::Colour(Alpha::Opaque),
+        options,
+        true,
+    )
 }
 
 // Whole block rows keep the decoder's edge clipping on a partial last block.
@@ -347,6 +387,13 @@ struct Source<'a> {
     signed: bool,
 }
 
+struct First {
+    img: Rgba32F,
+    counts: Counts,
+    // PS3 needs both the plain gloss at the tail and an independent mean of r².
+    gloss: Option<Rgba32F>,
+}
+
 impl Source<'_> {
     fn counts(&self, px: &[[f32; 4]], row: usize) -> Counts {
         Counts::read(
@@ -358,10 +405,15 @@ impl Source<'_> {
         )
     }
 
-    fn first(&self, p: &mut Profile, decide_bc1_alpha: bool) -> Result<(Rgba32F, Counts), Refused> {
+    fn first(
+        &self,
+        p: &mut Profile,
+        decide_bc1_alpha: bool,
+        rule: Option<BakeRule>,
+    ) -> Result<First, Refused> {
         let odd = |n: u32| n > 1 && n % 2 == 1;
         if !odd(self.width) && !odd(self.height) && self.height > ROWS {
-            if let Some(result) = self.strips(p)? {
+            if let Some(result) = self.strips(p, rule)? {
                 return Ok(result);
             }
         }
@@ -381,13 +433,20 @@ impl Source<'_> {
             prepare_base(Rgba32F { width, height, px }, p, self.signed, false)
         };
         let _span = span(Stage::Mips);
-        Ok((
-            mips::downsample(&work.img, mips::weighted_rgb(&work, p)),
-            counts,
-        ))
+        let img = if rule == Some(BakeRule::Roughness) {
+            mips::downsample_base(&work.img, false, Some(0))
+        } else {
+            mips::downsample(&work.img, mips::weighted_rgb(&work, p))
+        };
+        let gloss = (rule == Some(BakeRule::Gloss)).then(|| {
+            mips::downsample_read(&work.img, false, |q| {
+                mips::square_channel(q, 1, BakeRule::Gloss)
+            })
+        });
+        Ok(First { img, counts, gloss })
     }
 
-    fn strips(&self, p: &Profile) -> Result<Option<(Rgba32F, Counts)>, Refused> {
+    fn strips(&self, p: &Profile, rule: Option<BakeRule>) -> Result<Option<First>, Refused> {
         enum Stop {
             Fill,
             Decode(texcore::dds::DdsError),
@@ -398,12 +457,17 @@ impl Source<'_> {
         let stride = self.format.level_size(self.width, ROWS);
         let dst = next.width as usize * (ROWS / 2) as usize;
         let _join = span(Stage::RowJoin);
-        let counts = next
-            .px
-            .par_chunks_mut(dst)
+        let mut gloss =
+            (rule == Some(BakeRule::Gloss)).then(|| Rgba32F::new(next.width, next.height, [0.; 4]));
+        let rows = next.px.par_chunks_mut(dst);
+        let outputs = match &mut gloss {
+            Some(g) => rayon::iter::Either::Left(rows.zip_eq(g.px.par_chunks_mut(dst).map(Some))),
+            None => rayon::iter::Either::Right(rows.map(|out| (out, None))),
+        };
+        let counts = outputs
             .zip_eq(self.data.par_chunks(stride))
             .enumerate()
-            .map(|(i, (out, data))| {
+            .map(|(i, ((out, gloss), data))| {
                 let width = self.width;
                 let height = (self.height - i as u32 * ROWS).min(ROWS);
                 let px = {
@@ -426,12 +490,33 @@ impl Source<'_> {
                     prepare_base(Rgba32F { width, height, px }, p, self.signed, unorm8)
                 };
                 let _span = timing(Stage::Mips);
-                mips::box_pairs(&work.img, mips::weighted_rgb(&work, p), |q| q, out);
+                if rule == Some(BakeRule::Roughness) {
+                    mips::box_pairs(
+                        &work.img,
+                        false,
+                        |q| mips::square_channel(q, 0, BakeRule::Roughness),
+                        out,
+                    );
+                } else {
+                    mips::box_pairs(&work.img, mips::weighted_rgb(&work, p), |q| q, out);
+                }
+                if let Some(g) = gloss {
+                    mips::box_pairs(
+                        &work.img,
+                        false,
+                        |q| mips::square_channel(q, 1, BakeRule::Gloss),
+                        g,
+                    );
+                }
                 Ok(counts)
             })
             .try_reduce(Counts::default, |a, b| Ok(a.merge(b)));
         match counts {
-            Ok(c) => Ok(Some((next, c))),
+            Ok(counts) => Ok(Some(First {
+                img: next,
+                counts,
+                gloss,
+            })),
             Err(Stop::Fill) => Ok(None),
             Err(Stop::Decode(e)) => Err(e.into()),
         }
@@ -447,16 +532,21 @@ pub struct Prepared<'a> {
     profile: Profile,
     coverage: Option<f64>,
     signed: bool,
+    variance: Option<Variance>,
+    gloss: Option<Rgba32F>,
 }
 
-fn prepare(
-    bytes: &[u8],
+fn prepare<'a>(
+    bytes: &'a [u8],
     rebuild: bool,
     content: Content,
-    effort: Effort,
+    options: Options<'_>,
     check: bool,
-) -> Result<Prepared<'_>, Refused> {
+) -> Result<Prepared<'a>, Refused> {
     let mut dds = read_dds_header(bytes, bytes.len() as u64)?;
+    if options.bake.is_some() && !matches!(content, Content::Linear) {
+        return Err(Refused::BakeContent);
+    }
     if rebuild {
         dds.levels.truncate(1);
     }
@@ -465,7 +555,8 @@ fn prepare(
         return Err(Refused::NothingToDo);
     }
     let format = encoder(dds.format)?;
-    let mut p = profile(content, format, effort);
+    let mut p = profile(content, format, options.effort);
+    p.alpha.keep_hidden_color = options.keep_hidden_colour;
     let last = dds.levels.len() - 1;
     let fit = (p.alpha.policy == AlphaPolicy::Cutout && p.alpha.threshold < 255)
         .then_some(p.alpha.threshold);
@@ -502,7 +593,15 @@ fn prepare(
         threshold: if last == 0 { fit } else { None },
         signed,
     };
-    let (img, counts) = source.first(&mut p, bc1_top && last == 0)?;
+    let variance = options
+        .bake
+        .map(|b| Variance::new(b, (width, height), last > 0, p.mips.bake_clamp))
+        .transpose()?;
+    let First { img, counts, gloss } = source.first(
+        &mut p,
+        bc1_top && last == 0,
+        variance.as_ref().map(|v| v.rule),
+    )?;
     let base = counts.checked(last)?;
     let top = top.as_ref().unwrap_or(&base);
     let mut coverage = fit.map(|_| top.passing as f64 / (dds.width as f64 * dds.height as f64));
@@ -541,6 +640,8 @@ fn prepare(
         profile: p,
         coverage,
         signed,
+        variance,
+        gloss,
     })
 }
 
@@ -555,6 +656,8 @@ impl Prepared<'_> {
             profile: p,
             coverage,
             signed,
+            variance,
+            mut gloss,
         } = self;
         let offset = dds.payload_offset();
         let last = dds.levels.len() - 1;
@@ -563,15 +666,23 @@ impl Prepared<'_> {
             // The raw mean feeds the next box, even for vectors whose stored direction must be normalised.
             let weighted = mips::weighted_rgb(&work, &p);
             let mut levels = Vec::with_capacity(missing);
-            for _ in 1..missing {
-                let next = mips::downsample(&work.img, weighted);
+            for index in 1..=missing {
+                let smallest = index == missing;
+                let next = if smallest {
+                    Rgba32F::new(0, 0, [0.; 4])
+                } else {
+                    mips::downsample(&work.img, weighted)
+                };
                 let mut level = std::mem::replace(&mut work.img, next);
+                if let Some(b) = &variance {
+                    b.apply(&mut level, index, smallest, &mut gloss);
+                }
                 mips::finalize_in_place(&mut level, work.domain, None);
                 levels.push(level);
             }
-            levels.push(mips::finalize(&work.img, &work));
             levels
         };
+        drop(variance);
         if signed {
             work.domain = Domain::Stored;
         }

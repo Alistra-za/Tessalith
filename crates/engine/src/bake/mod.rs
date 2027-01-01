@@ -100,30 +100,35 @@ impl LengthPyramid {
     /// Box-filter `base` (a `Normal`-domain image) down to 1x1, keeping only each level's lengths. Only one
     /// accumulation level is alive at a time.
     pub fn build(base: &Rgba32F) -> LengthPyramid {
-        let full = crate::mips::level_count(
-            base.width,
-            base.height,
-            &MipLevels::Keyword(MipKeyword::Full),
-        );
+        let size = (base.width, base.height);
+        if base.width <= 1 && base.height <= 1 {
+            return Self {
+                base: size,
+                levels: Vec::new(),
+            };
+        }
+        Self::from_first(size, crate::mips::box_down(base))
+    }
+
+    /// The first box holds mean unit directions, still unnormalised (Note LA3).
+    pub(crate) fn from_first(base: (u32, u32), mut mean: Rgba32F) -> Self {
+        let full = crate::mips::level_count(base.0, base.1, &MipLevels::Keyword(MipKeyword::Full));
         let mut levels = Vec::with_capacity(full.saturating_sub(1) as usize);
-        let mut acc: Option<Rgba32F> = None;
-        for _ in 1..full {
-            let next = crate::mips::box_down(acc.as_ref().unwrap_or(base));
+        for level in 1..full {
             levels.push(LengthLevel {
-                width: next.width,
-                height: next.height,
-                len: next
+                width: mean.width,
+                height: mean.height,
+                len: mean
                     .px
                     .iter()
                     .map(|p| (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt())
                     .collect(),
             });
-            acc = Some(next);
+            if level + 1 < full {
+                mean = crate::mips::box_down(&mean);
+            }
         }
-        LengthPyramid {
-            base: (base.width, base.height),
-            levels,
-        }
+        LengthPyramid { base, levels }
     }
 
     /// The pyramid of a `base` that does not pair with a `member` of another shape or size: the mean of the unit

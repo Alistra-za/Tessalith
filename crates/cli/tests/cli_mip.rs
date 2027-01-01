@@ -3,7 +3,7 @@ mod common;
 
 use engine::config::Effort;
 use engine::dds::{dds_bytes, DdsDesc, Format, ResolvedHeader};
-use engine::mip_edit::{add, replace, resize, Alpha, Content};
+use engine::mip_edit::{add, replace, resize, Alpha, Content, Options};
 use std::fs;
 use std::path::Path;
 
@@ -95,7 +95,12 @@ fn alpha_choice_is_per_file_even_in_a_preview() {
     assert!(!root.join("mips/a.dds").exists());
     assert_eq!(
         fs::read(root.join("mips/b_n.dds")).unwrap(),
-        add(&opaque, Content::Colour(Alpha::Opaque), Effort::Max).unwrap()
+        add(
+            &opaque,
+            Content::Colour(Alpha::Opaque),
+            Options::new(Effort::Max)
+        )
+        .unwrap()
     );
     let mut leaf = leaf;
     for px in leaf[148..].as_chunks_mut::<4>().0 {
@@ -112,7 +117,7 @@ fn alpha_choice_is_per_file_even_in_a_preview() {
         replace(
             &leaf,
             Content::Colour(Alpha::Cutout { threshold: 127 }),
-            Effort::Max
+            Options::new(Effort::Max)
         )
         .unwrap()
     );
@@ -139,7 +144,7 @@ fn alpha_choice_is_per_file_even_in_a_preview() {
         replace(
             &leaf,
             Content::Colour(Alpha::Cutout { threshold: 128 }),
-            Effort::Max
+            Options::new(Effort::Max)
         )
         .unwrap()
     );
@@ -235,7 +240,12 @@ fn add_checks_the_smallest_level_but_replace_discards_it() {
     run(root, &["replace", "fade.dds", "--kind", "colour"], 0);
     assert_eq!(
         fs::read(root.join("mips/fade.dds")).unwrap(),
-        replace(&src, Content::Colour(Alpha::Opaque), Effort::Max).unwrap()
+        replace(
+            &src,
+            Content::Colour(Alpha::Opaque),
+            Options::new(Effort::Max)
+        )
+        .unwrap()
     );
     run(
         root,
@@ -252,7 +262,12 @@ fn add_checks_the_smallest_level_but_replace_discards_it() {
     );
     assert_eq!(
         fs::read(root.join("mips/fade.dds")).unwrap(),
-        add(&src, Content::Colour(Alpha::Blend), Effort::Max).unwrap()
+        add(
+            &src,
+            Content::Colour(Alpha::Blend),
+            Options::new(Effort::Max)
+        )
+        .unwrap()
     );
 }
 
@@ -556,7 +571,7 @@ fn effort_reaches_both_build_commands_and_defaults_to_max() {
     let blocks = (0..4096).map(|i| (i * 37 + i / 17 * 11) as u8).collect();
     let src = dds(64, 64, Format::Bc5, &[blocks]);
     fs::write(root.join("normal.dds"), &src).unwrap();
-    let expected = |effort| add(&src, Content::Normal, effort).unwrap();
+    let expected = |effort| add(&src, Content::Normal, Options::new(effort)).unwrap();
     assert_ne!(expected(Effort::Fast), expected(Effort::Max));
     for verb in ["add", "replace"] {
         for (value, effort) in [
@@ -634,7 +649,12 @@ fn only_a_write_or_refusal_claims_a_shared_destination() {
         args.pop();
         assert_eq!(run(root, &args, 1), preview);
         let build = if verb == "add" { add } else { replace };
-        let expected = build(&winner, Content::Colour(Alpha::Opaque), Effort::Max).unwrap();
+        let expected = build(
+            &winner,
+            Content::Colour(Alpha::Opaque),
+            Options::new(Effort::Max),
+        )
+        .unwrap();
         assert_eq!(fs::read(&dest).unwrap(), expected);
         assert_eq!(fs::read(root.join("out/y.dds")).unwrap(), expected);
         args.pop();

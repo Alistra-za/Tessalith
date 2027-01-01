@@ -62,17 +62,26 @@ pub(crate) fn downsample(prev: &Rgba32F, weighted: bool) -> Rgba32F {
 
 /// [`downsample`] of mip 0 with roughness channel `square`, if any, squared as each texel is read (α = r²): packed and
 /// coat roughness share it, so both round alike (Note PR7).
-fn downsample_base(base: &Rgba32F, weighted: bool, square: Option<usize>) -> Rgba32F {
+pub(crate) fn downsample_base(base: &Rgba32F, weighted: bool, square: Option<usize>) -> Rgba32F {
     match square {
-        Some(c) => downsample_read(base, weighted, |mut k| {
-            k[c] *= k[c];
-            k
+        Some(c) => downsample_read(base, weighted, |k| {
+            square_channel(k, c, BakeRule::Roughness)
         }),
         None => downsample(base, weighted),
     }
 }
 
-fn downsample_read(
+/// The base is squared before any box weights are applied (Notes PR7, PS3).
+pub(crate) fn square_channel(mut k: [f32; 4], c: usize, rule: BakeRule) -> [f32; 4] {
+    let r = match rule {
+        BakeRule::Roughness => k[c],
+        BakeRule::Gloss => 1.0 - k[c].clamp(0.0, 1.0),
+    };
+    k[c] = r * r;
+    k
+}
+
+pub(crate) fn downsample_read(
     prev: &Rgba32F,
     weighted: bool,
     read: impl Fn([f32; 4]) -> [f32; 4] + Sync,
@@ -790,12 +799,9 @@ pub(crate) fn build_chain_for_output(
             // Unweighted: alpha weights the colour chain by parallax height, not the gloss mean.
             let mean = match gacc.take() {
                 Some(prev) => downsample(&prev, false),
-                // A float source can hold gloss outside [0, 1].
-                None => downsample_read(&work.img, false, |mut k| {
-                    let r = 1.0 - k[c].clamp(0.0, 1.0);
-                    k[c] = r * r;
-                    k
-                }),
+                None => {
+                    downsample_read(&work.img, false, |k| square_channel(k, c, BakeRule::Gloss))
+                }
             };
             let alpha = |i: usize| mean.px[i][c];
             match gloss_bake {
@@ -844,7 +850,7 @@ fn bake_roughness(
 
 /// Gloss channel `c` of a level that is not the smallest (Note PS3): `1 − baked_roughness(alpha(i), add(x, y))`.
 /// `alpha(i)` is the footprint mean of α = (1 − g)², g clamped per mip-0 texel; `add` is 0 without a bake.
-fn write_gloss(
+pub(crate) fn write_gloss(
     level: &mut Rgba32F,
     c: usize,
     alpha: impl Fn(usize) -> f32,
@@ -858,7 +864,7 @@ fn write_gloss(
 
 /// The opt-in gloss bake ([`BakeRule::Gloss`], Note CL40) of the smallest written level: `alpha` as in
 /// [`write_gloss`], and a texel whose `_n` footprint adds no variance keeps the plain chain's value bit for bit.
-fn bake_smallest_gloss(
+pub(crate) fn bake_smallest_gloss(
     level: &mut Rgba32F,
     index: usize,
     b: &NormalVariance,
