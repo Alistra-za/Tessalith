@@ -1232,6 +1232,7 @@ pub fn is_pbr_diffuse(st: Subtype) -> bool {
 /// `msn_specular`, backlight, …). Complex grass is one file in the Diffuse card.
 pub fn slot_kind(st: Subtype) -> Option<SlotKind> {
     Some(match st {
+        Subtype::Custom(_) => return None,
         Subtype::PbrAlbedo
         | Subtype::Diffuse
         | Subtype::LandscapeDiffuse

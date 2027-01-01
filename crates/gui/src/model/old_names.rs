@@ -180,7 +180,7 @@ pub(crate) fn planned(plan: &engine::api::Plan) -> Arc<HashSet<String>> {
 /// In `planned`, beside the paths: a source that more than one file of this type is made from. Which of them a file
 /// elsewhere came before can't be told.
 fn shared(subtype: Subtype, source: &str) -> String {
-    format!("\u{1}{subtype:?}\u{1}{source}")
+    format!("\u{1}{}\u{1}{source}", subtype.id())
 }
 
 /// What follows the last `textures` folder, `/`-separated, lower case (SZ2).

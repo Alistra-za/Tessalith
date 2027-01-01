@@ -351,6 +351,9 @@ pub(crate) fn prepare(
 }
 
 fn timed_stamps(job: &ResolvedJob) -> Result<(), FileError> {
+    if let Some(why) = crate::type_file::export_error(job.profile.subtype) {
+        return Err(FileError::Failed(Stage::Resolve, why));
+    }
     let _span = profile::span(Timing::StampCheck);
     check_stamps(job)
 }

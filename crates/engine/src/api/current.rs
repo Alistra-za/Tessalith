@@ -784,6 +784,24 @@ struct ProfileTargets {
 /// A comparable profile with no target rise. Matching hashes avoid reading the stored Profile.
 /// `sha256` is `p`'s hash where the caller has it.
 fn profile_targets(e: &ManifestEntry, p: &Profile, sha256: Option<&str>) -> Option<ProfileTargets> {
+    let recorded = e.raw.get("profile");
+    if recorded
+        .and_then(|v| v.get("subtype"))
+        .and_then(Value::as_str)
+        .is_some_and(|id| id != p.subtype.id())
+    {
+        return None;
+    }
+    if p.subtype.is_custom() || recorded.is_some_and(|v| v.get("type_sha256").is_some()) {
+        let def = p.subtype.definition()?;
+        let recorded = e.raw.get("profile")?;
+        if recorded.get("subtype")?.as_str()? != def.id
+            || recorded.get("type_sha256")?.as_str()? != def.sha256
+        {
+            return None;
+        }
+    }
+
     let now = match sha256 {
         Some(known) => std::borrow::Cow::Borrowed(known),
         None => std::borrow::Cow::Owned(profile_sha256(p).ok()?),

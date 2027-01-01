@@ -89,6 +89,52 @@ fn unknown_shader_commands_name_the_target_and_its_choices() {
 }
 
 #[test]
+fn unfinished_layout_stops_even_save_before_any_project_or_output_write() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = crate::command_check::small(&at, "# kept\n", "");
+    let before = disk(&root);
+    let bin = at.join("bin");
+    std::fs::create_dir_all(bin.join("types")).unwrap();
+    for exe in ["sdc.exe", "tessalith.exe"] {
+        std::fs::copy(support::exes::stage_exes().join(exe), bin.join(exe)).unwrap();
+    }
+    let file = bin.join("types/trial.toml");
+    let definition = "schema_version=1\nlayout='normal_ag'\nname='Trial'\nformat='bc7'\n[normal]\n";
+    for (text, expected) in [
+        (None, "trial.toml"),
+        (Some("oops=1"), "oops"),
+        (Some(definition), "normal_ag"),
+    ] {
+        if let Some(text) = text {
+            std::fs::write(&file, text).unwrap();
+        }
+        for flags in [
+            &["convert", ".", "--recursive", "-o", "out"][..],
+            &["export", ".", "-o", "out"],
+            &["export", ".", "-o", "out", "--save"],
+        ] {
+            let args = [flags, &["--set", "subtype=trial"]].concat();
+            let (code, out, err) = ended(
+                command(&bin.join("sdc.exe"), &root, &at.join("app"), &args)
+                    .output()
+                    .unwrap(),
+            );
+            let msg = format!("{out}{err}");
+            assert_eq!(code, 2, "{args:?} {msg}");
+            assert!(msg.contains(expected), "{args:?} {msg}");
+            if text == Some(definition) {
+                assert!(
+                    msg.contains("none") && msg.contains("exported yet"),
+                    "{msg}"
+                );
+            }
+            assert_eq!(disk(&root), before, "{args:?} {msg}");
+        }
+    }
+}
+
+#[test]
 fn named_target_commands_use_the_installation_and_never_fall_back() {
     let d = tempfile::tempdir().unwrap();
     let at = long(d.path());
@@ -2561,7 +2607,7 @@ fn gaps_config_diagnostics_name_the_supplied_file() {
         "[files.'textures/a/steel.png']\nsubtype='not-a-type'",
     )
     .unwrap();
-    check(name, 0, "not-a-type");
+    check(name, 2, "not-a-type");
     std::fs::write(
         at.join("alternate.toml"),
         "[files.'Mod/textures/a/steel.png']\nmips.levels=1",

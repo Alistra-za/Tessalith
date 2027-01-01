@@ -284,7 +284,7 @@ pub fn rule_matches(
             .is_none_or(|s| alpha.is_some() && s.matches(f.info, f.analysis))
         && m.min_bit_depth
             .is_none_or(|d| alpha.is_some() && f.info.bit_depth >= d)
-        && (m.subtypes.is_empty() || st.is_some_and(|s| m.subtypes.contains(&s)))
+        && (m.subtypes.is_empty() || st.is_some_and(|s| m.subtypes.contains(&s.text_key())))
 }
 
 /// Rule sources in precedence order: the file's preset chain (base first; `preset_chain`), user config,
@@ -317,7 +317,7 @@ fn matching<'a>(
         .iter()
         .enumerate()
         .filter(move |(_, r)| {
-            st.is_none_or(|s| r.subtype.is_none_or(|x| x == s))
+            st.is_none_or(|s| r.subtype.is_none_or(|x| x == s.text_key()))
                 && rule_matches(&r.matcher, f, st, alpha)
         })
         .map(|(i, r)| (r.at.unwrap_or(i), r))
@@ -363,7 +363,7 @@ fn override_applies<'a>(
 ) -> bool {
     match &o.scope {
         Scope::All => true,
-        Scope::Subtype(s) => Some(*s) == st,
+        Scope::Subtype(s) => Some(*s) == st.map(Subtype::text_key),
         Scope::File(g) => glob_match(g, f),
         Scope::Path(k) => path_matches(ctx, forms, f.input, k),
         Scope::Set(_) => false,
@@ -427,7 +427,9 @@ pub fn reencode_requested(ctx: &ResolveCtx, input: &InputFile) -> bool {
 /// The sub-type the highest-precedence `[files]` entry or `--set` gives this input, if any (Note FC13: the analysis
 /// hints follow it).
 pub fn subtype_override(ctx: &ResolveCtx, input: &InputFile) -> Option<crate::config::Subtype> {
-    selector_value(ctx, input, "subtype").and_then(|v| serde_json::from_value(v.clone()).ok())
+    selector_value(ctx, input, "subtype")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.registry.types.resolve(id).ok())
 }
 /// Whether a `[files]` entry or file-scoped `--set` names this input's sub-type (any value). Trace-debug 2026-10-16
 /// #4: a raw map given one is an ordinary file (spec §4.4) and names no packing role.
@@ -559,7 +561,11 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
         .rev()
         .find(|o| o.field == "subtype" && override_applies(ctx, o, None, f, &forms));
     if let Some(o) = set_subtype {
-        if let Ok(st) = serde_json::from_value::<Subtype>(o.value.clone()) {
+        if let Some(st) = o
+            .value
+            .as_str()
+            .and_then(|id| ctx.registry.types.resolve(id).ok())
+        {
             let (subtype, provenance) = skin(st, override_provenance(o));
             return SubtypeDecision {
                 subtype,
@@ -575,7 +581,7 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
     let type_chain = if slot.is_some() { &[][..] } else { &chain };
     for (src, rules) in rule_sources(ctx, type_chain).into_iter().rev() {
         if let Some((i, r)) = matching(rules, f, None, Some(f.analysis.alpha)).next() {
-            if let Some(st) = r.subtype {
+            if let Some(st) = r.subtype.and_then(|s| ctx.registry.types.bind(s)) {
                 let (subtype, provenance) = skin(st, Provenance::Rule(format!("{src}#{i}")));
                 return SubtypeDecision {
                     subtype,
@@ -938,7 +944,7 @@ pub fn preset_filter<'a>(
 
 fn config_patches(c: &ConfigFile, st: Subtype) -> Vec<(Reach, &Value)> {
     let mut v = vec![(GENERIC, &c.defaults)];
-    if let Some(s) = c.subtypes.get(&st) {
+    if let Some(s) = c.subtypes.get(&st.text_key()) {
         v.push((SUBTYPE_TABLE, s));
     }
     v
@@ -1284,7 +1290,7 @@ fn layered_profile_with(
         }
     }
     sources.preset_layer = false;
-    if !alpha_policy_explicit(ctx, &prov) {
+    if !st.is_custom() && !alpha_policy_explicit(ctx, &prov) {
         if let Some((policy, Confidence::High, _)) =
             suggest_alpha(st, f.analysis.alpha, near_binary(f.analysis))
         {
@@ -2120,6 +2126,7 @@ impl TypeInfo {
         use Subtype::*;
         let un = |f: Option<Subtype>| Availability::Unavailable { fallback: f };
         match (t, self.subtype) {
+            (_, Custom(c)) if c.definition().is_none() => un(None),
             (Target::Cs, _) => Availability::Available,
             (_, PbrAlbedo) => un(Some(Diffuse)),
             (_, PbrEmissive) => un(Some(Glow)),
@@ -2381,6 +2388,10 @@ impl ResolvedJob {
         profile: Profile,
         status: JobStatus,
     ) -> ResolvedJob {
+        assert!(
+            !profile.subtype.is_custom() || profile.subtype.definition().is_some(),
+            "unresolved map type in job"
+        );
         ResolvedJob {
             input,
             output,
@@ -3089,7 +3100,10 @@ impl TypeInfo {
             Target::Cs => &LISTS[0],
             Target::Vanilla => &LISTS[1],
         };
-        of_target[self.builtin_index()]
+        let Some(i) = self.builtin_index() else {
+            return st.definition().map_or(&[], |d| &d.encodings);
+        };
+        of_target[i]
             .get_or_init(|| {
                 let tags = [ColorTag::Srgb, ColorTag::Unorm, ColorTag::NotApplicable];
                 Format::ALL
@@ -3105,6 +3119,9 @@ impl TypeInfo {
 /// Whether `allowed_encodings` lists `(f, t)` for an available `st`. `alpha_removed` is whether the texture's alpha is
 /// gone by the time it is encoded (Note NR5): the picker's list assumes it, IP2's inheritance test cannot.
 fn pair_allowed(st: Subtype, target: Target, f: Format, t: ColorTag, alpha_removed: bool) -> bool {
+    if st.is_custom() {
+        return st.info().encoding_pairs(target).contains(&(f, t));
+    }
     availability(target, st) == Availability::Available
         && !hdr_outside_cs(f, target)
         && encoding_warnings(st, st.category(), target, f, t, alpha_removed)
@@ -4204,6 +4221,23 @@ fn resolve_unhinted(
     // The category follows the sub-type.
     provenance.insert("subtype".into(), subtype_prov.clone());
     provenance.insert("category".into(), subtype_prov);
+    if let Some(message) = crate::type_file::export_error(subtype) {
+        return ResolvedJob {
+            provenance,
+            target_replacement,
+            format_from_preset: preset_fields.format,
+            warnings: vec![Warning::new(Code::CfgUnavailable, message)],
+            data_alpha: true,
+            ..ResolvedJob::from_input(
+                f.input,
+                &f.set.key,
+                profile,
+                JobStatus::Blocked {
+                    codes: vec![Code::CfgUnavailable],
+                },
+            )
+        };
+    }
     // An unavailable sub-type is blocked by CFG-UNAVAILABLE alone (`check_profile`); the alpha meaning and green
     // convention of a profile that is never written are not asked for.
     let type_availability = availability_with(profile.target, profile.subtype, ctx.rules);

@@ -73,21 +73,26 @@ pub fn family_of(st: Subtype) -> &'static str {
     FAMILIES[i].0
 }
 
+type PresetGroup = (&'static str, &'static str, Vec<Subtype>);
+
 /// The body's layout: `(family, group, sub-types)` in family order, then `GROUPS` order, then `Subtype::ALL`
 /// order; empty groups left out.
-pub fn layout() -> Vec<(&'static str, &'static str, Vec<Subtype>)> {
-    FAMILIES
-        .iter()
-        .flat_map(|(f, _)| GROUPS.iter().map(move |g| (*f, *g)))
-        .map(|(f, g)| {
-            let sts = Subtype::ALL
-                .into_iter()
-                .filter(|st| family_of(*st) == f && group_of(*st) == g)
-                .collect();
-            (f, g, sts)
-        })
-        .filter(|(_, _, s): &(_, _, Vec<Subtype>)| !s.is_empty())
-        .collect()
+pub fn layout() -> &'static [PresetGroup] {
+    static BUILTINS: std::sync::LazyLock<Vec<PresetGroup>> = std::sync::LazyLock::new(|| {
+        FAMILIES
+            .iter()
+            .flat_map(|(f, _)| GROUPS.iter().map(move |g| (*f, *g)))
+            .map(|(f, g)| {
+                let sts = Subtype::ALL
+                    .into_iter()
+                    .filter(|st| family_of(*st) == f && group_of(*st) == g)
+                    .collect();
+                (f, g, sts)
+            })
+            .filter(|(_, _, s): &PresetGroup| !s.is_empty())
+            .collect()
+    });
+    &BUILTINS
 }
 
 /// Data sub-types get the Channel remap and Packing fills subheaders.
@@ -1130,7 +1135,9 @@ impl PresetsModel {
     /// The suffixes that can name `st` under the draft's target (`suffixes_of`, cached).
     pub fn suffixes(&self, st: Subtype) -> Vec<&'static str> {
         let i = st.info().builtin_index();
-        self.suffixes.1.get(i).cloned().unwrap_or_default()
+        i.and_then(|i| self.suffixes.1.get(i))
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// `(sub-type, suffix, alias)` when `rule` is a branch the editor owns and shows (AP3): exactly `match` and

@@ -9,7 +9,7 @@ use crate::overrides::SetOverride;
 use crate::policy::*;
 use crate::presets::*;
 use crate::shader::{MeshAlpha, SetShader, Shader};
-use crate::target_file::{Chosen, CommandTargets, TargetId, TargetProblem};
+use crate::target_file::{CommandTargets, TargetId};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -290,14 +290,6 @@ pub struct PlanProgress {
 }
 
 impl BatchRequest {
-    pub(crate) fn resolve_target(&self, id: &TargetId) -> Result<Chosen, TargetProblem> {
-        let folder = self.targets_dir.as_deref();
-        match &self.command_targets {
-            Some(snapshot) => snapshot.choose(id, folder),
-            None => id.resolve(folder),
-        }
-    }
-
     /// Keep the installed spelling for display and saving, even when the request used another case.
     pub(super) fn use_installed_id(&mut self, rules: Option<&crate::target_file::TargetRules>) {
         if let Some(rules) = rules.filter(|_| self.target.is_some()) {

@@ -318,7 +318,7 @@ fn the_defaults_schema_offers_no_fill() {
         let defaults = props(&props(&v["properties"]["defaults"])["packing"]);
         assert!(defaults.get("fill").is_none(), "{defaults}");
         assert!(defaults.get("enabled").is_some(), "{defaults}");
-        let rmaos = &v["properties"]["subtypes"]["properties"]["rmaos"];
+        let rmaos = &v["properties"]["subtypes"]["additionalProperties"];
         assert!(props(&props(rmaos)["packing"]).get("fill").is_some());
     }
 }
@@ -346,7 +346,7 @@ fn only_the_preset_schema_has_categories() {
     for table in names.values() {
         assert_eq!(
             table,
-            &preset["properties"]["subtypes"]["properties"]["rmaos"]
+            &preset["properties"]["subtypes"]["additionalProperties"]
         );
     }
 }

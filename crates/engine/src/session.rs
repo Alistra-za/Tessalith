@@ -570,8 +570,17 @@ impl Session {
         let sig = req.sig_without_files();
         let (mut skel, hit) =
             Skeleton::patch_sig(skeleton, sig, changed).map_err(|e| Partial::NeedsFull(e.0))?;
+        let local = crate::target_file::CommandTargets::default();
+        let snapshot = req
+            .command_targets
+            .as_deref()
+            .unwrap_or(&local)
+            .load(req.targets_dir.as_deref());
+        if snapshot.types != skel.prepared.registry.types {
+            return Err(Partial::NeedsFull("the types folder changed"));
+        }
         if let Some(old) = &skel.prepared.rules {
-            if !matches!(req.resolve_target(&old.id), Ok(crate::target_file::Chosen::Custom(now)) if now == *old)
+            if !matches!(snapshot.choose(&old.id), Ok(crate::target_file::Chosen::Custom(now)) if now == *old)
             {
                 return Err(Partial::NeedsFull("the target file changed"));
             }
@@ -637,6 +646,7 @@ impl Session {
             (dir, rec)
         });
         let plan = self.plan(req, rep, cancel)?;
+        plan.check_export_types()?;
         plan.check_shown(cancel)?;
         let mut lines = crate::helper::report::skipped_lines(&plan.helpers);
         lines.extend(plan.unmatched_keys.iter().map(|k| unmatched_key_line(k)));

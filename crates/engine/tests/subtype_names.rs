@@ -27,6 +27,7 @@ engine/src/rdo/mod.rs Exhaustive measured classes
 engine/src/session.rs Hair flow fill identity
 engine/src/shader.rs Skyrim roles and automatic retyping
 engine/src/suggest.rs Skyrim suffix and vocabulary suggestions
+engine/src/type_file.rs Interned custom identities
 gui/src/model/auto_record.rs Skin and PBR ownership records
 gui/src/model/bottom.rs Grass fix
 gui/src/model/bulk.rs Skin albedo reach

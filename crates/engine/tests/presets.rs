@@ -1093,7 +1093,7 @@ fn a_bad_preset_file_names_its_first_problem() {
         ("nobase.toml", "schema_version = 1\nid = \"x\"\nversion = \"1\"\nbase = \"nope\"\n", "nope"),
         ("unknown.toml", "schema_version = 1\nid = \"y\"\nversion = \"1\"\nbogus = 1\n", "bogus"),
         ("newer.toml", "schema_version = 9\nid = \"z\"\n", "newer"),
-        ("rule.toml", "schema_version = 1\nid = \"w\"\nversion = \"1\"\nbase = \"cs-quality\"\n[[rules]]\nmatch = { subtypes = [\"nope\"] }\n", "nope"),
+        ("rule.toml", "schema_version = 1\nid = \"w\"\nversion = \"1\"\nbase = \"cs-quality\"\n[[rules]]\nmatch = { subtypes = [\"Nope\"] }\n", "Nope"),
     ] {
         let f = write(d.path(), name, text);
         let mut copy = r.clone();
@@ -1238,7 +1238,7 @@ fn a_retired_setting_is_refused_as_an_unknown_one() {
         assert!(e.contains(says) && !e.contains("removed in"), "{text}: {e}");
     };
     for (table, says) in [
-        ("[subtypes.rfaos]\nformat = \"bc3\"\n", "`rfaos`"),
+        ("[subtypes.Rfaos]\nformat = \"bc3\"\n", "invalid type id 'Rfaos'"),
         (
             "[defaults]\nencoder = { backend = \"nvtt\" }\n",
             "`backend`",
@@ -1283,7 +1283,7 @@ fn a_retired_setting_is_refused_as_an_unknown_one() {
         plain(table, e.to_string(), says);
     }
     for (entry, says) in [
-        ("subtype = \"rfaos\"", "subtype=\"rfaos\": unknown type"),
+        ("subtype = \"Rfaos\"", "subtype=\"Rfaos\": unknown type"),
         ("drop_top_mip = true", "unknown field 'drop_top_mip'"),
         ("resize = \"pot-down\"", "`pot-down`"),
         ("rnm.bump.mask = false", "unknown field 'rnm.bump.mask'"),
@@ -1299,8 +1299,8 @@ fn a_retired_setting_is_refused_as_an_unknown_one() {
         ("rnm.enabled=false", "unknown field 'rnm.enabled'"),
         ("export.zip=true", "unknown field 'export.zip'"),
         ("allow=[\"CHK-RANGE\"]", "unknown field 'allow'"),
-        ("subtype=rfaos", "unknown type 'rfaos'"),
-        ("subtype:rfaos.format=bc7", "unknown type 'rfaos'"),
+        ("subtype=Rfaos", "unknown type 'Rfaos'"),
+        ("subtype:Rfaos.format=bc7", "unknown type 'Rfaos'"),
         ("file:a.png.helper.role=bent", "helper.role takes one of"),
     ] {
         plain(set, engine::overrides::parse_set(set).unwrap_err(), says);

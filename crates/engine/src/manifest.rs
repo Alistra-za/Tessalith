@@ -47,6 +47,7 @@ impl crate::config::TypeInfo {
         match self.subtype {
             // 3.5: `cubemap.blur` is a GGX lobe (Note NU6), and a cube mirror or quarter-turn yaw is an exact texel
             // permutation (Note NU7). The cube chain never reaches `enlarge` (its faces are sized by `face_size`).
+            Subtype::Custom(_) => env!("CARGO_PKG_VERSION"),
             Subtype::Cubemap => "3.5.0",
             // 3.5: a non-power-of-two source rounded up to the next power of two is enlarged with the resolved edge, wrap
             // by default (Note NS17). Also 3.5: `encoder.bc1_weights = channel` applies only to `rmaos`, `skin_rfaos`,
@@ -556,9 +557,9 @@ impl ManifestEntry {
         self.schema > MANIFEST_SCHEMA
     }
 
-    /// The recorded `profile.subtype`; `None` when absent or not one this version knows.
+    /// The recorded `profile.subtype` as an id, independent of the current installation.
     pub fn subtype(&self) -> Option<Subtype> {
-        Subtype::from_id(self.raw.get("profile")?.get("subtype")?.as_str()?)
+        Subtype::parse_id(self.raw.get("profile")?.get("subtype")?.as_str()?)
     }
 
     /// Not known to be of an encode by 3.7.0 or later: a version that can't be read counts too.
@@ -1173,6 +1174,18 @@ pub(crate) fn profile_json(p: &Profile) -> Result<String, serde_json::Error> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unknown_type_keeps_ownership() {
+        let d = tempfile::tempdir().unwrap();
+        let out = d.path().join("test.dds");
+        std::fs::write(&out, b"test").unwrap();
+        let hash = crate::publish::sha256_hex(b"test");
+        let raw = serde_json::json!({"schema":1,"output":"test.dds","profile":{"subtype":"lost-pack"},"output_sha256":hash});
+        let entry = super::ManifestEntry::from_value(raw, b"").unwrap();
+        assert_eq!(entry.subtype().unwrap().id(), "lost-pack");
+        assert!(entry.wrote(&out, &hash));
+    }
+
     use super::*;
     use crate::config::Target;
 
@@ -1603,7 +1616,10 @@ mod tests {
             ("hair/edited_n.dds", None),
             ("hair/gone_n.dds", None),
             ("hair/nohash_n.dds", None),
-            ("hair/newer_n.dds", None),
+            (
+                "hair/newer_n.dds",
+                Some(Subtype::parse_id("not_a_type_yet").unwrap()),
+            ),
             ("hair/unrecorded_n.dds", None),
         ] {
             let got = written_subtype(&entries, root, &root.join(output)).unwrap();

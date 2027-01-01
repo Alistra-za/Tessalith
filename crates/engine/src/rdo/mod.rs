@@ -79,10 +79,10 @@ impl crate::config::TypeInfo {
             Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData => {
                 (format == Bc7).then_some(Bc7Data)
             }
-            HairNormalFlow => None,  // Unmeasured (Note PP).
-            ComplexMaterial => None, // Exact-zero alpha and margin guard.
-            ComplexGrass => None,    // Corner-block guard.
-            Cubemap => None,         // Six faces.
+            Custom(_) | HairNormalFlow => None, // Unmeasured (Note PP).
+            ComplexMaterial => None,            // Exact-zero alpha and margin guard.
+            ComplexGrass => None,               // Corner-block guard.
+            Cubemap => None,                    // Six faces.
             Envmask | Height | MsnSpecular | SkinSk | ProjectedNoise | Gray | HdrSky => None,
         }
     }

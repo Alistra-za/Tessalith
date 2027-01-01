@@ -38,12 +38,12 @@ fn every_bad_set_is_listed_with_the_nearest_name() {
         ("format=bc9", "unknown variant `bc9`, expected one of `bc1`"),
         ("mips.bake_clamp=abc", "invalid type: string \"abc\""),
         (
-            "subtype=nrmal",
-            "unknown type 'nrmal'; did you mean 'normal'?",
+            "subtype=Normal",
+            "unknown type 'Normal'; did you mean 'normal'?",
         ),
         (
-            "subtype=\"nrmal\"",
-            "unknown type '\"nrmal\"'; did you mean 'normal'?",
+            "subtype=\"Normal\"",
+            "unknown type '\"Normal\"'; did you mean 'normal'?",
         ),
         (
             "file:**/x.png.mips.bake_clmp=0.2",
@@ -109,10 +109,14 @@ fn other_commands_hint_only_an_unknown_subtype() {
     ] {
         let o = run_in(d.path(), args);
         assert_eq!(code(&o), 2, "{args:?}");
-        assert_eq!(
-            text(&o.stderr),
-            "sdc: --subtype nrmal: unknown type; did you mean 'normal'?\n",
-            "{args:?}"
+        let err = text(&o.stderr);
+        assert!(
+            err.starts_with("sdc: --subtype nrmal: unknown type; did you mean 'normal'?"),
+            "{args:?}: {err}"
+        );
+        assert!(
+            err.contains("nrmal.toml") && err.contains("Installed types:"),
+            "{err}"
         );
     }
 }
@@ -225,7 +229,7 @@ fn a_misspelled_config_key_gets_the_nearest_name() {
             0,
         ),
         (
-            "[files.\"b.png\"]\nsubtype = \"nrmal\"\n",
+            "[files.\"b.png\"]\nsubtype = \"Normal\"\n",
             "normal",
             0,
         ),

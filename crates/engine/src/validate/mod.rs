@@ -224,6 +224,23 @@ pub(crate) fn validate_with_edges(
         // Every later check reads the decoded data as the profile's format.
         return finish(s, w);
     }
+    if p.subtype.is_custom()
+        && !p
+            .subtype
+            .info()
+            .encoding_pairs(p.target)
+            .contains(&(p.format, p.color.tag))
+    {
+        w.push(Warning::new(
+            Code::ValHeader,
+            format!(
+                "{} cannot store all channels of {} as linear data. Choose a compatible format.",
+                p.format.id(),
+                p.subtype.id()
+            ),
+        ));
+        return finish(s, w);
+    }
     if inp.expected_levels.is_some_and(|n| n != file.mip_count) {
         w.push(Warning::new(
             Code::ValHeader,

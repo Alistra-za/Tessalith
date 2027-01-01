@@ -628,11 +628,12 @@ fn skin_sub_types_are_unavailable_off_cs() {
     );
 }
 
-/// Note FM11: the pre-rename id `rfaos` is not read (JSON, a config table or `--set`); `skin_rfaos` is the id.
+/// Note FM11 and XI. The retired spelling never selects skin_rfaos.
 #[test]
-fn the_old_rfaos_id_is_not_read() {
-    assert!(serde_json::from_str::<Subtype>("\"rfaos\"").is_err());
-    assert_eq!(Subtype::SkinRfaos.id(), "skin_rfaos");
+fn the_old_rfaos_id_needs_a_definition() {
+    let text = serde_json::from_str::<Subtype>("\"rfaos\"").unwrap();
+    assert_eq!(text.id(), "rfaos");
+    assert_ne!(text, Subtype::SkinRfaos);
     assert_eq!(
         serde_json::to_string(&Subtype::SkinRfaos).unwrap(),
         "\"skin_rfaos\""
@@ -641,22 +642,21 @@ fn the_old_rfaos_id_is_not_read() {
     put(d.path(), "x_rfaos.png", colour(64));
     let config = d.path().join("in/sdc.toml");
     std::fs::write(&config, "[subtypes.rfaos]\nmips = { levels = \"none\" }\n").unwrap();
-    let err = engine::presets::ConfigFile::load(&config)
-        .unwrap_err()
-        .to_string();
-    assert!(err.contains("unknown variant `rfaos`"), "{err}");
-    // A run skips the table and says so (Note PV).
-    let checked = Engine::new()
+    assert!(engine::presets::ConfigFile::load(&config)
+        .unwrap()
+        .subtypes
+        .contains_key(&text));
+    let why = Engine::new()
         .unwrap()
         .preflight(&req(&d, Target::Cs, &[]))
-        .unwrap();
-    let [w] = &checked.warnings[..] else {
-        panic!("{:?}", checked.warnings);
-    };
-    assert_eq!(w.code, engine::codes::Code::CfgSkipped);
-    assert!(w.message.contains("rfaos"), "{}", w.message);
-    let e = engine::overrides::parse_set("subtype=rfaos").unwrap_err();
-    assert!(e.ends_with("unknown type 'rfaos'"), "{e}");
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        why.contains("rfaos.toml") && why.contains("subtypes.rfaos"),
+        "{why}"
+    );
+    assert!(engine::overrides::parse_set("subtype=rfaos").is_ok());
 }
 
 /// `_wet` is not a §6.1 suffix (only `join_skin_wet` splits it, in a cs Advanced skin set) and is no vocabulary term.

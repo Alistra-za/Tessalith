@@ -792,7 +792,7 @@ pub fn judge_files(c: &ConfigFile) -> Result<(), PresetError> {
     for o in &overrides {
         let Scope::Path(key) = &o.scope else { continue };
         let judged = if o.field == SUBTYPE_FIELD {
-            let known = o.value.as_str().and_then(Subtype::from_id);
+            let known = o.value.as_str().and_then(Subtype::parse_id);
             known.map(|_| ()).ok_or_else(|| "unknown type".to_string())
         } else if is_selector(&o.field) || !seen.insert((&o.field, o.value.to_string())) {
             Ok(())
@@ -1302,7 +1302,9 @@ impl Cleaner<'_> {
         held: fn(&Held) -> &HashMap<String, Listed>,
     ) {
         for key in keys(table) {
-            if names().any(|name| name == key) {
+            if (what == "type" && crate::shader::SetShader::valid_id(&key))
+                || names().any(|name| name == key)
+            {
                 self.inside(table, at, &key, None, |c, t, at| {
                     c.settings_alone(t, at, Place::Subtype);
                 });
@@ -1628,7 +1630,7 @@ impl Cleaner<'_> {
         }
         if field == SUBTYPE_FIELD {
             let typed = value.as_str().unwrap_or_default();
-            return Subtype::from_id(typed)
+            return Subtype::parse_id(typed)
                 .is_none()
                 .then(|| format!("{NOT_A_VALUE}{}", hint(nearest(typed, types()))));
         }

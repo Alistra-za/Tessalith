@@ -23,7 +23,7 @@ fn built_in_answers() {
     assert_eq!(Subtype::ALL.len(), 35);
     let mut expected = include_str!("../tests/type_info.txt").lines();
     for (index, st) in Subtype::ALL.into_iter().enumerate() {
-        assert_eq!(st.info().builtin_index(), index);
+        assert_eq!(st.info().builtin_index(), Some(index));
         assert_eq!(Subtype::from_id(st.id()), Some(st));
         assert_eq!(
             st.info().requires_data_alpha(),

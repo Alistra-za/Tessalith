@@ -437,9 +437,10 @@ pub(crate) fn jobs_by_set(jobs: &[ResolvedJob]) -> BTreeMap<String, Vec<usize>> 
     let mut by_set: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, j) in jobs.iter().enumerate() {
         // The built-in shaders alone define bake partners and companion maps.
-        if j.shader
-            .as_ref()
-            .is_some_and(|p| p.shader.builtin().is_none())
+        if j.profile.subtype.is_custom()
+            || j.shader
+                .as_ref()
+                .is_some_and(|p| p.shader.builtin().is_none())
         {
             continue;
         }

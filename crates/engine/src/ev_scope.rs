@@ -53,7 +53,7 @@ impl Property {
         if let Ok(f) = serde_json::from_value(serde_json::Value::String(w.clone())) {
             return Some(Property::Format(f));
         }
-        Subtype::from_id(&w).map(Property::Subtype)
+        Subtype::parse_id(&w).map(Property::Subtype)
     }
 
     /// Every property, formats first, then `alpha`, `cutout`, `mips`, `rdo`, then the texture types.
@@ -93,7 +93,7 @@ impl Property {
             Property::Cutout => alpha() && p.alpha_tested(),
             Property::Mips => recorded.levels.is_none_or(|n| n > 1),
             Property::Rdo => recorded.rdo || crate::rdo::lambda(p).is_some(),
-            Property::Subtype(s) => p.subtype == *s,
+            Property::Subtype(s) => p.subtype.text_key() == s.text_key(),
         }
     }
 }
@@ -241,6 +241,25 @@ impl TryFrom<EvScopeRepr> for EvScope {
 }
 
 impl EvScope {
+    pub(crate) fn check_types(&self, types: &crate::type_file::Types) -> Result<(), String> {
+        if let Self::Matching(groups) = self {
+            for property in groups.0.iter().flat_map(|g| &g.0) {
+                if let Property::Subtype(st) = property {
+                    types.resolve(st.id()).map_err(|why| {
+                        let other = Property::all()
+                            .into_iter()
+                            .take_while(|p| !matches!(p, Property::Subtype(_)))
+                            .map(String::from)
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        format!("--property {}: {why} Other properties: {other}.", st.id())
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The only way to build `Matching`: rejects an empty list, then sorts and deduplicates the groups.
     pub fn matching(mut groups: Vec<PropertyGroup>) -> Result<Self, String> {
         if groups.is_empty() {
@@ -410,13 +429,13 @@ mod tests {
             group("BC1"),
             PropertyGroup(vec![Property::Format(Format::Bc1)])
         );
-        for bad in ["bc1,,mips", "", "nope", "bc1,bc3", "diffuse,normal"] {
+        for bad in ["bc1,,mips", "", "bad.id", "bc1,bc3", "diffuse,normal"] {
             assert!(bad.parse::<PropertyGroup>().is_err(), "{bad}");
         }
-        assert!("nope"
+        assert!("bad.id"
             .parse::<PropertyGroup>()
             .unwrap_err()
-            .contains("'nope'"));
+            .contains("'bad.id'"));
         for never in ["bc1,bc3", "diffuse,normal"] {
             let e = never.parse::<PropertyGroup>().unwrap_err();
             assert!(e.contains(NEVER_HOLDS), "{e}");
@@ -460,7 +479,7 @@ mod tests {
         for bad in [
             r#"{"matching": []}"#,
             r#"{"matching": [[]]}"#,
-            r#"{"matching": [["nope"]]}"#,
+            r#"{"matching": [["bad.id"]]}"#,
         ] {
             assert!(serde_json::from_str::<EvScope>(bad).is_err(), "{bad}");
         }

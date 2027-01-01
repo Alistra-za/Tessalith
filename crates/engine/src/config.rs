@@ -11,32 +11,55 @@ macro_rules! cfg_enum {
     };
 }
 
-/// Declares `Subtype` or `PresetCategory` with its serde names (`snake_case`, the variants' own names), `ALL` in
-/// declaration order, `id` and `from_id`, so the list is written once. Variant comments stay `//`: a `///` doc on a
-/// variant turns the schema into `oneOf` (Note JT4).
+pub use crate::type_file::CustomType;
+
 macro_rules! subtype_enum {
-    ($(#[$m:meta])* $name:ident { $($(#[$vm:meta])* $v:ident = $id:literal),+ $(,)? }) => {
-        #[derive(
-            Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
-        )]
-        #[serde(rename_all = "snake_case")]
+    ($(#[$m:meta])* Subtype { $($v:ident = $id:literal),+ $(,)? }) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, JsonSchema)]
+        #[schemars(with = "String", extend("pattern" = crate::shader::SetShader::ID_PATTERN))]
         $(#[$m])*
-        pub enum $name { $($(#[$vm])* $v),+ }
+        pub enum Subtype { $($v),+, Custom(CustomType) }
 
-        impl $name {
-            pub const ALL: [$name; [$($name::$v),+].len()] = [$($name::$v),+];
+        impl Subtype {
+            pub const ALL: [Self; [$(Self::$v),+].len()] = [$(Self::$v),+];
 
-            /// The name serde writes for this variant (Note LH4).
             pub fn id(self) -> &'static str {
-                match self { $($name::$v => $id),+ }
+                match self { $(Self::$v => $id,)+ Self::Custom(c) => c.id() }
             }
 
-            /// The variant whose [`id`](Self::id) is `s`, as `--set subtype=` and `--property` take a sub-type.
-            pub fn from_id(s: &str) -> Option<$name> {
-                match s { $($id => Some($name::$v),)+ _ => None }
+            /// Built-in lookup only. File readers defer installation checks to the command.
+            pub fn from_id(id: &str) -> Option<Self> {
+                match id { $($id => Some(Self::$v),)+ _ => None }
+            }
+
+            fn index(self) -> Option<usize> {
+                #[repr(usize)]
+                enum Index { $($v),+ }
+                match self { $(Self::$v => Some(Index::$v as usize),)+ Self::Custom(_) => None }
             }
         }
     };
+}
+
+impl Serialize for Subtype {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.id())
+    }
+}
+impl<'de> Deserialize<'de> for Subtype {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Id;
+        impl serde::de::Visitor<'_> for Id {
+            type Value = Subtype;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a map type id")
+            }
+            fn visit_str<E: serde::de::Error>(self, id: &str) -> Result<Subtype, E> {
+                Subtype::parse_id(id).ok_or_else(|| E::custom(format!("invalid type id '{id}'")))
+            }
+        }
+        d.deserialize_str(Id)
+    }
 }
 
 cfg_enum!(Target, "lowercase" { Cs, Vanilla });
@@ -89,15 +112,21 @@ Subtype {
     // only. Picked by hand or made by the Hair flow helper: no suffix or suggestion.
     HairNormalFlow = "hair_normal_flow",
 });
-subtype_enum!(
-/// The types that one table of a preset's `[categories]` is for (Note RC).
-PresetCategory {
-    Color = "color",
-    Normal = "normal",
-    Data = "data",
-});
+cfg_enum!(PresetCategory, "snake_case" {Color, Normal, Data});
 
 impl PresetCategory {
+    pub const ALL: [Self; 3] = [Self::Color, Self::Normal, Self::Data];
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Color => "color",
+            Self::Normal => "normal",
+            Self::Data => "data",
+        }
+    }
+    pub fn from_id(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|v| v.id() == s)
+    }
+
     pub fn of(st: Subtype) -> PresetCategory {
         match st.category() {
             Category::Color | Category::Hdr => PresetCategory::Color,
@@ -729,6 +758,30 @@ pub struct TypeInfo {
 }
 
 impl Subtype {
+    pub fn parse_id(id: &str) -> Option<Self> {
+        Self::from_id(id).or_else(|| {
+            crate::shader::SetShader::valid_id(id).then(|| Self::Custom(CustomType::unresolved(id)))
+        })
+    }
+
+    pub const fn definition(self) -> Option<&'static crate::type_file::TypeDef> {
+        match self {
+            Self::Custom(c) => c.definition(),
+            _ => None,
+        }
+    }
+
+    pub const fn is_custom(self) -> bool {
+        matches!(self, Self::Custom(_))
+    }
+
+    pub(crate) fn text_key(self) -> Self {
+        match self {
+            Self::Custom(c) if c.definition().is_some() => c.text_key(),
+            _ => self,
+        }
+    }
+
     pub const fn info(self) -> TypeInfo {
         TypeInfo { subtype: self }
     }
@@ -809,7 +862,7 @@ impl Subtype {
             CoatNormal | PbrFuzz => Some(7),
             PbrSubsurface | BacklightTint | MsnSpecular => Some(8),
             UiSky | Flow | GenericTwoChannel | GenericData | HdrSky | SkinWet | SkinDetail
-            | ProjectedNoise | DetailNormal | Gray => None,
+            | ProjectedNoise | DetailNormal | Gray | Custom(_) => None,
         }
     }
 
@@ -905,8 +958,8 @@ impl Subtype {
 
 impl TypeInfo {
     /// Position in the built-in format tables.
-    pub const fn builtin_index(self) -> usize {
-        self.subtype as usize
+    pub fn builtin_index(self) -> Option<usize> {
+        self.subtype.index()
     }
 
     /// Whether this normal output uses unit directions at mip 0 even under Keep. A dual-vector normal is renormalised
@@ -936,6 +989,13 @@ impl TypeInfo {
             ComplexMaterial | Rmaos | SkinRfaos | Flow | GenericTwoChannel | GenericData
             | ComplexGrass => Category::MixedPacked,
             HdrSky => Category::Hdr,
+            Custom(c) => c.definition().map_or(Category::MixedPacked, |d| {
+                if d.normal_family.is_some() {
+                    Category::Normal
+                } else {
+                    Category::MixedPacked
+                }
+            }),
         }
     }
 
@@ -945,6 +1005,10 @@ impl TypeInfo {
         use NormalFamily::*;
         use TangentGroup::*;
         match self.subtype {
+            Subtype::Custom(c) => match c.definition() {
+                Some(d) => d.normal_family,
+                None => None,
+            },
             Subtype::PbrNormal => Some(Tangent(Xyz)),
             Subtype::Normal | Subtype::LandscapeNormal => Some(Tangent(XyzA(Specular))),
             Subtype::DetailNormal => Some(Tangent(XyzA(Data))),
@@ -1006,6 +1070,10 @@ impl TypeInfo {
             [Some(TangentX), Some(TangentY), Some(TangentZ), Some(k)]
         }
         match self.subtype {
+            Subtype::Custom(c) => match c.definition() {
+                Some(d) => d.channels,
+                None => [None; 4],
+            },
             Subtype::Rmaos => [Some(Roughness), Some(Metallic), Some(Ao), Some(Specular)],
             Subtype::SkinRfaos => [Some(Roughness), Some(FuzzMask), Some(Ao), Some(Specular)],
             Subtype::ComplexMaterial => [
@@ -1113,10 +1181,10 @@ impl TypeInfo {
     }
 
     pub fn takes_green(self) -> bool {
-        matches!(
-            self.normal_family(),
-            Some(NormalFamily::Tangent(_) | NormalFamily::Dual(_))
-        )
+        if let Some(dual) = self.dual_vector() {
+            return dual.first == Renorm::RebuiltZ || dual.second == Renorm::RebuiltZ;
+        }
+        matches!(self.normal_family(), Some(NormalFamily::Tangent(_)))
     }
 
     pub fn self_bakes(self) -> bool {
@@ -1129,7 +1197,10 @@ impl TypeInfo {
     }
 
     pub(crate) fn variance_default(self) -> bool {
-        self.receives_variance() && !self.subtype.is_complex_material()
+        self.subtype.definition().map_or_else(
+            || self.receives_variance() && !self.subtype.is_complex_material(),
+            |d| d.variance_bake,
+        )
     }
 
     /// Detail and wet normals renormalise every level even under Keep (Note PR3).
@@ -1149,24 +1220,33 @@ impl TypeInfo {
 
     /// Flow Y is part of a vector even for opaque input (Note PP).
     pub fn requires_data_alpha(self) -> bool {
+        if self.subtype.is_custom() {
+            return self.channel_layout()[3].is_some();
+        }
         self.dual_vector().is_some()
     }
 
     pub(crate) fn requires_straight_exr(self) -> bool {
-        self.requires_data_alpha()
+        self.subtype.is_custom() || self.requires_data_alpha()
     }
 
     pub(crate) fn can_drop_white_alpha(self) -> bool {
-        !self.subtype.is_complex_material() && !self.requires_data_alpha()
+        !self.subtype.is_custom()
+            && !self.subtype.is_complex_material()
+            && !self.requires_data_alpha()
     }
 
     pub(crate) fn can_substitute_bc1(self) -> bool {
-        !self.subtype.is_complex_grass() && self.subtype != Subtype::Gray
+        !self.subtype.is_custom()
+            && !self.subtype.is_complex_grass()
+            && self.subtype != Subtype::Gray
     }
 
     /// BC1 channel weights and BC7 signed partitions both cover the packed RGB maps (NR4, PC4).
     pub(crate) fn packed_rgb(self) -> bool {
-        self.category() == Category::MixedPacked && self.channel_layout()[2].is_some()
+        !self.subtype.is_custom()
+            && self.category() == Category::MixedPacked
+            && self.channel_layout()[2].is_some()
     }
 
     /// Generic data takes Std unless the signed estimate applies (PC4).
@@ -1503,6 +1583,8 @@ pub struct Profile {
     pub target: Target,
     pub category: Category,
     pub subtype: Subtype,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_sha256: Option<String>,
     pub color: ColorSpec,
     pub alpha: AlphaSpec,
     pub channels: ChannelSpec,
@@ -1664,7 +1746,17 @@ mod tests {
             }
         }
         check::<RawMap>(RawMap::id);
-        check::<Subtype>(Subtype::id);
+        let schema = schemars::schema_for!(Subtype);
+        assert_eq!(
+            schema.get("pattern").unwrap(),
+            crate::shader::SetShader::ID_PATTERN
+        );
+        for st in Subtype::ALL {
+            assert!(crate::shader::SetShader::valid_id(st.id()));
+            let json = serde_json::to_value(st).unwrap();
+            assert_eq!(json, st.id());
+            assert_eq!(serde_json::from_value::<Subtype>(json).unwrap(), st);
+        }
         check::<Format>(Format::id);
     }
 

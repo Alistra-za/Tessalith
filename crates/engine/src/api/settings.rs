@@ -70,13 +70,14 @@ fn named_id<'a>(
 
 fn named_target(
     req: &BatchRequest,
+    snapshot: &crate::target_file::CommandTargets,
     sources: &[Option<ConfigSource>; 2],
 ) -> Result<Option<(Chosen, Provenance)>, EngineError> {
     let [user, project] = sources.each_ref().map(|s| s.as_ref().map(|s| &s.config));
     let Some((id, from)) = named_id(req, project, user) else {
         return Ok(None);
     };
-    let chosen = match req.resolve_target(id) {
+    let chosen = match snapshot.choose(id, req.targets_dir.as_deref()) {
         Ok(target) => target,
         Err(problem) => {
             let context = match from {
@@ -299,21 +300,11 @@ pub(crate) struct Setup {
     pub(super) warnings: Vec<Warning>,
 }
 
-/// DECISIONS N2: a `[files]` sub-type must be a known one (`check_up_front`).
-fn check_file_subtype(o: &SetOverride) -> Result<(), EngineError> {
-    match &o.scope {
-        Scope::Path(key) if o.field == "subtype" => {
-            serde_json::from_value::<Subtype>(o.value.clone())
-                .map(|_| ())
-                .map_err(|_| {
-                    EngineError::Config(format!(
-                        "[files.\"{key}\"] subtype: unknown type {}",
-                        o.value
-                    ))
-                })
-        }
-        _ => Ok(()),
-    }
+fn file_type(o: &SetOverride) -> Option<(&str, &str)> {
+    let Scope::Path(key) = &o.scope else {
+        return None;
+    };
+    (o.field == "subtype").then(|| (key.as_str(), o.value.as_str().unwrap_or_default()))
 }
 
 /// The first `[files]` entry of each distinct (field, value) that goes into a profile: a repeat gives the same answer,
@@ -356,7 +347,12 @@ fn check_file_value(
 /// the entries it changes to them, so an entry the full plan would refuse never plans as a partial.
 pub(crate) fn check_file_overrides(p: &Prepared, ovs: &[&SetOverride]) -> Result<(), EngineError> {
     for o in ovs {
-        check_file_subtype(o)?;
+        if let Some((key, id)) = file_type(o) {
+            p.registry
+                .types
+                .resolve(id)
+                .map_err(|why| EngineError::Config(format!("[files.\"{key}\"] subtype: {why}")))?;
+        }
     }
     let values = distinct_file_values(ovs.iter().copied());
     if values.is_empty() {
@@ -369,7 +365,7 @@ pub(crate) fn check_file_overrides(p: &Prepared, ovs: &[&SetOverride]) -> Result
         .into_iter()
         .chain(p.project_config.iter())
         .collect();
-    for st in Subtype::ALL {
+    for st in p.registry.types.all() {
         let doc = chain_doc(&chain, &configs, st);
         for o in &values {
             check_file_value(&doc, p.target, st, o)?;
@@ -493,13 +489,12 @@ fn check_sources(
     UP_FRONT.with(|n| n.set(n.get() + 1));
     let (target, target_src, preset_id) = resolve_batch(req, selected, registry, sources)?;
     let chain = registry.chain(&preset_id).map_err(preset_err)?;
-    let configs: Vec<_> = sources.iter().flatten().map(|s| &s.config).collect();
     check_up_front(
         req,
         registry,
         target,
         &chain,
-        &configs,
+        sources,
         matches!(selected, Some((Chosen::Custom(_), _))),
     )?;
     Ok((target, target_src, preset_id))
@@ -515,27 +510,83 @@ fn check_up_front(
     registry: &PresetRegistry,
     target: Target,
     chain: &[&PresetFile],
-    configs: &[&ConfigFile],
+    sources: &[Option<ConfigSource>; 2],
     custom: bool,
 ) -> Result<(), EngineError> {
     let usage = EngineError::Usage;
-    for o in req.overrides.iter().filter(|o| o.field == "subtype") {
-        serde_json::from_value::<Subtype>(o.value.clone())
-            .map_err(|_| usage(format!("--set subtype: unknown type {}", o.value)))?;
-    }
-    // DECISIONS N2: the project config's `[files]` entries are held to the same checks, as config errors.
-    let mut file_overrides = vec![];
-    for c in configs {
-        file_overrides.extend(c.file_entries().map_err(config_err)?.0);
-    }
-    for o in &file_overrides {
-        check_file_subtype(o)?;
+    req.ev.check_types(&registry.types).map_err(usage)?;
+    for o in &req.overrides {
+        let check = |id: &str| {
+            registry
+                .types
+                .resolve(id)
+                .map_err(|why| usage(format!("--set {:?}.{}: {why}", o.scope, o.field)))
+        };
+        if let Scope::Subtype(st) = o.scope {
+            check(st.id())?;
+        }
+        if o.field == "subtype" {
+            check(o.value.as_str().unwrap_or_default())?;
+        }
     }
     let mut alias_chains = vec![];
     for pid in registry.alias_presets() {
         let c = registry.alias_chain(pid, target);
         let c = c.map_err(|e| config_err(registry.name_refused(e)))?;
         alias_chains.push((pid, c));
+    }
+    // A window shows each bad installation once, even across repeated references.
+    let window = req.command_targets.as_ref().filter(|s| s.window);
+    let mut failures = std::collections::BTreeMap::new();
+    let mut first = None;
+    let mut check = |id: &str, at: String| {
+        if let Err(why) = registry.types.resolve(id) {
+            let error = EngineError::Config(format!("{at}: {why}"));
+            if window.is_none() {
+                return Err(error);
+            }
+            first.get_or_insert(error);
+            failures
+                .entry(id.to_owned())
+                .or_insert_with(|| registry.types.problem(id));
+        }
+        Ok(())
+    };
+    let mut file_overrides = vec![];
+    let mut configs = Vec::with_capacity(sources.len());
+    for source in sources.iter().flatten() {
+        let path = source
+            .path
+            .as_deref()
+            .or(req.project_config.as_deref())
+            .unwrap_or(Path::new("sdc.toml"));
+        let c = &source.config;
+        configs.push(c);
+        let (entries, _) = c.file_entries().map_err(config_err)?;
+        for o in &entries {
+            if let Some((key, id)) = file_type(o).filter(|(_, id)| Subtype::from_id(id).is_none()) {
+                check(id, format!("{} [files.\"{key}\"] subtype", path.display()))?;
+            }
+        }
+        file_overrides.extend(entries);
+        crate::type_file::check_references(&c.subtypes, &c.rules, |st, at| {
+            check(st.id(), format!("{} {at}", path.display()))
+        })?;
+    }
+    for preset in chain
+        .iter()
+        .chain(alias_chains.iter().flat_map(|(_, c)| c.iter()))
+    {
+        crate::type_file::check_references(&preset.subtypes, &preset.rules, |st, at| {
+            check(st.id(), format!("preset '{}' {at}", preset.id))
+        })?;
+    }
+    if let Some(error) = first {
+        if let Some(s) = window {
+            s.type_problems
+                .get_or_init(|| failures.into_values().collect());
+        }
+        return Err(error);
     }
     // Audit #7 (Note BC): a glob that does not compile would match nothing, silently.
     for o in &req.overrides {
@@ -546,14 +597,14 @@ fn check_up_front(
     }
     // Audit EC-6 (Note BJ): the rule and profile checks are `presets validate`'s, for the batch chain with the
     // configs and for every suffix alias preset's chain.
-    check_chain(chain, configs, target).map_err(config_err)?;
+    check_chain_for(chain, &configs, target, registry.types.all()).map_err(config_err)?;
     for (pid, c) in &alias_chains {
-        check_chain(c, configs, target)
+        check_chain_for(c, &configs, target, registry.types.all())
             .map_err(|e| EngineError::Config(format!("suffix alias preset '{pid}': {e}")))?;
     }
     let file_values = distinct_file_values(&file_overrides);
-    for st in Subtype::ALL {
-        let doc = chain_doc(chain, configs, st);
+    for st in registry.types.all() {
+        let doc = chain_doc(chain, &configs, st);
         for o in req.overrides.iter().filter(|o| {
             o.field != "subtype"
                 && !crate::overrides::is_selector(&o.field)
@@ -577,8 +628,11 @@ fn check_up_front(
                     && serde_json::from_value::<Format>(o.value.clone()).is_ok_and(Format::is_hdr)
             }
             "color.tag" => o.value == "srgb" && target != Target::Cs,
-            "subtype" => serde_json::from_value::<Subtype>(o.value.clone())
-                .is_ok_and(|st| !matches!(availability(target, st), Availability::Available)),
+            "subtype" => o
+                .value
+                .as_str()
+                .and_then(|s| registry.types.resolve(s).ok())
+                .is_some_and(|st| !matches!(availability(target, st), Availability::Available)),
             _ => false,
         };
         if bad {
@@ -678,11 +732,11 @@ impl Engine {
     }
 
     pub(super) fn setup(&self, req: &BatchRequest) -> Result<Setup, EngineError> {
-        let window = req.command_targets.as_ref().filter(|s| s.window);
-        if let Some(snapshot) = window {
-            snapshot.load(req.targets_dir.as_deref());
-        }
+        let local = crate::target_file::CommandTargets::default();
+        let snapshot = req.command_targets.as_deref().unwrap_or(&local);
+        let files = snapshot.load(req.targets_dir.as_deref());
         let mut registry = self.registry.clone();
+        registry.types = files.types.clone();
         // What the presets need the user to choose. The checks go on, to ask for everything at once.
         let mut asked = vec![];
         match registry.add_user(req.user_presets.as_deref(), &req.preset_files) {
@@ -691,7 +745,7 @@ impl Engine {
             Err(e) => return Err(config_err(e)),
         }
         let mut sources = config_sources(req)?;
-        let named = named_target(req, &sources)?;
+        let named = named_target(req, snapshot, &sources)?;
         refuse_project_files(req, req.export_root.as_ref().unwrap_or(&req.output_root))?;
         let selected = named.as_ref();
         let mut checked = check_sources(req, selected, &registry, &sources);

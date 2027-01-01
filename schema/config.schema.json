@@ -2086,43 +2086,7 @@
     },
     "Subtype": {
       "description": "A texture sub-type.",
-      "enum": [
-        "diffuse",
-        "landscape_diffuse",
-        "pbr_albedo",
-        "pbr_emissive",
-        "glow",
-        "pbr_subsurface",
-        "pbr_fuzz",
-        "subsurface_tint",
-        "backlight_tint",
-        "ui_sky",
-        "normal",
-        "landscape_normal",
-        "pbr_normal",
-        "msn",
-        "coat_normal",
-        "envmask",
-        "complex_material",
-        "rmaos",
-        "skin_rfaos",
-        "flow",
-        "height",
-        "msn_specular",
-        "generic_two_channel",
-        "generic_data",
-        "hdr_sky",
-        "skin_albedo",
-        "skin_sk",
-        "skin_wet",
-        "skin_detail",
-        "complex_grass",
-        "cubemap",
-        "projected_noise",
-        "detail_normal",
-        "gray",
-        "hair_normal_flow"
-      ],
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
     },
     "Target": {
@@ -2211,114 +2175,12 @@
       ]
     },
     "subtypes": {
-      "additionalProperties": false,
+      "additionalProperties": {
+        "$ref": "#/$defs/PartialProfile"
+      },
       "default": {},
-      "properties": {
-        "backlight_tint": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "coat_normal": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "complex_grass": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "complex_material": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "cubemap": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "detail_normal": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "diffuse": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "envmask": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "flow": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "generic_data": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "generic_two_channel": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "glow": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "gray": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "hair_normal_flow": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "hdr_sky": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "height": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "landscape_diffuse": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "landscape_normal": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "msn": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "msn_specular": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "normal": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "pbr_albedo": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "pbr_emissive": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "pbr_fuzz": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "pbr_normal": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "pbr_subsurface": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "projected_noise": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "rmaos": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "skin_albedo": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "skin_detail": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "skin_rfaos": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "skin_sk": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "skin_wet": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "subsurface_tint": {
-          "$ref": "#/$defs/PartialProfile"
-        },
-        "ui_sky": {
-          "$ref": "#/$defs/PartialProfile"
-        }
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_-]{0,63}$"
       },
       "type": "object"
     },

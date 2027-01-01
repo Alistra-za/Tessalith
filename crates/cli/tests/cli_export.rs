@@ -305,7 +305,7 @@ fn a_bad_flag_starts_no_program() {
     let b = Bench::new();
     for flags in [
         &["--mem-budget", "0"][..],
-        &["--ev", "--property", "nonsense"],
+        &["--ev", "--property", "bad.id"],
         &["--property", "bc7"],
     ] {
         let error = |verb| {
@@ -322,7 +322,7 @@ fn a_bad_set_starts_no_program() {
     let b = Bench::new();
     let bad = [
         "formt=bc1",
-        "file:**/a.png.subtype=norml",
+        "file:**/a.png.subtype=Normal",
         "encoder.effort=wrong",
         "set:iron.shader=9no", // A well-formed id needs the target before it can be refused.
     ];

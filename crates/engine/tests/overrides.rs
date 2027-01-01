@@ -22,7 +22,7 @@ fn parses_scopes_and_typed_values() {
     assert_eq!((o.scope, o.value), (Scope::All, json!(true)));
     assert_eq!(parse_set("mips.levels=none").unwrap().value, json!("none"));
     assert!(parse_set("colour.tag=srgb").is_err());
-    assert!(parse_set("subtype:nope.format=bc7").is_err());
+    assert!(parse_set("subtype:Nope.format=bc7").is_err());
     assert!(parse_set("format").is_err());
     assert_eq!(
         to_patch("alpha.policy", &json!("data")),
@@ -36,8 +36,8 @@ fn subtype_values_are_checked() {
         parse_set("file:*_n.png.subtype=normal").unwrap().value,
         json!("normal")
     );
-    assert!(parse_set("subtype=nrmal").is_err());
-    assert!(parse_set("file:*.png.subtype=nope").is_err());
+    assert!(parse_set("subtype=Normal").is_err());
+    assert!(parse_set("file:*.png.subtype=Nope").is_err());
     // a sub-type-scoped sub-type is meaningless
     assert!(parse_set("subtype:normal.subtype=msn").is_err());
 }
@@ -46,8 +46,8 @@ fn subtype_values_are_checked() {
 #[test]
 fn an_unknown_set_subtype_keeps_its_message() {
     assert_eq!(
-        parse_set("subtype=nope").unwrap_err(),
-        "--set 'subtype=nope': unknown type 'nope'"
+        parse_set("subtype=Nope").unwrap_err(),
+        "--set 'subtype=Nope': unknown type 'Nope'"
     );
 }
 

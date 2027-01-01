@@ -254,7 +254,7 @@ fn the_three_questions_agree_with_the_engine() {
         "alpha.exact_opaque = \"yes\"\nencoder.channel_guard.r = true",
         "resize = \"half\"\nformat = \"bc9\"",
         "format = \"bc7\"\nreencode = \"yes\"",
-        "format = \"bc7\"\nsubtype = \"nrmal\"",
+        "format = \"bc7\"\nsubtype = \"Normal\"",
         "format = \"bc7\"\nsubtype = { a = 1 }",
         "format = \"bc7\"\nallow = \"DIM-NPOT\"",
         "format = \"bc7\"\nallow = [\"DIM-NPOT\", \"DIM-SMAL\"]",

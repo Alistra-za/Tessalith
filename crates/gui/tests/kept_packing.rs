@@ -502,7 +502,7 @@ fn a_shader_pick_takes_no_unusable_type_along() {
     let good = typed("pbr_albedo", "");
     for (more, place) in [
         (
-            format!("[files.\"{ZINC}\"]\nsubtype = \"albedo\" # mine\n"),
+            format!("[files.\"{ZINC}\"]\nsubtype = \"Albedo\" # mine\n"),
             format!("files.{ZINC}.subtype"),
         ),
         (

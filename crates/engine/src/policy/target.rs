@@ -54,8 +54,10 @@ fn replacement(rules: &TargetRules, p: &Profile) -> Option<(Format, ColorTag)> {
         .into_iter()
         .filter(|&f| {
             rules.allows(f)
-                && (f != R8 || matches!(p.format, Bc4 | L16))
-                && (p.alpha.policy == AlphaPolicy::Remove || matches!(f, Bc7 | Bc3 | Rgba8))
+                && (p.subtype.is_custom() || f != R8 || matches!(p.format, Bc4 | L16))
+                && (p.subtype.is_custom()
+                    || p.alpha.policy == AlphaPolicy::Remove
+                    || matches!(f, Bc7 | Bc3 | Rgba8))
         })
         .find_map(|f| legal.iter().copied().find(|&(fmt, _)| fmt == f))
 }

@@ -114,7 +114,10 @@ pub(crate) fn plan_references(
     // A cube is sized by `cubemap.face_size`, as `target_dims` says (ruling FR-c).
     let slot_of = |p: &Profile| {
         p.resize_relative_to.slot().filter(|&n| {
-            !p.resize.is_none() && !p.subtype.is_cubemap() && p.subtype.txst_slot() != Some(n)
+            !p.subtype.is_custom()
+                && !p.resize.is_none()
+                && !p.subtype.is_cubemap()
+                && p.subtype.txst_slot() != Some(n)
         })
     };
     let mut in_slot: HashMap<(&str, u8), Vec<&crate::policy::ResolvedJob>> = HashMap::new();

@@ -172,9 +172,14 @@ pub struct CommandTargets {
     files: OnceLock<Targets>,
     pub(crate) window: bool,
     requested: OnceLock<TargetId>,
+    pub(crate) type_problems: OnceLock<Vec<TargetProblem>>,
 }
 
 impl CommandTargets {
+    pub fn type_problems(&self) -> &[TargetProblem] {
+        self.type_problems.get().map_or(&[], Vec::as_slice)
+    }
+
     /// A window needs the menu and file problems even for a built-in mode.
     pub fn window() -> Self {
         Self {
@@ -214,6 +219,7 @@ impl CommandTargets {
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Targets {
+    pub types: Arc<crate::type_file::Types>,
     pub rules: BTreeMap<TargetId, Arc<TargetRules>>,
     pub broken: Vec<BrokenTarget>,
     pub folder: Option<PathBuf>,
@@ -246,7 +252,7 @@ impl Chosen {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum TargetProblem {
     Missing(BrokenTarget),
     Broken(BrokenTarget),
@@ -263,6 +269,38 @@ impl std::fmt::Display for TargetProblem {
     }
 }
 
+pub(crate) fn valid_ending(s: &str) -> bool {
+    s.len() > 1 && s.starts_with('_') && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+pub(crate) fn paths(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    match fs::read_dir(dir) {
+        // read_dir follows a junction. Only a missing entry is an empty installation.
+        Err(e)
+            if e.kind() == io::ErrorKind::NotFound
+                && fs::symlink_metadata(dir)
+                    .is_err_and(|m| m.kind() == io::ErrorKind::NotFound) =>
+        {
+            Ok(Vec::new())
+        }
+        result => result.and_then(|entries| entries.map(|e| e.map(|entry| entry.path())).collect()),
+    }
+}
+
+pub(crate) fn grouped(mut paths: Vec<PathBuf>) -> BTreeMap<String, Vec<(String, PathBuf)>> {
+    paths.sort();
+    let mut groups = BTreeMap::<String, Vec<_>>::new();
+    for path in paths {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if !name.to_ascii_lowercase().ends_with(".toml") {
+            continue;
+        }
+        let id = name[..name.len() - 5].to_owned();
+        groups.entry(fold(&id)).or_default().push((id, path));
+    }
+    groups
+}
+
 impl Targets {
     /// Read only direct .toml entries. A missing folder is an empty installation.
     pub fn load(folder: Option<&Path>) -> Self {
@@ -271,20 +309,8 @@ impl Targets {
             ..Self::default()
         };
         let Some(dir) = folder else { return targets };
-        let entries = match fs::read_dir(dir) {
-            // read_dir follows a junction. Only a missing entry is an empty installation.
-            Err(e)
-                if e.kind() == io::ErrorKind::NotFound
-                    && fs::symlink_metadata(dir)
-                        .is_err_and(|m| m.kind() == io::ErrorKind::NotFound) =>
-            {
-                return targets
-            }
-            result => {
-                result.and_then(|entries| entries.map(|e| e.map(|entry| entry.path())).collect())
-            }
-        };
-        match entries {
+        targets.types = Arc::new(crate::type_file::Types::load(&dir.with_file_name("types")));
+        match paths(dir) {
             Ok(paths) => targets.load_files(paths),
             // An incomplete listing cannot rule out another spelling of an id.
             Err(e) => targets.broken.push(BrokenTarget {
@@ -297,18 +323,8 @@ impl Targets {
         targets
     }
 
-    fn load_files(&mut self, mut paths: Vec<PathBuf>) {
-        paths.sort();
-        let mut groups = BTreeMap::<String, Vec<_>>::new();
-        for path in paths {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            if !name.to_ascii_lowercase().ends_with(".toml") {
-                continue;
-            }
-            let id = name[..name.len() - 5].to_owned();
-            groups.entry(fold(&id)).or_default().push((id, path));
-        }
-        for (key, files) in groups {
+    fn load_files(&mut self, paths: Vec<PathBuf>) {
+        for (key, files) in grouped(paths) {
             let duplicate = files.len() > 1;
             for (id, file) in files {
                 let result = if builtin(&key).is_some() {
@@ -318,7 +334,7 @@ impl Targets {
                 } else if file.file_name().and_then(|s| s.to_str()).is_none() {
                     Err((None, "Rename this file using Unicode characters.".into()))
                 } else {
-                    read(&file, &id)
+                    read(&file, &id, &self.types)
                 };
                 match result {
                     Ok(rules) => {
@@ -372,12 +388,16 @@ impl Targets {
     }
 }
 
-type Problem = (Option<usize>, String);
+pub(crate) type Problem = (Option<usize>, String);
 
-fn read(path: &Path, stem: &str) -> Result<TargetRules, Problem> {
+fn read(path: &Path, stem: &str, types: &crate::type_file::Types) -> Result<TargetRules, Problem> {
     let id = stem
         .parse()
         .map_err(|e| (None, format!("Rename this file. {e}")))?;
+    parse(id, &read_document(path, "target")?, types)
+}
+
+pub(crate) fn read_document(path: &Path, kind: &str) -> Result<String, Problem> {
     use std::io::Read;
     const LIMIT: usize = 1024 * 1024;
     let mut bytes = Vec::new();
@@ -385,11 +405,10 @@ fn read(path: &Path, stem: &str) -> Result<TargetRules, Problem> {
         .and_then(|f| f.take((LIMIT + 1) as u64).read_to_end(&mut bytes))
         .map_err(|e| (None, format!("Check that you can read this file ({e}).")))?;
     if bytes.len() > LIMIT {
-        return Err((None, "Shorten this target file to 1 MB or less.".into()));
+        return Err((None, format!("Shorten this {kind} file to 1 MB or less.")));
     }
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|_| (None, "Check the file encoding and save it as UTF-8.".into()))?;
-    parse(id, text)
+    String::from_utf8(bytes)
+        .map_err(|_| (None, "Check the file encoding and save it as UTF-8.".into()))
 }
 
 #[derive(Deserialize)]
@@ -421,7 +440,7 @@ struct SlotFile {
     required: bool,
 }
 
-fn line(text: &str, start: usize) -> usize {
+pub(crate) fn line(text: &str, start: usize) -> usize {
     1 + text.as_bytes()[..start]
         .iter()
         .filter(|&&b| b == b'\n')
@@ -451,6 +470,7 @@ fn read_groups(
     source: &str,
     groups: Vec<GroupFile>,
     rules: &mut TargetRules,
+    types: &crate::type_file::Types,
 ) -> Result<Vec<Arc<Group>>, Problem> {
     use crate::policy::{availability_with, Availability};
 
@@ -484,13 +504,7 @@ fn read_groups(
         let span = group.slots.span();
         for slot in group.slots.into_inner() {
             let suffix = slot.suffix.get_ref();
-            if !suffix.is_empty()
-                && (suffix.len() == 1
-                    || !suffix.starts_with('_')
-                    || !suffix
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_'))
-            {
+            if !suffix.is_empty() && !valid_ending(suffix) {
                 let why = "Use suffix = \"\" for the bare file, or put one or more letters A-Z, a-z, digits or _ after the first _.";
                 return Err(at(slot.suffix.span(), why.into()));
             }
@@ -499,12 +513,7 @@ fn read_groups(
                 return Err(at(slot.suffix.span(), why));
             }
             let ty = slot.st.get_ref();
-            let Some(st) = Subtype::from_id(ty) else {
-                let why = format!(
-                    "Unknown type '{ty}'. Use a texture type such as 'diffuse' or 'normal'."
-                );
-                return Err(at(slot.st.span(), why));
-            };
+            let st = types.resolve(ty).map_err(|why| at(slot.st.span(), why))?;
             if availability_with(rules.base, st, Some(rules)) != Availability::Available {
                 return Err(at(
                     slot.st.span(),
@@ -536,7 +545,11 @@ fn read_groups(
     Ok(result)
 }
 
-fn parse(id: TargetId, source: &str) -> Result<TargetRules, Problem> {
+fn parse(
+    id: TargetId,
+    source: &str,
+    types: &crate::type_file::Types,
+) -> Result<TargetRules, Problem> {
     use sha2::{Digest, Sha256};
     let text = presets::without_bom(source);
     let raw: Document = toml::from_str(text).map_err(|e| {
@@ -592,7 +605,7 @@ fn parse(id: TargetId, source: &str) -> Result<TargetRules, Problem> {
         endings: Default::default(),
         source_hash: Sha256::digest(source).into(),
     };
-    rules.groups = read_groups(text, raw.group, &mut rules)?;
+    rules.groups = read_groups(text, raw.group, &mut rules, types)?;
     rules.index_groups();
     Ok(rules)
 }
@@ -616,11 +629,19 @@ mod tests {
         text.push_str("\n#");
         text.push_str(&"x".repeat(1024 * 1024 - text.len()));
         fs::write(&path, &text).unwrap();
-        assert!(read(&path, "Trial").is_ok());
+        assert!(read(&path, "Trial", &Default::default()).is_ok());
         text.push('x');
         fs::write(&path, &text).unwrap();
-        let e = read(&path, "Trial").unwrap_err();
+        let e = read(&path, "Trial", &Default::default()).unwrap_err();
         assert!(e.1.contains("1 MB"), "{e:?}");
+    }
+
+    #[test]
+    fn both_type_case_twins_are_broken() {
+        let mut types = crate::type_file::Types::default();
+        types.load_files(vec!["Map.toml".into(), "map.toml".into()]);
+        assert_eq!(types.broken.len(), 2);
+        assert!(types.broken.iter().all(|e| e.reason.contains("case")));
     }
 
     #[test]

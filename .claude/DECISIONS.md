@@ -5478,7 +5478,10 @@ MippRs links `modscan` and opens a database of its own. It gets facts (`modscan:
 - **XG12** Keep one membership from discovery through set edits and the plan. Reuse the pre-edit joins on partial plans. Reconsider released files and affected sets, including hand picks, after edits. Only final group members get group treatment. Cards follow the plan and rename predictions regroup the proposed names with the same edits as Apply.
 - **XG13** When any installed target offers groups, the window records its other automatic file types in `[project] auto_suggested` alongside `auto_normal`, even before a Mode pick. A group takes over an unchanged recording on a Shader pick or when the plan assigns a slot. Keep a hand pick even if it matches the suggestion. On return to a built-in shader use the ordinary map roles and types for its follow-up and undo record.
 
-## Note XI — Built-in map descriptions (agent rulings within the owner’s request, 2027-01-01)
+## Note XI — Map descriptions and type files (agent rulings, 2027-01-01)
 
 - **XI1** Ask `Subtype::info()` for map treatment. A matching layout alone cannot confer a Skyrim role or a measured encoder route. Keep shader rules, suffixes and automatic retyping tied to the built-in identities.
 - **XI2** The 35 rows in `crates/engine/tests/type_info.txt` pin the answers. Keep the reasons in `subtype_names.rs` in sync with production files naming variants so both new exceptions and obsolete permissions get reviewed.
+- **XI3** Keep a valid id as text through recovery. Bind it against the command’s sibling `types` and `targets` folders. The revision includes every byte, including a BOM or comment. An old record without a matching revision still proves ownership.
+- **XI4** Reserve the scope and property words and TOML literals taken by the flags. Use group ending syntax for `from`. Only scalar lanes take `neutral`. Use linear UNORM storage through the last declared position, even for constant lanes.
+- **XI5** Compare reviewed types again before writing. Unused files can report problems without holding the export. Until a layout has a pixel path, keep its job visible and refuse the entire export before any write.

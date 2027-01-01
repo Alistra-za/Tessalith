@@ -14,6 +14,7 @@ pub struct TypeLabel {
 pub fn type_info(st: Subtype) -> TypeLabel {
     use Subtype::*;
     let (label, description, suffix) = match st {
+        Custom(c)=>(c.id(), c.definition().map_or("Missing map type",|d|d.name.as_str()),"none"),
         Diffuse => ("Diffuse", "The colour map of an ordinary (non-PBR) material.", "none, or _d"),
         LandscapeDiffuse => ("Landscape diffuse", "A landscape colour map; its alpha is the snow or height mask.", "none, under a landscape folder"),
         PbrAlbedo => ("PBR albedo", "The base colour of a Community Shaders PBR material.", "none, in a PBR set"),

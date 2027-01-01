@@ -82,6 +82,7 @@ pub(crate) mod sysmem;
 pub mod target_file;
 #[cfg(test)]
 mod test_support;
+pub mod type_file;
 #[cfg(test)]
 mod type_info_tests;
 pub mod unmade;

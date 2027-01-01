@@ -723,7 +723,7 @@ pub fn parse_set(s: &str) -> Result<SetOverride, String> {
         value = Value::String(raw.trim().to_string());
     }
     // A sub-type decides the whole profile, so a misspelt one must not be ignored.
-    if field == "subtype" && value.as_str().and_then(Subtype::from_id).is_none() {
+    if field == "subtype" && value.as_str().and_then(Subtype::parse_id).is_none() {
         return Err(format!("--set '{s}': unknown type '{raw}'"));
     }
     if field == REENCODE_FIELD && !value.is_boolean() {

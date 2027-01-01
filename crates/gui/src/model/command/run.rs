@@ -321,7 +321,7 @@ impl Saved {
             let beats = |o: &engine::overrides::SetOverride| {
                 let applies = match o.scope {
                     Scope::All => true,
-                    Scope::Subtype(st) => job.profile.subtype == st,
+                    Scope::Subtype(st) => job.profile.subtype.id() == st.id(),
                     _ => false,
                 };
                 applies
@@ -422,7 +422,7 @@ impl Saved {
                     if !m.items.iter().any(|item| {
                         item.job
                             .as_ref()
-                            .is_some_and(|job| job.profile.subtype == st)
+                            .is_some_and(|job| job.profile.subtype.id() == st.id())
                     }) {
                         return Err(usage(format!("--save: no input has subtype {}", st.id())));
                     }
@@ -451,9 +451,10 @@ impl Saved {
                 for key in keys {
                     let applies = match &o.scope {
                         Scope::All => true,
-                        Scope::Subtype(st) => {
-                            i.job.as_ref().is_some_and(|j| j.profile.subtype == *st)
-                        }
+                        Scope::Subtype(st) => i
+                            .job
+                            .as_ref()
+                            .is_some_and(|j| j.profile.subtype.id() == st.id()),
                         Scope::File(glob) if packed => i.job.as_ref().is_some_and(|job| {
                             engine::policy::matches_file_glob(
                                 glob,
@@ -697,6 +698,9 @@ impl Export<'_> {
         self.m.open_folder(root.clone());
         self.m.refresh_known_paths();
         self.settle(RunPhase::Opening)?;
+        if let Some(why) = self.m.type_export_error() {
+            return Err(Stop::Refused(2, why));
+        }
         let mut project = ProjectDoc::open(root);
         let mut sets = SetsDoc::open_text(root);
         self.progress(RunPhase::Checking);
@@ -812,6 +816,9 @@ impl Export<'_> {
         preview: Option<Documents>,
     ) -> Result<bool, Stop> {
         self.review(preview)?;
+        if let Some(why) = self.m.type_export_error() {
+            return Err(Stop::Refused(2, why));
+        }
         if !self.m.plan_failed {
             r.target = Some(self.m.target_id());
             r.target_name = self.m.target_rules.as_ref().map(|r| r.name.clone());
