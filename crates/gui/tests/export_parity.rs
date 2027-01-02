@@ -242,6 +242,369 @@ fn installed_loose(extra: bool) {
     assert!(std::fs::read(window.output_root().join(out)).unwrap() == expected);
 }
 
+fn local_programs(at: &Path) -> PathBuf {
+    let bin = at.join("bin");
+    std::fs::create_dir_all(bin.join("targets")).unwrap();
+    std::fs::create_dir(bin.join("types")).unwrap();
+    for exe in ["sdc.exe", "tessalith.exe"] {
+        std::fs::copy(support::exes::stage_exes().join(exe), bin.join(exe)).unwrap();
+    }
+    bin
+}
+
+#[test]
+fn presets_and_targets_wiki_examples() {
+    use std::fs;
+    let page = include_str!("../../../docs/wiki/Presets-and-Targets.md");
+    let blocks: Vec<_> = page
+        .split("```")
+        .skip(1)
+        .step_by(2)
+        .map(|block| block.strip_prefix("toml").unwrap().trim())
+        .collect();
+    let &[project, classic, group, kind, layers, extra, armor, max] = blocks.as_slice() else {
+        panic!("Exercise every example")
+    };
+    assert_eq!(
+        classic,
+        include_str!("../../../targets/classic-skyrim.toml").trim()
+    );
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let bin = local_programs(&at);
+    fs::write(bin.join("targets/classic-skyrim.toml"), classic).unwrap();
+    fs::write(
+        bin.join("targets/my-game.toml"),
+        format!("{classic}\n{group}\n{extra}"),
+    )
+    .unwrap();
+    fs::write(bin.join("types/rock-detail.toml"), kind).unwrap();
+    fs::write(bin.join("targets/layers.toml"), layers).unwrap();
+    let run = |args: &[&str]| {
+        let (code, out, err) = ended(
+            command(&bin.join("sdc.exe"), &at, &at.join("app"), args)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(code, 0, "{args:?}\n{out}\n{err}");
+    };
+    let maps = at.join("OakBeam/textures");
+    fs::create_dir_all(&maps).unwrap();
+    let paint = |stem: &str, rgb: [u8; 3]| {
+        image::ImageBuffer::from_pixel(8, 8, image::Rgb(rgb))
+            .save(maps.join(format!("{stem}.png")))
+            .unwrap()
+    };
+    paint("wall", [80, 99, 34]);
+    let config = at.join("OakBeam/sdc.toml");
+    fs::write(&config, project).unwrap();
+    run(&["export", "OakBeam", "-o", "OakBeam-out"]);
+    assert!(at.join("OakBeam-out/textures/wall.dds").is_file());
+    fs::remove_file(config).unwrap();
+    for (id, body) in [("my-armor", armor), ("my-max", max)] {
+        let mut presets = engine::presets::PresetRegistry::builtin().unwrap();
+        assert_eq!(presets.add_toml(body).unwrap(), id);
+        presets.check_preset(id).unwrap();
+        let file = format!("{id}.toml");
+        fs::write(at.join(&file), body).unwrap();
+        run(&["export", "OakBeam", "-o", id, "--preset", &file]);
+        assert!(at.join(id).join("textures/wall.dds").is_file());
+    }
+
+    paint("rock", [120, 40, 80]);
+    paint("rock_detailp", [90; 3]);
+    paint("rock_m", [100; 3]);
+    paint("wall_colormult", [64; 3]);
+    paint("wall_roughnessmult", [100; 3]);
+    paint("wall_detailnormal", [128, 128, 255]);
+    let export = |mode: &str| {
+        run(&[
+            "export",
+            "OakBeam",
+            "-o",
+            mode,
+            "--target",
+            mode,
+            "--preset",
+            "vanilla-quality",
+        ])
+    };
+    export("my-game");
+    for stem in ["rock", "rock_detailp", "rock_m", "wall", "wall_coatpack"] {
+        assert!(
+            at.join(format!("my-game/textures/{stem}.dds")).is_file(),
+            "{stem}"
+        );
+    }
+
+    for file in fs::read_dir(&maps).unwrap() {
+        fs::remove_file(file.unwrap().path()).unwrap();
+    }
+    paint("rock_colormult", [55; 3]);
+    paint("rock_roughnessmult", [91; 3]);
+    paint("rock_detailnormal", [128, 128, 255]);
+    export("layers");
+    let output = at.join("layers/textures");
+    let bytes = fs::read(output.join("rock_detailp.dds")).unwrap();
+    assert_eq!(
+        engine::dds::read_dds(&bytes).unwrap().format,
+        engine::dds::DdsPixelFormat::Bc7 { srgb: false }
+    );
+    assert_eq!(fs::read_dir(output).unwrap().count(), 1);
+}
+
+/// Note XI. Cinder has its own stone and cloth shaders, plus an optional dust
+/// map on ordinary materials. All data is linear and all mip filters are box.
+#[test]
+fn cinder_game() {
+    use engine::api::{BatchRequest, CancelToken, Engine};
+    use engine::events::{Reporter, VecSink};
+    use std::fs;
+    let d = tempfile::tempdir().unwrap();
+    let p = Pair {
+        at: long(d.path()),
+        _d: d,
+        name: "Cinder".into(),
+    };
+    let bin = local_programs(&p.at);
+    let targets = bin.join("targets");
+    let types = bin.join("types");
+    fs::write(
+        targets.join("cinder.toml"),
+        r#"
+schema_version=1
+name="Cinder"
+based_on="vanilla"
+newest_format="bc7"
+[[group]]
+id="quarry"
+name="Quarry"
+slots=[
+ {suffix="_strata",type="strata",required=true},
+ {suffix="_relief",type="relief",required=true}
+]
+[[group]]
+id="weave"
+name="Weave"
+slots=[
+ {suffix="_fold",type="fold",required=true},
+ {suffix="_wind",type="wind",required=true}
+]
+[[extra]]
+suffix="_dust"
+type="strata"
+"#,
+    )
+    .unwrap();
+    let define = |id: &str, layout: &str, body: &str| {
+        fs::write(
+            types.join(format!("{id}.toml")),
+            format!("schema_version=1\nname='{id}'\nlayout='{layout}'\nformat='rgba8'\n{body}\n"),
+        )
+        .unwrap();
+    };
+    let strata = |neutral: u8| {
+        define("strata","values",&format!(
+        "[r]\nkind='data'\nfrom='_grain'\n[g]\nkind='roughness'\nfrom='_grit'\n[b]\nkind='height'\nfrom='_rise'\nneutral={neutral}\n[a]\nkind='opacity'\nfrom='_fade'"))
+    };
+    define("relief","normal_ag","[normal]\nfrom='_slope'\n[r]\nkind='height'\nfrom='_grain'\n[b]\nkind='gloss'\nfrom='_shine'");
+    define("fold", "normal_rgb", "[normal]\n[a]\nkind='data'");
+    define(
+        "wind",
+        "two_vectors",
+        "[rg]\nkind='normal'\n[ba]\nkind='direction'",
+    );
+
+    let src = p.at.join("source");
+    let maps = src.join("textures");
+    fs::create_dir_all(&maps).unwrap();
+    fs::write(
+        src.join("sdc.toml"),
+        r#"
+target="cinder"
+preset="vanilla-quality"
+[files."textures/ash.png"]
+subtype="generic_data"
+format="rgba8"
+[[rules]]
+match={}
+overrides={mips={filter="box"}}
+"#,
+    )
+    .unwrap();
+
+    // Four non-overlapping ranges on each input. Reorder the samples so that
+    // every 2x2 spans several slopes, gloss and roughness values.
+    let pixel = |i: u8| {
+        let j = (i * 3) % 64;
+        let x = 75 + j / 2;
+        let y = 141 + (63 - j) / 2;
+        let z = 127.5
+            + (127.5_f64.powi(2) - (f64::from(x) - 127.5).powi(2) - (f64::from(y) - 127.5).powi(2))
+                .sqrt();
+        let theta = 0.45 + f64::from(j) * 0.004;
+        let code = |v: f64| (127.5 * (1. + v)).round() as u8;
+        (
+            [x, y, z.round() as u8, 63 - j],
+            [code(theta.cos()), code(theta.sin())],
+            [j, 127 - j, 128 + j, 255 - j],
+        )
+    };
+    for stem in [
+        "stone_grain",
+        "stone_grit",
+        "stone_fade",
+        "stone_slope",
+        "stone_shine",
+        "sail_fold",
+        "sail_wind",
+        "ash_dust",
+        "ash",
+    ] {
+        image::ImageBuffer::from_fn(8, 8, |x, y| {
+            let (n, dir, v) = pixel((y * 8 + x) as u8);
+            let grey = |c| [c, c, c, 255];
+            image::Rgba(match stem {
+                "stone_grain" => grey(v[0]),
+                "stone_grit" => grey(v[1]),
+                "stone_fade" => grey(v[3]),
+                "stone_shine" => grey(v[2]),
+                "stone_slope" => [n[0], n[1], n[2], 255],
+                "sail_fold" => n,
+                "sail_wind" => [n[0], n[1], dir[0], dir[1]],
+                _ => v,
+            })
+        })
+        .save(maps.join(format!("{stem}.png")))
+        .unwrap();
+    }
+    let sides = ["engine", "h", "w"];
+    for side in sides {
+        copy_tree(&src, &p.root(side));
+    }
+    let engine = Engine::new().unwrap();
+    let rep = Reporter::new(std::sync::Arc::new(VecSink::default()), "cinder");
+    let cancel = CancelToken::default();
+    let names = [
+        "stone_strata",
+        "stone_relief",
+        "sail_fold",
+        "sail_wind",
+        "ash_dust",
+        "ash",
+    ];
+    for neutral in [132, 135] {
+        strata(neutral);
+        let edited = neutral == 135;
+        let mut req = BatchRequest::with_target(vec![p.root("engine")], p.out("engine"), None);
+        req.targets_dir = Some(targets.clone());
+        req.recursive = true;
+        let plan = engine.plan(req, &rep, &cancel).unwrap();
+        let result = engine.run(plan, &rep, &cancel).unwrap();
+        assert_eq!(
+            (result.converted, result.up_to_date),
+            if edited { (2, 4) } else { (6, 0) },
+            "{result:?}"
+        );
+        let (code, out, err) = ended(
+            command(
+                &bin.join("sdc.exe"),
+                &p.root("h"),
+                &p.at.join("app"),
+                &["export", ".", "-o", "../../out"],
+            )
+            .output()
+            .unwrap(),
+        );
+        assert_eq!(code, 0, "{out} {err}");
+        let mut m = crate::settings_tab::target_window(&p.root("w"), &targets);
+        support::choose_export(&mut m, p.out("w"));
+        assert_eq!(press(&mut m), 0);
+
+        p.same();
+        p.compare("engine", false);
+        let files = p.files("engine", false);
+        // One manifest append per write, including a ready-made texture whose
+        // bytes stay the same when only the loose recipe's neutral changes.
+        let writes = records(&p.out("engine"));
+        for stem in names {
+            let path = format!("textures/{stem}.dds");
+            let changed = edited && matches!(stem, "stone_strata" | "ash_dust");
+            assert_eq!(
+                writes.iter().filter(|(_, _, f)| f.ends_with(&path)).count(),
+                1 + usize::from(changed),
+                "{stem}"
+            );
+            let dds = engine::dds::read_dds(&files[&format!("out/{path}")]).unwrap();
+            assert_eq!(dds.mip_count, 4);
+            for (w, h, range) in dds.levels {
+                let engine::decode::Decoded::Ldr(pixels) =
+                    engine::decode::decode_level(dds.format, w, h, &dds.data[range]).unwrap()
+                else {
+                    panic!()
+                };
+                for (i, actual) in pixels.iter().enumerate() {
+                    // Independent reference from the original footprint, without
+                    // using the packer, normal helpers or the preceding DDS mip.
+                    let side = 8 / w as usize;
+                    let mut sum = [0.; 10];
+                    for dy in 0..side {
+                        for dx in 0..side {
+                            let sx = i % w as usize * side + dx;
+                            let sy = i / w as usize * side + dy;
+                            let (n, d, v) = pixel((sy * 8 + sx) as u8);
+                            let [x, y, _, a] = n.map(f64::from);
+                            let (x, y) = (x - 127.5, y - 127.5);
+                            let z = (127.5_f64.powi(2) - x * x - y * y).sqrt();
+                            let [r, g, b, alpha] = v.map(f64::from);
+                            let terms = [
+                                x,
+                                y,
+                                z,
+                                r,
+                                a,
+                                f64::from(d[0]) - 127.5,
+                                f64::from(d[1]) - 127.5,
+                                if stem == "ash" { g } else { g * g },
+                                if stem == "stone_relief" {
+                                    (255. - b).powi(2)
+                                } else {
+                                    b
+                                },
+                                alpha,
+                            ];
+                            for (s, t) in sum.iter_mut().zip(terms) {
+                                *s += t;
+                            }
+                        }
+                    }
+                    let [x, y, z, r, mask, u, v, g, b, a] = sum.map(|s| s / (side * side) as f64);
+                    let normal = 127.5 / x.hypot(y).hypot(z);
+                    let direction = 127.5 / u.hypot(v);
+                    let [x, y, z] = [x, y, z].map(|c| 127.5 + c * normal);
+                    let expected = match stem {
+                        "stone_strata" => [r, g.sqrt(), f64::from(neutral), a],
+                        "stone_relief" => [r, y, 255. - b.sqrt(), x],
+                        "sail_fold" => [x, y, z, mask],
+                        "sail_wind" => [x, y, 127.5 + u * direction, 127.5 + v * direction],
+                        "ash_dust" => [r, g.sqrt(), b, a],
+                        _ => [r, g, b, a],
+                    }
+                    .map(|c| c.round() as u8);
+                    // One code for vector normalisation and rounding at a half step.
+                    assert!(
+                        actual
+                            .iter()
+                            .zip(expected)
+                            .all(|(&a, b)| a.abs_diff(b) <= 1),
+                        "{stem} {w} px {i}: {actual:?} vs {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn extra_map_does_not_change_shader_jobs_json_or_other_outputs() {
     for (kind, stem, json) in [
@@ -959,9 +1322,14 @@ impl Pair {
     /// `last`: the sides may have recorded a file a different number of times.
     #[track_caller]
     pub(crate) fn same_files(&self, last: bool) {
-        let (theirs, ours) = (self.files("w", last), self.files("h", last));
+        self.compare("h", last);
+    }
+
+    #[track_caller]
+    fn compare(&self, side: &str, last: bool) {
+        let (theirs, ours) = (self.files("w", last), self.files(side, last));
         let names = |f: &BTreeMap<String, Vec<u8>>| f.keys().cloned().collect::<Vec<_>>();
-        assert_eq!(names(&ours), names(&theirs), "left: the command's");
+        assert_eq!(names(&ours), names(&theirs), "{side} against window");
         for (name, own) in &ours {
             if *own != theirs[name] {
                 let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();

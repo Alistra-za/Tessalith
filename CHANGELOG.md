@@ -16,6 +16,8 @@
 - Pick **Classic Skyrim** under **Settings** → **Mode** or use `sdc export --target classic-skyrim` for legacy DDS headers and DXT1, DXT5 or uncompressed textures. Copy `targets\classic-skyrim.toml` under another name to set your own format limits.
 - Fixed bright spots and dark patches in smaller textures when exporting HDR images to SDR. Tessalith now clips the highlights and negative values before resizing and building mips.
 - Add `[[group]]` to a custom target to tell Tessalith which maps go together and what each file ending means for that set.
+- Define your own map types in `types\`. Use a ready-made texture or let Tessalith pack loose images into one DDS.
+- Add `[[extra]]` to a custom target to export an optional map beside a built-in shader. Your mod tells the game how to use it.
 
 ## 3.8.0
 
