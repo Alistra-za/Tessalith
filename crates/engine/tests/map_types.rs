@@ -2683,3 +2683,276 @@ fn extra_map_only_its_output_goes_stale() {
     fs::remove_file(root.join("in/textures/wall_grain.png")).unwrap();
     assert_eq!(run("_more"), (0, 1));
 }
+
+fn trial(root: &Path, target: &str) -> BatchRequest {
+    let r = loose(root, &loose_def());
+    fs::write(root.join("targets/game.toml"), target).unwrap();
+    r
+}
+
+#[test]
+fn review56_extra_cube_layout() {
+    let d = tempfile::tempdir().unwrap();
+    let r = trial(
+        d.path(),
+        &EXTRA
+            .replace("_detailp", "_skycube")
+            .replace("detail-pack", "cubemap"),
+    );
+    for (w, h, cube) in [(64, 48, true), (16, 16, false)] {
+        image::ImageBuffer::from_pixel(w, h, image::Rgb([20u8; 3]))
+            .save(d.path().join("in/textures/wall_skycube.png"))
+            .unwrap();
+        let p = plan(r.clone());
+        let j = &p.jobs[0];
+        assert_eq!(j.cube.is_some(), cube);
+        assert_eq!(j.status == JobStatus::Ready, cube, "{:?}", j.status);
+        if cube {
+            let dds = engine::dds::read_dds(&export(r.clone())).unwrap();
+            assert!(dds.is_cubemap);
+            assert_eq!(dds.surfaces().len(), 6 * dds.mip_count as usize);
+        } else {
+            assert!(
+                matches!(&j.status,JobStatus::Unresolved{needs,..} if needs.contains(&engine::policy::Need::CubeLayout))
+            );
+        }
+    }
+}
+
+fn in_place_slot(target: &str, stem: &str) {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = trial(d.path(), target);
+    r.output_root = d.path().join("in");
+    let e = Engine::new().unwrap();
+    for (size, current) in [(16, false), (16, true), (32, false)] {
+        if !current {
+            grain(d.path(), stem, size, size);
+        }
+        let p = e.plan(r.clone(), &rep(), &CancelToken::default()).unwrap();
+        assert_eq!(p.jobs.len(), 1, "{stem} {size} {:?}", p.skipped);
+        let path = r.output_root.join("textures/wall_detailp.dds");
+        assert_eq!(p.jobs[0].output, path);
+        let n = e.run(p, &rep(), &CancelToken::default()).unwrap();
+        assert_eq!(
+            (n.converted, n.up_to_date),
+            if current { (0, 1) } else { (1, 0) }
+        );
+        assert_eq!(
+            engine::dds::read_dds(&fs::read(path).unwrap())
+                .unwrap()
+                .width,
+            size
+        );
+    }
+}
+#[test]
+fn review56_in_place_extra() {
+    in_place_slot(EXTRA, "wall_detailp");
+}
+#[test]
+fn review56_in_place_group() {
+    in_place_slot(TARGET, "wall_detailp");
+}
+#[test]
+fn review56_in_place_extra_pack() {
+    in_place_slot(EXTRA, "wall_grain");
+}
+#[test]
+fn review56_in_place_group_pack() {
+    in_place_slot(TARGET, "wall_grain");
+}
+
+#[test]
+fn review56_extra_never_names_a_shared_pack() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = trial(d.path(), EXTRA);
+    r.set_edits.push(engine::sets::SetEdit::Share {
+        file: "textures/other_ao.png".into(),
+        to: "textures/wall".into(),
+    });
+    for stem in ["wall_n", "wall_roughness", "other_ao", "wall_grain"] {
+        grain(d.path(), stem, 16, 16);
+        if stem.starts_with("wall_g") || stem == "other_ao" {
+            let p = plan(r.clone());
+            assert!(
+                p.jobs.iter().any(|j| j.output.ends_with("wall_rmaos.dds")),
+                "{:?}",
+                p.jobs.iter().map(|j| &j.output).collect::<Vec<_>>()
+            );
+        }
+    }
+}
+
+#[test]
+fn review56_extra_never_shadows_kept_slot_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut r = trial(
+        d.path(),
+        &EXTRA
+            .replace("_detailp", "_alt")
+            .replace("detail-pack", "diffuse"),
+    );
+    image::ImageBuffer::from_pixel(64, 64, image::Rgb([41u8; 3]))
+        .save(d.path().join("in/textures/wall.png"))
+        .unwrap();
+    let mut colour = r.clone();
+    colour
+        .overrides
+        .push(parse_set("file:**/wall.png.subtype=diffuse").unwrap());
+    fs::write(d.path().join("in/textures/wall.dds"), export(colour)).unwrap();
+    fs::remove_file(d.path().join("in/textures/wall.png")).unwrap();
+    for k in [
+        "subtype=normal",
+        "resize=half",
+        "resize_relative_to=slot1",
+        "resize_floor=16",
+    ] {
+        r.overrides
+            .push(parse_set(&format!("file:**/wall_n.png.{k}")).unwrap());
+    }
+    for stem in ["wall_n", "wall_alt"] {
+        image::ImageBuffer::from_pixel(32, 32, image::Rgb([128u8, 128, 255]))
+            .save(d.path().join(format!("in/textures/{stem}.png")))
+            .unwrap();
+        let p = plan(r.clone());
+        let j = p
+            .jobs
+            .iter()
+            .find(|j| j.input.ends_with("wall_n.png"))
+            .unwrap();
+        assert!(
+            j.warnings
+                .iter()
+                .all(|w| w.code != engine::codes::Code::ResizeNoReference),
+            "{:?}",
+            j.warnings
+        );
+        assert_eq!(j.profile.resize_reference, Some((64, 64)));
+        assert_eq!(j.status, JobStatus::Ready, "{:?}", j.warnings);
+        let path = j.output.clone();
+        Engine::new()
+            .unwrap()
+            .run(p, &rep(), &CancelToken::default())
+            .unwrap();
+        assert_eq!(
+            engine::dds::read_dds(&fs::read(path).unwrap())
+                .unwrap()
+                .width,
+            32
+        );
+    }
+}
+
+#[test]
+fn review56_packed_paths_fold_slot_suffix() {
+    for target in [EXTRA, TARGET] {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = trial(d.path(), &target.replace("_detailp", "_DetailP"));
+        grain(d.path(), "wall_grain", 16, 16);
+        r.output_paths.insert(
+            engine::sets::OutputKey::Packed {
+                set: "textures/wall".into(),
+                suffix: "DetailP".into(),
+            },
+            "textures/custom/wall_DetailP.dds".into(),
+        );
+        let path = r.output_root.join("textures/custom/wall_DetailP.dds");
+        assert_eq!(export(r), fs::read(path).unwrap());
+    }
+}
+
+#[test]
+fn review56_shared_skin_with_extra() {
+    for extra in ["femalebody_grain", "femalebody_detailp"] {
+        let d = tempfile::tempdir().unwrap();
+        let mut r = trial(d.path(), EXTRA);
+        r.set_shaders.insert(
+            "textures/femalebody".into(),
+            engine::shader::Shader::AdvancedSkin.into(),
+        );
+        for stem in ["femalebody_n", "femalebody_sk", extra] {
+            grain(d.path(), stem, 16, 16);
+        }
+        let sink = Arc::new(VecSink::default());
+        Engine::new()
+            .unwrap()
+            .plan(
+                r,
+                &Reporter::new(sink.clone(), "test"),
+                &CancelToken::default(),
+            )
+            .unwrap();
+        let events = sink.take();
+        assert!(events.iter().any(|e| matches!(&e.kind,EventKind::SetResolved{warnings,..} if warnings.iter().all(|w|w.code!=engine::codes::Code::ShaderMissingMap))));
+    }
+}
+
+#[test]
+fn review56_failed_slot_accounts_for_both_sources() {
+    for target in [EXTRA, TARGET] {
+        let d = tempfile::tempdir().unwrap();
+        let r = trial(d.path(), target);
+        grain(d.path(), "wall_grain", 8, 8);
+        grain(d.path(), "wall_grit", 16, 8);
+        let p = plan(r);
+        assert!(matches!(p.jobs[0].status, JobStatus::Error { .. }));
+        assert!(p.skipped.iter().any(|s| s.path.ends_with("wall_grit.png")));
+        assert!(p.jobs[0].pack.is_none());
+        let sink = Arc::new(VecSink::default());
+        let result = Engine::new()
+            .unwrap()
+            .run(
+                p,
+                &Reporter::new(sink.clone(), "test"),
+                &CancelToken::default(),
+            )
+            .unwrap();
+        assert!(result.unmade.iter().any(|s| s
+            .input
+            .as_ref()
+            .is_some_and(|p| p.ends_with("wall_grit.png"))));
+        assert!(!sink.take().iter().any(|e| matches!(
+            e.kind,
+            EventKind::FileSkipped {
+                kind: SkipKind::PackedSource,
+                ..
+            }
+        )));
+    }
+}
+
+#[test]
+fn review56_packed_checks_read_the_declared_normal() {
+    for tail in ["_n", "_detailp"] {
+        let d = tempfile::tempdir().unwrap();
+        let r = trial(d.path(), &TARGET.replace("_detailp", tail));
+        install(
+            d.path(),
+            &format!(
+                "{}[normal]\nfrom='_slope'\n[r]\nkind='height'\nfrom='_grain'\n",
+                HEADER.replace("values", "normal_ag")
+            ),
+        );
+        grain(d.path(), "wall_slope", 16, 16);
+        image::ImageBuffer::from_pixel(16, 16, image::Rgb([12u8; 3]))
+            .save(d.path().join("in/textures/wall_grain.png"))
+            .unwrap();
+        let session = Session::new().unwrap();
+        let p = session
+            .plan_and_keep(r, &rep(), &CancelToken::default())
+            .unwrap();
+        let got = session
+            .cache()
+            .analysis(&p.jobs[0])
+            .unwrap()
+            .checks
+            .unwrap()
+            .curl
+            .unwrap();
+        let (src, _) =
+            engine::load::load_image(&d.path().join("in/textures/wall_slope.png")).unwrap();
+        let want = engine::checks::curl(&src);
+        assert_eq!(got.as_stored, want.as_stored);
+        assert_eq!(got.flipped, want.flipped);
+    }
+}

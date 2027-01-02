@@ -604,7 +604,7 @@ fn vanilla_keeps(m: &AppModel, v: &SetView) -> bool {
             .members
             .iter()
             .filter_map(|k| m.item(k))
-            .filter(|i| i.extra.is_none())
+            .filter(|i| i.shader_map())
             .any(|i| {
                 i.input
                     .extension()

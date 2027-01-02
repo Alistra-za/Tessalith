@@ -458,7 +458,11 @@ fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameR
         }
         let new_stem = split_ext(split_path(&new).1).0.to_string();
         let aliases = &m.suffix_aliases;
-        let old = group.map_or_else(|| role_of(stem, tails, aliases), |_| group_role(suffix));
+        let old = if group.is_some() || it.extra.is_some() {
+            group_role(suffix)
+        } else {
+            role_of(stem, tails, aliases)
+        };
         r.kind = Some((old, role_of(&new_stem, tails, aliases)));
         r.output = input_output(&new, aliases);
         r.problem = input_problem(&new, &real_ext);

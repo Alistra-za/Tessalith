@@ -469,3 +469,247 @@ fn presets_can_open_before_the_first_project() {
     focus(&mut h);
     assert!(names(&mut h).is_empty());
 }
+
+fn review_trial(at: &Path, cfg: &str, ty: &str, file: &str) -> AppModel {
+    let mut m = window(at, cfg);
+    fs::write(at.join("targets/Trial.toml"),format!("schema_version=1\nname='Trial'\nbased_on='cs'\nnewest_format='bc7'\n[[extra]]\nsuffix='_detailp'\ntype='{ty}'")).unwrap();
+    let root = m.root.as_ref().unwrap().join("textures/a");
+    flat(&root.join("wall.png"));
+    if file.ends_with("dds") {
+        bc1_dds(&root.join(file));
+    } else {
+        flat(&root.join(file));
+    }
+    m.set_target_id("Trial".parse().unwrap());
+    idle_long(&mut m);
+    m
+}
+
+#[test]
+fn review56_failed_extra_is_not_a_material_dependency() {
+    use sdc_gui::model::sets::*;
+    let d = tempfile::tempdir().unwrap();
+    let mut m = review_trial(d.path(), "", "detail-pack", "wall_slope.png");
+    flat(&m.root.as_ref().unwrap().join("textures/a/wall_rmaos.png"));
+    m.replan();
+    idle_long(&mut m);
+    let vs = views(&m);
+    let v = vs
+        .iter()
+        .find(|v| {
+            feature_slots(v)
+                .keys()
+                .any(|k| matches!(k, SlotKind::Extra(_)))
+        })
+        .unwrap();
+    assert!(json_files(v).any(|f| matches!(f, JsonFile::Fill(..))));
+    assert!(!json_files(v).any(|f| matches!(f, JsonFile::Fill(SlotKind::Extra(_), _))));
+    m.set_shader(&v.id, Some(engine::shader::Shader::Pbr.into()));
+    choose_export(&mut m, d.path().join("export"));
+    idle_long(&mut m);
+    export_through(&mut m);
+    idle_long(&mut m);
+    let json = fs::read_to_string(pgp_json_path(&m)).unwrap_or_else(|e| {
+        panic!(
+            "{e}: {:?} {:?} {:?}",
+            m.status_line, m.export.error, m.dialog
+        )
+    });
+    assert!(json.contains("wall") && !json.contains("detailp"), "{json}");
+}
+
+#[test]
+fn review56_reload_after_export() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window(d.path(), CFG);
+    let old = m.item(KEY).unwrap().job.as_ref().unwrap().profile.subtype;
+    let generation = m.generation();
+    m.export.running = Some(Default::default());
+    fs::write(
+        d.path().join("types/detail-pack.toml"),
+        DETAIL.replace("relief", "depth"),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        m.check_sources_on_focus(&eframe::egui::Context::default());
+        m.source_looks.settle();
+        m.poll();
+    }
+    assert_eq!(m.generation(), generation);
+    assert_eq!(
+        old,
+        m.item(KEY).unwrap().job.as_ref().unwrap().profile.subtype
+    );
+    m.end_export_with(Ok(engine::api::BatchSummary {
+        converted: 7,
+        ..Default::default()
+    }));
+    m.poll();
+    idle_long(&mut m);
+    assert_ne!(
+        old,
+        m.item(KEY).unwrap().job.as_ref().unwrap().profile.subtype
+    );
+    assert_eq!(m.generation(), generation + 1);
+    assert_eq!(m.export.summary.as_ref().unwrap().converted, 7);
+}
+
+fn user_preset(at: &Path, m: &mut AppModel, field: &str) {
+    let dir = at.join("presets");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("mine.toml"),format!("schema_version=1\nid='mine'\nversion='1.0.0'\nbase='cs-quality'\n[subtypes.detail-pack]\n{field}\n")).unwrap();
+    m.user_presets = Some(dir);
+    m.open_presets();
+    m.presets_model().select("mine");
+}
+
+#[test]
+fn review56_custom_preset_checks_new_values() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window(d.path(), CFG);
+    let st = m.item(KEY).unwrap().job.as_ref().unwrap().profile.subtype;
+    user_preset(d.path(), &mut m, "format='bc3'");
+    let pm = m.presets_model();
+    pm.set_field(st, "format", serde_json::json!("bc99"));
+    assert!(pm.row(st).unwrap().profile.is_err());
+    assert!(pm.save_overwrite().is_err());
+    assert!(pm.status().as_ref().unwrap_err().contains("detail-pack"));
+}
+
+#[test]
+fn review56_hand_edited_custom_preset_opens_with_a_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window(d.path(), CFG);
+    user_preset(d.path(), &mut m, "format='bc99'");
+    let pm = m.presets_model();
+    assert_eq!(pm.id(), "mine");
+    assert!(
+        pm.left_out_text().iter().any(|e| e.contains("bc99"))
+            || pm.status().as_ref().is_err_and(|e| e.contains("bc99"))
+    );
+}
+
+#[test]
+fn review56_mesh_votes_and_users() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = review_trial(d.path(), CFG, "diffuse", "wall_detailp.png");
+    let key = "textures/a/wall_detailp.png";
+    let db = d.path().join("scan.db");
+    fs::write(&db, []).unwrap();
+    m.scan_db = Some(db);
+    let votes = m.mesh_vote_keys();
+    assert!(votes.contains("textures/a/wall"), "{votes:?}");
+
+    for k in [key, KEY] {
+        assert!(m.used_by_for(k).is_none(), "{k}");
+    }
+    assert!(!votes.contains("textures/a/wall_detailp"), "{votes:?}");
+}
+
+#[test]
+fn review56_rename_keeps_the_extra_role() {
+    use sdc_gui::model::rename::*;
+    for file in ["wall_slope.png", "wall_detailp.png"] {
+        let d = tempfile::tempdir().unwrap();
+        let m = review_trial(d.path(), "", "detail-pack", file);
+        let mut dlg = RenameDialog {
+            mode: RenameMode::Inputs,
+            keys: vec![format!("textures/a/{file}")],
+            ..Default::default()
+        };
+        dlg.recipe.find = "wall".into();
+        dlg.recipe.replace = "rock".into();
+        let p = plan_rename(&m, &dlg);
+        let row = &p.rows[0];
+        assert!(row.new.contains("rock"));
+        let (from, to) = row.kind.as_ref().unwrap();
+        assert_eq!(from, to, "{row:?}");
+    }
+}
+
+#[test]
+fn review56_broken_type_folder_is_not_a_mode() {
+    use sdc_gui::model::bottom::{problems, Fix};
+    let d = tempfile::tempdir().unwrap();
+    let m = window(d.path(), CFG);
+    let mut h = harness(m, 1280.);
+    let path = d.path().join("types");
+    fs::rename(&path, d.path().join("old")).unwrap();
+    fs::write(&path, []).unwrap();
+    focus(&mut h);
+    assert!(problems(h.state()).iter().any(|p|matches!(&p.fix,Some(Fix::TargetFile{file,used:false,keys,..}) if file=="types" && keys.is_empty())));
+}
+
+#[test]
+fn review56_kept_extra_preview() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = review_trial(d.path(), "", "detail-pack", "wall_detailp.dds");
+    let key = "textures/a/wall_detailp.dds";
+    assert!(m.item(key).unwrap().job.is_none());
+    m.double_click_item(key);
+    idle_long(&mut m);
+    let h = harness(m, 1280.);
+    h.get_by_label("Normal AG");
+    assert!(h.query_by_label("α-mask").is_none());
+}
+
+#[test]
+fn review56_missing_type_cannot_duplicate() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window(d.path(), CFG);
+    user_preset(d.path(), &mut m, "format='bc3'");
+    let mut h = harness(m, 1280.);
+    fs::remove_file(d.path().join("types/detail-pack.toml")).unwrap();
+    focus(&mut h);
+    assert!(h.get_by_label("Duplicate").accesskit_node().is_disabled());
+}
+
+#[test]
+fn review56_no_skyrim_fills_on_custom_values() {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window(d.path(), CFG);
+    fs::write(
+        d.path().join("types/detail-pack.toml"),
+        "schema_version=1\nname='Stone relief'\nlayout='values'\nformat='bc7'\n[r]\nkind='data'",
+    )
+    .unwrap();
+    m.replan();
+    idle_long(&mut m);
+    user_preset(d.path(), &mut m, "format='bc3'");
+    let mut h = harness(m, 1280.);
+    h.get_by_label_contains("Stone relief —").scroll_to_me();
+    h.run();
+    h.get_by_label_contains("Stone relief —").click();
+    h.run();
+    assert!(h.query_all_by_label_contains("Channel remap").count() > 0);
+    assert_eq!(h.query_all_by_label_contains("Packing fills").count(), 0);
+}
+
+#[test]
+fn review56_kept_group_and_hand_picked_dds_preview() {
+    for group in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let key = "textures/a/rock_detailp.dds";
+        let mut m = window(
+            d.path(),
+            if group {
+                ""
+            } else {
+                "[files.'textures/a/rock_detailp.dds']\nsubtype='detail-pack'"
+            },
+        );
+        bc1_dds(&m.root.as_ref().unwrap().join(key));
+        if group {
+            fs::write(d.path().join("targets/Trial.toml"),"schema_version=1\nname='Trial'\nbased_on='cs'\nnewest_format='bc7'\n[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='_detailp',type='detail-pack',required=true}]").unwrap();
+            m.set_target_id("Trial".parse().unwrap());
+        }
+        m.replan();
+        idle_long(&mut m);
+        assert!(m.item(key).unwrap().job.is_none());
+        m.double_click_item(key);
+        idle_long(&mut m);
+        let h = harness(m, 1280.);
+        assert!(h.query_by_label("Normal AG").is_some(), "group={group}");
+        assert!(h.query_by_label("α-mask").is_none());
+    }
+}

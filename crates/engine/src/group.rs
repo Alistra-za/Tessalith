@@ -715,6 +715,7 @@ pub fn mark_shared_skin(
     files: &[InputFile],
     aliases: &BTreeMap<String, String>,
     explicit: &BTreeMap<String, crate::shader::SetShader>,
+    include: impl Fn(usize) -> bool,
 ) {
     for s in sets.iter_mut() {
         s.shared_skin = false;
@@ -724,7 +725,15 @@ pub fn mark_shared_skin(
         {
             continue;
         }
-        let stems: Vec<String> = s.members.iter().map(|&i| stem_of(&files[i])).collect();
+        let stems: Vec<String> = s
+            .members
+            .iter()
+            .filter(|&&i| include(i))
+            .map(|&i| stem_of(&files[i]))
+            .collect();
+        if stems.is_empty() {
+            continue;
+        }
         let by_name = shared_member_tails(&stems, aliases);
         // A host a hand move emptied keeps the `_wet` and `_detail_n` it joined, which the set lists.
         let joined_only = stems.iter().all(|stem| {

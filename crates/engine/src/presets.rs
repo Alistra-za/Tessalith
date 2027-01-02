@@ -1720,13 +1720,27 @@ impl PresetRegistry {
     /// Spec §3/§4 (the user folder): the chain resolves and passes [`check_chain`] for each target
     /// it allows (its nearest `target`, else both).
     pub fn check_preset(&self, id: &str) -> Result<(), PresetError> {
+        self.check_preset_with_types(id, &[])
+    }
+
+    /// Validate edits against the installation used to display the preset.
+    pub fn check_preset_with_types(
+        &self,
+        id: &str,
+        installed: &[Subtype],
+    ) -> Result<(), PresetError> {
         let chain = self.chain(id)?;
         let targets = match chain.iter().rev().find_map(|p| p.target) {
             Some(t) => vec![t],
             None => vec![Target::Cs, Target::Vanilla],
         };
         for t in targets {
-            check_chain(&chain, &[], t)?;
+            check_chain_for(
+                &chain,
+                &[],
+                t,
+                Subtype::ALL.into_iter().chain(installed.iter().copied()),
+            )?;
         }
         Ok(())
     }

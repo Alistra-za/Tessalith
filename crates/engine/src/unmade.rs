@@ -188,7 +188,7 @@ pub(crate) fn of_recipes<'a>(
 }
 
 /// Why a source of a failed recipe is not converted.
-pub(crate) fn recipe_failed(source: &Path, kind: RecipeKind) -> String {
+pub fn recipe_failed(source: &Path, kind: RecipeKind) -> String {
     format!(
         "{} is not converted: its {} recipe failed",
         file_name(source),

@@ -196,7 +196,10 @@ impl AppModel {
         let mut fuzz = false;
         for k in &v.members {
             // Packed outputs are not files: the set's own `_rfaos` output is no evidence.
-            if self.item(k).is_none_or(|i| i.kind == ItemKind::Packed) {
+            if self
+                .item(k)
+                .is_none_or(|i| !i.shader_map() || i.kind == ItemKind::Packed)
+            {
                 continue;
             }
             if hand_fuzz(k) {
@@ -331,7 +334,11 @@ impl AppModel {
         let mut out = std::collections::HashMap::new();
         for v in super::sets::views(self).iter() {
             if let Some(shader) = v.shader.as_ref().and_then(|p| p.shader.builtin()) {
-                for m in &v.members {
+                for m in v
+                    .members
+                    .iter()
+                    .filter(|k| self.item(k).is_some_and(|i| i.shader_map()))
+                {
                     out.insert(m.clone(), shader);
                 }
             }
@@ -384,16 +391,8 @@ impl AppModel {
                 matches!(i.kind, ItemKind::Image | ItemKind::Dds)
                     && !matches!(i.status, ItemStatus::PackedInto(_) | ItemStatus::Skipped(_))
             })
-            .filter_map(|i| Some((i, i.job.as_ref()?)))
-            .filter(|(_, j)| {
-                j.pack.is_none()
-                    && !j
-                        .shader
-                        .as_ref()
-                        .is_some_and(|p| p.shader.builtin().is_none())
-                    && j.offer.extra.is_none()
-                    && engine::edge_evidence::qualifies(j)
-            })
+            .filter_map(|i| Some((i, i.shader_job()?)))
+            .filter(|(_, j)| j.pack.is_none() && engine::edge_evidence::qualifies(j))
             .filter(|(i, _)| {
                 let held = tables
                     .file_key(&i.key)

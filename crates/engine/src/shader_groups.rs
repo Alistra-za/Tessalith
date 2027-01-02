@@ -582,12 +582,12 @@ impl<'a> Membership<'a> {
         self.rules.slot_index(g, &r.slots, r.bare)
     }
 
-    fn skipped(&self, g: usize, i: usize, own: &[usize], incoming: &[usize]) -> bool {
+    fn skipped(&self, g: Option<usize>, i: usize, own: &[usize], incoming: &[usize]) -> bool {
         let r = &self.reads[i];
         r.ignore
             || r.writers.iter().any(|&w| {
                 (own.contains(&w) || incoming.contains(&w))
-                    && (!self.reads[w].ingredient || self.slot(g, w).is_some())
+                    && g.is_none_or(|g| !self.reads[w].ingredient || self.slot(g, w).is_some())
             })
     }
 
@@ -596,7 +596,7 @@ impl<'a> Membership<'a> {
         let mut ingredients = BTreeSet::new();
         let mut seed = false;
         for &i in own.iter().chain(incoming) {
-            if self.skipped(g, i, own, incoming) {
+            if self.skipped(Some(g), i, own, incoming) {
                 continue;
             }
             let r = &self.reads[i];
@@ -729,7 +729,26 @@ impl<'a> Membership<'a> {
         files: &mut [InputFile],
         explicit: &BTreeMap<String, SetShader>,
         typed: &mut BTreeSet<usize>,
+        req: &crate::api::BatchRequest,
     ) -> Option<Arc<Groups>> {
+        // A pack's ingredients have different names from its output. Only our
+        // own unchanged bytes may yield to those images on a second walk.
+        let records = std::cell::LazyCell::new(|| {
+            crate::manifest::Manifest::at(&req.output_root)
+                .read()
+                .unwrap_or_default()
+        });
+        let previous_pack = |f: &InputFile| {
+            f.kind == InputKind::Dds
+                && group::fold(&f.path) == group::fold(&f.output)
+                && crate::manifest::planned_record(&records, req, &f.path).is_some_and(|r| {
+                    r.sources
+                        .iter()
+                        .any(|s| s.role == Some(crate::config::RawMap::Ingredient))
+                        && crate::manifest::sha256_file(&f.path)
+                            .is_ok_and(|sha| r.wrote(&f.path, &sha))
+                })
+        };
         let mut result = Groups::default();
         for set in sets.iter_mut() {
             let selected = self.chosen.get(&set.key).copied();
@@ -768,10 +787,10 @@ impl<'a> Membership<'a> {
             let mut filled: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
             for &i in &set.members {
                 let r = &self.reads[i];
+                if self.skipped(selected, i, &set.members, &[]) {
+                    continue;
+                }
                 let end = if let Some(g) = selected {
-                    if self.skipped(g, i, &set.members, &[]) {
-                        continue;
-                    }
                     r.slots
                         .get(&g)
                         .copied()
@@ -842,7 +861,10 @@ impl<'a> Membership<'a> {
                     .filter_map(|f| choice.loose.get(f).copied())
                     .collect();
                 if !sources.is_empty() {
-                    if !filled.contains_key(&i) {
+                    if let Some(ids) = filled.get_mut(&i) {
+                        ids.retain(|&id| !previous_pack(&files[id]));
+                    }
+                    if filled.get(&i).is_none_or(Vec::is_empty) {
                         if sources.iter().all(|i| !result.duplicates.contains(i)) {
                             choice.recipes.push(i);
                             for &source in &sources {

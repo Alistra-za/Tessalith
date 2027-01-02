@@ -284,13 +284,7 @@ impl AppModel {
     /// scan is unsettled no read starts: the held answer is returned, and `None` when there is none.
     pub fn used_by_for(&mut self, key: &str) -> Option<Option<Arc<UsedBy>>> {
         let db = self.scan_db.clone().filter(|d| self.stat_is_file(d))?;
-        let j = self.item(key)?.job.as_ref()?;
-        if j.shader
-            .as_ref()
-            .is_some_and(|p| p.shader.builtin().is_none())
-        {
-            return None;
-        }
+        let j = self.item(key)?.shader_job()?;
         let stem = j.output.file_stem()?.to_string_lossy().into_owned();
         let tex = format!("{}.dds", engine::shader::mesh_key(&j.game_path, &stem));
         let alpha = j
@@ -434,7 +428,7 @@ impl AppModel {
             .item()?
             .to_string();
 
-        let j = self.item(&diffuse)?.job.as_ref()?;
+        let j = self.item(&diffuse)?.shader_job()?;
         let stem = j.output.file_stem()?.to_string_lossy().into_owned();
         Some((
             db,

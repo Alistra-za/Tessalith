@@ -235,7 +235,10 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
             .response;
         super::name_input(r, "Preset to edit");
         if ui
-            .add_enabled(pm.draft.is_some(), egui::Button::new("Duplicate"))
+            .add_enabled(
+                pm.draft.is_some() && !pm.missing_type(),
+                egui::Button::new("Duplicate"),
+            )
             .on_hover_text("An editable copy under a new name (built-ins are read-only)")
             .clicked()
         {
@@ -480,8 +483,16 @@ fn body(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
                 for (i, row) in custom.iter().enumerate() {
                     let st = row.subtype;
                     if ui
-                        .add(egui::Button::selectable(index == i, subtype_label(st)).truncate())
-                        .on_hover_text(crate::model::labels::type_hover(st))
+                        .add(
+                            egui::Button::selectable(
+                                index == i,
+                                crate::model::labels::type_info(st).label,
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_ui(|ui| {
+                            ui.label(crate::model::labels::type_hover(st));
+                        })
                         .clicked()
                     {
                         index = i;
@@ -765,9 +776,11 @@ fn tree(
         sub(ui, st, scope, "Channel remap", |ui| {
             swizzle_row(ui, pm, row, p, scope, acts)
         });
-        sub(ui, st, scope, "Packing fills", |ui| {
-            fills(ui, pm, row, p, scope, acts)
-        });
+        if !st.is_custom() {
+            sub(ui, st, scope, "Packing fills", |ui| {
+                fills(ui, pm, row, p, scope, acts)
+            });
+        }
     }
 }
 

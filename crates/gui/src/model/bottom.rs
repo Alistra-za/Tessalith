@@ -1445,7 +1445,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
         };
     let mut out = vec![];
     let mut target_block = false;
-    for (problem, used) in m.target_problems() {
+    for (problem, used, is_type) in m.target_problems() {
         use engine::target_file::TargetProblem;
         target_block |= used;
         let (path, folder) = match &problem {
@@ -1459,12 +1459,7 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let is_type = e
-            .file
-            .parent()
-            .and_then(|p| p.file_name())
-            .is_some_and(|s| s == "types");
-        let keys = if used {
+        let keys = if used && !(is_type && e.id.is_empty()) {
             m.items
                 .iter()
                 .filter(|item| {

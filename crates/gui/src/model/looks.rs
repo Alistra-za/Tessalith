@@ -475,7 +475,9 @@ impl AppModel {
                     if self.root.is_none() {
                         self.targets.pending = Some(snapshot);
                         self.land_targets(true);
-                    } else if self.planning.is_none() && !self.export.in_flight() {
+                    } else if self.export.in_flight() {
+                        self.definitions_waiting = true;
+                    } else if self.planning.is_none() {
                         self.drop_waiting_export();
                         self.replan();
                     }

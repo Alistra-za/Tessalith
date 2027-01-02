@@ -121,7 +121,10 @@ impl Info {
             six_files: job
                 .and_then(|j| j.cube.as_ref())
                 .is_some_and(|c| c.sources.len() == 6),
-            definition: job.and_then(|j| j.profile.subtype.definition()),
+            definition: job
+                .map(|j| j.profile.subtype)
+                .or_else(|| shown.as_ref()?.subtype)
+                .and_then(|st| st.definition()),
             raw_alpha: job.is_some_and(|j| j.profile.subtype.is_custom())
                 || shown
                     .as_ref()

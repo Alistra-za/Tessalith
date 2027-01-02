@@ -102,6 +102,21 @@ pub struct TextureItem {
 }
 
 impl TextureItem {
+    /// Sidecars, records and mesh lookups read only the built-in shader's maps.
+    pub(super) fn shader_map(&self) -> bool {
+        self.extra.is_none()
+            && self.job.as_ref().is_none_or(|j| {
+                !j.profile.subtype.is_custom()
+                    && j.shader
+                        .as_ref()
+                        .is_none_or(|p| p.shader.builtin().is_some())
+            })
+    }
+
+    pub(super) fn shader_job(&self) -> Option<&ResolvedJob> {
+        self.job.as_ref().filter(|_| self.shader_map())
+    }
+
     pub(super) fn extra_tail<'a>(&self, m: &super::AppModel, stem: &'a str) -> Option<&'a str> {
         let slot = m.target_rules.as_ref()?.extras.get(self.extra?)?;
         let matches = |suffix: &str| {
@@ -419,14 +434,16 @@ impl PlanView {
         let mut helper_warnings: BTreeMap<&Path, Vec<Warning>> = BTreeMap::new();
         // Note HF1 (GY1 guard): a no-set file never waits for a type, so no question, set or count is made of it.
         // The engine keeps it waiting (a suggestion there would be recorded into `[files]`) and never writes it.
+        let mut refused_inputs = Vec::new();
         for job in &plan.jobs {
-            let packed = job.pack.is_some();
-            let key = if let Some(pk) = &job.pack {
+            let recipe = job.displayed_pack();
+            let packed = recipe.is_some();
+            let key = if let Some(pk) = recipe {
                 packed_key(root, job, pk.kind)
             } else {
                 key_of(root, &job.input)
             };
-            let producer_key = match &job.pack {
+            let producer_key = match recipe {
                 Some(pack) => engine::sets::OutputKey::Packed {
                     set: engine::sets::set_id(out_root, &job.set_key),
                     suffix: pack.kind.suffix().into(),
@@ -440,7 +457,7 @@ impl PlanView {
                     kind: super::sets::job_slot(job),
                     ready: matches!(job.status, JobStatus::Ready),
                     output: job.output.clone(),
-                    sources: job.pack.as_ref().map_or_else(
+                    sources: recipe.map_or_else(
                         || vec![key.clone()],
                         |p| p.sources.iter().map(|s| key_of(root, &s.path)).collect(),
                     ),
@@ -510,13 +527,28 @@ impl PlanView {
                 job: Some(job.clone()),
                 ..TextureItem::inert(key, job.input.clone(), name, kind, status)
             });
-            if let Some(pk) = &job.pack {
+            if let Some(pk) = recipe {
                 for s in pk
                     .sources
                     .iter()
                     .filter(|s| !helper_paths.contains(s.path.as_path()))
                 {
-                    items.push(TextureItem {
+                    // A failed job accounts for its first input itself. Keep a row for renaming
+                    // it, behind any successful pack that reads the same file.
+                    let (rows, status) = if job.pack.is_some() {
+                        (
+                            &mut items,
+                            ItemStatus::PackedInto(output_key(out_root, &job.output)),
+                        )
+                    } else if s.path == job.input {
+                        (
+                            &mut refused_inputs,
+                            ItemStatus::Skipped(engine::unmade::recipe_failed(&s.path, pk.kind)),
+                        )
+                    } else {
+                        continue;
+                    };
+                    rows.push(TextureItem {
                         set_key: Some(job.set_key.clone()),
                         thumb: session.cache().thumbnail_of(&s.path),
                         extra: job.offer.extra,
@@ -525,7 +557,7 @@ impl PlanView {
                             s.path.clone(),
                             file_name(&s.path),
                             ItemKind::Image,
-                            ItemStatus::PackedInto(output_key(out_root, &job.output)),
+                            status,
                         )
                     });
                 }
@@ -561,6 +593,7 @@ impl PlanView {
                 }
             })
             .collect();
+        items.append(&mut refused_inputs);
         helpers.append(&mut items);
         let mut items = helpers;
         for s in plan.skipped.iter().chain(&plan.no_set_inputs) {

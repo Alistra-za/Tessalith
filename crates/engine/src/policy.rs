@@ -2279,6 +2279,8 @@ pub struct PackedName {
     /// Below the output root, in the folder the diffuse is read in: the default output but for its extension. An explicit
     /// path or an output name moves neither.
     pub rel: PathBuf,
+    /// A refused slot still shows its lane sources in the window. It has no executable pack.
+    pub refused: Option<Box<crate::pack::PackJob>>,
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
@@ -2479,6 +2481,13 @@ impl ResolvedJob {
             data_alpha: false,
             offer: Default::default(),
         }
+    }
+
+    /// Lane sources to show even when the recipe failed before assembly.
+    pub fn displayed_pack(&self) -> Option<&crate::pack::PackJob> {
+        self.pack
+            .as_ref()
+            .or_else(|| self.named.as_ref()?.refused.as_deref())
     }
 
     /// Whether the encoder input is built from more than `input`, so its size is `OfferFacts::canvas`.

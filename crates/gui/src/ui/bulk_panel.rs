@@ -113,7 +113,7 @@ fn undecided_card(
                             ui,
                             st,
                             chosen == Some(st),
-                            &subtype_label(st),
+                            crate::model::labels::type_info(st).label,
                             model.type_mode().lock(st),
                         ) {
                             chosen = Some(st);

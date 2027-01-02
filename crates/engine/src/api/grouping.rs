@@ -212,10 +212,12 @@ pub(crate) fn group_files(
         }
     }
     let (explicit, stale_shaders) = explicit_shaders(req, &sets);
-    file_scopes.groups = membership.and_then(|m| m.finish(&mut sets, files, &explicit, &mut typed));
+    file_scopes.groups =
+        membership.and_then(|m| m.finish(&mut sets, files, &explicit, &mut typed, req));
     drop_typed_roles(&mut sets, files, &typed);
+    let member = |i: usize| file_scopes.extra_index(&files[i].path).is_none();
     if target == Target::Cs {
-        crate::group::mark_shared_skin(&mut sets, files, registry.alias_table(), &explicit);
+        crate::group::mark_shared_skin(&mut sets, files, registry.alias_table(), &explicit, member);
     }
     // Note PY7: before the explicit paths, which move an output and not its name.
     if !req.set_edits.is_empty() {
@@ -223,6 +225,7 @@ pub(crate) fn group_files(
             pack::plan::own_diffuses(&sets, &joined, files, registry.alias_table(), |i| {
                 hand[i].is_some_and(|r| r != crate::helper::HelperRole::NotHelper)
                     || typed_other.contains(&i)
+                    || !member(i)
             });
     }
     Ok(Grouping {
@@ -497,7 +500,7 @@ fn join_companions(
     // shortcut: a set skin only by its chosen shader (Note DV7) is not seen here, unless it is shared (Note HG2, which
     // `set_is_advanced_skin` reads); use `explicit` here too if such a project needs its `_wet` joined.
     if ctx.target == Target::Cs {
-        crate::group::mark_shared_skin(sets, files, aliases, explicit);
+        crate::group::mark_shared_skin(sets, files, aliases, explicit, |_| true);
         let is_skin = |s: &TextureSet| {
             s.members
                 .first()
