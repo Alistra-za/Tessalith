@@ -1,10 +1,10 @@
 //! Per-set planning from loading and analysis through resolved jobs.
 
 use super::budget::{
-    admit_all, budget_limit, canvas, estimated_bytes, grown_bytes, input_dims,
+    admit_all, admit_round, budget_limit, canvas, estimated_bytes, grown_bytes, input_dims,
     profile_first_source, thread_pool, Admitted, Budget,
 };
-use super::error::{lock, panic_message, CancelToken, EngineError};
+use super::error::{panic_message, CancelToken, EngineError};
 use super::grouping::{
     base_ctx, map_members, member_set, pbr_read_fuzz, predict_suffixes, reencodes, set_by_key,
     set_is_pbr, skin_fuzz, with_f, KeptDds, BV2_REASON,
@@ -21,7 +21,7 @@ use crate::config::*;
 use crate::discover::{InputFile, InputKind};
 use crate::events::{EventKind, Reporter, Stage};
 use crate::group::{member_split, SuffixSplit, TextureSet};
-use crate::image::SourceInfo;
+use crate::image::{Rgba32F, SourceInfo};
 use crate::load::{load_image_meta, LoadError};
 use crate::manifest::{output_key, planned_record, slash, Manifest};
 use crate::overrides::{project_rel, KeyForms, Scope};
@@ -38,7 +38,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 impl Engine {
     /// The per-set half of [`Engine::plan_cached`] on `p`: Load, Analyse and Resolve, shaders, packing, fills,
@@ -286,98 +286,209 @@ impl Engine {
                 None => crate::checks::hints_for(split.suffix.as_deref(), cache.checks),
             }
         };
-        let resolve_one =
-            |&(set, f): &(&TextureSet, &InputFile),
-             admitted: Admitted<'_>,
-             stage: &Cell<Stage>,
-             source: Option<SourceStamp>,
-             hints: crate::analyse::AnalyseHints,
-             hit: Option<(crate::analyse::Analysis, SourceInfo)>,
-             split: SuffixSplit|
-             -> Result<(ResolvedJob, crate::analyse::Analysis, SourceInfo), LoadError> {
-                let _input = req.profile.as_ref().map(|r| r.enter_input(&f.path));
-                let _span = profile::span(Timing::PlanFile);
-                let enter = |st: Stage| {
-                    stage.set(st);
+        let batch_trial = ctx.registry.chain(ctx.preset).is_ok_and(|chain| {
+            chain
+                .iter()
+                .any(|p| p.rules.iter().any(|r| r.matcher.bc6h_closer.is_some()))
+        });
+        // Resolve once without a verdict. Only that profile knows the storage,
+        // alpha policy and manual overrides at this point in planning (XJ).
+        let resolve_colour = |ctx: &ResolveCtx,
+                              (set, f, split): (&TextureSet, &InputFile, &SuffixSplit),
+                              a: &mut crate::analyse::Analysis,
+                              info: &SourceInfo,
+                              resolve: &dyn Fn(&FileFacts) -> ResolvedJob,
+                              pixels: &mut Option<Rgba32F>,
+                              load: &mut dyn FnMut(bool) -> Result<Rgba32F, PlanFailure>|
+         -> Result<ResolvedJob, PlanFailure> {
+            use crate::closer::{Trial, Winner};
+            let previous = a.trial.take();
+            let facts = FileFacts {
+                input: f,
+                suffix: split.suffix.as_deref(),
+                alias: split.alias.as_deref(),
+                set,
+                analysis: a,
+                info,
+            };
+            let job = resolve(&facts);
+            if info.bit_depth < 16
+                || (!batch_trial && split.alias.is_none())
+                || !requests_trial(ctx, &facts, &job)
+            {
+                if previous.is_some() {
+                    a.other_trial = previous;
+                }
+                return Ok(job);
+            }
+            let mut trial = Trial::request(&job, info);
+            if let Some(hit) = trial
+                .cached(previous)
+                .or_else(|| trial.cached(a.other_trial))
+            {
+                trial = hit;
+            } else if job.hdr_source {
+                trial.winner = Winner::AboveOne;
+            } else {
+                let straight = job.profile.alpha.exr_straight;
+                if straight && a.exr_stored.is_some() {
+                    // The analysis read divided RGB by A. Multiplication cannot recover overflow.
+                    drop(pixels.take());
+                }
+                if pixels.is_none() {
+                    *pixels = Some(load(straight)?);
+                }
+                let img = pixels.as_ref().unwrap();
+                let _span = profile::span(Timing::PlanAnalyse);
+                // Analysis maxima ignore infinities. The half encoder writes +inf as 65504.
+                if (a.nonfinite[..3].iter().any(|&n| n != 0)
+                    || a.exr_stored.is_some_and(|s| s.nonfinite != [0; 3]))
+                    && img.px.iter().any(|px| px[..3].contains(&f32::INFINITY))
+                {
+                    trial.winner = Winner::AboveOne;
+                } else {
                     #[cfg(feature = "test-hooks")]
-                    panic_while_planning_for_test(&f.path, st);
-                };
+                    cache.colour_trials.fetch_add(1, Ordering::Relaxed);
+                    trial = trial.measure(
+                        img,
+                        ctx.registry.base_profile(Target::Cs, job.profile.subtype),
+                    );
+                }
+            }
+            if previous.is_some_and(|p| p != trial) {
+                a.other_trial = previous;
+            }
+            a.trial = Some(trial);
+            Ok(resolve(&FileFacts {
+                input: f,
+                suffix: split.suffix.as_deref(),
+                alias: split.alias.as_deref(),
+                set,
+                analysis: a,
+                info,
+            }))
+        };
+        let resolve_one = |&(set, f): &(&TextureSet, &InputFile),
+                           mut admitted: Admitted<'_>,
+                           stage: &Cell<Stage>,
+                           source: Option<SourceStamp>,
+                           hints: crate::analyse::AnalyseHints,
+                           hit: Option<(crate::analyse::Analysis, SourceInfo)>,
+                           split: SuffixSplit|
+         -> Result<
+            (ResolvedJob, crate::analyse::Analysis, SourceInfo),
+            PlanFailure,
+        > {
+            let _input = req.profile.as_ref().map(|r| r.enter_input(&f.path));
+            let _span = profile::span(Timing::PlanFile);
+            let enter = |st: Stage| {
+                stage.set(st);
+                #[cfg(feature = "test-hooks")]
+                panic_while_planning_for_test(&f.path, st);
+            };
+            enter(Stage::Load);
+            // `source`, `hints`, `hit` and `split` come from the spawner: one stat, one hint lookup, one cache read
+            // and one name split per file. A spawner miss reads the cache again (memory, then disk): another worker
+            // or session may have stored this file while it waited for admission, and the bytes admitted for it are
+            // then released without a load.
+            let load = || -> Result<_, LoadError> {
                 enter(Stage::Load);
-                // `source`, `hints`, `hit` and `split` come from the spawner: one stat, one hint lookup, one cache read
-                // and one name split per file. A spawner miss reads the cache again (memory, then disk): another worker
-                // or session may have stored this file while it waited for admission, and the bytes admitted for it are
-                // then released without a load.
-                let (a, info) =
-                    match hit.or_else(|| source.and_then(|s| cache.file(&f.path, s, hints))) {
-                        Some(hit) => {
-                            drop(admitted);
-                            hit
-                        }
-                        None => {
-                            // shortcut: a type that a rule gives is not known yet, so the statistics and thumbnail of its
-                            // packed EXR (`hair_normal_flow`, Note PP) come from the un-premultiplied read; the export
-                            // reads it as stored. Load it again under other hints if such rules turn up.
-                            let (img, info, meta) = {
-                                let _span = profile::span(Timing::PlanLoad);
-                                // Only an EXR is divided by its alpha, and only a DDS has more to say than its pixels.
-                                if hints.exr_straight && f.kind != InputKind::Dds {
-                                    let (img, info) = crate::load::load_image_as(&f.path, true)?;
-                                    (img, info, Default::default())
-                                } else {
-                                    load_image_meta(&f.path)?
-                                }
-                            };
-                            cache.count_loads(1);
-                            enter(Stage::Analyse);
-                            let _span = profile::span(Timing::PlanAnalyse);
-                            let mut a = analyse_with(&img, &info, hints);
-                            a.dds_dxgi = meta.dds_dxgi;
-                            a.dds_cube = meta.dds_cube;
-                            a.exr_stored = meta.exr_stored.map(Into::into);
-                            if let Some(s) = source {
-                                cache.put_file(
-                                    &f.path,
-                                    s,
-                                    hints,
-                                    a.clone(),
-                                    info,
-                                    cache.make_thumb(&img, &info),
-                                );
-                            }
-                            drop(_span);
-                            drop(img);
-                            drop(admitted);
-                            (a, info)
-                        }
-                    };
-                enter(Stage::Resolve);
-                let facts = FileFacts {
-                    input: f,
-                    suffix: split.suffix.as_deref(),
-                    alias: split.alias.as_deref(),
-                    set,
-                    analysis: &a,
-                    info: &info,
+                // shortcut: a type that a rule gives is not known yet, so the statistics and thumbnail of its
+                // packed EXR (`hair_normal_flow`, Note PP) come from the un-premultiplied read; the export
+                // reads it as stored. Load it again under other hints if such rules turn up.
+                let (img, info, meta) = {
+                    let _span = profile::span(Timing::PlanLoad);
+                    // Only an EXR is divided by its alpha, and only a DDS has more to say than its pixels.
+                    if hints.exr_straight && f.kind != InputKind::Dds {
+                        let (img, info) = crate::load::load_image_as(&f.path, true)?;
+                        (img, info, Default::default())
+                    } else {
+                        load_image_meta(&f.path)?
+                    }
                 };
-                let mut job = {
+                cache.count_loads(1);
+                Ok((img, info, meta))
+            };
+            let mut pixels = None;
+            let (mut a, info) =
+                match hit.or_else(|| source.and_then(|s| cache.file(&f.path, s, hints))) {
+                    Some(hit) => hit,
+                    None => {
+                        let (img, info, meta) = load().map_err(PlanFailure::Load)?;
+                        enter(Stage::Analyse);
+                        let _span = profile::span(Timing::PlanAnalyse);
+                        let mut a = analyse_with(&img, &info, hints);
+                        a.dds_dxgi = meta.dds_dxgi;
+                        a.dds_cube = meta.dds_cube;
+                        a.exr_stored = meta.exr_stored.map(Into::into);
+                        pixels = Some(img);
+                        (a, info)
+                    }
+                };
+            let dims = (a.width, a.height);
+            let mut thumb = pixels.as_ref().and_then(|img| cache.make_thumb(img, &info));
+            let mut job = resolve_colour(
+                &ctx,
+                (set, f, &split),
+                &mut a,
+                &info,
+                &|facts| {
+                    enter(Stage::Resolve);
                     let _span = profile::span(Timing::PlanResolve);
                     if let Some(mode) = req.manual {
-                        super::manual::resolve(mode, &ctx, &facts)
+                        super::manual::resolve(mode, &ctx, facts)
                     } else {
                         let gras_diffuse =
                             gras.contains(&crate::shader::gras_key(&f.game_path, &f.output));
-                        resolve_file_with(&ctx, &facts, gras_diffuse)
+                        resolve_file_with(&ctx, facts, gras_diffuse)
                     }
-                };
-                job.provenance.insert("target".into(), target_src.clone());
-                job.source = source;
-                Ok((job, a, info))
-            };
+                },
+                &mut pixels,
+                &mut |straight| {
+                    admitted.reserve(|| super::budget::bytes_at(&f.path, dims))?;
+                    enter(Stage::Load);
+                    if thumb.is_none() {
+                        thumb = cache.thumbnail_of(&f.path);
+                    }
+                    cache.count_loads(1);
+                    let img = crate::load::load_image_as(&f.path, straight)
+                        .map_err(PlanFailure::Load)?
+                        .0;
+                    enter(Stage::Analyse);
+                    Ok(img)
+                },
+            )?;
+            if let Some(s) = source.filter(|_| pixels.is_some()) {
+                cache.put_file(&f.path, s, hints, a.clone(), info, thumb);
+            }
+            drop(pixels);
+            drop(admitted);
+            job.provenance.insert("target".into(), target_src.clone());
+            job.source = source;
+            Ok((job, a, info))
+        };
+        let run_one = |item: &(&TextureSet, &InputFile),
+                       admitted: Admitted<'_>,
+                       source,
+                       hints,
+                       hit,
+                       split| {
+            let stage = Cell::new(Stage::Load);
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                resolve_one(item, admitted, &stage, source, hints, hit, split)
+            }))
+            .unwrap_or_else(|panic| {
+                Err(PlanFailure::Panic(
+                    stage.get(),
+                    format!("internal error: {}", panic_message(&*panic)),
+                ))
+            })
+        };
         let pool = thread_pool(req.jobs)?;
         let budget = Budget::new(budget_limit(req), pool.current_num_threads());
         // One slot per work item, so results keep the input order. A slot left empty is a file that was cancelled
         // before its Load started.
-        let slots: Vec<Mutex<Option<_>>> = work.iter().map(|_| Mutex::new(None)).collect();
+        let mut slots: Vec<_> = work.iter().map(|_| None).collect();
         // A partial plans on the skeleton's request, whose counters are the last full plan's.
         let progress = req.plan_progress.clone().filter(|_| scope.is_none());
         if let Some(p) = &progress {
@@ -386,13 +497,13 @@ impl Engine {
         let join = profile::span(Timing::ScopeJoin);
         pool.in_place_scope(|scope| {
             let _span = profile::span(Timing::Dispatch);
-            for (item, slot) in work.iter().zip(&slots) {
+            for (item, slot) in work.iter().zip(&mut slots) {
                 #[cfg(feature = "test-hooks")]
                 cancel_on_load_for_test(&item.1.path, cancel);
                 if cancel.is_cancelled() {
                     continue;
                 }
-                // DECISIONS AV4: a cache hit loads nothing, so it is admitted at 0 without reading its header.
+                // Cached analysis costs zero until a verdict actually needs pixels.
                 let path = &item.1.path;
                 let split = split_for(*item);
                 let hints = hints_of(&ctx, item.0, item.1, &split);
@@ -415,23 +526,11 @@ impl Engine {
                 let admitted = Admitted(&budget, est);
                 #[cfg(feature = "test-hooks")]
                 crate::worker_boundary::run(cache, path, source, hints, cancel);
-                let resolve_one = &resolve_one;
+                let run_one = &run_one;
                 let progress = &progress;
                 scope.spawn(move |_| {
                     if !cancel.is_cancelled() {
-                        // Spec §5.9, §8 (final review I1): a panic fails this file alone, at the stage it had
-                        // entered, as in `run_one`. The admitted bytes are released while it unwinds.
-                        let stage = Cell::new(Stage::Load);
-                        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            resolve_one(item, admitted, &stage, source, hints, hit, split)
-                        }));
-                        *lock(slot) = Some(match r {
-                            Ok(r) => r.map_err(PlanFailure::Load),
-                            Err(panic) => Err(PlanFailure::Panic(
-                                stage.get(),
-                                format!("internal error: {}", panic_message(&*panic)),
-                            )),
-                        });
+                        *slot = Some(run_one(item, admitted, source, hints, hit, split));
                         if let Some(p) = progress {
                             p.done.fetch_add(1, Ordering::Relaxed);
                         }
@@ -440,8 +539,23 @@ impl Engine {
             }
         });
         drop(join);
+        // Progress already counted each dispatched file once, including deferrals.
+        admit_round(
+            &pool,
+            &budget,
+            cancel,
+            &work,
+            &mut slots,
+            None,
+            |item, admitted| {
+                let split = split_for(*item);
+                let hints = hints_of(&ctx, item.0, item.1, &split);
+                let source = SourceStamp::of(&item.1.path);
+                run_one(item, admitted, source, hints, None, split)
+            },
+        );
         #[cfg(feature = "test-hooks")]
-        crate::worker_boundary::record_budget(*lock(&budget.used));
+        crate::worker_boundary::record_budget(*super::error::lock(&budget.used));
 
         // Pass-1 jobs, with the work index, analysis and source info each one needs to be re-resolved (6c).
         let mut extra_jobs = vec![];
@@ -457,7 +571,7 @@ impl Engine {
         let mut cancelled = vec![];
         let mut cancelled_to = vec![];
         for (wi, (item, slot)) in work.iter().zip(slots).enumerate() {
-            let Some(r) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) else {
+            let Some(r) = slot else {
                 cancelled.push(item.1.path.clone());
                 continue;
             };
@@ -504,7 +618,9 @@ impl Engine {
                     error,
                     set: None,
                 }),
-                Err(PlanFailure::Pack(_)) => unreachable!("pass 1 never assembles"),
+                Err(PlanFailure::Pack(_) | PlanFailure::Deferred(_)) => {
+                    unreachable!("admitted pass 1 never assembles or defers")
+                }
             }
         }
         if req.manual.is_some() {
@@ -724,12 +840,13 @@ impl Engine {
             }
         }
         let mut jobs = vec![];
-        for (mut old, (wi, a, info)) in pass1_jobs.into_iter().zip(pass1) {
+        for (mut old, (wi, mut a, info)) in pass1_jobs.into_iter().zip(pass1) {
             // PBR grass design §4.4: the albedo's corner texel against CS's grass shadow-pass detector, judged on the
             // job's final sub-type (a re-resolve can turn a GRAS complex_grass guess into an albedo).
+            let corner = a.corner_err;
             let grass_note = |j: &ResolvedJob| {
                 picks.get(&j.set_key).and_then(|p| {
-                    crate::shader::pbr_grass_albedo_note(p, j.profile.subtype, a.corner_err)
+                    crate::shader::pbr_grass_albedo_note(p, j.profile.subtype, corner)
                 })
             };
             let (set, f) = work[wi];
@@ -828,6 +945,46 @@ impl Engine {
                 // The set's suffixes decide some splits, and the copy has one more.
                 let split_with_f = with_f.then(|| split_for((set, f)));
                 let split = split_with_f.as_ref().unwrap_or_else(|| &*own_split);
+                let mut pixels = None;
+                let mut admitted = None;
+                let dims = (a.width, a.height);
+                let mut job = resolve_colour(
+                    &ctx,
+                    (set, f, split),
+                    &mut a,
+                    &info,
+                    &|facts| {
+                        crate::policy::resolve_file_read_by(
+                            &ctx,
+                            facts,
+                            gras.contains(&crate::shader::gras_key(&f.game_path, &f.output)),
+                            read_as_stored,
+                        )
+                    },
+                    &mut pixels,
+                    &mut |straight| {
+                        let n = super::budget::bytes_at(&f.path, dims);
+                        budget.acquire(n);
+                        admitted = Some(Admitted(&budget, n));
+                        cache.count_loads(1);
+                        Ok(crate::load::load_image_as(&f.path, straight)
+                            .map_err(PlanFailure::Load)?
+                            .0)
+                    },
+                )?;
+                if let Some(stamp) = old.source.filter(|_| pixels.is_some()) {
+                    let hints = hints_of(&base_ctx, work[wi].0, f, &own_split);
+                    cache.put_file(
+                        &f.path,
+                        stamp,
+                        hints,
+                        a.clone(),
+                        info,
+                        cache.thumbnail_of(&f.path),
+                    );
+                }
+                drop(pixels);
+                drop(admitted);
                 let facts = FileFacts {
                     input: f,
                     suffix: split.suffix.as_deref(),
@@ -836,12 +993,6 @@ impl Engine {
                     analysis: &a,
                     info: &info,
                 };
-                let mut job = crate::policy::resolve_file_read_by(
-                    &ctx,
-                    &facts,
-                    gras.contains(&crate::shader::gras_key(&f.game_path, &f.output)),
-                    read_as_stored,
-                );
                 job.keeps_blue = read_as_stored;
                 if read_elsewhere {
                     crate::policy::block_bc5_read_beyond_owner(&ctx, &facts, &mut job);
@@ -850,10 +1001,26 @@ impl Engine {
                     crate::policy::block_bc5_read_as_stored(&ctx, &facts, reader, &mut job);
                 }
                 crate::policy::judge_retype(&ctx, &facts, &mut job);
-                job
+                Ok(job)
             }));
             match r {
-                Ok(mut job) => {
+                Ok(Err(PlanFailure::Load(e))) => {
+                    rep.emit_job(
+                        Some(&key(&f.output)),
+                        None,
+                        Some(&f.path),
+                        EventKind::Warning(Warning::new(load_code(&e), e.to_string())),
+                    );
+                    failed.push(FailedFile {
+                        path: f.path.clone(),
+                        output: f.output.clone(),
+                        stage: Stage::Load,
+                        error: e.to_string(),
+                        set: None,
+                    });
+                }
+                Ok(Err(_)) => unreachable!("a single source only loads"),
+                Ok(Ok(mut job)) => {
                     job.source = old.source;
                     job.warnings.extend(grass_note(&job));
                     job.provenance.insert("target".into(), target_src.clone());
@@ -940,6 +1107,8 @@ impl Engine {
                 .entry("target".into())
                 .or_insert_with(|| target_src.clone());
         }
+        // Fills live only in the pack map. Check once before pass 2 can populate it.
+        let cold_fills = !fills.candidates.is_empty() && cache.packs_empty();
         // Pass 2 and the derive step share `admit_all`; the pass-1 block above keeps its own loop (it returns an
         // analysis and source info with each job, and counts progress).
         let pack_results = admit_all(
@@ -1019,6 +1188,7 @@ impl Engine {
                 );
                 (Stage::Load, e.to_string())
             }
+            PlanFailure::Deferred(_) => unreachable!("deferred reads have been admitted"),
             PlanFailure::Pack(e) => (Stage::Load, e),
             PlanFailure::Panic(stage, e) => (stage, e),
         };
@@ -1126,14 +1296,17 @@ impl Engine {
         for &(_, ji, ..) in &fill_items {
             cancel_on_load_for_test(&jobs[ji].output, cancel);
         }
+        let fill_bytes = |c: &crate::helper::plan::FillCandidate| {
+            estimated_bytes(&c.target) + estimated_bytes(&c.fill.source.path)
+        };
         let fill_results = admit_all(
             &pool,
             &budget,
             cancel,
             &fill_items,
-            |(c, ..)| estimated_bytes(&c.target) + estimated_bytes(&c.fill.source.path),
+            |(c, ..)| if cold_fills { fill_bytes(c) } else { 0 },
             |(_, ji, ..)| jobs[*ji].output.as_path(),
-            |&(c, ji, set, f), admitted, stage| {
+            |&(c, ji, set, f), mut admitted, stage| {
                 let _input = req.profile.as_ref().map(|r| r.enter_input(&c.target));
                 let _span = profile::span(Timing::PlanFill);
                 let old = &jobs[ji];
@@ -1151,62 +1324,65 @@ impl Engine {
                 // and paired with that job: the kept analysis always comes from the edges the job exports with.
                 let hints = hints_of(&ctx, set, f, &split);
                 let hair_flow = c.fill.two_channel();
-                let filled = |prof: &crate::config::Profile| -> Result<_, PlanFailure> {
+                let role = c.fill.source.role;
+                let mut filled = |prof: &crate::config::Profile| -> Result<_, PlanFailure> {
                     let key = fill_cache_key(&c.target, old.source, &c.fill, prof);
-                    Ok(match key.as_deref().and_then(|k| cache.fill(k, hints)) {
+                    let mut load = || {
+                        admitted.reserve(|| fill_bytes(c))?;
+                        stage.set(Stage::Load);
+                        let straight = prof.alpha.exr_straight || hair_flow;
+                        let (mut img, mut info) = crate::load::load_image_as(&c.target, straight)
+                            .map_err(PlanFailure::Load)?;
+                        let replaced =
+                            crate::helper::apply_fill(&mut img, &mut info, &c.fill, prof)
+                                .map_err(PlanFailure::Pack)?;
+                        cache.count_loads(2);
+                        stage.set(Stage::Analyse);
+                        Ok::<_, PlanFailure>((img, info, replaced))
+                    };
+                    let mut pixels = None;
+                    let (mut a, info) = match key.as_deref().and_then(|k| cache.fill(k, hints)) {
                         Some(hit) => hit,
                         None => {
-                            stage.set(Stage::Load);
-                            // The first try has the plain normal's profile, which may un-premultiply (Note PP).
-                            let straight = prof.alpha.exr_straight || hair_flow;
-                            let (mut img, mut info) =
-                                crate::load::load_image_as(&c.target, straight)
-                                    .map_err(PlanFailure::Load)?;
-                            let replaced =
-                                crate::helper::apply_fill(&mut img, &mut info, &c.fill, prof)
-                                    .map_err(PlanFailure::Pack)?;
-                            cache.count_loads(2);
-                            stage.set(Stage::Analyse);
+                            let (img, info, replaced) = load()?;
                             let mut a = analyse_with(&img, &info, hints);
-                            // For IN-NONFINITE, which adds up the channels: the packed image has none left (Note PP).
                             a.nonfinite[0] += replaced;
                             if let Some(&dxgi) = load_meta.get(&c.target) {
-                                // 0 marks a legacy layout whose missing channels the loader made up; this alpha is real.
                                 a.dds_dxgi = dxgi.filter(|&d| d != 0);
                             }
-                            // No key, no entry to keep a thumbnail in.
-                            let thumb = key.as_ref().and_then(|_| cache.make_thumb(&img, &info));
-                            drop(img);
-                            if let Some(k) = key {
-                                cache.put_fill(k, hints, a.clone(), info, thumb);
-                            }
+                            pixels = Some(img);
                             (a, info)
                         }
-                    })
+                    };
+                    let job = resolve_colour(
+                        &ctx,
+                        (set, f, &split),
+                        &mut a,
+                        &info,
+                        &|facts| {
+                            stage.set(Stage::Resolve);
+                            crate::policy::resolve_filled(&ctx, facts, gras_diffuse, role, old)
+                        },
+                        &mut pixels,
+                        &mut |_| Ok(load()?.0),
+                    )?;
+                    if let (Some(k), Some(img)) = (key, pixels) {
+                        cache.put_fill(k, hints, a.clone(), info, cache.make_thumb(&img, &info));
+                    }
+                    Ok((job, a))
                 };
                 let mut later: Option<crate::config::Profile> = None;
                 let mut tries = 0;
                 let (mut job, a) = loop {
                     let prof = later.as_ref().unwrap_or(&old.profile);
-                    let (a, info) = filled(prof)?;
-                    stage.set(Stage::Resolve);
-                    let facts = FileFacts {
-                        input: f,
-                        suffix: split.suffix.as_deref(),
-                        alias: split.alias.as_deref(),
-                        set,
-                        analysis: &a,
-                        info: &info,
-                    };
-                    let role = c.fill.source.role;
-                    let job = crate::policy::resolve_filled(&ctx, &facts, gras_diffuse, role, old);
+                    let (job, a) = filled(prof)?;
                     let same = crate::session::fill_shape(&job.profile, role)
                         == crate::session::fill_shape(prof, role);
                     if same {
                         break (job, a);
                     }
                     if tries == 1 {
-                        let (a, _) = filled(&job.profile)?;
+                        let (_, a) = filled(&job.profile)?;
                         break (job, a);
                     }
                     later = Some(job.profile);

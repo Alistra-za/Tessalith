@@ -1108,9 +1108,13 @@ fn recipe(ui: &mut egui::Ui, r: &RecipeReport) {
     if let Some(reason) = &r.reason {
         ui.label(egui::RichText::new(reason).small());
     }
-    for (name, p) in ["R", "G", "B", "A"].iter().zip(&r.channels) {
+    for (i, (name, p)) in ["R", "G", "B", "A"].iter().zip(&r.channels).enumerate() {
         if !p.is_empty() {
-            ui.label(egui::RichText::new(format!("{name}: {}", channel_text(p))).small());
+            let text = match r.subtype.definition().and_then(|d| d.neutral[i]) {
+                Some(n) if p.starts_with("default:") => format!("{name}: neutral {n}"),
+                _ => format!("{name}: {}", channel_text(p)),
+            };
+            ui.label(egui::RichText::new(text).small());
         }
     }
 }

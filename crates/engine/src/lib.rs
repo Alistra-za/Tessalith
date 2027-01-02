@@ -15,6 +15,7 @@ pub mod analysis_store;
 pub mod api;
 pub mod bake;
 pub mod checks;
+mod closer;
 pub mod codes;
 pub mod command_wire;
 pub mod config;

@@ -123,7 +123,22 @@ pub fn fill_channel(t: FillTarget) -> &'static str {
     }
 }
 
-/// One helper filling one channel of one slot chip.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DockTarget {
+    Helper(FillTarget),
+    File(&'static str, &'static str),
+}
+
+impl DockTarget {
+    pub fn text(self) -> String {
+        match self {
+            Self::Helper(t) => fill_text(t),
+            Self::File(name, lanes) => format!("{name} {lanes}"),
+        }
+    }
+}
+
+/// One source on a slot chip. A packed vector uses one badge for both components.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Docked {
     /// The helper's item key.
@@ -131,12 +146,15 @@ pub struct Docked {
     pub slot: SlotKind,
     pub channel: &'static str,
     /// The fill itself, for its wording (`fill_text`).
-    pub target: FillTarget,
+    pub target: DockTarget,
 }
 
 /// The helpers of the set's members, one entry per reported fill that lands on a chip.
 pub fn docked(model: &AppModel, v: &SetView) -> Vec<Docked> {
-    v.members
+    use super::sets::SlotFill;
+    use engine::pack::ChannelSource;
+    let mut entries: Vec<_> = v
+        .members
         .iter()
         .filter_map(|k| Some((k, model.item(k)?.helper.as_ref()?)))
         .flat_map(|(k, h)| {
@@ -145,11 +163,60 @@ pub fn docked(model: &AppModel, v: &SetView) -> Vec<Docked> {
                     helper: k.clone(),
                     slot: fill_slot(t)?,
                     channel: fill_channel(t),
-                    target: t,
+                    target: DockTarget::Helper(t),
                 })
             })
         })
-        .collect()
+        .collect();
+    for (&slot, fill) in &v.slots {
+        if slot.shader_map() {
+            continue;
+        }
+        let SlotFill::Own { item } = fill else {
+            continue;
+        };
+        let Some(pack) = model
+            .item(item)
+            .and_then(|i| i.job.as_ref()?.displayed_pack())
+        else {
+            continue;
+        };
+        let Some(def) = pack.kind.subtype().definition() else {
+            continue;
+        };
+        for (i, ch) in pack.channels.iter().enumerate() {
+            let ChannelSource::Source { path, .. } = ch else {
+                continue;
+            };
+            let same = |c: &ChannelSource| matches!(c,ChannelSource::Source{path:p,..} if p==path);
+            if pack.channels[..i].iter().any(same) {
+                continue;
+            }
+            let Some(key) = v.members.iter().find(|k| {
+                model
+                    .item(k)
+                    .is_some_and(|m| m.kind != super::items::ItemKind::Packed && m.input == *path)
+            }) else {
+                continue;
+            };
+            let mask = pack
+                .channels
+                .iter()
+                .enumerate()
+                .fold(0, |bits, (j, c)| bits | (usize::from(same(c)) << j));
+            let channel = [
+                "", "R", "G", "RG", "B", "RB", "GB", "RGB", "A", "RA", "GA", "RGA", "BA", "RBA",
+                "GBA", "RGBA",
+            ][mask];
+            entries.push(Docked {
+                helper: key.clone(),
+                slot,
+                channel,
+                target: DockTarget::File(&def.name, channel),
+            });
+        }
+    }
+    entries
 }
 
 impl AppModel {

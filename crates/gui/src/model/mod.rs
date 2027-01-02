@@ -6977,7 +6977,7 @@ impl AppModel {
         self.dds_thumbs_failed.clear();
     }
 
-    /// Note FI1: a DDS tile with no image takes the cached one when its stamp matches; the rest are decoded on one
+    /// Note FI1: a DDS or loose ingredient tile with no image takes the cached one when its stamp matches; the rest are decoded on one
     /// worker (none asked twice while out). In export mode nobody sees them.
     fn request_dds_thumbs(&mut self) {
         if self.export_mode.is_some() {
@@ -6985,10 +6985,7 @@ impl AppModel {
         }
         let mut ask = vec![];
         for item in self.items.iter_mut() {
-            let Some(stamp) = item
-                .stamp
-                .filter(|_| item.kind == ItemKind::Dds && item.thumb.is_none())
-            else {
+            let Some(stamp) = item.stamp.filter(|_| item.thumb.is_none()) else {
                 continue;
             };
             match self.dds_thumbs.get(&item.input) {
@@ -7009,7 +7006,7 @@ impl AppModel {
         spawn_dds_thumbs(self.tx.clone(), ask, self.dds_thumbs_cancel.clone());
     }
 
-    /// Note FI1: a DDS tile image landed. True when an item took it. An
+    /// Note FI1: a tile image landed. True when an item took it. An
     /// error keeps only the refused stamp (not read again until the file changes): the tile stays grey and the
     /// preview gives the reason.
     fn dds_thumb_landed(
@@ -7037,7 +7034,7 @@ impl AppModel {
             .indexed_item(&items::key_of(root, &path))
             .map(|(n, _)| n)
             .and_then(|n| self.items.get_mut(n))
-            .filter(|i| i.kind == ItemKind::Dds && i.input == path && i.stamp == Some(stamp))
+            .filter(|i| i.input == path && i.stamp == Some(stamp))
         else {
             return false;
         };

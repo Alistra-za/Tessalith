@@ -16,6 +16,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Why planning produced no job for a file: its Load failed, or it panicked at the stage it had entered.
 pub(super) enum PlanFailure {
+    /// A cache hit needs pixels after all. Only the dispatcher can wait for them.
+    Deferred(u64),
     Load(LoadError),
     Panic(Stage, String),
     /// Assembling a packed image failed other than by a load error (spec §6.4): a source changed size after

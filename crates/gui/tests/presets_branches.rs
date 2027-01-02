@@ -342,6 +342,7 @@ fn max_opens_in_the_presets_editor() {
         (p.format, p.encoder.effort),
         (Format::Bc7, engine::config::Effort::Max)
     );
+    assert!(b.compares_colour);
     pm.duplicate();
     assert_eq!(pm.status(), &Ok(()));
 }

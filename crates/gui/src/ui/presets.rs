@@ -1354,7 +1354,9 @@ fn suffixes(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, acts: &mut Vec<Act>
                 0 => String::new(),
                 n => format!(" (overrides {n})"),
             };
-            let alpha = if b.by_alpha {
+            let alpha = if b.compares_colour {
+                " (+ BC7 or BC6H by source error)"
+            } else if b.by_alpha {
                 " (+ rules by alpha or bit depth)"
             } else {
                 ""
@@ -1364,6 +1366,9 @@ fn suffixes(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, acts: &mut Vec<Act>
                 .id_salt(("preset-branch", st, &b.suffix))
                 .open(open)
                 .show(ui, |ui| {
+                    if b.compares_colour {
+                        ui.weak("For eligible 16-bit colour, compare BC7 and BC6H on a sample. BC7 wins a tie. Values above 1 need BC6H.");
+                    }
                     if b.alias && ui.small_button("Remove alias").clicked() {
                         acts.push(Act::RemoveAlias(b.suffix.clone()));
                     }

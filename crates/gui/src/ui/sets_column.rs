@@ -10,7 +10,7 @@ use super::text_width;
 use super::thumbs::ThumbCache;
 use crate::model::bottom::{check_listed, counts_for, no_files_yet, scope_key, At, Flagged};
 use crate::model::bulk::{MenuAction, MenuEntry};
-use crate::model::helpers::{docked, fill_text, Docked};
+use crate::model::helpers::{docked, DockTarget, Docked};
 use crate::model::items::{helper_tag_text, helper_target_files, ItemKind, TextureItem};
 use crate::model::known_paths::PLUGINS_UNREAD;
 use crate::model::labels::{set_slot_label, subtype_name, type_info, AUTO_SHADER_FIRST, LEGEND};
@@ -1384,7 +1384,7 @@ fn folded_row(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, helper: &FoldedHelper, na
 struct FoldedHelper {
     key: String,
     file: String,
-    fills: Vec<engine::helper::FillTarget>,
+    fills: Vec<DockTarget>,
 }
 
 /// Each set's slot and hidden range, for one revision of the column's views.
@@ -1519,7 +1519,7 @@ fn draw_dock(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, plan: &DockPlan, hits: &[e
                 let r = ui.interact(hit, id, egui::Sense::click_and_drag());
                 let selected = picked == Some(&d.helper) || sel_items.contains(&d.helper);
                 paint_helper(ui, thumbs, item, rect, selected);
-                let name = format!("{}, fills {}", item.name, fill_text(d.target));
+                let name = format!("{}, fills {}", item.name, d.target.text());
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
                 member_acts(
                     model,
@@ -1540,7 +1540,7 @@ fn draw_dock(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, plan: &DockPlan, hits: &[e
                     .map(|(h, tails)| helper_target_files(h, tails));
                 r.on_hover_text(match target {
                     Some(t) => format!("{}\n{t}\n{MEMBER_HINT}", item.name),
-                    None => format!("{}\n{MEMBER_HINT}", item.name),
+                    None => format!("{name}\n{MEMBER_HINT}"),
                 });
             }
             PlannedCell::More(kind, groups) => {
@@ -1555,7 +1555,7 @@ fn draw_dock(ui: &mut egui::Ui, cx: &mut CardCtx<'_>, plan: &DockPlan, hits: &[e
                                 .fills
                                 .iter()
                                 .copied()
-                                .map(fill_text)
+                                .map(DockTarget::text)
                                 .collect::<Vec<_>>();
                             format!("{}, fills {}", group.file, fills.join(", "))
                         })

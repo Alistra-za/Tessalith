@@ -155,6 +155,10 @@ pub struct RuleMatch {
     /// assembled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_bit_depth: Option<u8>,
+    /// A preset can compare BC6H and BC7 on a sample of a 16-bit or deeper colour source.
+    /// True selects BC6H for lower RGB error in sRGB or values above 1. A tie selects BC7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bc6h_closer: Option<bool>,
     /// M6 Track D (DECISIONS Note T2): the sub-type being resolved is one of these; empty = any. Matched only when the
     /// profile is layered, so a rule that names sub-types here never decides a sub-type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -438,6 +442,9 @@ pub fn preset_target(chain: &[&PresetFile]) -> (Target, Provenance) {
     (Target::Cs, Provenance::Builtin)
 }
 
+pub(crate) const PRESET_COMPARISON: &str =
+    "bc6h_closer is only available in preset rules. Move this rule to a preset.";
+
 impl ConfigFile {
     /// The strict reading: one setting that can't be used refuses the file.
     pub fn load(path: &Path) -> Result<ConfigFile, PresetError> {
@@ -499,6 +506,11 @@ impl ConfigFile {
         let mut c: ConfigFile = checked
             .try_into()
             .map_err(|e: toml::de::Error| bad(e.to_string()))?;
+        if let Some(i) = c.rules.iter().position(|r| r.matcher.bc6h_closer.is_some()) {
+            return Err(bad(format!(
+                "rules[{i}].match.bc6h_closer: {PRESET_COMPARISON}"
+            )));
+        }
         // `[files]` entries are rewritten by `file_entry`, which the fast re-plan calls too.
         alias_tables(
             origin,

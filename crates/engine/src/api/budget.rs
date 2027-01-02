@@ -11,7 +11,7 @@ use crate::policy::*;
 use crate::profile::{self, Stage as Timing};
 use std::cell::Cell;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 
 pub(super) fn profile_first_source<T>(
@@ -22,7 +22,7 @@ pub(super) fn profile_first_source<T>(
     recorder.and_then(|r| sources.first().map(|s| r.enter_input(path(s))))
 }
 
-/// Packing pass 2 and the derive step (spec §5.9, §6.4; Note CN): each item is admitted on the calling thread at
+/// Packing, fills and the derive step (spec §5.9, §6.4; Note CN): each item is admitted on the calling thread at
 /// `est(item)` bytes, then `work` runs on the pool under `catch_unwind`, so a panic fails that item alone at the stage
 /// it had entered (preflight P18). One result per item, in order; `None` = cancelled before its Load started.
 pub(super) fn admit_all<T: Sync>(
@@ -41,55 +41,78 @@ pub(super) fn admit_all<T: Sync>(
     output: impl Fn(&T) -> &Path + Sync,
     work: impl Fn(&T, Admitted<'_>, &Cell<Stage>) -> Result<ResolvedJob, PlanFailure> + Sync,
 ) -> Vec<Option<Result<ResolvedJob, PlanFailure>>> {
-    let slots: Vec<Mutex<Option<Result<ResolvedJob, PlanFailure>>>> =
-        items.iter().map(|_| Mutex::new(None)).collect();
-    let join = profile::span(Timing::ScopeJoin);
+    let mut slots: Vec<_> = items.iter().map(|_| None).collect();
+    let run = |item: &T, admitted: Admitted<'_>| {
+        let stage = Cell::new(Stage::Load);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Named by the output, so the pass-1 hook (named by the input) never fires here.
+            #[cfg(feature = "test-hooks")]
+            panic_while_planning_for_test(output(item), Stage::Load);
+            work(item, admitted, &stage)
+        }));
+        r.unwrap_or_else(|panic| {
+            Err(PlanFailure::Panic(
+                stage.get(),
+                format!("internal error: {}", panic_message(&*panic)),
+            ))
+        })
+    };
+    admit_round(pool, budget, cancel, items, &mut slots, Some(&est), run);
+    admit_round(pool, budget, cancel, items, &mut slots, None, run);
+    slots
+}
+
+/// With an estimate, dispatch all items. Without one, retry just the reads
+/// deferred by the first scope, which now know their full cost.
+/// Only the dispatcher waits. Workers reuse the original slots and panic handling.
+pub(super) fn admit_round<T: Sync, R: Send>(
+    pool: &rayon::ThreadPool,
+    budget: &Budget,
+    cancel: &CancelToken,
+    items: &[T],
+    slots: &mut [Option<Result<R, PlanFailure>>],
+    estimate: Option<&dyn Fn(&T) -> u64>,
+    run: impl Fn(&T, Admitted<'_>) -> Result<R, PlanFailure> + Sync,
+) {
+    if estimate.is_none() && !budget.deferred.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let _join = profile::span(Timing::ScopeJoin);
     pool.in_place_scope(|scope| {
         let _span = profile::span(Timing::Dispatch);
-        for (item, slot) in items.iter().zip(&slots) {
-            if cancel.is_cancelled() {
-                continue;
-            }
-            let est = {
+        for (item, slot) in items.iter().zip(slots) {
+            let n = if let Some(est) = estimate {
+                if cancel.is_cancelled() {
+                    break;
+                }
                 let _span = profile::span(Timing::PlanAdmitEstimate);
                 est(item)
+            } else {
+                let Some(Err(PlanFailure::Deferred(n))) = *slot else {
+                    continue;
+                };
+                *slot = None;
+                if cancel.is_cancelled() {
+                    continue;
+                }
+                n
             };
             {
                 let _span = profile::span(Timing::PlanAdmitWait);
-                budget.acquire(est);
+                budget.acquire(n);
             }
-            let admitted = Admitted(budget, est);
-            let work = &work;
-            #[cfg(feature = "test-hooks")]
-            let output = &output;
+            let admitted = Admitted(budget, n);
+            let run = &run;
             scope.spawn(move |_| {
-                if cancel.is_cancelled() {
-                    return;
+                if !cancel.is_cancelled() {
+                    *slot = Some(run(item, admitted));
                 }
-                let stage = Cell::new(Stage::Load);
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // Named by the output, so the pass-1 hook (named by the input) never fires here.
-                    #[cfg(feature = "test-hooks")]
-                    panic_while_planning_for_test(output(item), Stage::Load);
-                    work(item, admitted, &stage)
-                }));
-                *lock(slot) = Some(r.unwrap_or_else(|panic| {
-                    Err(PlanFailure::Panic(
-                        stage.get(),
-                        format!("internal error: {}", panic_message(&*panic)),
-                    ))
-                }));
             });
         }
     });
-    drop(join);
-    slots
-        .into_iter()
-        .map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()))
-        .collect()
 }
 
-/// Memory admission (spec §5.9). Only the scheduling thread acquires; workers release.
+/// Memory admission (spec §5.9). Only the scheduling thread waits.
 ///
 /// Besides bytes, admission caps the files admitted and not yet finished at `max_files` (the pool size). A pool
 /// worker waiting inside one file's band-parallel encode may pick up another admitted file from rayon's queue and
@@ -101,6 +124,8 @@ pub(super) struct Budget {
     pub(super) used: Mutex<(u64, usize)>,
     /// The most bytes ever admitted at once.
     pub(super) peak: AtomicU64,
+    /// Avoid scanning the result slots again when no worker needed a retry.
+    deferred: AtomicBool,
     cv: Condvar,
 }
 
@@ -111,6 +136,7 @@ impl Budget {
             max_files: max_files.max(1),
             used: Mutex::new((0, 0)),
             peak: AtomicU64::new(0),
+            deferred: AtomicBool::new(false),
             cv: Condvar::new(),
         }
     }
@@ -138,6 +164,34 @@ impl Budget {
 /// Releases a file's admitted bytes when dropped, so a panic cannot leak budget.
 pub(super) struct Admitted<'a>(pub(super) &'a Budget, pub(super) u64);
 
+impl Admitted<'_> {
+    // The worker already owns a file slot. Never wait for memory here: a
+    // nested Rayon task may be running on the very stack holding the bytes.
+    // On contention the caller retries after joining the workers.
+    pub(super) fn reserve(&mut self, bytes: impl FnOnce() -> u64) -> Result<(), PlanFailure> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(observe) = crate::worker_boundary::DEFER_READS.get() {
+            observe(self.1);
+        }
+        if self.1 != 0 {
+            return Ok(());
+        }
+        let n = bytes();
+        let mut used = lock(&self.0.used);
+        let busy = used.0 != 0 && used.0.saturating_add(n) > self.0.limit;
+        #[cfg(feature = "test-hooks")]
+        let busy = busy || crate::worker_boundary::DEFER_READS.get().is_some();
+        if busy {
+            self.0.deferred.store(true, Ordering::Relaxed);
+            return Err(PlanFailure::Deferred(n));
+        }
+        used.0 += n;
+        self.1 = n;
+        self.0.peak.fetch_max(used.0, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
 impl Drop for Admitted<'_> {
     fn drop(&mut self) {
         self.0.release(self.1);
@@ -152,7 +206,7 @@ pub(super) fn estimated_bytes(path: &Path) -> u64 {
 }
 
 /// [`estimated_bytes`] of `path` whose size `dims` is already read.
-fn bytes_at(path: &Path, (w, h): (u32, u32)) -> u64 {
+pub(super) fn bytes_at(path: &Path, (w, h): (u32, u32)) -> u64 {
     let file = if is_dds(path) {
         std::fs::metadata(path).map_or(0, |m| m.len())
     } else {

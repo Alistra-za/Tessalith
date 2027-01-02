@@ -1031,13 +1031,14 @@ const PRESET_KEYS: [&str; 12] = [
     "suffix_aliases",
 ];
 const RULE_KEYS: [&str; 3] = ["match", "subtype", "overrides"];
-const MATCH_KEYS: [&str; 7] = [
+const MATCH_KEYS: [&str; 8] = [
     "glob",
     "suffix",
     "set_has",
     "alpha",
     "source_alpha",
     "min_bit_depth",
+    "bc6h_closer",
     "subtypes",
 ];
 const EXPORT_KEYS: [&str; 4] = ["also", "skip", "names", "legacy"];
@@ -1513,6 +1514,14 @@ impl Cleaner<'_> {
             Some(Value::Table(m)) => {
                 let at = child(at, "match");
                 conditions.extend(m.iter().filter_map(|(key, v)| {
+                    if key == "bc6h_closer" && self.origin != Origin::Preset {
+                        return Some(Fault::value(
+                            child(&at, key),
+                            v,
+                            crate::presets::PRESET_COMPARISON,
+                            None,
+                        ));
+                    }
                     let bad_glob = || {
                         let e = crate::policy::compile_glob(v.as_str()?).err()?;
                         Some(Fault::value(child(&at, key), v, e, None))
