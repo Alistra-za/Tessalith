@@ -326,7 +326,7 @@ impl AppModel {
         }
     }
 
-    pub(super) fn target_problems(&self) -> impl Iterator<Item = (TargetProblem, bool)> + '_ {
+    pub(super) fn target_problems(&self) -> impl Iterator<Item = (TargetProblem, bool, bool)> + '_ {
         let snap = self.targets.active.as_ref();
         let files = snap.and_then(|s| s.loaded());
         let failed = files.and_then(|f| f.choose(snap?.requested_custom()?).err());
@@ -375,9 +375,13 @@ impl AppModel {
         });
         broken
             .chain(missing)
-            .chain(type_errors)
-            .chain(missing_type)
-            .chain(slot_errors)
+            .map(|(e, used)| (e, used, false))
+            .chain(
+                type_errors
+                    .chain(missing_type)
+                    .chain(slot_errors)
+                    .map(|(e, used)| (e, used, true)),
+            )
     }
 
     fn reviewed_types(&self) -> impl Iterator<Item = Subtype> + '_ {
@@ -509,10 +513,10 @@ mod tests {
         let typo = window(&dir, "[files.'textures/wall_n.png']\nsubtype='difuse'");
         assert!(typo
             .target_problems()
-            .any(|(e, used)| used && e.to_string().contains("did you mean 'diffuse'")));
+            .any(|(e, used, _)| used && e.to_string().contains("did you mean 'diffuse'")));
         drop(typo);
         let m = window(&dir, "[subtypes.first-map]\nformat='bc3'\n[files.'textures/wall_n.png']\nsubtype='second-map'");
-        assert_eq!(m.target_problems().filter(|(_, used)| *used).count(), 2);
+        assert_eq!(m.target_problems().filter(|(_, used, _)| *used).count(), 2);
         drop(m);
         let file = types.join("unused.toml");
         fs::write(
@@ -552,13 +556,13 @@ mod tests {
         let mut m = window(&dir, "[files.'textures/wall_n.png']\nsubtype='stone'");
         assert!(m
             .target_problems()
-            .any(|(e, _)| e.to_string().contains("stone.toml")));
+            .any(|(e, _, _)| e.to_string().contains("stone.toml")));
         fs::remove_file(&file).unwrap();
         m.replan();
         assert!(m.wait_idle(WAIT));
         assert!(m
             .target_problems()
-            .any(|(e, used)| used && e.to_string().contains("stone.toml")));
+            .any(|(e, used, _)| used && e.to_string().contains("stone.toml")));
         let text =
             "schema_version=1\nname='Stone'\nlayout='values'\nformat='bc7'\n[r]\nkind='data'\n";
         fs::write(&file, text).unwrap();
@@ -714,7 +718,7 @@ mod tests {
     fn custom_mode_never_crosses_folder_boundaries() {
         let d = tempfile::tempdir().unwrap();
         let mut m = window(d.path(), "target='Lost'");
-        assert!(m.target_problems().any(|(_, used)| used));
+        assert!(m.target_problems().any(|(_, used, _)| used));
         m.dialog = None;
         let next = d.path().join("other");
         fs::create_dir(&next).unwrap();

@@ -1030,7 +1030,7 @@ pub fn fill_rows(model: &AppModel, key: &str) -> Vec<FillRow> {
     let Some(item) = model.item(key) else {
         return vec![];
     };
-    let Some(pk) = item.job.as_ref().and_then(|j| j.pack.as_ref()) else {
+    let Some(pk) = item.job.as_ref().and_then(|j| j.displayed_pack()) else {
         return vec![];
     };
     if matches!(pk.kind, RecipeKind::Group { .. }) {

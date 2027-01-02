@@ -95,7 +95,7 @@ pub fn layout() -> &'static [PresetGroup] {
     &BUILTINS
 }
 
-/// Data sub-types get the Channel remap and Packing fills subheaders.
+/// Data sub-types get the Channel remap subheader.
 pub fn is_data(st: Subtype) -> bool {
     group_of(st) == "Data"
 }
@@ -750,6 +750,9 @@ impl PresetsModel {
     /// An editable copy of the shown preset under a new id, without its suffix aliases (AM7: the copy and the
     /// original could not both load with them).
     pub fn duplicate(&mut self) {
+        if self.missing_type() {
+            return;
+        }
         let Some(d) = &self.draft else { return };
         let (mut t, opened, mut places) = (d.table.clone(), d.opened.clone(), d.places.clone());
         let id = self.unique_id(t.get("id").and_then(|v| v.as_str()).unwrap_or("preset"));
@@ -1430,11 +1433,12 @@ impl PresetsModel {
             r.remove(o);
         }
         let id = r.add_toml(text).map_err(|e| e.to_string())?;
-        r.check_preset(&id).map_err(|e| e.to_string())?;
+        r.check_preset_with_types(&id, &self.installed)
+            .map_err(|e| e.to_string())?;
         // #46: every other user preset must still load (one may build on this preset's old id).
         for (other, _) in r.user_presets() {
             if other != id {
-                r.check_preset(other)
+                r.check_preset_with_types(other, &self.installed)
                     .map_err(|e| format!("preset '{other}' would no longer load: {e}"))?;
             }
         }

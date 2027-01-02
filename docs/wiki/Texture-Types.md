@@ -1,6 +1,6 @@
 # Texture types and naming
 
-For anyone naming source files: this page says what each file becomes (set, type, format, colour tag, alpha), how normal maps are read, and what the artist checks are telling you. Packing raw maps is on [Texture packing](Texture-Packing.md); shaders and the extra exports are on [Set shaders](Set-Shaders.md).
+Look up file endings, types, formats, alpha and artist checks here. See [Texture packing](Texture-Packing.md) for loose maps and [Set shaders](Set-Shaders.md) for extra exports.
 
 ## Which files Tessalith reads
 
@@ -158,21 +158,20 @@ A BC6H or RGBA16F colour map has no tag (`n/a`), so what it stores decides how b
 
 ### When to use BC6H for colour
 
-Set **Format** to BC6H (or `format = "bc6h_uf16"`) on a smooth 16-bit colour bake such as skin, cloth or clay, stored sRGB-encoded (non-PBR colour with the default `color.content = "srgb"`) and in range (no value above 1.0): it lands closer to the source than BC7 at the same file size. The `cs-max` preset picks BC6H on its own for 16-bit colour, with stricter alpha rules for `_s`, `_f` and landscape diffuse maps: see its row in [Presets and targets](Presets-and-Targets.md#built-in-presets). <!-- D:NC4 -->
+Try BC6H (`format = "bc6h_uf16"`) on smooth 16-bit skin, cloth or clay. It's the size of BC7. [`cs-max`](Presets-and-Targets.md#built-in-presets) picks it for eligible 16-bit colour. <!-- D:NC4 -->
 
-**What it needs.** This is the one rule for the picker, `sdc.toml` and the command line. A colour type other than the cubemap takes BC6H when both of these hold:
-- The target is Community Shaders (`cs`). Under Vanilla BC6H is refused with `CFG-UNAVAILABLE`, which acknowledging doesn't lift.
-- The source is a float, or a non-float source of 16 bits per channel or more without varying alpha. Alpha counts as none when it is at or near 255 everywhere, or 255 apart from isolated specks ([the stray-noise rule](#types-what-each-file-becomes)). BC6H stores no alpha, so picking it by hand drops those specks; `cs-max` keeps `_s`, `_f` and landscape diffuse maps on BC7 then ([its row](Presets-and-Targets.md#built-in-presets)). <!-- D:NC2,NC14 -->
+**Requirements for colour maps** (except cubemaps, which refuse BC6H)
 
-A source that fails the second test greys BC6H in the picker and blocks it with `FMT-BC6H-SOURCE`; `--allow FMT-BC6H-SOURCE` lets that file through. The cubemap refuses BC6H outright.
+- Community Shaders (`cs`). Vanilla's `CFG-UNAVAILABLE` block is final.
+- Float input, or 16 bits per channel or more without varying alpha. Alpha near 255 throughout or 255 with [isolated specks](#types-what-each-file-becomes) counts as opaque. BC6H drops specks. With specks, `cs-max` keeps BC7 on `_s`, `_f` and landscape diffuse. <!-- D:NC2,NC14 -->
 
-**When it helps.** Smooth bakes of non-PBR colour with encoded storage. On 15 16-bit skin bakes, BC6H at Default scores 63.4 dB RGB and 66.5 dB luma, where BC7 at Default scores 56.9 and 59.1: 6.4 dB and 7.4 dB closer to the source. These figures don't cover PBR colour or an explicit `color.content = "linear"`, which store other values.
+Failing the second test disables BC6H in the picker and blocks export unless you use `--allow FMT-BC6H-SOURCE`.
 
-**When it doesn't.**
-- Detailed textures are close to a toss-up: on 100 blurred photos BC6H beat BC7 on 54, tied on 1 and lost on 45.
-- 8-bit sources, normals and packed maps are not offered BC6H.
+**When it helps.** Smooth 16-bit PBR albedo gains much like non-PBR colour. PBR skin bakes at Default scored 57.3 dB with BC7 and 64.9 with BC6H. On 15 non-PBR skin bakes (sRGB, values up to 1), BC7 scored 56.9 dB RGB and 59.1 dB luma, BC6H 63.4 and 66.5.
 
-**How it was measured.** Per-image PSNR against the source on the sRGB 0 to 255 scale, using Default's stored-value search for BC6H and level 5 for BC7. [Encoder settings](Project-Config-Fields.md#encoder) <!-- D:NC10 -->
+**Compare both on detailed maps.** BC6H won on 20 of 44 pieces from 11 armour maps at Max. On 100 blurred photos it won 54, tied 1 and lost 45.
+
+Mean PSNR uses the sRGB scale (0 to 255). Default uses stored-value search for BC6H and level 5 for BC7. [PBR measurements](../research/encoder-benchmark.md#bc6h-and-bc7-on-pbr-albedo) · [Encoder settings](Project-Config-Fields.md#encoder) <!-- D:NC10 -->
 
 ### BC7 per-type settings
 

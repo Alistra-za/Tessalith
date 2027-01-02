@@ -28,9 +28,13 @@ pub(super) fn choice(
     let r = ui
         .add_enabled(lock.is_none(), button)
         .accessible_name(label)
-        .on_hover_text(type_hover(st));
+        .on_hover_ui(|ui| {
+            ui.label(type_hover(st));
+        });
     match lock {
-        Some(why) => r.on_disabled_hover_text(format!("{}\n{why}", type_hover(st))),
+        Some(why) => r.on_disabled_hover_ui(|ui| {
+            ui.label(format!("{}\n{why}", type_hover(st)));
+        }),
         None => r,
     }
     .clicked()

@@ -1215,6 +1215,42 @@ Each item alone, against the default level:
 - **Q3N on in-range** gained on the full-size sets (A +0.0077, B +0.0104) and does not on A1k and B512 (both intervals cross 0). The owner asked for smaller sets to keep the trial runs short, so the full-size runs were stopped and are not used.
 - **Bytes:** levels 0 to 6 on SSE2, AVX2 and AVX-512 write the same bytes as before (2793 of 2793 corpus hashes).
 
+### BC6H and BC7 on PBR albedo
+
+On smooth 16-bit bakes, BC6H preserved more of the source at the same size. On detailed armour, even the choice of crop mattered.
+
+The 2027-01-01 test used the `feat/map-types` build, `pbr_albedo` and one 1024 × 1024 crop per image at the top mip. BC6H stored linear colour and BC7 stored sRGB. After decoding, both were compared with the 16-bit source on the sRGB scale from 0 to 255. The table gives mean PSNR in dB. Higher is closer.
+
+| Source | BC7 Default | BC6H Default | BC7 Max | BC6H Max | Crops better with BC6H at Default |
+|---|---:|---:|---:|---:|---:|
+| Skin and mouth bakes | 57.3 | 64.9 | 57.5 | 65.3 | 17 of 17 |
+| Hair | 54.1 | 54.1 | 54.2 | 54.5 | 1 of 3 |
+| Smooth 8K albedo | 59.5 | 77.6 | 59.5 | 78.0 | 1 of 1 |
+| Detailed albedo from DDS | 47.3 | 45.7 | 47.5 | 46.3 | 2 of 24 |
+
+The last row used previously compressed textures reduced to half size in linear light and stored at 16 bits. They retain compression artefacts. At Max, BC6H won 3 of those 24 comparisons.
+
+**Detail and bit depth.** A separate test used the four busiest 1024 × 1024 pieces of each of 11 original 16-bit armour maps. Both encoders ran at Max. Each row compares the decoded pieces against that row's own input.
+
+| Input | BC7 dB | BC6H dB | BC6H better | Tied | BC6H worse |
+|---|---:|---:|---:|---:|---:|
+| Original | 53.90 | 53.55 | 20 | 3 | 21 |
+| Rounded to 8 bits | 54.01 | 53.55 | 20 | 1 | 23 |
+| Rounded, then blurred (σ = 0.5) | 54.16 | 55.11 | 34 | 0 | 10 |
+
+A slight blur shifted the gap by 1.3 dB in favour of BC6H. Rounding alone moved it by 0.1 dB. On the original maps the mean change per map ranged from a loss of 2.31 dB to a gain of 0.98 dB.
+
+**Perceptual check.** SSIMULACRA2 on the 16-bit images at Default gave the following means. The armour sample here covers two pieces per map.
+
+| Source | BC7 | BC6H | BC6H better |
+|---|---:|---:|---:|
+| Skin and mouth bakes | 93.72 | 95.86 | 17 of 17 |
+| Armour | 94.63 | 94.13 | 12 of 22 |
+| Hair | 93.70 | 93.17 | 1 of 3 |
+| Detailed albedo from DDS | 93.09 | 89.67 | 5 of 24 |
+
+Crops can include padding the mesh never shows. A further check took up to 64 tiles of 128 × 128 pixels wholly inside the UV islands of each of ten armour maps. BC6H beat BC7 on eight maps by PSNR, yet two losses brought its mean down to 53.29 dB against 53.44. On ten crops of skin with no padding (five faces, five torsos) BC6H won every time, at 60.0 dB against 55.2. That lead is smaller than in the first table, which also holds mouths, teeth and ears. These samples say little about smaller mips or how the material looks in game.
+
 ## Other findings
 
 ### Rate-distortion optimisation

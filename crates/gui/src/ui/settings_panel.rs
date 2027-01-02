@@ -2720,7 +2720,7 @@ fn subtype_decision(
                             ui,
                             st,
                             chosen == st,
-                            &subtype_label(st),
+                            crate::model::labels::type_info(st).label,
                             cx.target.lock(st),
                         ) {
                             chosen = st;
@@ -3238,7 +3238,7 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                 ui.label(format!("Set by {}.toml", d.id));
                 for i in 0..4 {
                     if let Some(label) = crate::model::labels::lane(d, i) {
-                        if let Some(pk) = &job.pack {
+                        if let Some(pk) = job.displayed_pack() {
                             let value = crate::model::pack_fills::packed_lane(
                                 &pk.channels[i],
                                 d.neutral[i],

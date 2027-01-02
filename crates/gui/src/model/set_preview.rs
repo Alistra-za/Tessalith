@@ -226,7 +226,7 @@ pub fn member_slots(m: &AppModel, v: &SetView, entry: Option<&EntryInput>) -> Ve
     }
     let mut out = vec![];
     for (kind, fill) in &v.slots {
-        if matches!(kind, SlotKind::Extra(_)) {
+        if !kind.shader_map() {
             continue;
         }
         let (key, own) = match fill {

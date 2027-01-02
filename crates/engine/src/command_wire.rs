@@ -550,7 +550,7 @@ mod event {
             return Sent { line, named, odd }.serialize(s);
         };
         let named = job.named.clone();
-        let named = named.map(|PackedName { key, rel }| Named { key, rel });
+        let named = named.map(|PackedName { key, rel, .. }| Named { key, rel });
         let odd = defaults(job).enumerate().filter(|(_, v)| !v.is_finite());
         let odd: Vec<_> = odd.map(|(i, v)| (i, v.to_bits())).collect();
         if odd.is_empty() {
@@ -572,7 +572,11 @@ mod event {
             odd,
         } = Sent::<Box<EngineEvent>>::deserialize(d)?;
         if let EventKind::FilePlanned { job } = &mut line.kind {
-            job.named = named.map(|Named { key, rel }| PackedName { key, rel });
+            job.named = named.map(|Named { key, rel }| PackedName {
+                key,
+                rel,
+                refused: None,
+            });
             for (i, bits) in odd {
                 if let Some(v) = defaults_mut(job).nth(i) {
                     *v = f32::from_bits(bits);

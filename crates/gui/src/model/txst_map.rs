@@ -81,7 +81,7 @@ pub fn record_rel(root: &Path, item_key: &str, record: &str) -> Option<PathBuf> 
 /// The record slot (1-based) a file fills: none for a raw packing source or a helper, as `slot_of` is; unlike
 /// `slot_kind` it covers the env mask, complex material and `msn_specular`.
 pub fn record_slot(item: &TextureItem) -> Option<u8> {
-    if item.extra.is_some()
+    if !item.shader_map()
         || matches!(item.status, ItemStatus::PackedInto(_))
         || item.kind == ItemKind::Helper
     {
@@ -242,7 +242,7 @@ fn key_of(m: &AppModel, v: &SetView) -> String {
         .iter()
         .find(|k| {
             m.item(k)
-                .is_some_and(|i| i.extra.is_none() && i.kind != ItemKind::Packed)
+                .is_some_and(|i| i.shader_map() && i.kind != ItemKind::Packed)
         })
         .cloned()
         .unwrap_or_default()
@@ -899,7 +899,7 @@ pub(super) fn record_shared_sets(m: &AppModel, views: &[SetView]) -> Vec<String>
                 .iter()
                 .filter(|k| {
                     m.item(k)
-                        .is_some_and(|i| i.extra.is_none() && i.kind != ItemKind::Packed)
+                        .is_some_and(|i| i.shader_map() && i.kind != ItemKind::Packed)
                 })
                 .map(|k| {
                     let rel = m.read_as_of(k).unwrap_or_else(|| k.clone());

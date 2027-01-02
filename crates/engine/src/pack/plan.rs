@@ -443,6 +443,7 @@ fn with_source(mut job: ResolvedJob, vin: &InputFile, by_set: bool, first: &Path
         job.named = Some(PackedName {
             key: virtual_key(vin),
             rel: vin.rel.clone(),
+            refused: None,
         });
         job.input = first.to_path_buf();
     }
@@ -1452,7 +1453,9 @@ impl PackPlan {
         let base = &stem[..stem.len() - tail.len()];
         let mut vin = named_input(first, &format!("{base}{}", slot.suffix));
         if !packed_outputs.is_empty() {
-            if let Some(path) = packed_outputs.get(&(set.key.clone(), kind.suffix().into())) {
+            if let Some(path) =
+                packed_outputs.get(&(set.key.clone(), kind.suffix().to_ascii_lowercase()))
+            {
                 vin.output.clone_from(path);
             }
         }
@@ -1580,7 +1583,9 @@ impl PackPlan {
             report.reason = Some(w.message.clone());
             let failed = recipe_error_job(ctx, &vin, &set.key, slot.st, kind.id(), w);
             let mut failed = with_source(failed, &vin, true, &paths[0]);
-            failed.pack = Some(job);
+            if let Some(name) = &mut failed.named {
+                name.refused = Some(Box::new(job));
+            }
             jobs.push(failed);
             self.failed_recipes.push(FailedRecipe {
                 set_key: set.key.clone(),

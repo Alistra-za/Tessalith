@@ -981,7 +981,23 @@ impl AppModel {
     /// if that matters.
     fn kept_dds_type(&self, key: &str) -> Option<Subtype> {
         use engine::suggest::{suggest, SuggestContext};
-        let game_path = self.item(key)?.game_path.as_deref()?;
+        let item = self.item(key)?;
+        if let Some(st) = self.own_type(key) {
+            return Some(st);
+        }
+        if let Some(rules) = self.type_mode().rules {
+            if let Some(slot) = item.extra.and_then(|i| rules.extras.get(i)) {
+                return Some(slot.st);
+            }
+            if !rules.groups.is_empty() {
+                if let Some(v) = self.view_index().of_member(key) {
+                    if let Some(super::sets::SlotKind::Group(_, i)) = v.incoming(self, item) {
+                        return Some(rules.group(v.group_id()?)?.slots.get(i)?.st);
+                    }
+                }
+            }
+        }
+        let game_path = item.game_path.as_deref()?;
         let stem = std::path::Path::new(game_path).file_stem()?;
         let split = engine::group::split_suffix_with(&stem.to_string_lossy(), &self.suffix_aliases);
         let suffix = split.suffix?;

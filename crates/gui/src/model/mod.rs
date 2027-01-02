@@ -2162,6 +2162,7 @@ pub struct AppModel {
     plan_if_kept: bool,
     /// A focus check saw another window's save during an export. Recheck after the last writer (TX3).
     hand_edit_waiting: bool,
+    definitions_waiting: bool,
     /// Ruling 3b-F21: the last full plan failed, or `sdc.toml` can't be used, so the items are still the plan before it;
     /// set by `no_plan_lands`, cleared by a successful full plan. A From another set pick waits (`pick_waits`).
     plan_failed: bool,
@@ -2596,6 +2597,7 @@ impl AppModel {
             planning: None,
             plan_if_kept: false,
             hand_edit_waiting: false,
+            definitions_waiting: false,
             plan_failed: false,
             plan_exit_code: None,
             plan_failure: None,
@@ -2657,6 +2659,7 @@ impl AppModel {
     ) {
         self.cancel_opens("another folder opened");
         self.hand_edit_waiting = false;
+        self.definitions_waiting = false;
         self.recent.opened(&root);
         self.drop_queued_overwrite(dropped::FOLDER);
         self.next_step_pending = true;
@@ -3190,14 +3193,8 @@ impl AppModel {
         let root = self.output_root();
         self.items
             .iter()
-            .filter_map(|i| i.job.as_ref())
-            .filter(|j| {
-                j.pack.is_none()
-                    && !j
-                        .shader
-                        .as_ref()
-                        .is_some_and(|p| p.shader.builtin().is_none())
-            })
+            .filter_map(|i| i.shader_job())
+            .filter(|j| j.pack.is_none())
             .flat_map(|j| {
                 let key = |g: &str, file: &Path| {
                     engine::shader::colour_mesh_key(g, file, Some(j.profile.subtype))
@@ -3714,6 +3711,7 @@ impl AppModel {
             return;
         };
         self.hand_edit_waiting = false;
+        self.definitions_waiting = false;
         // AG93: Recent is as it was before the open, so a cancelled folder new to it is not listed.
         self.settings.recent = recent;
         self.save_settings();
@@ -3816,7 +3814,8 @@ impl AppModel {
     /// The NIF result can land after the frame's poll. Work waiting on it needs another frame.
     fn non_plan_busy(&self) -> bool {
         let poll_due =
-            (self.export.queued.is_some() || self.hand_edit_waiting) && !self.export.in_flight();
+            (self.export.queued.is_some() || self.hand_edit_waiting || self.definitions_waiting)
+                && !self.export.in_flight();
         self.export.running.is_some() || poll_due || self.preview.working()
     }
 
@@ -3940,9 +3939,9 @@ impl AppModel {
         if thumbs_landed {
             self.rows_changed();
         }
-        if self.hand_edit_waiting && !self.export.in_flight() {
-            self.hand_edit_waiting = false;
-            if self.take_hand_edit() {
+        if (self.hand_edit_waiting || self.definitions_waiting) && !self.export.in_flight() {
+            let definitions = std::mem::take(&mut self.definitions_waiting);
+            if std::mem::take(&mut self.hand_edit_waiting) && self.take_hand_edit() || definitions {
                 self.replan_hand_edit();
                 changed = true;
             }

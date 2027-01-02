@@ -197,15 +197,11 @@ fn set_rows(
     rows: &mut Vec<HairRow>,
     seen: &mut HashSet<PathBuf>,
 ) {
-    let job = |k: &str| m.item(k).and_then(|i| i.job.as_ref());
+    let job = |k: &str| m.item(k).and_then(|i| i.shader_job());
     for v in views(m).iter().filter(|v| !v.is_group()) {
         let flow = is_hair(v)
             .then(|| {
-                let mut jobs = v
-                    .members
-                    .iter()
-                    .filter_map(|k| job(k))
-                    .filter(|j| j.offer.extra.is_none());
+                let mut jobs = v.members.iter().filter_map(|k| job(k));
                 jobs.find(|j| j.profile.subtype.is_hair_flow())
             })
             .flatten();

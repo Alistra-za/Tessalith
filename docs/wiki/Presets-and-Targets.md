@@ -15,15 +15,18 @@ Your choice affects [types and colour tags](Texture-Types.md#types-what-each-fil
 
 ## Custom targets
 
-In **Settings**, pick **Classic Skyrim** under **Mode** and **vanilla-quality** under **Preset**, then **Save**. On the command line, run `sdc export OakBeam -o OakBeam-out --target classic-skyrim --preset vanilla-quality`.
+In **Settings**, pick **Classic Skyrim** under **Mode** and **vanilla-quality** under **Preset**, then **Save**. To keep that choice in `sdc.toml`, put these lines above the first table.
 
-To keep that choice, put `target = "classic-skyrim"` and `preset = "vanilla-quality"` on separate lines above the first table in `sdc.toml`.
+```toml
+target = "classic-skyrim"
+preset = "vanilla-quality"
+```
 
 Nobody has tried these exports in Classic Skyrim yet. <!-- D:XE16 -->
 
 ### Write a target for your game setup
 
-In `targets` beside `tessalith.exe` and `sdc.exe`, copy `classic-skyrim.toml` to `my-game.toml`. Updates replace only `classic-skyrim.toml`. Edit your copy, reload the project and pick its name under **Mode** or use `--target my-game`. <!-- D:XE16 -->
+In `targets` beside `tessalith.exe` and `sdc.exe`, copy `classic-skyrim.toml` to `my-game.toml`. Updates replace only `classic-skyrim.toml`. Edit your copy, reload the project and pick its name under **Mode**. <!-- D:XE16 -->
 
 ```toml
 schema_version = 1
@@ -84,6 +87,77 @@ You can pick a group for any set under **Shader**. Do this if two groups fit or 
 Inside a group, the slot decides what an ending means. In **Stone**, `rock_m.png` is a plain grey map, not an environment mask. Tessalith uses the group's longest matching ending and keeps your spelling on export. A manual type or an `sdc.toml` rule takes priority. If a slot says "Grey map (_m) as Environment mask", the file still has an older type: select it and pick the group's type. <!-- D:XG2,XG5,XG7,XG13 -->
 
 Groups use file endings instead of numbered Skyrim slots. There's no borrowing, mesh lookup, 3D preview or JSON export. You can still preview individual textures. Saved Skyrim settings stay in `sdc-project.toml` and apply again with a built-in shader. <!-- D:XG10 -->
+
+### Add your own map types
+
+To pack three images into `rock_detailp.dds`, create two files beside the programs.
+
+**1.** Save this as `types\rock-detail.toml`. The file name supplies the id, `rock-detail`. Use 1 to 64 letters (`a-z`), digits, underscores or hyphens, starting with a letter. Avoid built-in names and reserved words. <!-- D:XI3,XI4 -->
+
+```toml
+schema_version = 1
+name = "Rock detail"
+layout = "normal_ag"
+format = "bc7"
+weights = [1, 4, 1, 4]
+variance_bake = true
+
+[normal]
+from = "_detailnormal"
+
+[r]
+kind = "data"
+from = "_colormult"
+
+[b]
+kind = "roughness"
+from = "_roughnessmult"
+neutral = 128
+```
+
+**2.** Save this as `targets\layers.toml`.
+
+```toml
+schema_version = 1
+name = "Layers"
+based_on = "vanilla"
+newest_format = "bc7"
+
+[[group]]
+id = "layers"
+name = "Layers"
+slots = [{ suffix = "_detailp", type = "rock-detail", required = true }]
+```
+
+**3.** Put `rock_colormult.png`, `rock_roughnessmult.png` and `rock_detailnormal.png` together. Export in **Layers** mode with the **vanilla-quality** preset. A ready-made `rock_detailp.png` or `rock_detailp.dds` takes priority over the loose images. Picking **Rock detail** under **Your types** on a single texture never gathers other files. <!-- D:XI14 -->
+
+| `layout` | Tables to include |
+|---|---|
+| `values` | One or more of `[r]`, `[g]`, `[b]`, `[a]`. |
+| `normal_rgb` | `[normal]` in RGB, optional `[a]`. |
+| `normal_ag` | `[normal]` with X in A and Y in G, optional `[r]` and `[b]`. <!-- D:XI10 --> |
+| `two_vectors` | `[rg]` and `[ba]`, each with `kind` set to `"normal"` or `"direction"`. <!-- D:XI11 --> |
+
+Give each single channel a `kind`. Use `data`, `height` or `opacity` for plain values, `metallic` to protect black and white, or `roughness` or `gloss` to average roughness squared. All channels hold linear data from 0 to 1. Choose a `format` that stores every channel you use. <!-- D:XI7,XI12 -->
+
+- `from` gives the file ending. Use greyscale for single channels (Tessalith reads red), RGB for normals and RG for directions. Loose images can differ in size but need the same proportions. Tessalith ignores their alpha. <!-- D:XI15 -->
+- `neutral` fills a missing single channel with a byte from 0 to 255. Here a missing `rock_roughnessmult.png` gives blue 128 and a warning. Once packing starts, any missing input without a fallback blocks that output. <!-- D:XI19 -->
+- `weights` gives BC7 the relative importance of R, G, B and A. Use whole numbers from 1 to 65535. The default is equal weights. <!-- D:XI8 -->
+- `variance_bake` defaults to `false`. Turn it on to roughen small mips where normals vary. It needs a roughness or gloss channel and uses the map's own normal or the set's single normal. <!-- D:XI9 -->
+
+Check **Problems** for the file, line and fix. A broken type blocks targets that name it and textures that need it. Fix the file and return to the window to reload. <!-- D:XI5,XI22 -->
+
+### Add an extra map beside a built-in shader
+
+Append this to `targets\my-game.toml`. With that mode selected, put `wall_coatpack.png` beside `wall.png`, or use `wall_colormult.png`, `wall_roughnessmult.png` and `wall_detailnormal.png`.
+
+```toml
+[[extra]]
+suffix = "_coatpack"
+type = "rock-detail"
+```
+
+Use a unique ending outside the built-in ones. Extras are optional and apply only to sets outside groups. Tessalith writes `wall_coatpack.dds`. Your mod has to make the game use it. The extra has no JSON entry and no 3D preview. <!-- D:XI16,XI17,XI18 -->
 
 ## Built-in presets
 

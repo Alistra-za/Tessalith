@@ -467,6 +467,15 @@ impl Engine {
                 Ok((mut job, a, info)) => {
                     if let Some(n) = file_scopes.extra_index(&path) {
                         job.offer.extra = Some(n);
+                        if job.profile.subtype.is_cubemap() {
+                            let layout = crate::policy::cube_layout_of(
+                                &job.profile,
+                                None,
+                                a.dds_cube,
+                                (a.width, a.height),
+                            );
+                            crate::cube::plan::plan_single(&mut job, layout, a.width, a.height);
+                        }
                         extra_jobs.push(job);
                         continue;
                     }
@@ -953,7 +962,7 @@ impl Engine {
                 // The key includes every source's stamp, so an edited source misses the cache. A recipe
                 // without a key (a source with no stamp) is assembled every time and never stored.
                 let key = pack_cache_key(&c.job);
-                let hints = crate::checks::hints_for(Some(c.job.kind.suffix()), cache.checks);
+                let hints = crate::checks::hints_for_subtype(c.kind.subtype(), cache.checks);
                 let entry = match key.as_deref().and_then(|k| cache.pack(k, hints)) {
                     Some(e) => {
                         drop(admitted);
@@ -1621,7 +1630,7 @@ impl Engine {
         let jobs_in_run = jobs.iter().map(|j| (j, true));
         for (j, in_run) in jobs_in_run.chain(refused.iter().map(|j| (j, false))) {
             let p = &j.profile;
-            if p.subtype.txst_slot() == Some(1) {
+            if crate::resize::reference_slot(j) == Some(1) {
                 if in_run {
                     has_slot1.insert(j.set_key.clone());
                 }

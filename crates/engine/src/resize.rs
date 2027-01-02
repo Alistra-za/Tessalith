@@ -97,6 +97,14 @@ fn unaligned_dims(dims: (u32, u32), p: &Profile, exempt: bool) -> (u32, u32) {
     }
 }
 
+/// A set size reference must actually supply a map in that slot.
+pub(crate) fn reference_slot(j: &crate::policy::ResolvedJob) -> Option<u8> {
+    j.profile
+        .subtype
+        .txst_slot()
+        .filter(|_| j.offer.extra.is_none() && crate::pack::plan::refused_name(j).is_none())
+}
+
 /// Note FM44: sets every job's `resize_reference` from its `resize_relative_to`, once the plan's jobs are final.
 /// `source` is a job's source size (a packed or derived job's sources' common size). A slot is read only with a
 /// `resize` mode and when it is not the map's own slot (relative to itself is the self rule); with no single map in
@@ -120,11 +128,8 @@ pub(crate) fn plan_references(
     let mut in_slot: HashMap<(&str, u8), Vec<&crate::policy::ResolvedJob>> = HashMap::new();
     if jobs.iter().any(|j| slot_of(&j.profile).is_some()) {
         // Note PY7: a recipe that failed writes nothing in its slot, and its job has only the first source's size.
-        for j in jobs
-            .iter()
-            .filter(|j| j.offer.extra.is_none() && refused_name(j).is_none())
-        {
-            if let Some(n) = j.profile.subtype.txst_slot() {
+        for j in jobs.iter() {
+            if let Some(n) = reference_slot(j) {
                 in_slot.entry((&j.set_key, n)).or_default().push(j);
             }
         }

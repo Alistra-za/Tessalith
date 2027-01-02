@@ -57,6 +57,10 @@ pub const LAST_GAME_SLOT: u8 = 8;
 pub const LAST_SLOT: u8 = 10;
 
 impl SlotKind {
+    pub(super) fn shader_map(self) -> bool {
+        !matches!(self, Self::Extra(_) | Self::Group(..))
+    }
+
     /// Every slot kind, in the slot commands' order. The set editor orders its cards by `slot_row` (F1 spec §5).
     pub const ALL: [SlotKind; 13] = [
         SlotKind::Diffuse,
@@ -750,7 +754,11 @@ impl JsonFile<'_> {
 pub fn json_files(v: &SetView) -> impl Iterator<Item = JsonFile<'_>> {
     let fills = feature_slots(v)
         .iter()
-        .filter(|(k, f)| f.is_filled() && !k.game_slot().is_some_and(|n| v.linked.contains_key(&n)))
+        .filter(|(k, f)| {
+            k.shader_map()
+                && f.is_filled()
+                && !k.game_slot().is_some_and(|n| v.linked.contains_key(&n))
+        })
         .map(|(k, f)| JsonFile::Fill(*k, f));
     let links = v.linked.iter().map(|(n, l)| match (&l.broken, &l.from) {
         (Some(_), _) => JsonFile::Broken(*n, l),
@@ -1628,7 +1636,7 @@ fn is_shared(v: &SetView, m: &AppModel) -> bool {
             .all(|(k, f)| matches!(k,SlotKind::Extra(_)) || k.shared_skin_map() || !f.is_filled())
         // Every member is one of those maps. One in a slot is decided by the slot; one in no slot (a kept DDS has no
         // job, so no slot) by its name, as the engine reads it (`member_split`, so a joined `x_wet` counts).
-        && v.members.iter().filter(|k|m.item(k).is_none_or(|it|it.extra.is_none())).all(|key| {
+        && v.members.iter().filter(|k|m.item(k).is_none_or(|it|it.shader_map())).all(|key| {
             let slot = v
                 .slots
                 .iter()
@@ -2460,7 +2468,7 @@ fn drop_unreadable_maps(m: &AppModel, v: &mut SetView) {
     let mut unreadable = v
         .members
         .iter()
-        .filter(|k| m.item(k).is_some_and(|i| i.extra.is_none() && i.unreadable))
+        .filter(|k| m.item(k).is_some_and(|i| i.shader_map() && i.unreadable))
         .peekable();
     if unreadable.peek().is_none() {
         return;
@@ -2861,8 +2869,7 @@ fn finish_view(m: &AppModel, v: &mut SetView, diffuse_pick: Option<Subtype>) {
         let Some(job) = i.job.as_ref() else {
             continue;
         };
-        v.shows_cm_card |=
-            i.extra.is_none() && super::cm_json::is_cm_member(v, job.profile.subtype);
+        v.shows_cm_card |= i.shader_map() && super::cm_json::is_cm_member(v, job.profile.subtype);
         let out = &job.output;
         if !v.outputs.iter().any(|(_, _, p)| p == out) {
             v.outputs.push((slot_of(i), key.clone(), out.clone()));
@@ -4409,7 +4416,7 @@ pub(crate) fn projected_slot(
     let job = it
         .job
         .as_ref()
-        .filter(|_| it.extra.is_none() && writes_own_output(it))?;
+        .filter(|_| it.shader_map() && writes_own_output(it))?;
     if it.job_key.is_empty() {
         return None;
     }
@@ -7752,12 +7759,7 @@ pub fn fill_proposals(m: &AppModel, set: &str) -> Vec<FillProposal> {
         .iter()
         .filter(|i| i.kind != ItemKind::Packed && !v.members.contains(&i.key))
         .filter(|i| dir_of(&i.key).eq_ignore_ascii_case(dir))
-        .filter(|i| {
-            !i.job
-                .as_ref()
-                .and_then(|j| j.shader.as_ref())
-                .is_some_and(|p| p.shader.builtin().is_none())
-        })
+        .filter(|i| i.shader_map())
         .filter(|i| {
             let stem = Path::new(&i.key)
                 .file_stem()
