@@ -28,6 +28,10 @@ pub fn set(b: Option<Boundary>) {
 
 static BUDGET: Mutex<(u64, usize)> = Mutex::new((0, 0));
 
+/// In the deferred-planning test process, force contention on zero-byte reads
+/// and observe the admitted bytes when each worker reaches the read.
+pub static DEFER_READS: std::sync::OnceLock<fn(u64)> = std::sync::OnceLock::new();
+
 pub(crate) fn record_budget(used: (u64, usize)) {
     *BUDGET.lock().unwrap_or_else(|e| e.into_inner()) = used;
 }

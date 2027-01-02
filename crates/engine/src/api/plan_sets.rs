@@ -1,10 +1,10 @@
 //! Per-set planning from loading and analysis through resolved jobs.
 
 use super::budget::{
-    admit_all, budget_limit, canvas, estimated_bytes, grown_bytes, input_dims,
+    admit_all, admit_round, budget_limit, canvas, estimated_bytes, grown_bytes, input_dims,
     profile_first_source, thread_pool, Admitted, Budget,
 };
-use super::error::{lock, panic_message, CancelToken, EngineError};
+use super::error::{panic_message, CancelToken, EngineError};
 use super::grouping::{
     base_ctx, map_members, member_set, pbr_read_fuzz, predict_suffixes, reencodes, set_by_key,
     set_is_pbr, skin_fuzz, with_f, KeptDds, BV2_REASON,
@@ -38,7 +38,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 impl Engine {
     /// The per-set half of [`Engine::plan_cached`] on `p`: Load, Analyse and Resolve, shaders, packing, fills,
@@ -467,7 +467,12 @@ impl Engine {
             job.source = source;
             Ok((job, a, info))
         };
-        let run_one = |item, admitted, source, hints, hit, split| {
+        let run_one = |item: &(&TextureSet, &InputFile),
+                       admitted: Admitted<'_>,
+                       source,
+                       hints,
+                       hit,
+                       split| {
             let stage = Cell::new(Stage::Load);
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 resolve_one(item, admitted, &stage, source, hints, hit, split)
@@ -483,7 +488,7 @@ impl Engine {
         let budget = Budget::new(budget_limit(req), pool.current_num_threads());
         // One slot per work item, so results keep the input order. A slot left empty is a file that was cancelled
         // before its Load started.
-        let slots: Vec<Mutex<Option<_>>> = work.iter().map(|_| Mutex::new(None)).collect();
+        let mut slots: Vec<_> = work.iter().map(|_| None).collect();
         // A partial plans on the skeleton's request, whose counters are the last full plan's.
         let progress = req.plan_progress.clone().filter(|_| scope.is_none());
         if let Some(p) = &progress {
@@ -492,7 +497,7 @@ impl Engine {
         let join = profile::span(Timing::ScopeJoin);
         pool.in_place_scope(|scope| {
             let _span = profile::span(Timing::Dispatch);
-            for (item, slot) in work.iter().zip(&slots) {
+            for (item, slot) in work.iter().zip(&mut slots) {
                 #[cfg(feature = "test-hooks")]
                 cancel_on_load_for_test(&item.1.path, cancel);
                 if cancel.is_cancelled() {
@@ -525,7 +530,7 @@ impl Engine {
                 let progress = &progress;
                 scope.spawn(move |_| {
                     if !cancel.is_cancelled() {
-                        *lock(slot) = Some(run_one(item, admitted, source, hints, hit, split));
+                        *slot = Some(run_one(item, admitted, source, hints, hit, split));
                         if let Some(p) = progress {
                             p.done.fetch_add(1, Ordering::Relaxed);
                         }
@@ -534,8 +539,23 @@ impl Engine {
             }
         });
         drop(join);
+        // Progress already counted each dispatched file once, including deferrals.
+        admit_round(
+            &pool,
+            &budget,
+            cancel,
+            &work,
+            &mut slots,
+            None,
+            |item, admitted| {
+                let split = split_for(*item);
+                let hints = hints_of(&ctx, item.0, item.1, &split);
+                let source = SourceStamp::of(&item.1.path);
+                run_one(item, admitted, source, hints, None, split)
+            },
+        );
         #[cfg(feature = "test-hooks")]
-        crate::worker_boundary::record_budget(*lock(&budget.used));
+        crate::worker_boundary::record_budget(*super::error::lock(&budget.used));
 
         // Pass-1 jobs, with the work index, analysis and source info each one needs to be re-resolved (6c).
         let mut extra_jobs = vec![];
@@ -551,22 +571,9 @@ impl Engine {
         let mut cancelled = vec![];
         let mut cancelled_to = vec![];
         for (wi, (item, slot)) in work.iter().zip(slots).enumerate() {
-            let Some(r) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) else {
+            let Some(r) = slot else {
                 cancelled.push(item.1.path.clone());
                 continue;
-            };
-            let r = if let Err(PlanFailure::Deferred(n)) = r {
-                if cancel.is_cancelled() {
-                    cancelled.push(item.1.path.clone());
-                    continue;
-                }
-                let split = split_for(*item);
-                let hints = hints_of(&ctx, item.0, item.1, &split);
-                let source = SourceStamp::of(&item.1.path);
-                budget.acquire(n);
-                pool.install(|| run_one(item, Admitted(&budget, n), source, hints, None, split))
-            } else {
-                r
             };
             let path = item.1.path.clone();
             let output = item.1.output.clone();
@@ -1100,6 +1107,8 @@ impl Engine {
                 .entry("target".into())
                 .or_insert_with(|| target_src.clone());
         }
+        // Fills live only in the pack map. Check once before pass 2 can populate it.
+        let cold_fills = !fills.candidates.is_empty() && cache.packs_empty();
         // Pass 2 and the derive step share `admit_all`; the pass-1 block above keeps its own loop (it returns an
         // analysis and source info with each job, and counts progress).
         let pack_results = admit_all(
@@ -1287,12 +1296,15 @@ impl Engine {
         for &(_, ji, ..) in &fill_items {
             cancel_on_load_for_test(&jobs[ji].output, cancel);
         }
+        let fill_bytes = |c: &crate::helper::plan::FillCandidate| {
+            estimated_bytes(&c.target) + estimated_bytes(&c.fill.source.path)
+        };
         let fill_results = admit_all(
             &pool,
             &budget,
             cancel,
             &fill_items,
-            |_| 0,
+            |(c, ..)| if cold_fills { fill_bytes(c) } else { 0 },
             |(_, ji, ..)| jobs[*ji].output.as_path(),
             |&(c, ji, set, f), mut admitted, stage| {
                 let _input = req.profile.as_ref().map(|r| r.enter_input(&c.target));
@@ -1316,9 +1328,7 @@ impl Engine {
                 let mut filled = |prof: &crate::config::Profile| -> Result<_, PlanFailure> {
                     let key = fill_cache_key(&c.target, old.source, &c.fill, prof);
                     let mut load = || {
-                        admitted.reserve(|| {
-                            estimated_bytes(&c.target) + estimated_bytes(&c.fill.source.path)
-                        })?;
+                        admitted.reserve(|| fill_bytes(c))?;
                         stage.set(Stage::Load);
                         let straight = prof.alpha.exr_straight || hair_flow;
                         let (mut img, mut info) = crate::load::load_image_as(&c.target, straight)

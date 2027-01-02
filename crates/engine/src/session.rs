@@ -285,6 +285,9 @@ impl AnalysisCache {
         lock(&self.packs).insert(key.to_string(), e.clone());
         Some(e)
     }
+    pub(crate) fn packs_empty(&self) -> bool {
+        lock(&self.packs).is_empty()
+    }
     /// A filled target's analysis (see [`fill_cache_key`]), kept in the pack map; memory only, because the disk
     /// store's version pin does not run the fill.
     pub(crate) fn fill(&self, key: &str, hints: AnalyseHints) -> Option<(Analysis, SourceInfo)> {

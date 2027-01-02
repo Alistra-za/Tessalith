@@ -11,7 +11,7 @@ use crate::policy::*;
 use crate::profile::{self, Stage as Timing};
 use std::cell::Cell;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex};
 
 pub(super) fn profile_first_source<T>(
@@ -22,7 +22,7 @@ pub(super) fn profile_first_source<T>(
     recorder.and_then(|r| sources.first().map(|s| r.enter_input(path(s))))
 }
 
-/// Packing pass 2 and the derive step (spec §5.9, §6.4; Note CN): each item is admitted on the calling thread at
+/// Packing, fills and the derive step (spec §5.9, §6.4; Note CN): each item is admitted on the calling thread at
 /// `est(item)` bytes, then `work` runs on the pool under `catch_unwind`, so a panic fails that item alone at the stage
 /// it had entered (preflight P18). One result per item, in order; `None` = cancelled before its Load started.
 pub(super) fn admit_all<T: Sync>(
@@ -41,8 +41,7 @@ pub(super) fn admit_all<T: Sync>(
     output: impl Fn(&T) -> &Path + Sync,
     work: impl Fn(&T, Admitted<'_>, &Cell<Stage>) -> Result<ResolvedJob, PlanFailure> + Sync,
 ) -> Vec<Option<Result<ResolvedJob, PlanFailure>>> {
-    let slots: Vec<Mutex<Option<Result<ResolvedJob, PlanFailure>>>> =
-        items.iter().map(|_| Mutex::new(None)).collect();
+    let mut slots: Vec<_> = items.iter().map(|_| None).collect();
     let run = |item: &T, admitted: Admitted<'_>| {
         let stage = Cell::new(Stage::Load);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -51,54 +50,66 @@ pub(super) fn admit_all<T: Sync>(
             panic_while_planning_for_test(output(item), Stage::Load);
             work(item, admitted, &stage)
         }));
-        Some(r.unwrap_or_else(|panic| {
+        r.unwrap_or_else(|panic| {
             Err(PlanFailure::Panic(
                 stage.get(),
                 format!("internal error: {}", panic_message(&*panic)),
             ))
-        }))
+        })
     };
-    let join = profile::span(Timing::ScopeJoin);
+    admit_round(pool, budget, cancel, items, &mut slots, Some(&est), run);
+    admit_round(pool, budget, cancel, items, &mut slots, None, run);
+    slots
+}
+
+/// With an estimate, dispatch all items. Without one, retry just the reads
+/// deferred by the first scope, which now know their full cost.
+/// Only the dispatcher waits. Workers reuse the original slots and panic handling.
+pub(super) fn admit_round<T: Sync, R: Send>(
+    pool: &rayon::ThreadPool,
+    budget: &Budget,
+    cancel: &CancelToken,
+    items: &[T],
+    slots: &mut [Option<Result<R, PlanFailure>>],
+    estimate: Option<&dyn Fn(&T) -> u64>,
+    run: impl Fn(&T, Admitted<'_>) -> Result<R, PlanFailure> + Sync,
+) {
+    if estimate.is_none() && !budget.deferred.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let _join = profile::span(Timing::ScopeJoin);
     pool.in_place_scope(|scope| {
         let _span = profile::span(Timing::Dispatch);
-        for (item, slot) in items.iter().zip(&slots) {
-            if cancel.is_cancelled() {
-                continue;
-            }
-            let est = {
+        for (item, slot) in items.iter().zip(slots) {
+            let n = if let Some(est) = estimate {
+                if cancel.is_cancelled() {
+                    break;
+                }
                 let _span = profile::span(Timing::PlanAdmitEstimate);
                 est(item)
+            } else {
+                let Some(Err(PlanFailure::Deferred(n))) = *slot else {
+                    continue;
+                };
+                *slot = None;
+                if cancel.is_cancelled() {
+                    continue;
+                }
+                n
             };
             {
                 let _span = profile::span(Timing::PlanAdmitWait);
-                budget.acquire(est);
+                budget.acquire(n);
             }
-            let admitted = Admitted(budget, est);
+            let admitted = Admitted(budget, n);
             let run = &run;
             scope.spawn(move |_| {
                 if !cancel.is_cancelled() {
-                    *lock(slot) = run(item, admitted);
+                    *slot = Some(run(item, admitted));
                 }
             });
         }
     });
-    drop(join);
-    slots
-        .into_iter()
-        .zip(items)
-        .map(
-            |(s, item)| match s.into_inner().unwrap_or_else(|e| e.into_inner()) {
-                Some(Err(PlanFailure::Deferred(n))) => {
-                    if cancel.is_cancelled() {
-                        return None;
-                    }
-                    budget.acquire(n);
-                    pool.install(|| run(item, Admitted(budget, n)))
-                }
-                r => r,
-            },
-        )
-        .collect()
 }
 
 /// Memory admission (spec §5.9). Only the scheduling thread waits.
@@ -113,6 +124,8 @@ pub(super) struct Budget {
     pub(super) used: Mutex<(u64, usize)>,
     /// The most bytes ever admitted at once.
     pub(super) peak: AtomicU64,
+    /// Avoid scanning the result slots again when no worker needed a retry.
+    deferred: AtomicBool,
     cv: Condvar,
 }
 
@@ -123,6 +136,7 @@ impl Budget {
             max_files: max_files.max(1),
             used: Mutex::new((0, 0)),
             peak: AtomicU64::new(0),
+            deferred: AtomicBool::new(false),
             cv: Condvar::new(),
         }
     }
@@ -155,12 +169,20 @@ impl Admitted<'_> {
     // nested Rayon task may be running on the very stack holding the bytes.
     // On contention the caller retries after joining the workers.
     pub(super) fn reserve(&mut self, bytes: impl FnOnce() -> u64) -> Result<(), PlanFailure> {
+        #[cfg(feature = "test-hooks")]
+        if let Some(observe) = crate::worker_boundary::DEFER_READS.get() {
+            observe(self.1);
+        }
         if self.1 != 0 {
             return Ok(());
         }
         let n = bytes();
         let mut used = lock(&self.0.used);
-        if used.0 != 0 && used.0.saturating_add(n) > self.0.limit {
+        let busy = used.0 != 0 && used.0.saturating_add(n) > self.0.limit;
+        #[cfg(feature = "test-hooks")]
+        let busy = busy || crate::worker_boundary::DEFER_READS.get().is_some();
+        if busy {
+            self.0.deferred.store(true, Ordering::Relaxed);
             return Err(PlanFailure::Deferred(n));
         }
         used.0 += n;
