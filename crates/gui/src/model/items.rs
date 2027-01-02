@@ -89,8 +89,8 @@ pub struct TextureItem {
     /// The files, with the stamps the plan took, of the jobs whose items have this one's key and so aren't listed: two
     /// packed outputs can share one.
     pub other_sources: Vec<(PathBuf, Option<SourceStamp>)>,
-    /// The file's stamp when it was listed. Only DDS inputs carry one: the engine plans no job for them, so
-    /// nothing else records what they looked like; an item with a job is checked against the job's stamps.
+    /// DDS inputs and loose ingredients have no job of their own. Their tile
+    /// images use this stamp to reject a stale reply from the thumbnail worker.
     pub stamp: Option<SourceStamp>,
     /// Note DY16: the engine's report for a `Helper` item.
     pub helper: Option<std::sync::Arc<HelperReport>>,
@@ -184,6 +184,7 @@ impl TextureItem {
     /// draws it opaque. A colour map (Blend, Cutout, CutoutBlend) and a non-packed item with no job keep their transparency.
     pub fn alpha_is_data(&self) -> bool {
         self.kind == ItemKind::Packed
+            || (self.kind != ItemKind::Dds && self.stamp.is_some())
             || self.job.as_ref().is_some_and(|j| {
                 matches!(
                     j.profile.alpha.policy,
@@ -435,6 +436,7 @@ impl PlanView {
         // Note HF1 (GY1 guard): a no-set file never waits for a type, so no question, set or count is made of it.
         // The engine keeps it waiting (a suggestion there would be recorded into `[files]`) and never writes it.
         let mut refused_inputs = Vec::new();
+        let mut ingredients = std::collections::HashMap::new();
         for job in &plan.jobs {
             let recipe = job.displayed_pack();
             let packed = recipe.is_some();
@@ -528,11 +530,15 @@ impl PlanView {
                 ..TextureItem::inert(key, job.input.clone(), name, kind, status)
             });
             if let Some(pk) = recipe {
-                for s in pk
-                    .sources
-                    .iter()
-                    .filter(|s| !helper_paths.contains(s.path.as_path()))
-                {
+                for s in &pk.sources {
+                    if s.role == engine::config::RawMap::Ingredient {
+                        if let Some(stamp) = s.stamp {
+                            ingredients.insert(s.path.as_path(), stamp);
+                        }
+                    }
+                    if helper_paths.contains(s.path.as_path()) {
+                        continue;
+                    }
                     // A failed job accounts for its first input itself. Keep a row for renaming
                     // it, behind any successful pack that reads the same file.
                     let (rows, status) = if job.pack.is_some() {
@@ -663,6 +669,18 @@ impl PlanView {
             }
         }
         let mut items = kept;
+        // A group source can be a Helper or an Image. The file cache may
+        // still hold its thumbnail from before it joined the group.
+        if !ingredients.is_empty() {
+            for item in &mut items {
+                if matches!(item.status, ItemStatus::PackedInto(_)) {
+                    if let Some(&stamp) = ingredients.get(item.input.as_path()) {
+                        item.stamp = Some(stamp);
+                        item.thumb = None;
+                    }
+                }
+            }
+        }
         items.sort_by_cached_key(|i| {
             #[cfg(feature = "test-hooks")]
             super::hot(super::Hot::SortKeys);

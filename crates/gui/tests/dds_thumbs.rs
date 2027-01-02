@@ -98,7 +98,7 @@ fn a_replan_reuses_the_cached_thumbnail() {
 }
 
 /// Polls until no tile image is being decoded.
-fn wait_thumbs(m: &mut sdc_gui::model::AppModel) {
+pub(crate) fn wait_thumbs(m: &mut sdc_gui::model::AppModel) {
     let end = Instant::now() + Duration::from_secs(30);
     while m.dds_thumbs_pending() && Instant::now() < end {
         m.poll();

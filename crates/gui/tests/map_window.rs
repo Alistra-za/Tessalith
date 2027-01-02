@@ -713,3 +713,55 @@ fn review56_kept_group_and_hand_picked_dds_preview() {
         assert!(h.query_by_label("α-mask").is_none());
     }
 }
+
+fn pack_card(group: bool, width: f32) -> (tempfile::TempDir, H) {
+    let d = tempfile::tempdir().unwrap();
+    let mut m = window(d.path(), "");
+    let slot = if group {
+        "[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='_detailp',type='detail-pack',required=true},{suffix='_n',type='normal'}]"
+    } else {
+        "[[extra]]\nsuffix='_detailp'\ntype='detail-pack'"
+    };
+    fs::write(
+        d.path().join("targets/Trial.toml"),
+        format!("schema_version=1\nname='Trial'\nbased_on='cs'\nnewest_format='bc7'\n{slot}"),
+    )
+    .unwrap();
+    fs::write(d.path().join("types/detail-pack.toml"),"schema_version=1\nname='Stone relief'\nlayout='values'\nformat='bc7'\n[r]\nkind='roughness'\nfrom='_grain'\n[b]\nkind='gloss'\nneutral=128").unwrap();
+    flat(&m.root.as_ref().unwrap().join("textures/a/wall_grain.png"));
+    m.set_target_id("Trial".parse().unwrap());
+    idle_long(&mut m);
+    let key = m
+        .sets
+        .iter()
+        .find(|s| !s.recipes.is_empty())
+        .unwrap()
+        .key
+        .clone();
+    m.select_set(&key);
+    crate::dds_thumbs::wait_thumbs(&mut m);
+    let source = m.item("textures/a/wall_grain.png").unwrap();
+    let thumb = source.thumb.as_ref().expect("ingredient thumbnail");
+    assert_eq!(thumb.rgba[..3], [128, 128, 255]);
+    (d, harness(m, width))
+}
+
+#[test]
+fn file_pack_neutral_in_set_panel() {
+    for group in [true, false] {
+        let (_d, h) = pack_card(group, 1280.);
+        h.get_by_label("B: neutral 128");
+    }
+}
+
+#[test]
+fn file_pack_ingredient_docks_on_output() {
+    for (group, width) in [(false, 1100.), (true, 1280.), (true, 1600.)] {
+        let (_d, h) = pack_card(group, width);
+        let badge = h.get_by_role_and_label(Role::Button, "wall_grain.png, fills Stone relief R");
+        assert!(badge.rect().width() <= 20. && badge.rect().height() <= 20.);
+        assert!(h
+            .query_by_label_contains("filled by wall_grain.png")
+            .is_some());
+    }
+}

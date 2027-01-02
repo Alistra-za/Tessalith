@@ -740,7 +740,7 @@ pub fn spawn_dds(
     });
 }
 
-/// Note FI1: decode the skipped DDS inputs' tile images in order, one message each.
+/// Note FI1: decode the skipped DDS and loose ingredient tile images in order, one message each.
 pub fn spawn_dds_thumbs(
     tx: Sender<WorkerMsg>,
     paths: Vec<(PathBuf, SourceStamp)>,
@@ -752,10 +752,20 @@ pub fn spawn_dds_thumbs(
                 return;
             }
             // A decoder panic fails this file only (it lands as a refused file, not read again), not the batch.
-            let thumb =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dds_thumbnail(&path)))
-                    .unwrap_or_else(|_| Err("the DDS decoder panicked".to_string()))
-                    .map(Arc::new);
+            let thumb = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("dds"))
+                {
+                    dds_thumbnail(&path)
+                } else {
+                    engine::load::load_image(&path)
+                        .map(|(img, info)| engine::session::make_thumbnail(&img, &info))
+                        .map_err(|e| e.to_string())
+                }
+            }))
+            .unwrap_or_else(|_| Err("the thumbnail decoder panicked".to_string()))
+            .map(Arc::new);
             if cancel.is_cancelled() {
                 return;
             }

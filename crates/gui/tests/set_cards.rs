@@ -580,7 +580,7 @@ fn a_folded_helper_with_two_channels_has_one_remove() {
             .filter(|d| d.helper == key)
             .map(|d| d.target)
             .collect::<Vec<_>>(),
-        [packed(0), packed(1)]
+        [packed(0), packed(1)].map(sdc_gui::model::helpers::DockTarget::Helper)
     );
     let mut h = harness(m);
     h.run();
