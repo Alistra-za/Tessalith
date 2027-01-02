@@ -286,6 +286,14 @@ impl Engine {
                 None => crate::checks::hints_for(split.suffix.as_deref(), cache.checks),
             }
         };
+        let batch_trial = ctx.registry.chain(ctx.preset).is_ok_and(|chain| {
+            chain
+                .iter()
+                .any(|p| p.rules.iter().any(|r| r.matcher.bc6h_closer.is_some()))
+        });
+        let may_compare = |info: &SourceInfo, split: &SuffixSplit| {
+            info.bit_depth >= 16 && (batch_trial || split.alias.is_some())
+        };
         let resolve_one =
             |&(set, f): &(&TextureSet, &InputFile),
              admitted: Admitted<'_>,
@@ -307,68 +315,105 @@ impl Engine {
                 // and one name split per file. A spawner miss reads the cache again (memory, then disk): another worker
                 // or session may have stored this file while it waited for admission, and the bytes admitted for it are
                 // then released without a load.
-                let (a, info) =
-                    match hit.or_else(|| source.and_then(|s| cache.file(&f.path, s, hints))) {
-                        Some(hit) => {
-                            drop(admitted);
-                            hit
+                let load = || -> Result<_, LoadError> {
+                    enter(Stage::Load);
+                    // shortcut: a type that a rule gives is not known yet, so the statistics and thumbnail of its
+                    // packed EXR (`hair_normal_flow`, Note PP) come from the un-premultiplied read; the export
+                    // reads it as stored. Load it again under other hints if such rules turn up.
+                    let (img, info, meta) = {
+                        let _span = profile::span(Timing::PlanLoad);
+                        // Only an EXR is divided by its alpha, and only a DDS has more to say than its pixels.
+                        if hints.exr_straight && f.kind != InputKind::Dds {
+                            let (img, info) = crate::load::load_image_as(&f.path, true)?;
+                            (img, info, Default::default())
+                        } else {
+                            load_image_meta(&f.path)?
                         }
+                    };
+                    cache.count_loads(1);
+                    Ok((img, info, meta))
+                };
+                let mut pixels = None;
+                let (mut a, info) =
+                    match hit.or_else(|| source.and_then(|s| cache.file(&f.path, s, hints))) {
+                        Some(hit) => hit,
                         None => {
-                            // shortcut: a type that a rule gives is not known yet, so the statistics and thumbnail of its
-                            // packed EXR (`hair_normal_flow`, Note PP) come from the un-premultiplied read; the export
-                            // reads it as stored. Load it again under other hints if such rules turn up.
-                            let (img, info, meta) = {
-                                let _span = profile::span(Timing::PlanLoad);
-                                // Only an EXR is divided by its alpha, and only a DDS has more to say than its pixels.
-                                if hints.exr_straight && f.kind != InputKind::Dds {
-                                    let (img, info) = crate::load::load_image_as(&f.path, true)?;
-                                    (img, info, Default::default())
-                                } else {
-                                    load_image_meta(&f.path)?
-                                }
-                            };
-                            cache.count_loads(1);
+                            let (img, info, meta) = load()?;
                             enter(Stage::Analyse);
                             let _span = profile::span(Timing::PlanAnalyse);
                             let mut a = analyse_with(&img, &info, hints);
                             a.dds_dxgi = meta.dds_dxgi;
                             a.dds_cube = meta.dds_cube;
                             a.exr_stored = meta.exr_stored.map(Into::into);
-                            if let Some(s) = source {
-                                cache.put_file(
-                                    &f.path,
-                                    s,
-                                    hints,
-                                    a.clone(),
-                                    info,
-                                    cache.make_thumb(&img, &info),
-                                );
-                            }
-                            drop(_span);
-                            drop(img);
-                            drop(admitted);
+                            pixels = Some(img);
                             (a, info)
                         }
                     };
-                enter(Stage::Resolve);
-                let facts = FileFacts {
-                    input: f,
-                    suffix: split.suffix.as_deref(),
-                    alias: split.alias.as_deref(),
-                    set,
-                    analysis: &a,
-                    info: &info,
+                let resolve = |a: &crate::analyse::Analysis| {
+                    enter(Stage::Resolve);
+                    let facts = FileFacts {
+                        input: f,
+                        suffix: split.suffix.as_deref(),
+                        alias: split.alias.as_deref(),
+                        set,
+                        analysis: a,
+                        info: &info,
+                    };
+                    let job = {
+                        let _span = profile::span(Timing::PlanResolve);
+                        if let Some(mode) = req.manual {
+                            super::manual::resolve(mode, &ctx, &facts)
+                        } else {
+                            let gras_diffuse =
+                                gras.contains(&crate::shader::gras_key(&f.game_path, &f.output));
+                            resolve_file_with(&ctx, &facts, gras_diffuse)
+                        }
+                    };
+                    let ask = a.trial.is_none()
+                        && may_compare(&info, &split)
+                        && crate::policy::requests_trial(&ctx, &facts, &job);
+                    (job, ask)
                 };
-                let mut job = {
-                    let _span = profile::span(Timing::PlanResolve);
-                    if let Some(mode) = req.manual {
-                        super::manual::resolve(mode, &ctx, &facts)
+                // A cached answer is conditional on the preset still asking and the
+                // resolved colour storage. The ordinary layers decide both first.
+                let previous = a.trial.take();
+                let (mut job, ask) = resolve(&a);
+                if ask {
+                    use crate::closer::{Trial, Winner};
+                    let trial = Trial::request(&job.profile, &info, a.exr_stored.is_some());
+                    a.trial = Some(if let Some(t) = trial.cached(previous) {
+                        t
+                    } else if job.hdr_source {
+                        let mut t = trial;
+                        t.winner = Winner::AboveOne;
+                        t
                     } else {
-                        let gras_diffuse =
-                            gras.contains(&crate::shader::gras_key(&f.game_path, &f.output));
-                        resolve_file_with(&ctx, &facts, gras_diffuse)
-                    }
-                };
+                        if pixels.is_none() {
+                            pixels = Some(load()?.0);
+                        }
+                        enter(Stage::Analyse);
+                        let _span = profile::span(Timing::PlanAnalyse);
+                        #[cfg(feature = "test-hooks")]
+                        cache.colour_trials.fetch_add(1, Ordering::Relaxed);
+                        trial.measure(
+                            pixels.as_ref().unwrap(),
+                            ctx.registry.base_profile(Target::Cs, job.profile.subtype),
+                        )
+                    });
+                    job = resolve(&a).0;
+                }
+                if let (Some(s), Some(img)) = (source, pixels.as_ref()) {
+                    cache.put_file(
+                        &f.path,
+                        s,
+                        hints,
+                        a.clone(),
+                        info,
+                        cache.make_thumb(img, &info),
+                    );
+                }
+                drop(pixels);
+                drop(admitted);
                 job.provenance.insert("target".into(), target_src.clone());
                 job.source = source;
                 Ok((job, a, info))
@@ -392,15 +437,20 @@ impl Engine {
                 if cancel.is_cancelled() {
                     continue;
                 }
-                // DECISIONS AV4: a cache hit loads nothing, so it is admitted at 0 without reading its header.
+                // A high-depth cache hit may need pixels after a preset or storage change.
+                // Its cached dimensions suffice for admission without opening the source.
                 let path = &item.1.path;
                 let split = split_for(*item);
                 let hints = hints_of(&ctx, item.0, item.1, &split);
                 // Taken before the read, so a change made while it is loaded is seen as a change too.
                 let source = SourceStamp::of(path);
                 let hit = source.and_then(|s| cache.file(path, s, hints));
-                let est = if hit.is_some() {
-                    0
+                let est = if let Some((a, info)) = &hit {
+                    if may_compare(info, &split) {
+                        super::budget::input_bytes(a.width, a.height)
+                    } else {
+                        0
+                    }
                 } else {
                     let _span = profile::span(Timing::PlanAdmitEstimate);
                     // shortcut: a header that cannot be read yet (a file still being written) reserves 0 bytes, and the

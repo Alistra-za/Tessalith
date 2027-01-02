@@ -1,6 +1,6 @@
 # Texture types and naming
 
-Look up file endings, types, formats, alpha and artist checks here. See [Texture packing](Texture-Packing.md) for loose maps and [Set shaders](Set-Shaders.md) for extra exports.
+See [Texture packing](Texture-Packing.md) for loose maps and [Set shaders](Set-Shaders.md) for extra exports.
 
 ## Which files Tessalith reads
 
@@ -158,16 +158,16 @@ A BC6H or RGBA16F colour map has no tag (`n/a`), so what it stores decides how b
 
 ### When to use BC6H for colour
 
-Try BC6H (`format = "bc6h_uf16"`) on smooth 16-bit skin, cloth or clay. It's the size of BC7. [`cs-max`](Presets-and-Targets.md#built-in-presets) picks it for eligible 16-bit colour. <!-- D:NC4 -->
+BC6H and BC7 take the same space. [`cs-max`](Presets-and-Targets.md#built-in-presets) samples the source before resizing or remapping channels. It picks the smaller RGB error in sRGB, BC7 on a tie and BC6H for float highlights above 1. A format you pick by hand wins. <!-- D:NC4,XJ1 -->
 
-**Requirements for colour maps** (except cubemaps, which refuse BC6H)
+**Requirements** (colour maps except cubemaps)
 
 - Community Shaders (`cs`). Vanilla's `CFG-UNAVAILABLE` block is final.
-- Float input, or 16 bits per channel or more without varying alpha. Alpha near 255 throughout or 255 with [isolated specks](#types-what-each-file-becomes) counts as opaque. BC6H drops specks. With specks, `cs-max` keeps BC7 on `_s`, `_f` and landscape diffuse. <!-- D:NC2,NC14 -->
+- Float input, or 16 bits per channel or more without varying alpha. Alpha near 255 throughout or 255 with [isolated specks](#types-what-each-file-becomes) counts as opaque. BC6H drops specks. `cs-max` compares `_s`, `_f` and landscape diffuse only with no alpha or solid 255. <!-- D:NC2,NC14 -->
 
-Failing the second test disables BC6H in the picker and blocks export unless you use `--allow FMT-BC6H-SOURCE`.
+Otherwise the picker disables BC6H. To override the source check use `--allow FMT-BC6H-SOURCE`.
 
-**When it helps.** Smooth 16-bit PBR albedo gains much like non-PBR colour. PBR skin bakes at Default scored 57.3 dB with BC7 and 64.9 with BC6H. On 15 non-PBR skin bakes (sRGB, values up to 1), BC7 scored 56.9 dB RGB and 59.1 dB luma, BC6H 63.4 and 66.5.
+**When it helps.** Smooth 16-bit PBR albedo gains like non-PBR colour. At Default, PBR skin scored 57.3 dB with BC7 and 64.9 with BC6H. On 15 non-PBR skin bakes (sRGB, values up to 1), BC7 scored 56.9 dB RGB and 59.1 dB luma, BC6H 63.4 and 66.5.
 
 **Compare both on detailed maps.** BC6H won on 20 of 44 pieces from 11 armour maps at Max. On 100 blurred photos it won 54, tied 1 and lost 45.
 

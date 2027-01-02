@@ -29,6 +29,9 @@ pub struct AlphaHistogram {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Analysis {
+    // A lazy preset fact, stored separately in the cache header, never part of the public analysis report.
+    #[serde(skip)]
+    pub(crate) trial: Option<crate::closer::Trial>,
     pub width: u32,
     pub height: u32,
     pub is_pot: bool,
@@ -364,6 +367,7 @@ pub fn analyse_with(img: &Rgba32F, info: &SourceInfo, hints: AnalyseHints) -> An
     };
     Analysis {
         width: img.width,
+        trial: None,
         height: img.height,
         is_pot: img.width.is_power_of_two() && img.height.is_power_of_two(),
         channels: ch,

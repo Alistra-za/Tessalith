@@ -263,6 +263,22 @@ pub fn rule_matches(
     st: Option<Subtype>,
     alpha: Option<AlphaContent>,
 ) -> bool {
+    source_matches(m, f, st, alpha)
+        && m.bc6h_closer.is_none_or(|want| {
+            alpha.is_some()
+                && f.analysis.trial.is_some_and(|t| {
+                    st.is_some_and(|s| t.applies(s))
+                        && want == (t.winner != crate::closer::Winner::Bc7)
+                })
+        })
+}
+
+fn source_matches(
+    m: &RuleMatch,
+    f: &FileFacts,
+    st: Option<Subtype>,
+    alpha: Option<AlphaContent>,
+) -> bool {
     // --ignore-suffixes supplies no physical or game path. Even a catch-all glob can't match.
     if f.input.game_path.is_empty()
         && f.input.path.as_os_str().is_empty()
@@ -285,6 +301,42 @@ pub fn rule_matches(
         && m.min_bit_depth
             .is_none_or(|d| alpha.is_some() && f.info.bit_depth >= d)
         && (m.subtypes.is_empty() || st.is_some_and(|s| m.subtypes.contains(&s.text_key())))
+}
+
+/// Only a matching preset rule may pay for a trial. A later format chosen by hand wins either way.
+pub(crate) fn requests_trial(ctx: &ResolveCtx, f: &FileFacts, job: &ResolvedJob) -> bool {
+    let st = job.profile.subtype;
+    if !st.is_pbr_color() && !crate::ops::encoded_colour(st)
+        || !(job.format_from_preset
+            || matches!(
+                job.provenance.get("format"),
+                Some(Provenance::Builtin | Provenance::AnalysisFact(_))
+            ))
+    {
+        return false;
+    }
+    // Match the effective alpha used by the rules (O1, HR1). source_alpha
+    // always uses the original statistics, including for a manual removal.
+    let alpha = if st.alpha_from_mesh()
+        && f.analysis.alpha == AlphaContent::Varying
+        && job.profile.alpha.policy == AlphaPolicy::Remove
+        && matches!(
+            job.provenance.get("alpha.policy"),
+            Some(Provenance::User | Provenance::ProjectFile | Provenance::MeshAlpha)
+        ) {
+        AlphaContent::None
+    } else {
+        f.analysis.alpha
+    };
+    preset_chain(ctx, f).is_ok_and(|chain| {
+        chain.iter().any(|p| {
+            p.rules.iter().any(|r| {
+                r.matcher.bc6h_closer.is_some()
+                    && r.subtype.is_none_or(|s| s == st)
+                    && source_matches(&r.matcher, f, Some(st), Some(alpha))
+            })
+        })
+    })
 }
 
 /// Rule sources in precedence order: the file's preset chain (base first; `preset_chain`), user config,
@@ -1521,6 +1573,31 @@ fn layered_profile_with(
     });
     let mut profile = finish_profile(doc, ctx.target, st)?;
     profile.category = st.category();
+    // A manual HDR format still needs the paired tag of the eligible preset
+    // rule even though the explicit pick skips the comparison (NC9, XJ2).
+    if profile.format.is_hdr()
+        && !sources.preset.format
+        && !field_explicit(ctx, &prov, TAG_KEY)
+        && !placeholder
+    {
+        for preset in &chain {
+            for (i, rule) in preset.rules.iter().enumerate() {
+                if rule.matcher.bc6h_closer == Some(true)
+                    && rule.subtype.is_none_or(|s| s == st)
+                    && rule.overrides.pointer(TAG_AT).and_then(Value::as_str) == Some("n/a")
+                    && is_hdr_format(rule.overrides.get("format"))
+                    && source_matches(&rule.matcher, f, Some(st), rule_alpha)
+                {
+                    profile.color.tag = ColorTag::NotApplicable;
+                    sources.preset.tag = true;
+                    prov.insert(
+                        TAG_KEY.into(),
+                        Provenance::Rule(format!("{}#{}", preset.id, rule.at.unwrap_or(i))),
+                    );
+                }
+            }
+        }
+    }
     // Note PP: alpha is flow Y, so un-premultiplying an EXR would divide both vectors by it. `sdc-base` sets the field, so
     // only a layer above it can have cleared it. First, because the checks below read how the source loads.
     if st.info().requires_straight_exr() && !profile.alpha.exr_straight {
@@ -1579,6 +1656,25 @@ fn layered_profile_with(
         profile.encoder.perceptual = false;
     }
     float_source_is_linear(ctx, &mut profile, &mut prov, f);
+    if let Some(t) = f.analysis.trial.filter(|t| t.applies(st)) {
+        let winner = if t.winner == crate::closer::Winner::Bc7 {
+            Format::Bc7
+        } else {
+            Format::Bc6hUf16
+        };
+        if profile.format == winner
+            && (sources.preset.format
+                || matches!(
+                    prov.get("format"),
+                    Some(Provenance::Builtin | Provenance::AnalysisFact(_))
+                ))
+        {
+            prov.insert(
+                "format.choice".into(),
+                Provenance::AnalysisFact(t.winner.reason().into()),
+            );
+        }
+    }
     // Spec §3.2, §5.4: a stated OpenGL convention is flipped to DirectX in Preprocess (Task 28 reads flip_green). An
     // explicit `flip_green` wins; `resolve_decided` reports a contradiction as CFG-GREEN-CONFLICT (carried fix 4).
     let flip_green_forced = field_explicit(ctx, &prov, "channels.flip_green");

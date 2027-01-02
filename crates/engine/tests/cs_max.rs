@@ -314,15 +314,23 @@ overrides = { encoder = { bc1_search = "fast" } }
 #[test]
 fn max_gives_16_bit_colour_without_alpha_bc6h() {
     let d = tempfile::tempdir().unwrap();
-    put(d.path(), "a/wall.png", rgb16(16));
-    put(d.path(), "a/glass.png", rgba16(16, |_, _| 65535));
+    put(d.path(), "a/wall.png", trial_image(false));
+    put(
+        d.path(),
+        "a/glass.png",
+        DynamicImage::ImageRgba16(trial_image(false).into_rgba16()),
+    );
     put(d.path(), "a/plain.png", rgb8(16));
-    put(d.path(), "pbr/rock.png", rgb16(16));
+    put(d.path(), "pbr/rock.png", trial_image(false));
     put(d.path(), "pbr/rock_rmaos.png", rgb8(16));
-    put(d.path(), "pbr/rock_g.png", rgb16(16));
-    put(d.path(), "pbr/rock_s.png", rgb16(16));
-    put(d.path(), "pbr/rock_f.png", rgba16(16, |_, _| 65535));
-    put(d.path(), "landscape/dirt.png", rgb16(16));
+    put(d.path(), "pbr/rock_g.png", trial_image(false));
+    put(d.path(), "pbr/rock_s.png", trial_image(false));
+    put(
+        d.path(),
+        "pbr/rock_f.png",
+        DynamicImage::ImageRgba16(trial_image(false).into_rgba16()),
+    );
+    put(d.path(), "landscape/dirt.png", trial_image(false));
     let max = plan(d.path(), Some("cs-max"), &[]);
     for (name, st) in [
         ("wall.png", Subtype::Diffuse),
@@ -471,7 +479,7 @@ fn max_uses_kaiser_where_it_is_allowed() {
     let d = tempfile::tempdir().unwrap();
     put(d.path(), "pbr/rock.png", rgb8(64));
     put(d.path(), "pbr/rock_rmaos.png", rgb8(64));
-    put(d.path(), "pbr/deep.png", rgb16(64));
+    put(d.path(), "pbr/deep.png", trial_image(false));
     put(d.path(), "pbr/deep_rmaos.png", rgb8(64));
     put(d.path(), "pbr/veil.png", rgba8(64, 128));
     put(d.path(), "pbr/veil_rmaos.png", rgb8(64));
@@ -786,7 +794,11 @@ fn an_in_range_encoded_colour_bc6h_takes_the_value_level() {
     const SIZE: u32 = 64;
     let d = tempfile::tempdir().unwrap();
     put(d.path(), "a/wall.png", rgb16(SIZE));
-    let p = plan(d.path(), Some("cs-max"), &[]);
+    let p = plan(
+        d.path(),
+        Some("cs-max"),
+        &["format=bc6h_uf16", "color.tag=n/a"],
+    );
     let j = job(&p, "wall.png").clone();
     assert_eq!(
         (j.profile.format, j.profile.encoder.effort),
@@ -901,7 +913,7 @@ fn max_is_an_opt_in_cs_preset() {
     );
     assert_eq!(
         p.description,
-        "CS – Max: BC6H for 16-bit colour without alpha, Kaiser mips where allowed, every encoder search at its maximum."
+        "CS – Max: compare BC7 and BC6H for 16-bit colour, Kaiser mips where allowed, every encoder search at its maximum."
     );
     r.check_preset("cs-max").unwrap();
     assert_eq!(
@@ -915,9 +927,9 @@ fn max_is_an_opt_in_cs_preset() {
 #[test]
 fn a_users_format_replaces_the_rules_tag_too() {
     let d = tempfile::tempdir().unwrap();
-    put(d.path(), "pbr/x.png", rgb16(16));
-    put(d.path(), "pbr/x_g.png", rgb16(16));
-    put(d.path(), "a/wall.png", rgb16(16));
+    put(d.path(), "pbr/x.png", trial_image(false));
+    put(d.path(), "pbr/x_g.png", trial_image(false));
+    put(d.path(), "a/wall.png", trial_image(false));
     let set = |preset, sets: &[&str], name| {
         let p = plan(d.path(), Some(preset), sets);
         let j = job(&p, name);
@@ -951,7 +963,7 @@ fn a_users_format_replaces_the_rules_tag_too() {
 #[test]
 fn the_rules_tag_goes_only_with_its_hdr_format() {
     let d = tempfile::tempdir().unwrap();
-    put(d.path(), "a/wall.png", rgb16(16));
+    put(d.path(), "a/wall.png", trial_image(false));
     let set = |preset, sets: &[&str]| {
         let p = plan(d.path(), Some(preset), sets);
         let j = job(&p, "wall.png");
@@ -1009,4 +1021,173 @@ overrides = { format = "bc7", color = { tag = "srgb" } }
     run(p);
     let f = engine::dds::read_dds(&std::fs::read(out).unwrap()).unwrap();
     assert_eq!(f.format, engine::dds::DdsPixelFormat::Bc7 { srgb: true });
+}
+
+#[path = "common/closer.rs"]
+mod closer;
+use closer::trial_image;
+
+#[test]
+fn closer_colour_survives_the_cache_and_changes_with_the_file() {
+    use engine::session::Session;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let disk = root.join("cache");
+    let rep = Reporter::new(Arc::new(NullSink), "closer");
+    let c = CancelToken::default();
+    let session = || {
+        Session::new()
+            .unwrap()
+            .with_disk_cache(disk.clone(), 10_000_000)
+    };
+    let plan = |s: &Session| {
+        s.plan(request(root, Some("cs-max"), &[]), &rep, &c)
+            .unwrap()
+    };
+    put(root, "pbr/rock.png", trial_image(true));
+    put(root, "a/skin.png", trial_image(false));
+    let s = session();
+    let p = plan(&s);
+    assert_eq!(job(&p, "rock.png").profile.format, Format::Bc7);
+    assert_eq!(trials(&s), 2);
+    assert_eq!(job(&p, "skin.png").profile.format, Format::Bc6hUf16);
+    assert_eq!(s.run(p, &rep, &c).unwrap().converted, 2);
+    let s = session();
+    let unchanged = s.run(plan(&s), &rep, &c).unwrap();
+    assert_eq!(unchanged.up_to_date, 2);
+    assert_eq!(s.cache().loads(), 0);
+    assert_eq!(trials(&s), 0);
+    put(root, "pbr/rock.png", trial_image(false));
+    let p = plan(&s);
+    assert_eq!(job(&p, "rock.png").profile.format, Format::Bc6hUf16);
+    let edited = s.run(p, &rep, &c).unwrap();
+    assert_eq!((edited.converted, edited.up_to_date), (1, 1));
+}
+
+fn trials(s: &engine::session::Session) -> u64 {
+    s.cache()
+        .colour_trials
+        .load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[test]
+fn closer_only_for_an_eligible_preset_rule() {
+    use engine::session::Session;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    put(root, "a/skin.png", trial_image(false));
+    put(root, "a/small.png", rgb8(32));
+    put(root, "a/glass.png", rgba16(32, ramp16(32)));
+    put(root, "pbr/bright_g.exr", rgb32f(16, 2.0));
+    let rep = Reporter::new(Arc::new(NullSink), "closer");
+    let c = CancelToken::default();
+    let s = Session::new().unwrap();
+    for preset in engine::presets::PresetRegistry::builtin()
+        .unwrap()
+        .selectable()
+    {
+        if preset.id == "cs-max" {
+            continue;
+        }
+        let mut req = request(root, Some(&preset.id), &[]);
+        req.target = Some(preset.target.unwrap_or(Target::Cs).into());
+        let _ = s.plan(req, &rep, &c).unwrap();
+        assert_eq!(trials(&s), 0, "{}", preset.id);
+    }
+    for fmt in ["bc7", "bc6h_uf16"] {
+        let p = s
+            .plan(
+                request(
+                    root,
+                    Some("cs-max"),
+                    &[&format!("file:**/skin.png.format={fmt}")],
+                ),
+                &rep,
+                &c,
+            )
+            .unwrap();
+        assert_eq!(job(&p, "skin.png").profile.format.id(), fmt);
+        assert_eq!(job(&p, "bright_g.exr").profile.format, Format::Bc6hUf16);
+        assert_eq!(trials(&s), 0);
+    }
+    let req = || request(root, Some("cs-max"), &[]);
+    let p = s.plan(req(), &rep, &c).unwrap();
+    assert_eq!(job(&p, "small.png").profile.format, Format::Bc7);
+    assert_eq!(job(&p, "glass.png").profile.format, Format::Bc7);
+    assert_eq!(trials(&s), 1);
+    let _ = s.plan(req(), &rep, &c).unwrap();
+    assert_eq!(trials(&s), 1);
+}
+
+#[test]
+fn closer_is_opt_in_and_only_a_changed_profile_is_rewritten() {
+    use engine::session::Session;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    put(root, "a/detail.png", trial_image(true));
+    put(root, "a/smooth.png", trial_image(false));
+    let old = include_str!("../../../presets/cs-max.toml")
+        .replace("bc6h_closer = true, ", "")
+        .replace("id = \"cs-max\"", "id = \"earlier\"");
+    let path = root.join("earlier.toml");
+    std::fs::write(&path, old).unwrap();
+    let s = Session::new().unwrap();
+    let rep = Reporter::new(Arc::new(NullSink), "closer");
+    let c = CancelToken::default();
+    let run = |id| {
+        let mut req = request(root, Some(id), &[]);
+        req.preset_files.push(path.clone());
+        let p = s.plan(req, &rep, &c).unwrap();
+        let result = s.run(p, &rep, &c).unwrap();
+        (result.converted, result.up_to_date)
+    };
+    assert_eq!(run("earlier"), (2, 0));
+    assert_eq!(trials(&s), 0);
+    assert_eq!(run("cs-max"), (1, 1));
+    assert_eq!(trials(&s), 2);
+    assert_eq!(run("cs-max"), (0, 2));
+    assert_eq!(trials(&s), 2);
+    assert_eq!(run("earlier"), (1, 1));
+    assert_eq!(trials(&s), 2);
+}
+
+#[test]
+fn closer_respects_a_path_condition_a_tie_and_a_storage_change() {
+    use engine::session::Session;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    put(
+        root,
+        "a/black.png",
+        DynamicImage::ImageRgb16(ImageBuffer::from_pixel(7, 5, Rgb([0; 3]))),
+    );
+    put(root, "a/other.png", trial_image(false));
+    let path = root.join("probe.toml");
+    std::fs::write(
+        &path,
+        r#"
+schema_version=1
+id="probe"
+version="1"
+base="cs-quality"
+[[rules]]
+match={glob="**/black.png",bc6h_closer=false}
+overrides={encoder={effort="fast"}}
+"#,
+    )
+    .unwrap();
+    let s = Session::new().unwrap();
+    let rep = Reporter::new(Arc::new(NullSink), "closer");
+    let c = CancelToken::default();
+    let run = |sets: &[&str]| {
+        let mut req = request(root, Some("probe"), sets);
+        req.preset_files.push(path.clone());
+        s.plan(req, &rep, &c).unwrap()
+    };
+    let p = run(&[]);
+    assert_eq!(job(&p, "black.png").profile.encoder.effort, Effort::Fast);
+    assert_eq!(job(&p, "other.png").profile.encoder.effort, Effort::Default);
+    assert_eq!(trials(&s), 1);
+    let _ = run(&["subtype=pbr_albedo"]);
+    assert_eq!(trials(&s), 2);
 }

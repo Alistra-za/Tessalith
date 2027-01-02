@@ -332,8 +332,10 @@ pub struct Branch {
     pub weighting_inherited: Option<Profile>,
     /// [`Row::bc5_default`] for `profile`.
     pub bc5_default: bool,
-    /// A rule on alpha content, the source's own alpha or its bit depth may also apply; it is left out of `profile`.
+    /// A rule on source properties may also apply and is left out of the branch profile.
     pub by_alpha: bool,
+    /// The branch leaves a BC6H comparison to the individual source.
+    pub compares_colour: bool,
     /// [`Row::filter_fallback`] for `profile`.
     pub filter_fallback: Option<FilterFallback>,
     /// The fields the branch sets (a format and its tag count once).
@@ -472,7 +474,10 @@ impl BranchFacts<'_> {
                     .is_some_and(|a| g.to_lowercase() == remap_glob(a))
             })
             && m.set_has.is_none();
-        let on_source = m.alpha.is_some() || m.source_alpha.is_some() || m.min_bit_depth.is_some();
+        let on_source = m.alpha.is_some()
+            || m.source_alpha.is_some()
+            || m.min_bit_depth.is_some()
+            || m.bc6h_closer.is_some();
         match (known, on_source) {
             (true, true) => None,
             (k, _) => Some(k),
@@ -1657,6 +1662,10 @@ impl PresetsModel {
                         };
                         let with_own = layered(&[], &[]);
                         let by_alpha = with_own.as_ref().is_ok_and(|(_, a, _)| *a);
+                        let compares_colour = by_alpha
+                            && rules.iter().any(|r| {
+                                r.matcher.bc6h_closer.is_some() && facts.applies(r).is_none()
+                            });
                         let tag_rule = with_own
                             .as_ref()
                             .ok()
@@ -1718,6 +1727,7 @@ impl PresetsModel {
                             weighting_inherited,
                             by_alpha,
                             bc5_default,
+                            compares_colour,
                             filter_fallback,
                             suffix,
                             alias,

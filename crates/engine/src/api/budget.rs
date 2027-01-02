@@ -195,7 +195,7 @@ pub(super) fn input_dims(path: &Path) -> Option<(u32, u32)> {
 }
 
 /// [`estimated_bytes`] of a `w`×`h` input.
-fn input_bytes(w: u32, h: u32) -> u64 {
+pub(super) fn input_bytes(w: u32, h: u32) -> u64 {
     u64::from(w) * u64::from(h) * 16 * 134 / 100 * 3
 }
 

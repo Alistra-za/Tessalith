@@ -18,6 +18,7 @@
 - Add `[[group]]` to a custom target to tell Tessalith which maps go together and what each file ending means for that set.
 - Define your own map types in `types\`. Use a ready-made texture or let Tessalith pack loose images into one DDS.
 - Add `[[extra]]` to a custom target to export an optional map beside a built-in shader. Your mod tells the game how to use it.
+- `cs-max` compares BC7 and BC6H on part of each eligible 16-bit colour map. Check the format in the window before exporting or pick one yourself.
 
 ## 3.8.0
 

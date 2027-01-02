@@ -155,6 +155,10 @@ pub struct RuleMatch {
     /// assembled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_bit_depth: Option<u8>,
+    /// A preset can compare BC6H and BC7 on a sample of a 16-bit or deeper colour source.
+    /// True selects BC6H for lower RGB error in sRGB or values above 1. A tie selects BC7.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bc6h_closer: Option<bool>,
     /// M6 Track D (DECISIONS Note T2): the sub-type being resolved is one of these; empty = any. Matched only when the
     /// profile is layered, so a rule that names sub-types here never decides a sub-type.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

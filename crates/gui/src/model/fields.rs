@@ -1404,11 +1404,18 @@ pub(crate) fn views_of(
                     .cloned()
                     .unwrap_or_else(|| unset_default(field))
             };
-            let provenance = job
+            let mut provenance = job
                 .provenance
                 .get(field)
                 .map(ToString::to_string)
                 .unwrap_or_else(|| "builtin".into());
+            if field == "format" {
+                if let Some(Provenance::AnalysisFact(reason)) = job.provenance.get("format.choice")
+                {
+                    provenance.push_str(" — ");
+                    provenance.push_str(reason);
+                }
+            }
             // The set's shader decided it: change the shader, not the row.
             let lock = flow_lock(job, field)
                 // Note SG: a default BC5 gives way to Keep, so it locks nothing.

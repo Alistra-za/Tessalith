@@ -166,7 +166,7 @@ Use a unique ending outside the built-in ones. Extras are optional and apply onl
 | `cs-quality` | `cs` | The default. Community Shaders including TruePBR; BC6H for HDR emissive. Adds nothing to the base defaults. |
 | `cs-compact` | `cs` | Smaller files: BC1 for opaque colour maps at full size, other maps at half size, BC4/BC5 search radius `fast`. |
 | `cs-standard` | `cs` | Between `cs-quality` and `cs-compact`. An opaque PBR albedo is perceptual BC1; opaque means what it means in `cs-compact` (no alpha, alpha at or near 255, or varying alpha that its meshes, or a file-level `alpha.policy = "remove"`, drop). An `_rmaos` with no alpha channel, or alpha 255 on every texel, is channel-weighted BC1; any other `_rmaos` stays BC7 and keeps its alpha as specular. `_rmaos`, `_s`, `_f` and `_cnr` shrink to half the albedo's size, but not below 512 on the larger side, and a smaller map is never enlarged. Every other map is as in `cs-quality`. <!-- D:NC8 --> |
-| `cs-max` | `cs` | The highest [encoder searches](Project-Config-Fields.md#encoder). A colour map from a 16-bit or float source with no alpha (no alpha channel, or alpha at or near 255) is BC6H. `_s`, `_f` and a landscape diffuse keep their alpha as data, so they go BC6H only with no alpha channel or alpha 255 on every texel. Cubemaps and 8-bit maps keep the format `cs-quality` gives them. Mips use Kaiser wherever a map allows it, alpha-tested and blended colour included, box elsewhere, and tent on a BC6H map whose float source goes above 1.0. <!-- D:NC9 --> |
+| `cs-max` | `cs` | The highest [encoder searches](Project-Config-Fields.md#encoder). On 16-bit and float colour, compares BC7 with BC6H on a sample and keeps the closer one. [Which maps qualify](Texture-Types.md#when-to-use-bc6h-for-colour). Cubemaps and 8-bit maps keep their `cs-quality` formats. Kaiser mips where allowed, including cutouts and blends, box elsewhere, tent for BC6H above 1. <!-- D:NC9,XJ1 --> |
 | `vanilla-quality` | `vanilla` | Bethesda shaders. No `_SRGB`, no BC6H. `diffuse` and `glow` use perceptual encoding in BC1, BC3 and BC7. <!-- D:FM43 --> |
 | `vanilla-compact` | `vanilla` | The vanilla version of `cs-compact`, with perceptual BC1. |
 | `fast-preview` | none (uses the batch target) | Fast on all three [encoder settings](Project-Config-Fields.md#encoder), with PSNR validation on the smallest mip only. <!-- D:HY17 --> |
@@ -266,6 +266,8 @@ Notice: blended and hair textures keep cs-max's Kaiser.
 | `[suffix_aliases]` | no | Extra file-name suffixes, as `alias = "canonical suffix"`. |
 
 The tables take the same fields as `sdc.toml` ([fields](Project-Config-Fields.md#fields)); inheritance and rule order follow [How settings layer](Project-Config.md#how-settings-layer).
+
+In a preset rule, add `bc6h_closer = true` to `match` to apply the rule only when BC6H wins. Use `false` for BC7. The comparison runs only for 16-bit or deeper colour that meets the other conditions. Keep your `source_alpha` check because BC6H drops alpha. <!-- D:XJ2 -->
 
 ### Suffix aliases
 

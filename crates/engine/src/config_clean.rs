@@ -1031,13 +1031,14 @@ const PRESET_KEYS: [&str; 12] = [
     "suffix_aliases",
 ];
 const RULE_KEYS: [&str; 3] = ["match", "subtype", "overrides"];
-const MATCH_KEYS: [&str; 7] = [
+const MATCH_KEYS: [&str; 8] = [
     "glob",
     "suffix",
     "set_has",
     "alpha",
     "source_alpha",
     "min_bit_depth",
+    "bc6h_closer",
     "subtypes",
 ];
 const EXPORT_KEYS: [&str; 4] = ["also", "skip", "names", "legacy"];

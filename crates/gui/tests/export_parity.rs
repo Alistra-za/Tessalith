@@ -242,6 +242,77 @@ fn installed_loose(extra: bool) {
     assert!(std::fs::read(window.output_root().join(out)).unwrap() == expected);
 }
 
+#[path = "../../engine/tests/common/closer.rs"]
+mod closer;
+
+#[test]
+fn closer_colour_in_status_and_window() {
+    use engine::config::{Format, Target};
+    use sdc_gui::model::fields::field_view;
+    let d = tempfile::tempdir().unwrap();
+    let p = Pair {
+        at: long(d.path()),
+        _d: d,
+        name: "Compare".into(),
+    };
+    for side in ["w", "h"] {
+        let root = p.root(side);
+        std::fs::create_dir_all(root.join("textures/pbr")).unwrap();
+        std::fs::create_dir_all(root.join("textures/a")).unwrap();
+        std::fs::write(root.join("sdc.toml"), "preset='cs-max'\n").unwrap();
+        closer::trial_image(false)
+            .save(root.join("textures/a/skin.png"))
+            .unwrap();
+    }
+    let names = ["textures/a/skin.png", "textures/pbr/rock.png"];
+    for round in 0..3 {
+        if round != 1 {
+            for side in ["w", "h"] {
+                closer::trial_image(round == 0)
+                    .save(p.root(side).join(names[1]))
+                    .unwrap();
+            }
+        }
+        let mut m = window(&p.root("w"));
+        let (code, out, err) = ended(
+            sdc(&p.root("h"), &p.at.join("app"), &["status", ".", "--json"])
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(code, 0, "{out} {err}");
+        let status: Value = serde_json::from_str(&out).unwrap();
+        for key in names {
+            let expected = if key == names[1] && round < 2 {
+                Format::Bc7
+            } else {
+                Format::Bc6hUf16
+            };
+            let job = m.item(key).unwrap().job.as_ref().unwrap();
+            assert_eq!(job.profile.format, expected);
+            let view = field_view(Target::Cs, job, "format").unwrap();
+            assert!(
+                view.provenance.contains("source sample"),
+                "{}",
+                view.provenance
+            );
+            let file = status["sets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .flat_map(|s| s["textures"].as_array().unwrap())
+                .find(|f| f["key"] == key)
+                .unwrap();
+            assert_eq!(file["format"], expected.id());
+        }
+        support::choose_export(&mut m, p.out("w"));
+        assert_eq!(press(&mut m), 0);
+        let r = p.export(&["-o", "out"]);
+        assert_eq!(r.exit_code, 0, "{r:?}");
+        p.same();
+        assert_eq!(records(&p.out("w")).len(), if round == 2 { 3 } else { 2 });
+    }
+}
+
 fn local_programs(at: &Path) -> PathBuf {
     let bin = at.join("bin");
     std::fs::create_dir_all(bin.join("targets")).unwrap();

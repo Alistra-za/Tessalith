@@ -116,6 +116,8 @@ pub struct AnalysisCache {
     files: Mutex<HashMap<PathBuf, FileEntry>>,
     packs: Mutex<HashMap<String, PackEntry>>,
     loads: AtomicU64,
+    #[cfg(feature = "test-hooks")]
+    pub colour_trials: AtomicU64,
 }
 
 /// The key of a packed image: everything that shapes it, including each source's stamp. `None` when the job cannot
