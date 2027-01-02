@@ -295,11 +295,16 @@ pub(crate) fn waiting_images(
         if let Some(group) = ctx.files.group(&set.key) {
             for &i in &set.members {
                 let f = &files[i];
-                if group.slot(f).is_none()
-                    && f.kind.is_image()
-                    && !typed.contains(&i)
-                    && (matches!(hand[i], Some(crate::helper::HelperRole::Raw(_)))
-                        || pack::plan::raw_role(f).is_some())
+                if ctx
+                    .files
+                    .groups
+                    .as_ref()
+                    .is_some_and(|g| g.ingredients.contains_key(&i))
+                    || group.slot(f).is_none()
+                        && f.kind.is_image()
+                        && !typed.contains(&i)
+                        && (matches!(hand[i], Some(crate::helper::HelperRole::Raw(_)))
+                            || pack::plan::raw_role(f).is_some())
                 {
                     waits.insert(f.path.clone());
                 }

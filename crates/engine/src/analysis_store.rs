@@ -48,6 +48,8 @@ struct Head {
     info: SourceInfo,
     #[serde(default)]
     non_gray: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ignored_alpha: Vec<PathBuf>,
     /// Width and height of the thumbnail after the header line (its BC7 blocks, as `pack_thumb` leaves them).
     thumb: Option<(u32, u32)>,
     /// Checksum of the thumbnail's size and block bytes (`thumb_crc`): raw blocks have no zlib checksum, and a size
@@ -274,6 +276,7 @@ impl AnalysisStore {
             analysis: analysis.clone(),
             info,
             non_gray: Vec::new(),
+            ignored_alpha: Vec::new(),
             thumb: thumb.map(|t| (t.width, t.height)),
             thumb_crc: 0,
         };
@@ -285,6 +288,7 @@ impl AnalysisStore {
             analysis: h.analysis,
             info: h.info,
             non_gray: h.non_gray,
+            ignored_alpha: h.ignored_alpha,
             thumb,
             hints,
         })
@@ -295,6 +299,7 @@ impl AnalysisStore {
             analysis: e.analysis.clone(),
             info: e.info,
             non_gray: e.non_gray.clone(),
+            ignored_alpha: e.ignored_alpha.clone(),
             thumb: e.thumb.as_ref().map(|t| (t.width, t.height)),
             thumb_crc: 0,
         };
@@ -925,6 +930,7 @@ mod tests {
             analysis: a,
             info,
             non_gray: Vec::new(),
+            ignored_alpha: Vec::new(),
             thumb: Some((u32::MAX, u32::MAX)),
             thumb_crc: 0,
         };

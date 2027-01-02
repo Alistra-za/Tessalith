@@ -1059,7 +1059,8 @@
         "rmaos",
         "fuzzweight",
         "subsurfaceweight",
-        "hairflow"
+        "hairflow",
+        "ingredient"
       ],
       "type": "string"
     },

@@ -867,6 +867,7 @@ mod tests {
             let mut j = png_job(d.path(), "m.png", (1024, 1024), st);
             j.profile.mips.levels = levels;
             j.bake = bakes.then(|| crate::bake::BakeJob {
+                loose_canvas: None,
                 normal: d.path().join("missing_n.png"),
                 normal_profile: j.profile.clone(),
                 fill: None,

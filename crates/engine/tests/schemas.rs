@@ -73,8 +73,6 @@ fn effort_fields_use_flat_canonical_enums() {
 const UNIT_ENUMS_AS_ONE_OF: &[(&str, &str)] = &[
     // `Need`: its variants carry `///` docs, so the schema is `oneOf` instead of an `enum` list.
     ("event.schema.json", "$defs/Need"),
-    // `RecipeKind`: same.
-    ("event.schema.json", "$defs/RecipeKind"),
     // `RecipeStatus`: same.
     ("event.schema.json", "$defs/RecipeStatus"),
     // `SkipKind`: only some variants carry `///` docs, so the undocumented one is an `enum` member.

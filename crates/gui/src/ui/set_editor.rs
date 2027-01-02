@@ -2903,6 +2903,7 @@ fn source_picker(
 fn names_width(ui: &egui::Ui, rows: &[FillRow]) -> f32 {
     rows.iter()
         .map(|r| match r {
+            FillRow::ReadOnly(_) => 0.0,
             FillRow::FromFile { role, .. } | FillRow::Value { role, .. } => {
                 role_label(ui, *role).width
             }
@@ -2987,6 +2988,9 @@ fn fill_controls(
     };
     for row in rows {
         match row {
+            FillRow::ReadOnly(text) => {
+                ui.add(egui::Label::new(text).truncate());
+            }
             FillRow::FromFile {
                 role,
                 file,

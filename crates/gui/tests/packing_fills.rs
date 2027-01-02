@@ -140,6 +140,7 @@ fn roles(m: &AppModel, key: &str) -> Vec<RawMap> {
     fill_rows(m, key)
         .into_iter()
         .map(|r| match r {
+            FillRow::ReadOnly(row) => panic!("unexpected group channel {row}"),
             FillRow::FromFile { role, .. } | FillRow::Value { role, .. } => role,
         })
         .collect()

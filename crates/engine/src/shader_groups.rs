@@ -16,6 +16,15 @@ use std::sync::Arc;
 pub(crate) struct Groups {
     by_key: HashMap<String, Selection>,
     pub(crate) duplicates: BTreeSet<usize>,
+    // Includes the loose members of slots that already have a ready-made
+    // file. Only a member used by no recipe gets a separate skip.
+    pub(crate) ingredients: BTreeMap<usize, Ingredient>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Ingredient {
+    Unused,
+    Packed,
 }
 
 #[derive(Debug, PartialEq)]
@@ -24,6 +33,8 @@ pub(crate) struct Selection {
     pub(crate) warnings: Vec<Warning>,
     pub(crate) group: Arc<Group>,
     slots: Arc<HashMap<PathBuf, usize>>,
+    pub(crate) loose: BTreeMap<&'static str, usize>,
+    pub(crate) recipes: Vec<usize>,
 }
 
 impl Selection {
@@ -40,7 +51,13 @@ impl FileScopes {
 
 type Offers = BTreeMap<String, BTreeMap<usize, Vec<usize>>>;
 pub(crate) type Picks = Arc<BTreeMap<String, usize>>;
-type Matches = BTreeMap<usize, usize>;
+pub(crate) type Matches = BTreeMap<usize, Ending>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Ending {
+    Slot(usize),
+    From(&'static str),
+}
 
 #[derive(Default)]
 struct Reading {
@@ -67,7 +84,13 @@ impl TargetRules {
                 endings
                     .entry(s.suffix.to_ascii_lowercase())
                     .or_default()
-                    .insert(g, slot);
+                    .insert(g, Ending::Slot(slot));
+                for from in s.ingredients() {
+                    endings
+                        .entry(from.into())
+                        .or_default()
+                        .insert(g, Ending::From(from));
+                }
             }
         }
         self.endings = endings.into_iter().collect();
@@ -96,24 +119,30 @@ impl TargetRules {
         })
     }
 
-    fn longest(&self, stem: &str) -> Matches {
+    fn longest(&self, stem: &str, image: bool) -> Matches {
         let mut slots = Matches::new();
         for matches in self.endings_for(stem.as_bytes()) {
             for (&g, &slot) in matches {
-                slots.entry(g).or_insert(slot);
+                if image || matches!(slot, Ending::Slot(_)) {
+                    slots.entry(g).or_insert(slot);
+                }
             }
         }
         slots
     }
 
     fn slot_index(&self, g: usize, slots: &Matches, bare: bool) -> Option<usize> {
-        slots.get(&g).copied().or_else(|| {
+        let ending = slots.get(&g).copied().or_else(|| {
             if bare {
                 self.ending(b"")?.get(&g).copied()
             } else {
                 None
             }
-        })
+        })?;
+        match ending {
+            Ending::Slot(n) => Some(n),
+            Ending::From(_) => None,
+        }
     }
 
     /// Read a prospective member. Existing cards use the slots recorded by the plan.
@@ -124,7 +153,7 @@ impl TargetRules {
         aliases: &BTreeMap<String, String>,
     ) -> Option<usize> {
         let g = *self.group_ids.get(id)?;
-        self.slot_index(g, &self.longest(stem), bare_name(stem, aliases))
+        self.slot_index(g, &self.longest(stem, false), bare_name(stem, aliases))
     }
 
     /// With no set to disambiguate it, ask each group for its own reading.
@@ -149,7 +178,7 @@ impl TargetRules {
         stem: &str,
         builtin: Option<crate::config::Subtype>,
     ) -> impl Iterator<Item = crate::config::Subtype> + '_ {
-        let slots = self.longest(stem);
+        let slots = self.longest(stem, false);
         let bare = bare_name(stem, &BTreeMap::new());
         let new = new_ending(stem, bare, &slots);
         builtin.filter(|_| !new).into_iter().chain(
@@ -263,7 +292,7 @@ impl<'a> Membership<'a> {
                 }
                 r.ingredient = !typed.contains(&i) && crate::pack::plan::raw_role(f).is_some();
                 let stem = f.rel.file_stem().unwrap_or_default().to_string_lossy();
-                r.slots = rules.longest(&stem);
+                r.slots = rules.longest(&stem, f.kind.is_image());
                 r.bare = ordinary_base(&set.key, stem.as_bytes());
                 r.new = new_ending(&stem, r.bare, &r.slots);
                 if fixed.contains_key(&set.key) {
@@ -274,7 +303,10 @@ impl<'a> Membership<'a> {
                 }
                 let dir = set.key.rsplit_once('/').map_or("", |(dir, _)| dir);
                 for (&g, &slot) in &r.slots {
-                    let n = rules.groups[g].slots[slot].suffix.len();
+                    let n = match slot {
+                        Ending::Slot(n) => rules.groups[g].slots[n].suffix.len(),
+                        Ending::From(from) => from.len(),
+                    };
                     let key = group::join_key(dir, &stem[..stem.len() - n].to_lowercase());
                     if key != set.key {
                         offers.entry(key).or_default().entry(g).or_default().push(i);
@@ -446,24 +478,25 @@ impl<'a> Membership<'a> {
 
     fn fits(&self, g: usize, own: &[usize], incoming: &[usize]) -> bool {
         let mut filled = BTreeSet::new();
+        let mut ingredients = BTreeSet::new();
         let mut seed = false;
         for &i in own.iter().chain(incoming) {
             if self.skipped(g, i, own, incoming) {
                 continue;
             }
             let r = &self.reads[i];
-            if let Some(n) = self.slot(g, i) {
+            seed |= r.new && r.slots.contains_key(&g);
+            if let Some(&Ending::From(from)) = r.slots.get(&g) {
+                ingredients.insert(from);
+            } else if let Some(n) = self.slot(g, i) {
                 filled.insert(n);
-                seed |= r.new && r.slots.contains_key(&g);
             } else if !r.ingredient {
                 return false;
             }
         }
-        seed && self.rules.groups[g]
-            .slots
-            .iter()
-            .enumerate()
-            .all(|(n, s)| !s.required || filled.contains(&n))
+        seed && self.rules.groups[g].slots.iter().enumerate().all(|(n, s)| {
+            !s.required || filled.contains(&n) || s.ingredients().any(|f| ingredients.contains(f))
+        })
     }
 
     // After an edit, the members the user put together can have unrelated stems.
@@ -572,7 +605,7 @@ impl<'a> Membership<'a> {
         typed: &mut BTreeSet<usize>,
     ) -> Option<Arc<Groups>> {
         let mut result = Groups::default();
-        for set in sets {
+        for set in sets.iter_mut() {
             let Some(&g) = self.chosen.get(&set.key) else {
                 continue;
             };
@@ -590,6 +623,8 @@ impl<'a> Membership<'a> {
                 },
                 group: group.clone(),
                 slots: Arc::default(),
+                loose: BTreeMap::new(),
+                recipes: Vec::new(),
                 warnings: vec![],
             };
             let mut filled: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
@@ -599,7 +634,21 @@ impl<'a> Membership<'a> {
                 }
                 let r = &self.reads[i];
                 let f = &mut files[i];
-                if let Some(n) = self.slot(g, i) {
+                if let Some(&Ending::From(from)) = r.slots.get(&g) {
+                    result.ingredients.insert(i, Ingredient::Unused);
+                    if let Some(prev) = choice.loose.insert(from, i) {
+                        result.duplicates.extend([prev, i]);
+                        choice.warnings.push(Warning::new(
+                            Code::InDuplicate,
+                            format!(
+                                "{} has two sources for {from}. Move or exclude {} or {}.",
+                                group.name,
+                                files[prev].rel.display(),
+                                files[i].rel.display()
+                            ),
+                        ));
+                    }
+                } else if let Some(n) = self.slot(g, i) {
                     let slot = &group.slots[n];
                     if r.ingredient {
                         typed.insert(i);
@@ -633,6 +682,32 @@ impl<'a> Membership<'a> {
                 } else {
                     &slot.suffix
                 };
+                let mut sources: Vec<_> = slot
+                    .ingredients()
+                    .filter_map(|f| choice.loose.get(f).copied())
+                    .collect();
+                if !sources.is_empty() {
+                    if !filled.contains_key(&i) {
+                        if sources.iter().all(|i| !result.duplicates.contains(i)) {
+                            choice.recipes.push(i);
+                            for &source in &sources {
+                                result.ingredients.insert(source, Ingredient::Packed);
+                            }
+                        }
+                        continue;
+                    }
+                    sources.sort_unstable();
+                    sources.dedup();
+                    let names = sources
+                        .iter()
+                        .map(|&n| files[n].rel.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    choice.warnings.push(Warning::new(
+                        Code::PackUnusedInput,
+                        format!("Using the ready-made {label} file instead of packing {names}."),
+                    ));
+                }
                 match filled.get(&i) {
                     None if slot.required => choice.warnings.push(
                         Warning::new(
@@ -662,8 +737,22 @@ impl<'a> Membership<'a> {
                     _ => {}
                 }
             }
+            choice
+                .recipes
+                .sort_unstable_by_key(|&i| &group.slots[i].suffix);
             restore_suffixes(files, set, &choice);
+            set.suffixes.extend(choice.recipes.iter().filter_map(|&i| {
+                group.slots[i]
+                    .suffix
+                    .strip_prefix('_')
+                    .map(str::to_ascii_lowercase)
+            }));
             result.by_key.insert(set.key.clone(), choice);
+        }
+        if !result.ingredients.is_empty() {
+            for set in sets {
+                set.shares.retain(|i| !result.ingredients.contains_key(i));
+            }
         }
         (!result.by_key.is_empty()).then(|| Arc::new(result))
     }

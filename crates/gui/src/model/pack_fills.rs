@@ -29,7 +29,7 @@ pub fn channel_roles(kind: RecipeKind) -> [Option<RawMap>; 4] {
         RecipeKind::Rmaos => [Some(Roughness), Some(Metallic), Some(Ao), Some(Specular)],
         RecipeKind::Rfaos => [Some(Roughness), Some(Fuzz), Some(Ao), Some(Specular)],
         RecipeKind::CpmM => [None, Some(Glossiness), Some(Metallic), Some(Height)],
-        RecipeKind::Parallax | RecipeKind::VanillaM => [None; 4],
+        RecipeKind::Parallax | RecipeKind::VanillaM | RecipeKind::Group { .. } => [None; 4],
     }
 }
 
@@ -994,6 +994,7 @@ impl AppModel {
 /// What the card shows for one channel of a packed output.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FillRow {
+    ReadOnly(String),
     /// The channel has a source file. `key` is the file's item key; `hand_set` when that file is a helper whose
     /// `helper.fills` was set by hand (the card's picker writes it).
     FromFile {
@@ -1021,6 +1022,26 @@ pub fn fill_rows(model: &AppModel, key: &str) -> Vec<FillRow> {
     let Some(pk) = item.job.as_ref().and_then(|j| j.pack.as_ref()) else {
         return vec![];
     };
+    if matches!(pk.kind, RecipeKind::Group { .. }) {
+        return ["R", "G", "B", "A"]
+            .into_iter()
+            .zip(&pk.channels)
+            .filter_map(|(label, ch)| {
+                let value = match ch {
+                    ChannelSource::Source { path, channel, .. } => {
+                        let file = path.file_name().unwrap_or_default().to_string_lossy();
+                        let source = ["R", "G", "B"][usize::from(channel.unwrap_or(0))];
+                        format!("{file} ({source})")
+                    }
+                    ChannelSource::Default { value } => {
+                        format!("{}", (value * 255.0).round() as u8)
+                    }
+                    _ => return None,
+                };
+                Some(FillRow::ReadOnly(format!("{label}  {value}")))
+            })
+            .collect();
+    }
     let own = model.row_owns(key).fills;
     channel_roles(pk.kind)
         .into_iter()

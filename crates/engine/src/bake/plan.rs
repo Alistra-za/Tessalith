@@ -313,7 +313,31 @@ fn attach(jobs: &mut [ResolvedJob], n: usize, members: &[usize]) -> bool {
     let Some(ndims) = post_resize_dims(nj) else {
         return false;
     };
-    let (normal, normal_profile, stamp) = (nj.input.clone(), nj.profile.clone(), nj.source);
+    // A group recipe's first source can be a scalar or a direction. Only
+    // the normal image and the size it was fitted to shape this bake.
+    let normal_profile = nj.profile.clone();
+    let (normal, stamp, loose_canvas) = if let Some(pk) = &nj.pack {
+        let x = normal_profile
+            .subtype
+            .info()
+            .normal_pair()
+            .unwrap_or([0, 1])[0];
+        let crate::pack::ChannelSource::Source { path, .. } = &pk.channels[x] else {
+            return false;
+        };
+        let stamp = pk
+            .sources
+            .iter()
+            .find(|s| s.path == *path)
+            .and_then(|s| s.stamp);
+        (
+            path.clone(),
+            stamp,
+            crate::api::job_dims(nj, crate::load::image_size(&nj.input).ok()),
+        )
+    } else {
+        (nj.input.clone(), nj.source, None)
+    };
     let mut any = false;
     for &m in members {
         let Some(mdims) = post_resize_dims(&jobs[m]) else {
@@ -329,6 +353,7 @@ fn attach(jobs: &mut [ResolvedJob], n: usize, members: &[usize]) -> bool {
             BakeDecision::Fit => (0, Some(mdims)),
         };
         jobs[m].bake = Some(BakeJob {
+            loose_canvas,
             normal: normal.clone(),
             normal_profile: normal_profile.clone(),
             fill: jobs[n].fill.clone(),

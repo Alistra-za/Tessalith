@@ -2133,14 +2133,20 @@ fn base_view(m: &AppModel, root: &Path, s: &SetItem) -> SetView {
     {
         for key in &v.members {
             let Some(item) = m.item(key) else { continue };
-            if matches!(item.kind, ItemKind::Helper | ItemKind::Packed) {
-                continue;
-            }
-            if let Some(&i) = s
-                .group_slots
-                .as_ref()
-                .and_then(|slots| slots.get(&item.input))
-            {
+            let index = match item.kind {
+                ItemKind::Helper => None,
+                ItemKind::Packed => item
+                    .job
+                    .as_ref()
+                    .and_then(|j| j.pack.as_ref())
+                    .and_then(|p| group.slots.iter().position(|s| s.recipe == Some(p.kind))),
+                _ => s
+                    .group_slots
+                    .as_ref()
+                    .and_then(|slots| slots.get(&item.input))
+                    .copied(),
+            };
+            if let Some(i) = index {
                 let kind = SlotKind::Group(group.order, i);
                 v.slots
                     .entry(kind)

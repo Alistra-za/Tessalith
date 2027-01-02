@@ -567,7 +567,7 @@ fn is_true(b: &bool) -> bool {
 }
 // `FuzzWeight`, `SubsurfaceWeight` (Note DY) and `HairFlow` (Note PP) come only from a hand-set `helper.role`: no name
 // carries them.
-cfg_enum!(RawMap, "lowercase" { Roughness, Metallic, Ao, Specular, Glossiness, Height, Opacity, Fuzz, Orm, Curves, Cavity, Rmaos, FuzzWeight, SubsurfaceWeight, HairFlow });
+cfg_enum!(RawMap, "lowercase" { Roughness, Metallic, Ao, Specular, Glossiness, Height, Opacity, Fuzz, Orm, Curves, Cavity, Rmaos, FuzzWeight, SubsurfaceWeight, HairFlow, Ingredient });
 
 impl RawMap {
     /// The single-channel roles, each with a `packing.fill.<role>`. `Orm` is not one (DECISIONS Note AL), nor are
@@ -609,6 +609,7 @@ impl RawMap {
             RawMap::FuzzWeight => "fuzzweight",
             RawMap::SubsurfaceWeight => "subsurfaceweight",
             RawMap::HairFlow => "hairflow",
+            RawMap::Ingredient => "ingredient",
         }
     }
 
@@ -636,7 +637,7 @@ impl RawMap {
             RawMap::Cavity => Some(K::Cavity),
             RawMap::FuzzWeight => Some(K::FuzzWeight),
             RawMap::SubsurfaceWeight => Some(K::SubsurfaceWeight),
-            RawMap::Orm | RawMap::Rmaos | RawMap::HairFlow => None,
+            RawMap::Orm | RawMap::Rmaos | RawMap::HairFlow | RawMap::Ingredient => None,
         }
     }
 }
@@ -721,7 +722,8 @@ impl FillSpec {
             | RawMap::Rmaos
             | RawMap::FuzzWeight
             | RawMap::SubsurfaceWeight
-            | RawMap::HairFlow => None,
+            | RawMap::HairFlow
+            | RawMap::Ingredient => None,
         }
     }
 }
@@ -2186,6 +2188,7 @@ mod tests {
             (RawMap::FuzzWeight, Some(K::FuzzWeight)),
             (RawMap::SubsurfaceWeight, Some(K::SubsurfaceWeight)),
             (RawMap::HairFlow, None),
+            (RawMap::Ingredient, None),
         ] {
             assert_eq!(role.kind(), want, "{role:?}");
         }

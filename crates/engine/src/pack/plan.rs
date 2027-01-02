@@ -19,7 +19,7 @@ use crate::image::{Rgba32F, SourceInfo};
 use crate::manifest::slash;
 use crate::overrides::FileScopes;
 use crate::policy::{
-    layered_profile_placeholder, resolve_decided, FileFacts, JobStatus, PackedName, ResolveCtx,
+    layered_profile_placeholder, resolve_pack, FileFacts, JobStatus, PackedName, ResolveCtx,
     ResolvedJob, SourceStamp, SubtypeDecision,
 };
 use crate::presets::Provenance;
@@ -60,6 +60,10 @@ pub fn virtual_input(first: &InputFile, kind: RecipeKind) -> InputFile {
 /// [`virtual_input`] for an output whose suffix is `suffix` (a derived `_m`, Note CN).
 pub(crate) fn virtual_input_as(first: &InputFile, suffix: &str) -> InputFile {
     let stem = virtual_stem_as(&first.rel, suffix);
+    named_input(first, &stem)
+}
+
+fn named_input(first: &InputFile, stem: &str) -> InputFile {
     let ext = first
         .rel
         .extension()
@@ -464,6 +468,7 @@ pub struct Candidate {
     /// Why a defaulted fuzz channel has no source although a fuzz map is shared in (Note TF):
     /// added to its `PACK-DEFAULTED` message and as its `data.why`.
     pub fuzz_why: Option<String>,
+    green: Option<crate::config::GreenConvention>,
     /// [`ResolvedJob::entries`] of its job.
     entries: Vec<String>,
 }
@@ -1400,6 +1405,202 @@ pub(crate) fn unused_fuzz_share(
     ).with_data(json!({"missing_slot": "fuzz"})))
 }
 
+fn recipe_report(
+    output: &Path,
+    st: Subtype,
+    channels: &[ChannelSource; 4],
+    gray: GraySource,
+) -> RecipeReport {
+    RecipeReport {
+        output: slash(output),
+        subtype: st,
+        channels: channels
+            .iter()
+            .map(|c| {
+                c.provenance(gray)
+                    .map(|p| p.to_string())
+                    .unwrap_or_default()
+            })
+            .collect(),
+        status: RecipeStatus::Run,
+        reason: None,
+    }
+}
+
+// Membership has settled every ending, including ready-made precedence.
+// Bind each table once. Assembly and pass two see ordinary channel sources.
+impl PackPlan {
+    fn group_recipe(
+        &mut self,
+        ctx: &ResolveCtx,
+        set: &TextureSet,
+        files: &[InputFile],
+        jobs: &mut Vec<ResolvedJob>,
+        index: usize,
+        packed_outputs: &BTreeMap<(String, String), PathBuf>,
+    ) {
+        use crate::type_file::Layout;
+        let group = ctx.files.group(&set.key).expect("selected group");
+        let slot = &group.group.slots[index];
+        let kind = slot.recipe.expect("a loose slot has a recipe");
+        let def = slot.st.definition().expect("recipe type");
+        let (first, tail) = slot
+            .ingredients()
+            .find_map(|f| Some((&files[*group.loose.get(f)?], f)))
+            .expect("at least one ingredient");
+        let stem = first.rel.file_stem().unwrap_or_default().to_string_lossy();
+        let base = &stem[..stem.len() - tail.len()];
+        let mut vin = named_input(first, &format!("{base}{}", slot.suffix));
+        if !packed_outputs.is_empty() {
+            if let Some(path) = packed_outputs.get(&(set.key.clone(), kind.suffix().into())) {
+                vin.output.clone_from(path);
+            }
+        }
+        let mut channels = std::array::from_fn(|i| ChannelSource::Default {
+            value: if i == 3 { 1.0 } else { 0.0 },
+        });
+        let mut sources = Vec::<PackSource>::new();
+        let mut missing = vec![];
+        let mut green = None;
+        let mut conflict = false;
+        let mut table = |label: &str, lanes: &[usize]| {
+            let pos = lanes[0];
+            if def.channels[pos].is_none() {
+                return;
+            }
+            let from = def.from[pos].as_deref();
+            if let Some(&i) = from.and_then(|f| group.loose.get(f)) {
+                if lanes.len() > 1
+                    && slot.st.dual_vector().is_none_or(|pair| {
+                        let v = if pos == 0 { pair.first } else { pair.second };
+                        v == crate::config::Renorm::RebuiltZ
+                    })
+                {
+                    if let Some(g) = crate::policy::loose_green(ctx, &files[i]) {
+                        conflict |= green.replace(g).is_some_and(|prev| prev != g);
+                    }
+                }
+                let path = &files[i].path;
+                if !sources.iter().any(|s| s.path == *path) {
+                    sources.push(PackSource {
+                        path: path.clone(),
+                        stamp: SourceStamp::of(path),
+                        role: RawMap::Ingredient,
+                        read: None,
+                    });
+                }
+                for (component, &dest) in lanes.iter().enumerate() {
+                    channels[dest] = ChannelSource::Source {
+                        path: path.clone(),
+                        role: RawMap::Ingredient,
+                        invert: false,
+                        channel: (lanes.len() > 1).then_some(component as u8),
+                    };
+                }
+            } else if let Some(code) = def.neutral[pos] {
+                channels[pos] = ChannelSource::Default {
+                    value: f32::from(code) / 255.0,
+                };
+            } else {
+                missing.push(match from {
+                    Some(ending) => format!(
+                        "{label} needs {base}{ending}.{}",
+                        first.rel.extension().unwrap_or_default().to_string_lossy()
+                    ),
+                    None => format!("{label} needs a from ending in {}.toml", def.id),
+                });
+            }
+        };
+        match def.layout {
+            Layout::Values => {
+                for (n, label) in CHANNELS.iter().enumerate() {
+                    table(label, &[n]);
+                }
+            }
+            Layout::NormalRgb => {
+                table("normal", &[0, 1, 2]);
+                table("A", &[3]);
+            }
+            Layout::NormalAg => {
+                table("R", &[0]);
+                table("B", &[2]);
+                table("normal", &[3, 1]);
+            }
+            Layout::TwoVectors => {
+                table("rg", &[0, 1]);
+                table("ba", &[2, 3]);
+            }
+        }
+        let gray = GraySource::R;
+        let paths: Vec<_> = sources.iter().map(|s| s.path.clone()).collect();
+        let job = PackJob {
+            kind,
+            channels,
+            gray,
+            sources,
+        };
+        let mut report = recipe_report(&vin.output, slot.st, &job.channels, gray);
+        let mut resized = None;
+        let error = if conflict {
+            Some(Warning::new(
+                Code::CfgInvalid,
+                format!(
+                    "{} needs both normal images to use the same green convention.",
+                    name(&vin.output)
+                ),
+            ))
+        } else if missing.is_empty() {
+            match check_file_sizes(&paths) {
+                Ok((to, found)) => {
+                    resized = resized_warning(&vin.output, &found, to);
+                    None
+                }
+                Err(PackError::SizeMismatch(found)) => {
+                    Some(size_mismatch_warning(&vin.output, &found))
+                }
+                Err(PackError::Load(e)) => Some(Warning::new(Code::InDecode, e.to_string())),
+            }
+        } else {
+            Some(Warning::new(
+                Code::PackMissingSource,
+                format!("Cannot pack {}. {}.", name(&vin.output), missing.join(". ")),
+            ))
+        };
+        if let Some(w) = error {
+            report.status = RecipeStatus::Failed;
+            report.reason = Some(w.message.clone());
+            let failed = recipe_error_job(ctx, &vin, &set.key, slot.st, kind.id(), w);
+            let mut failed = with_source(failed, &vin, true, &paths[0]);
+            failed.pack = Some(job);
+            jobs.push(failed);
+            self.failed_recipes.push(FailedRecipe {
+                set_key: set.key.clone(),
+                kind,
+                sources: paths,
+                unnamed: None,
+            });
+        } else {
+            self.candidates.push(Candidate {
+                set_key: set.key.clone(),
+                kind,
+                by_set: true,
+                entries: ctx.files.keys_read(&vin, false),
+                virtual_input: vin,
+                job,
+                defaulted: vec![],
+                notes: vec![],
+                resized,
+                fuzz_why: None,
+                green,
+            });
+        }
+        self.reports
+            .entry(set.key.clone())
+            .or_default()
+            .push(report);
+    }
+}
+
 /// A recipe as [`plan_packing`] works it out, once.
 struct Prepared {
     recipe: super::Recipe,
@@ -1857,20 +2058,7 @@ pub fn plan_packing(
             crate::publish::before_recipe(&sources[0]);
             let st = recipe.kind.subtype();
             let (channels, defaulted) = resolve_channels(&recipe, &packing);
-            let mut report = RecipeReport {
-                output: slash(&vin.output),
-                subtype: st,
-                channels: channels
-                    .iter()
-                    .map(|c| {
-                        c.provenance(gray)
-                            .map(|p| p.to_string())
-                            .unwrap_or_default()
-                    })
-                    .collect(),
-                status: RecipeStatus::Run,
-                reason: None,
-            };
+            let mut report = recipe_report(&vin.output, st, &channels, gray);
             // Audit 2026-10-14 finding 4: an explicit packed path (GUI `OutputKey::Packed`) is set here, after
             // step 5's duplicate check ran on the files, so it is checked against every other output now. Two
             // jobs on one path would both write it (the last rename wins) and append two manifest records.
@@ -2132,6 +2320,7 @@ pub fn plan_packing(
                     .filter(|_| matches!(recipe.kind, RecipeKind::Rfaos | RecipeKind::Rmaos))
                     .cloned()
                     .collect(),
+                green: None,
                 fuzz_why: lent.get(&set.key).cloned(),
                 entries,
             });
@@ -2203,6 +2392,15 @@ pub fn plan_packing(
         retags.apply(j);
         !(consumed.contains(&j.input) && matches!(j.status, JobStatus::PackingInput { .. }))
     });
+    if ctx.files.groups.is_some() {
+        for set in sets {
+            if let Some(group) = ctx.files.group(&set.key) {
+                for &slot in &group.recipes {
+                    out.group_recipe(ctx, set, files, jobs, slot, packed_outputs);
+                }
+            }
+        }
+    }
     out
 }
 
@@ -2217,6 +2415,7 @@ pub fn finish_recipe(
     analysis: &Analysis,
     info: &SourceInfo,
     non_gray: &[PathBuf],
+    ignored_alpha: &[PathBuf],
 ) -> ResolvedJob {
     let facts = FileFacts {
         input: &c.virtual_input,
@@ -2233,7 +2432,7 @@ pub fn finish_recipe(
         suggestions: vec![],
         waits: false,
     };
-    let job = resolve_decided(ctx, &facts, decision);
+    let job = resolve_pack(ctx, &facts, decision, c.green);
     let mut job = with_source(job, &c.virtual_input, c.by_set, &c.job.sources[0].path);
     for (ch, src) in ["r", "g", "b", "a"].iter().zip(&c.job.channels) {
         if let Some(p) = src.provenance(c.job.gray) {
@@ -2294,6 +2493,12 @@ pub fn finish_recipe(
             .push(Warning::new(*code, format!("{out}: {note}")));
     }
     job.warnings.extend(c.resized.clone());
+    for p in ignored_alpha {
+        job.warnings.push(Warning::new(
+            Code::PackAlphaIgnored,
+            format!("{}: the alpha channel varies. Packing ignores it.", name(p)),
+        ));
+    }
     for p in non_gray {
         let pick = c.job.gray;
         let why = match pick {

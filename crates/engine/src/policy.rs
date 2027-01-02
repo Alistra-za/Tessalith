@@ -476,6 +476,29 @@ fn selector_in<'a>(
         .map(|o| &o.value)
 }
 
+/// A group normal keeps the convention of the image it came from. Look at
+/// the source name and its green settings only. The packed output owns the rest.
+pub(crate) fn loose_green(ctx: &ResolveCtx, input: &InputFile) -> Option<GreenConvention> {
+    let forms = LazyForms::new();
+    let ranked = ranked_overrides(ctx, input, &forms);
+    let get = |field| selector_in(ctx, input, &forms, &ranked, field);
+    if let Some(flip) = get("channels.flip_green").and_then(Value::as_bool) {
+        return Some(if flip {
+            GreenConvention::Opengl
+        } else {
+            GreenConvention::Directx
+        });
+    }
+    if let Some(v) = get("channels.green_convention") {
+        return serde_json::from_value(v.clone()).ok();
+    }
+    let stem = input.rel.file_stem()?.to_str()?;
+    match crate::group::split_vocab(stem)?.1.role {
+        VocabRole::Normal(g) => g,
+        _ => None,
+    }
+}
+
 /// Note DY: what the `helper.*` selectors hand-set for `input`, each field as [`selector_value`] reads its key.
 pub fn helper_requested(ctx: &ResolveCtx, input: &InputFile) -> crate::helper::HelperSel {
     use crate::helper::*;
@@ -1063,6 +1086,7 @@ enum Inherit<'a> {
     Filled(&'a ResolvedJob),
     /// The job's own type, without what [files] writes as `packing.recipe`: what is left when a pick takes it away.
     NoFileRecipe,
+    LooseGreen(GreenConvention),
 }
 
 /// Note PP: `patch` without what the packed hair type `st` refuses: `channels.swizzle`, an `alpha.*` other than the type's
@@ -1378,6 +1402,16 @@ fn layered_profile_with(
             shader_layer(ctx, shader, st, &mut doc, &mut prov, &mut sources);
         }
     }
+    if let Inherit::LooseGreen(g) = inherit {
+        apply(
+            &mut doc,
+            &mut prov,
+            &mut sources,
+            &to_patch("channels.green_convention", &json!(g)),
+            Provenance::Source("normal image".into()),
+            GENERIC,
+        );
+    }
     // Spec §4.4: `_normalgl`/`_normaldx` state the green convention, a fact at the analysis position (--set wins).
     if let Some(Vocab {
         term,
@@ -1419,7 +1453,7 @@ fn layered_profile_with(
             analysis: f.analysis,
             info: f.info,
         }),
-        Inherit::Own | Inherit::Filled(_) | Inherit::NoFileRecipe => None,
+        Inherit::Own | Inherit::Filled(_) | Inherit::NoFileRecipe | Inherit::LooseGreen(_) => None,
     };
     let from_source = |o: &SetOverride| {
         own_scope(o)
@@ -4071,6 +4105,19 @@ fn suggest_grass(ctx: &ResolveCtx, f: &FileFacts, d: &mut SubtypeDecision) {
 /// profile, §10 checks and status.
 pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> ResolvedJob {
     resolve_decided_inheriting(ctx, f, d, None)
+}
+
+pub(crate) fn resolve_pack(
+    ctx: &ResolveCtx,
+    f: &FileFacts,
+    d: SubtypeDecision,
+    green: Option<GreenConvention>,
+) -> ResolvedJob {
+    if let Some(g) = green {
+        resolve_unhinted(ctx, f, d, Inherit::LooseGreen(g), false)
+    } else {
+        resolve_decided(ctx, f, d)
+    }
 }
 
 /// [`resolve_file_with`] for a target whose filled image `f` describes, filled by a helper of `role`. A hair flow makes it

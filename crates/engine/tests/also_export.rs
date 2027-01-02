@@ -2478,6 +2478,7 @@ fn same_identity_fails_when_any_compared_field_differs() {
             "bake",
             Box::new(|j| {
                 j.bake = Some(engine::bake::BakeJob {
+                    loose_canvas: None,
                     normal: j.input.clone(),
                     normal_profile: j.profile.clone(),
                     fill: None,

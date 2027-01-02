@@ -66,6 +66,7 @@ fn plan(dir: &Path, rough: &Path, normal: &Path, bake: bool, flip_green: bool) -
         source: SourceStamp::of(rough),
         pack: None,
         bake: bake.then(|| BakeJob {
+            loose_canvas: None,
             normal: normal.to_path_buf(),
             normal_profile,
             fill: None,

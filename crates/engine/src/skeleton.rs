@@ -188,6 +188,12 @@ impl Skeleton {
                     real_rel: None,
                 };
                 let stem = project_rel(root, &virt).and_then(|r| KeyForms::of(&r).stem);
+                if matches!(pk.kind, crate::pack::RecipeKind::Group { .. }) {
+                    if let Some(key) = stem {
+                        add(key, si);
+                    }
+                    continue;
+                }
                 let tail = format!("_{}", pk.kind.suffix());
                 if let Some(base) = stem.as_deref().and_then(|s| s.strip_suffix(&tail)) {
                     for sfx in PACKED_SUFFIXES {
@@ -624,6 +630,9 @@ impl Skeleton {
         if scopes.groups.is_some() {
             for set in &sets {
                 if let Some(g) = scopes.group(&set.key) {
+                    for (&tail, &i) in &g.loose {
+                        group_endings.insert(rels[i].clone(), tail.to_owned());
+                    }
                     for &i in &set.members {
                         if let Some(slot) = g.slot(&files[i]) {
                             group_endings.insert(rels[i].clone(), slot.suffix.clone());

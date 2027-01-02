@@ -130,6 +130,8 @@ impl Code {
             FillColourUpscaled => "The colour map is enlarged to match its helper and goes soft — use a helper of the colour map's size",
             PackAlphaReplaced => "The flow map replaces the specular mask in this normal map's alpha — untick Helper on the flow to keep the mask, or accept",
             PackDefaulted => "A packed channel had no input and got a default — add the missing map",
+            PackMissingSource => "A channel has no source — add the missing image or correct the type file",
+            PackAlphaIgnored => "Packing reads only the colour channels of this source",
             PackSizeMismatch => "The packed maps have different aspect ratios — use maps of the same proportions",
             PackConflict => "A packed file collides with another output — remove one of them",
             PackUnusedInput => "A packing input isn't used by this set — remove it, or change the set's shader or the file's type",
@@ -266,6 +268,8 @@ codes! {
     // Note NS18: an assigned fill enlarges the colour target to its helper's size; replaces PACK-SOURCE-RESIZED there.
     FillColourUpscaled = "FILL-COLOUR-UPSCALED" => Warning,
     // Sources of different aspect ratios (Note FM30).
+    PackMissingSource = "PACK-MISSING-SOURCE" => Error,
+    PackAlphaIgnored = "PACK-ALPHA-IGNORED" => Info,
     PackSizeMismatch = "PACK-SIZE-MISMATCH" => Error,
     // Note PP: a hair flow packed into a normal replaces the specular mask in its alpha.
     PackAlphaReplaced = "PACK-ALPHA-REPLACED" => Warning,
@@ -394,7 +398,9 @@ mod tests {
 
     #[test]
     fn codes_count() {
-        assert_eq!(Code::ALL.len(), 110);
+        assert_eq!(Code::ALL.len(), 112);
+        assert_eq!(Code::PackMissingSource.severity(), Severity::Error);
+        assert_eq!(Code::PackAlphaIgnored.severity(), Severity::Info);
         assert_eq!(
             Code::parse("IN-NESTED-TEXTURES"),
             Some(Code::InNestedTextures)

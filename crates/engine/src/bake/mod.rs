@@ -201,6 +201,9 @@ impl NormalVariance {
 pub struct BakeJob {
     /// The set's tangent-space `_n` source (Note JS2: `pbr_normal`, else under a PBR-set shader `normal` or `landscape_normal`).
     pub normal: PathBuf,
+    /// For a group recipe, fit the loose normal to the same canvas before decoding its directions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loose_canvas: Option<(u32, u32)>,
     /// That `_n`'s resolved profile: the member decodes the `_n` with it exactly as the `_n`'s own job does
     /// (swizzle, green flip, Z rebuild; DECISIONS R4).
     pub normal_profile: Profile,
@@ -278,9 +281,12 @@ impl BakeJob {
         }
         let exempt = self.fit.is_some() && crate::resize::pot_exempt(np);
         let mut relevant = None;
+        if let Some(canvas) = self.loose_canvas {
+            shaping.insert("loose_canvas".into(), serde_json::json!(canvas));
+        }
         if exempt || self.fill.is_some() {
             let own = crate::load::image_size(&self.normal).map_err(|e| e.to_string())?;
-            let mut dims = own;
+            let mut dims = self.loose_canvas.unwrap_or(own);
             if let Some(f) = &self.fill {
                 let helper = crate::load::image_size(&f.source.path).map_err(|e| e.to_string())?;
                 dims = f.canvas(own, helper)?;
@@ -331,9 +337,20 @@ impl BakeJob {
 
     /// Decode the `_n` as its own job does and keep the footprint lengths of its unit directions (DECISIONS LA3).
     pub fn load_lengths(&self) -> Result<LengthPyramid, String> {
-        let straight = self.normal_profile.alpha.exr_straight;
+        let straight = self.loose_canvas.is_none() && self.normal_profile.alpha.exr_straight;
         let (mut img, mut info) =
             crate::load::load_image_as(&self.normal, straight).map_err(|e| e.to_string())?;
+        if let Some(canvas) = self.loose_canvas {
+            img = crate::pack::assemble::fit_source(img, canvas, false, &self.normal, &self.normal)
+                .map_err(|e| e.to_string())?;
+            if let Some([x, y]) = self.normal_profile.subtype.info().normal_pair() {
+                for q in &mut img.px {
+                    let [r, g, ..] = *q;
+                    q[x] = r;
+                    q[y] = g;
+                }
+            }
+        }
         if let Some(f) = &self.fill {
             crate::helper::apply_fill(&mut img, &mut info, f, &self.normal_profile)?;
         }
@@ -361,6 +378,9 @@ impl BakeJob {
             .sum(),
         };
         load + fit
+            + self
+                .loose_canvas
+                .map_or(0, |(w, h)| u64::from(w) * u64::from(h) * 16)
     }
 
     /// Peak bytes of baking a `w`×`h` `_n` whose decoded texels are `decoded` bytes wide. The peak is inside
@@ -745,6 +765,7 @@ mod tests {
         let n = d.path().join("a_n.png");
         ::image::RgbImage::new(64, 32).save(&n).unwrap();
         let mut job = BakeJob {
+            loose_canvas: None,
             normal: n,
             normal_profile: profile(Subtype::PbrNormal),
             fill: None,
@@ -847,6 +868,7 @@ mod tests {
     fn a_bake_is_admitted_for_load_images_decode_peak() {
         let d = tempfile::tempdir().unwrap();
         let job = |n: std::path::PathBuf| BakeJob {
+            loose_canvas: None,
             normal: n,
             normal_profile: profile(Subtype::PbrNormal),
             fill: None,
@@ -870,6 +892,7 @@ mod tests {
     #[test]
     fn the_bake_identity_follows_decode_settings_and_shift_only() {
         let b = BakeJob {
+            loose_canvas: None,
             normal: "a/iron_n.png".into(),
             normal_profile: profile(Subtype::PbrNormal),
             fill: None,
@@ -923,6 +946,7 @@ mod tests {
     #[test]
     fn a_bake_identity_follows_fit() {
         let b = BakeJob {
+            loose_canvas: None,
             normal: "a/iron_n.png".into(),
             normal_profile: profile(Subtype::PbrNormal),
             fill: None,
@@ -946,6 +970,7 @@ mod tests {
     #[test]
     fn identity_follows_resize() {
         let b = BakeJob {
+            loose_canvas: None,
             normal: "a/iron_n.png".into(),
             normal_profile: profile(Subtype::PbrNormal),
             fill: None,
@@ -976,6 +1001,7 @@ mod tests {
                 normal_profile.mips.levels = MipLevels::Keyword(MipKeyword::None);
             }
             BakeJob {
+                loose_canvas: None,
                 normal,
                 normal_profile,
                 fill: None,
@@ -1009,6 +1035,7 @@ mod tests {
             normal_profile.mips.levels = MipLevels::Keyword(MipKeyword::None);
             normal_profile.format = format;
             BakeJob {
+                loose_canvas: None,
                 normal,
                 normal_profile,
                 fill: None,
@@ -1036,6 +1063,7 @@ mod tests {
         let img = ::image::DynamicImage::ImageRgba32F(img);
         img.save(&normal).unwrap();
         let mut bake = BakeJob {
+            loose_canvas: None,
             normal,
             normal_profile: profile(Subtype::PbrNormal),
             fill: None,
@@ -1060,6 +1088,7 @@ mod tests {
     #[test]
     fn identity_follows_the_normals_resize_shaping() {
         let b = BakeJob {
+            loose_canvas: None,
             normal: "a/iron_n.png".into(),
             normal_profile: profile(Subtype::PbrNormal),
             fill: None,

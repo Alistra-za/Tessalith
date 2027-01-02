@@ -89,6 +89,76 @@ fn unknown_shader_commands_name_the_target_and_its_choices() {
 }
 
 #[test]
+fn installed_maps_export_loose_group_sources() {
+    let d = tempfile::tempdir().unwrap();
+    let at = long(d.path());
+    let root = crate::command_check::small(&at, "target='Trial'", "");
+    let bin = at.join("bin");
+    std::fs::create_dir_all(bin.join("types")).unwrap();
+    std::fs::create_dir_all(bin.join("targets")).unwrap();
+    for exe in ["sdc.exe", "tessalith.exe"] {
+        std::fs::copy(support::exes::stage_exes().join(exe), bin.join(exe)).unwrap();
+    }
+    std::fs::write(bin.join("types/detail-pack.toml"),
+        "schema_version=1\nname='Detail'\nlayout='normal_ag'\nformat='rgba8'\n[normal]\nfrom='_n'\n[r]\nkind='height'\nfrom='_grain'\n[b]\nkind='gloss'\nneutral=90").unwrap();
+    std::fs::write(bin.join("targets/Trial.toml"),
+        "schema_version=1\nname='Trial'\nbased_on='cs'\nnewest_format='bc7'\n[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='_detailp',type='detail-pack',required=true}]").unwrap();
+    for suffix in ["n", "grain"] {
+        image::ImageBuffer::from_fn(32, 32, |x, y| {
+            image::Rgba([x as u8 * 6, y as u8 * 7, 200, 255])
+        })
+        .save(root.join(format!("textures/a/wall_{suffix}.png")))
+        .unwrap();
+    }
+    let mut req =
+        engine::api::BatchRequest::with_target(vec![root.clone()], at.join("engine"), None);
+    req.targets_dir = Some(bin.join("targets"));
+    req.recursive = true;
+    let eng = engine::api::Engine::new().unwrap();
+    let rep = engine::events::Reporter::new(
+        std::sync::Arc::new(engine::events::VecSink::default()),
+        "pack",
+    );
+    let cancel = engine::api::CancelToken::default();
+    let p = eng.plan(req, &rep, &cancel).unwrap();
+    assert_eq!(p.jobs.len(), 1);
+    assert_eq!(eng.run(p, &rep, &cancel).unwrap().converted, 1);
+    let out = "textures/a/wall_detailp.dds";
+    let expected = std::fs::read(at.join("engine").join(out)).unwrap();
+    for verb in ["export", "status"] {
+        let args = if verb == "export" {
+            vec![verb, ".", "-o", "../../cli"]
+        } else {
+            vec![verb, ".", "--json"]
+        };
+        let (code, out, err) = ended(
+            command(&bin.join("sdc.exe"), &root, &at.join("app"), &args)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(code, 0, "{out} {err}");
+        if verb == "status" {
+            assert!(out.contains("wall_detailp"), "{out} {err}");
+        }
+    }
+    assert!(std::fs::read(at.join("cli").join(out)).unwrap() == expected);
+    let mut window = crate::settings_tab::target_window(&root, &bin.join("targets"));
+    let key = "textures/a/wall_detailp";
+    let rows = sdc_gui::model::pack_fills::fill_rows(&window, key);
+    let text = format!("{rows:?}");
+    assert!(
+        text.contains("wall_grain.png") && text.contains("wall_n.png"),
+        "{text}"
+    );
+    assert_eq!(window.sets.len(), 1);
+    let views = sdc_gui::model::sets::views(&window);
+    assert!(views[0].slots.values().any(|s| s.item() == Some(key)));
+    support::choose_export(&mut window, at.join("window"));
+    assert_eq!(press(&mut window), 0);
+    assert!(std::fs::read(window.output_root().join(out)).unwrap() == expected);
+}
+
+#[test]
 fn installed_maps_export_the_same_chain_and_validate_by_lane() {
     let d = tempfile::tempdir().unwrap();
     let at = long(d.path());

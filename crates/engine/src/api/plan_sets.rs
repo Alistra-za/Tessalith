@@ -166,6 +166,22 @@ impl Engine {
                 if dup_idx.contains(&i) {
                     continue;
                 }
+                if let Some(source) = file_scopes
+                    .groups
+                    .as_ref()
+                    .and_then(|g| g.ingredients.get(&i))
+                {
+                    if matches!(source, crate::shader_groups::Ingredient::Unused) {
+                        skipped.push(SkippedFile {
+                            path: files[i].path.clone(),
+                            output: files[i].output.clone(),
+                            set: Some(set.key.clone()),
+                            code: Some(Code::PackConflict),
+                            reason: "The group already has a ready-made map.".into(),
+                        });
+                    }
+                    continue;
+                }
                 if files[i].kind == InputKind::Dds {
                     if !reencodes(&ctx, &files[i]) {
                         // The classification a planned file gets (a kept DDS never waits, Note GY4).
@@ -917,6 +933,7 @@ impl Engine {
                             analysis: analyse_with(&asm.image, &asm.info, hints),
                             info: asm.info,
                             non_gray: asm.non_gray,
+                            ignored_alpha: asm.ignored_alpha,
                             thumb: cache.make_thumb(&asm.image, &asm.info),
                             hints,
                         };
@@ -937,6 +954,7 @@ impl Engine {
                     &entry.analysis,
                     &entry.info,
                     &entry.non_gray,
+                    &entry.ignored_alpha,
                 ))
             },
         );

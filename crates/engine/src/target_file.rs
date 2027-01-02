@@ -3,7 +3,7 @@
 use crate::config::{Format, Subtype, Target};
 use crate::presets;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::{fs, io, str::FromStr};
@@ -124,6 +124,16 @@ pub struct Slot {
     pub suffix: String,
     pub st: Subtype,
     pub required: bool,
+    pub recipe: Option<crate::pack::RecipeKind>,
+}
+
+impl Slot {
+    pub(crate) fn ingredients(&self) -> impl Iterator<Item = &'static str> {
+        self.st
+            .definition()
+            .into_iter()
+            .flat_map(|d| d.from.iter().filter_map(Option::as_deref))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -133,7 +143,7 @@ pub struct TargetRules {
     pub base: Target,
     pub newest_format: NewestFormat,
     pub groups: Vec<Arc<Group>>,
-    pub(crate) endings: Vec<(String, BTreeMap<usize, usize>)>,
+    pub(crate) endings: Vec<(String, crate::shader_groups::Matches)>,
     pub(crate) group_ids: BTreeMap<Arc<str>, usize>,
     // Window write guard. Even a comment-only edit belongs to a new review.
     source_hash: [u8; 32],
@@ -499,7 +509,7 @@ fn read_groups(
                 format!("Give group '{id}' a name to show in the window."),
             ));
         }
-        let mut endings = BTreeSet::new();
+        let mut endings = BTreeMap::new();
         let mut slots = Vec::with_capacity(group.slots.get_ref().len());
         let span = group.slots.span();
         for slot in group.slots.into_inner() {
@@ -508,7 +518,10 @@ fn read_groups(
                 let why = "Use suffix = \"\" for the bare file, or put one or more letters A-Z, a-z, digits or _ after the first _.";
                 return Err(at(slot.suffix.span(), why.into()));
             }
-            if !endings.insert(suffix.to_ascii_lowercase()) {
+            if endings
+                .insert(suffix.to_ascii_lowercase(), slot.suffix.span())
+                .is_some()
+            {
                 let why = format!("Group '{id}' already uses suffix '{suffix}'. Choose a different ending. Case doesn't count.");
                 return Err(at(slot.suffix.span(), why));
             }
@@ -523,11 +536,28 @@ fn read_groups(
                     ),
                 ));
             }
+            let recipe = st
+                .definition()
+                .filter(|d| d.from.iter().any(Option::is_some))
+                .map(|_| crate::pack::RecipeKind::Group {
+                    suffix: suffix.strip_prefix('_').unwrap_or_default().into(),
+                    subtype: st,
+                });
             slots.push(Slot {
+                recipe,
                 suffix: slot.suffix.into_inner(),
                 st,
                 required: slot.required,
             });
+        }
+        for slot in &slots {
+            for from in slot.ingredients() {
+                if let Some(line) = endings.get(from) {
+                    let ty = slot.st.id();
+                    let why=format!("Group '{id}' uses '{from}' for a slot and a from ending in '{ty}'. Change one of the endings.");
+                    return Err(at(line.clone(), why));
+                }
+            }
         }
         if !slots.iter().any(|s| s.required) {
             return Err(at(

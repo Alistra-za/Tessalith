@@ -1151,6 +1151,7 @@ mod tests {
             source: stamped(1),
             pack: None,
             bake: Some(engine::bake::BakeJob {
+                loose_canvas: None,
                 normal: "a_n.png".into(),
                 normal_profile: profile,
                 fill: None,
