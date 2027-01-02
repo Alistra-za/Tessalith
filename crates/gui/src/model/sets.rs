@@ -48,6 +48,7 @@ pub enum SlotKind {
     /// borrows (keyed by number) work on them while no game-facing writer sees them (`game_slot`).
     SkinWet,
     SkinDetail,
+    Extra(usize),
 }
 
 /// The highest slot the game (PGPatcher `slotN`, a TXST, a NIF) has; the skin members' 9 and 10 are sdc's own.
@@ -86,7 +87,10 @@ impl SlotKind {
             SlotKind::Subsurface => 8,
             SlotKind::SkinWet => 9,
             SlotKind::SkinDetail => 10,
-            SlotKind::ProjectedNoise | SlotKind::DetailNormal | SlotKind::Group(..) => return None,
+            SlotKind::ProjectedNoise
+            | SlotKind::DetailNormal
+            | SlotKind::Group(..)
+            | SlotKind::Extra(_) => return None,
         })
     }
     /// The slot the game has: `slot_number` up to [`LAST_GAME_SLOT`]; `None` for the XPMF maps and the skin members.
@@ -122,7 +126,7 @@ impl SlotKind {
             SlotKind::DetailNormal => "detail",
             SlotKind::SkinWet => "wet",
             SlotKind::SkinDetail => "detail_n",
-            SlotKind::Group(..) => "",
+            SlotKind::Group(..) | SlotKind::Extra(_) => "",
         }
     }
     /// The kind's name, with no file ending and no slot number (`numbered` adds it).
@@ -142,6 +146,7 @@ impl SlotKind {
             SlotKind::SkinWet => "Skin wet",
             SlotKind::SkinDetail => "Skin detail",
             SlotKind::Group(..) => "Group map",
+            SlotKind::Extra(_) => "Extra map",
         }
     }
 }
@@ -473,6 +478,7 @@ pub(crate) struct GroupCard {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SetView {
     pub(crate) group: Option<Arc<GroupCard>>,
+    pub(crate) extras: Option<Arc<BTreeMap<usize, ExtraRow>>>,
     /// Note JW1: empty cells of the final linked row, in display order.
     pub empty: Vec<SlotKind>,
     /// Note JW1: the card description and last hover line, or an empty string for a full card.
@@ -850,6 +856,13 @@ pub enum Tails {
     Skin,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExtraRow {
+    title: String,
+    suffix: String,
+    locked: bool,
+}
+
 impl SetView {
     pub fn is_group(&self) -> bool {
         self.group_id().is_some()
@@ -872,7 +885,21 @@ impl SetView {
     pub(super) fn name_fill(&self) -> Option<&SlotFill> {
         self.slots.get(&self.name_slot()?)
     }
+    pub(crate) fn locked(&self, kind: SlotKind) -> bool {
+        if let SlotKind::Extra(i) = kind {
+            return self
+                .extras
+                .as_ref()
+                .and_then(|e| e.get(&i))
+                .is_some_and(|e| e.locked);
+        }
+        kind.slot_number().is_some_and(|n| self.locks.contains(&n))
+    }
+
     pub(crate) fn group_title(&self, kind: SlotKind) -> Option<&str> {
+        if let SlotKind::Extra(i) = kind {
+            return Some(&self.extras.as_ref()?.get(&i)?.title);
+        }
         let SlotKind::Group(_, i) = kind else {
             return None;
         };
@@ -885,6 +912,9 @@ impl SetView {
         Some(SlotKind::Group(g.order, i))
     }
     pub(crate) fn group_suffix(&self, slot: SlotKind) -> Option<&str> {
+        if let SlotKind::Extra(i) = slot {
+            return Some(&self.extras.as_ref()?.get(&i)?.suffix);
+        }
         let SlotKind::Group(_, i) = slot else {
             return None;
         };
@@ -998,6 +1028,7 @@ impl SetView {
             id,
             members,
             group: None,
+            extras: None,
             slots: BTreeMap::new(),
             displaced: vec![],
             pbr: false,
@@ -1282,7 +1313,18 @@ pub fn slot_of(item: &TextureItem) -> Option<SlotKind> {
     if matches!(item.status, ItemStatus::PackedInto(_)) || item.kind == ItemKind::Helper {
         return None;
     }
-    slot_kind(item.job.as_ref()?.profile.subtype)
+    if let Some(n) = item.extra {
+        return (item.job.is_some() || item.unreadable || item.kind == ItemKind::Dds)
+            .then_some(SlotKind::Extra(n));
+    }
+    job_slot(item.job.as_ref()?)
+}
+
+pub(super) fn job_slot(job: &engine::policy::ResolvedJob) -> Option<SlotKind> {
+    job.offer
+        .extra
+        .map(SlotKind::Extra)
+        .or_else(|| slot_kind(job.profile.subtype))
 }
 
 /// Review E10: the slot card a shader map role (`MapRole::label`, a SHADER-MISSING-MAP's `data.map`) goes in, for Go
@@ -1430,12 +1472,11 @@ pub fn shared_cells(v: &SetView, cells: Vec<SlotCell>) -> Vec<SlotCell> {
 
 /// A chip's letter (A3): the slot's suffix in capitals, "D" for the diffuse.
 pub fn chip_letter(v: &SetView, k: SlotKind) -> String {
-    if let (SlotKind::Group(_, i), Some(card)) = (k, &v.group) {
-        let s = &card.group.slots[i].suffix;
+    if let Some(s) = v.group_suffix(k) {
         return if s.is_empty() {
             "Bare".into()
         } else {
-            s.clone()
+            s.to_owned()
         };
     }
     match k.suffix() {
@@ -1480,6 +1521,19 @@ pub fn view_row(v: &SetView) -> Vec<SlotCell> {
             .collect();
     }
     let mut cells = shared_cells(v, slot_row(v.shader.as_ref(), &v.slots));
+    if let Some(extras) = &v.extras {
+        for &i in extras.keys() {
+            let kind = SlotKind::Extra(i);
+            if let Some(fill) = v.slots.get(&kind) {
+                cells.push(SlotCell {
+                    kind,
+                    fill: fill.clone(),
+                    usable: true,
+                    clash: None,
+                });
+            }
+        }
+    }
     // Ruling 3b-F8: a conflict is what Export's clash reads, both fills kept by the JSON (a clear or a link leaves one
     // path on the slot, so none). Ruling 3b-F14: the read allocates nothing (`json_files` is an iterator over the view)
     // and runs only for a card whose raw slots clash, so a frame without a clash does no new work.
@@ -1564,25 +1618,25 @@ pub fn link_only_rows<'a>(
 /// A shared skin set: marked Advanced skin, with members, and every one of them a map a shared set may hold. That
 /// is the engine's rule (`group::mark_shared_skin`: `_n`, `_sk`, `_wet`, `_detail_n`), so a set the engine
 /// unmarked after a hand edit (a `_p`, a diffuse, an `_rfaos`) is not shared here either. A lone `_rfaos` is not shared.
-fn is_shared(v: &SetView, aliases: &BTreeMap<String, String>) -> bool {
+fn is_shared(v: &SetView, m: &AppModel) -> bool {
     v.shader
         .as_ref()
         .is_some_and(|p| p.shader == Shader::AdvancedSkin)
         && !v.members.is_empty()
         && v.slots
             .iter()
-            .all(|(k, f)| k.shared_skin_map() || !f.is_filled())
+            .all(|(k, f)| matches!(k,SlotKind::Extra(_)) || k.shared_skin_map() || !f.is_filled())
         // Every member is one of those maps. One in a slot is decided by the slot; one in no slot (a kept DDS has no
         // job, so no slot) by its name, as the engine reads it (`member_split`, so a joined `x_wet` counts).
-        && v.members.iter().all(|m| {
+        && v.members.iter().filter(|k|m.item(k).is_none_or(|it|it.extra.is_none())).all(|key| {
             let slot = v
                 .slots
                 .iter()
-                .find(|(_, f)| f.item() == Some(m.as_str()))
+                .find(|(_, f)| f.item() == Some(key.as_str()))
                 .map(|(k, _)| k);
             match slot {
                 Some(k) => k.shared_skin_map(),
-                None => kept_member_is_shared_map(m, aliases),
+                None => kept_member_is_shared_map(key,&m.suffix_aliases),
             }
         })
 }
@@ -2188,6 +2242,29 @@ fn base_view(m: &AppModel, root: &Path, s: &SetItem) -> SetView {
         return v;
     }
     v.slots = own_fills(m, &s.members);
+    if let Some(rules) = m.type_mode().rules.filter(|r| !r.extras.is_empty()) {
+        for (&kind, fill) in &v.slots {
+            let SlotKind::Extra(i) = kind else {
+                continue;
+            };
+            let Some(slot) = rules.extras.get(i) else {
+                continue;
+            };
+            let st = fill
+                .item()
+                .and_then(|k| m.item(k)?.job.as_ref())
+                .map_or(slot.st, |j| j.profile.subtype);
+            let title = format!("{} ({})", super::labels::type_info(st).label, slot.suffix);
+            Arc::make_mut(v.extras.get_or_insert_with(Arc::default)).insert(
+                i,
+                ExtraRow {
+                    title,
+                    suffix: slot.suffix.clone(),
+                    locked: false,
+                },
+            );
+        }
+    }
     drop_supplied_missing_maps(m, &mut v);
     drop_unreadable_maps(m, &mut v);
     v
@@ -2383,7 +2460,7 @@ fn drop_unreadable_maps(m: &AppModel, v: &mut SetView) {
     let mut unreadable = v
         .members
         .iter()
-        .filter(|k| m.item(k).is_some_and(|i| i.unreadable))
+        .filter(|k| m.item(k).is_some_and(|i| i.extra.is_none() && i.unreadable))
         .peekable();
     if unreadable.peek().is_none() {
         return;
@@ -2535,6 +2612,11 @@ fn entry_view(
         .map(|(n, r)| (*n, r.clone()))
         .collect();
     v.locks.clone_from(&e.lock);
+    if let Some(extras) = v.extras.as_mut().filter(|_| !e.extra_locks.is_empty()) {
+        for row in Arc::make_mut(extras).values_mut() {
+            row.locked = e.extra_locks.contains(&row.suffix.to_ascii_lowercase());
+        }
+    }
     v.txst.clone_from(&e.txst);
     v.output_name.clone_from(&e.output_name);
     v.cs_txst = e.cs_txst.clone().map(Box::new);
@@ -2732,13 +2814,15 @@ fn finish_view(m: &AppModel, v: &mut SetView, diffuse_pick: Option<Subtype>) {
     // AG90: everything that reads `pbr` is PGPatcher JSON.
     v.pbr = !v.is_group() && st == Some(Subtype::PbrAlbedo);
     v.skin = !v.is_group() && st == Some(Subtype::SkinAlbedo);
-    v.shared = !v.is_group() && is_shared(v, &m.suffix_aliases);
+    v.shared = !v.is_group() && is_shared(v, m);
     // Note HL5: a PBR pick with no `pbr_albedo` is a JSON set too (the mesh keeps its own diffuse).
     // A set with no texture filled (all kept DDS, no job) writes none.
     v.json = v.pbr
         || (!v.skin
             && !v.shared
-            && v.slots.values().any(SlotFill::is_filled)
+            && v.slots
+                .iter()
+                .any(|(k, f)| !matches!(k, SlotKind::Extra(_)) && f.is_filled())
             && v.shader.as_ref().is_some_and(|p| p.shader == Shader::Pbr));
     // Note HE1: the Rmaos slot reads RFAOS when its item is an RFAOS pack; an empty slot follows the shader.
     v.rfaos = match v.slots.get(&SlotKind::Rmaos).and_then(SlotFill::item) {
@@ -2777,7 +2861,8 @@ fn finish_view(m: &AppModel, v: &mut SetView, diffuse_pick: Option<Subtype>) {
         let Some(job) = i.job.as_ref() else {
             continue;
         };
-        v.shows_cm_card |= super::cm_json::is_cm_member(v, job.profile.subtype);
+        v.shows_cm_card |=
+            i.extra.is_none() && super::cm_json::is_cm_member(v, job.profile.subtype);
         let out = &job.output;
         if !v.outputs.iter().any(|(_, _, p)| p == out) {
             v.outputs.push((slot_of(i), key.clone(), out.clone()));
@@ -3028,7 +3113,12 @@ fn owners_of(views: &[SetView], keep: impl Fn(&str) -> bool) -> Ownership {
 /// The suffix of `item`'s output under a set prefix (M3b spec: `<prefix><canonical suffix>.dds`): its slot's,
 /// except that an `_rfaos` keeps `rfaos` (the packed file suffix stays `_rfaos`, DECISIONS Note R-skin-1), where
 /// the RMAOS slot's suffix would rename it `_rmaos` (final review C1).
-fn output_suffix(item: &TextureItem, slot: SlotKind) -> &'static str {
+fn output_suffix<'a>(m: &'a AppModel, item: &TextureItem, slot: SlotKind) -> &'a str {
+    if let SlotKind::Extra(n) = slot {
+        if let Some(s) = m.target_rules.as_ref().and_then(|r| r.extras.get(n)) {
+            return s.suffix.strip_prefix('_').unwrap_or(&s.suffix);
+        }
+    }
     match item.job.as_ref().map(|j| j.profile.subtype) {
         Some(Subtype::SkinRfaos) => "rfaos",
         _ => slot.suffix(),
@@ -3277,9 +3367,7 @@ pub(super) fn stored_names(m: &AppModel, views: &[SetView]) -> Vec<StoredName> {
                 continue;
             };
             let Some(rel) = v
-                .group
-                .as_ref()
-                .and_then(|_| v.incoming(m, item))
+                .incoming(m, item)
                 .and_then(|kind| v.group_suffix(kind))
                 .map(|end| Path::new(&from).with_file_name(format!("{name}{end}.dds")))
                 .or_else(|| renamed_output(&from, name, v.tails()))
@@ -3732,6 +3820,11 @@ impl AppModel {
                 .view()
                 .is_some_and(|v| v.is_group())
     }
+    pub(crate) fn has_target_slots(&self) -> bool {
+        self.target_rules
+            .as_ref()
+            .is_some_and(|r| !r.groups.is_empty() || !r.extras.is_empty())
+    }
     pub(crate) fn has_shader_groups(&self) -> bool {
         self.target_rules
             .as_ref()
@@ -3768,7 +3861,7 @@ pub fn output_candidates(m: &AppModel, views: &[SetView]) -> Vec<(String, Output
             continue;
         };
         let Some(slot) = slot_of(item) else { continue };
-        let rel = output_rel(prefix, output_suffix(item, slot));
+        let rel = output_rel(prefix, output_suffix(m, item, slot));
         if check_rel_path(&rel.to_string_lossy(), "output path").is_err() {
             continue;
         }
@@ -3884,7 +3977,7 @@ pub(crate) mod linear {
                 continue;
             };
             let Some(slot) = slot_of(item) else { continue };
-            let rel = output_rel(prefix, output_suffix(item, slot));
+            let rel = output_rel(prefix, output_suffix(m, item, slot));
             if check_rel_path(&rel.to_string_lossy(), "output path").is_err() {
                 continue;
             }
@@ -3946,7 +4039,7 @@ impl DropChoice {
             Self::Share if slot.is_none() =>
                 Some("only a finished texture can be shared; duplicate the source to use it in two sets"),
             // A borrow is a PGPatcher slot (`borrow.slotN`): the XPMF maps have none.
-            Self::Share if matches!(slot, Some(SlotKind::Group(..))) => Some(GROUP_SLOTS),
+            Self::Share if matches!(slot, Some(SlotKind::Group(..) | SlotKind::Extra(_))) => Some(GROUP_SLOTS),
             Self::Share if slot.is_some_and(|s| s.slot_number().is_none()) =>
                 Some("Projected noise and Detail normal can't be shared between sets; duplicate the texture instead"),
             _ => None,
@@ -4023,6 +4116,13 @@ pub const SLOT_LOCKED: &str = "slot locked";
 
 /// Why `slot` of `v` takes no change: it is locked (F3a Task 8).
 pub(super) fn lock_refusal(v: &SetView, slot: Option<SlotKind>) -> Result<(), String> {
+    if let Some(k @ SlotKind::Extra(_)) = slot.filter(|k| v.locked(*k)) {
+        return Err(format!(
+            "{} of {} is locked. Unlock it first.",
+            v.slot_label(k),
+            v.id
+        ));
+    }
     match slot.and_then(SlotKind::slot_number) {
         Some(n) if v.locks.contains(&n) => {
             Err(format!("slot {n} of {} is locked; unlock it first", v.id))
@@ -4222,7 +4322,7 @@ pub fn locked_items(m: &AppModel) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for v in views(m).iter() {
         for (k, f) in &v.slots {
-            if !k.slot_number().is_some_and(|n| v.locks.contains(&n)) {
+            if !v.locked(*k) {
                 continue;
             }
             match f {
@@ -4306,7 +4406,10 @@ pub(crate) fn projected_slot(
 ) -> Option<String> {
     #[cfg(feature = "test-hooks")]
     SLOT_PATHS.with(|c| c.set(c.get() + 1));
-    let job = it.job.as_ref().filter(|_| writes_own_output(it))?;
+    let job = it
+        .job
+        .as_ref()
+        .filter(|_| it.extra.is_none() && writes_own_output(it))?;
     if it.job_key.is_empty() {
         return None;
     }
@@ -4520,6 +4623,26 @@ impl AppModel {
         views(self)
             .iter()
             .any(|v| same_id(&v.id, set) && v.locks.contains(&n))
+    }
+
+    pub fn set_extra_lock(&mut self, set: &str, index: usize, on: bool) -> Result<(), String> {
+        if !self.sets_editable() {
+            return Err(self.sets_refusal());
+        }
+        let v = self.view_of(set).ok_or_else(|| format!("no set {set}"))?;
+        let suffix = v
+            .group_suffix(SlotKind::Extra(index))
+            .ok_or("The extra map is no longer in the set.")?
+            .to_owned();
+        let id = v.id;
+        let label = if on { "Lock" } else { "Unlock" };
+        self.edit_docs(
+            &format!("{label} {suffix} of {id}"),
+            None,
+            true,
+            move |_, d| d.set_extra_lock(&id, &suffix, on),
+        );
+        Ok(())
     }
 
     /// Lock (or unlock) slot `n` of set `set`, as one step (F3a Task 8), re-planned: the engine reads the pinned
@@ -5324,7 +5447,7 @@ impl AppModel {
         if !self.sets_editable() {
             return Err(self.sets_refusal());
         }
-        if matches!(kind, SlotKind::Group(..)) {
+        if matches!(kind, SlotKind::Group(..) | SlotKind::Extra(_)) {
             if self.set_of_item(item).is_some_and(|v| self.is_real_set(&v)) {
                 return Err("Drag the file here to choose Move or Duplicate.".into());
             }
@@ -6051,7 +6174,7 @@ impl AppModel {
                     | SlotKind::ProjectedNoise
             )
         );
-        let typed = if matches!(slot, Some(SlotKind::Group(..))) {
+        let typed = if matches!(slot, Some(SlotKind::Group(..) | SlotKind::Extra(_))) {
             None
         } else {
             self.copied_type(item, joined)
@@ -7654,7 +7777,7 @@ pub fn fill_proposals(m: &AppModel, set: &str) -> Vec<FillProposal> {
             let slot = slot_of(i)?;
             let occupant = v.slots.get(&slot).cloned();
             let replaces = occupant.as_ref().and_then(SlotFill::item).map(name_of);
-            let blocked = if slot.slot_number().is_some_and(|n| v.locks.contains(&n)) {
+            let blocked = if v.locked(slot) {
                 Some("locked".to_string())
             } else if !taken.insert(slot) {
                 Some("another file above takes this slot".to_string())

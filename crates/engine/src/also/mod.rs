@@ -512,13 +512,16 @@ fn derive_sets_naming(
     for j in pbr
         .jobs
         .iter()
-        .filter(|j| eligible.contains(j.set_key.as_str()))
+        .filter(|j| j.offer.extra.is_none() && eligible.contains(j.set_key.as_str()))
     {
         visit!(DerivedKeys, 1);
         jobs_of.entry(j.set_key.as_str()).or_default().push(j);
     }
     let mut skipped_of: HashMap<&str, Vec<&crate::api::SkippedFile>> = HashMap::new();
     for s in &pbr.skipped {
+        if pbr.extra_slot(&s.path).is_some() {
+            continue;
+        }
         visit!(DerivedKeys, 1);
         if let Some(key) = s.set.as_deref().filter(|k| eligible.contains(k)) {
             skipped_of.entry(key).or_default().push(s);

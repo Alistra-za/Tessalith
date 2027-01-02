@@ -99,6 +99,7 @@ pub fn slot_type_label(kind: SlotKind, pbr: bool, skin: bool, rfaos: bool) -> &'
         SlotKind::SkinWet => "Skin wet",
         SlotKind::SkinDetail => "Skin detail",
         SlotKind::Group(..) => "Group map",
+        SlotKind::Extra(_) => "Extra map",
     }
 }
 

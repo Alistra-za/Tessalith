@@ -1320,7 +1320,7 @@ fn review_twenty_thousand_unmatched_files_cost_no_group_allocations() {
     let d = tempfile::tempdir().unwrap();
     let text = "schema_version=1\nname='Test'\nbased_on='cs'\nnewest_format='bc6h'\n";
     std::fs::write(d.path().join("plain.toml"), text).unwrap();
-    std::fs::write(d.path().join("extra.toml"),format!("{text}[[group]]\nid='stone'\nname='Stone'\nslots=[{{suffix='',type='diffuse'}},{{suffix='_n',type='gray'}},{{suffix='_detailp',type='gray',required=true}}]")).unwrap();
+    std::fs::write(d.path().join("extra.toml"),format!("{text}[[group]]\nid='stone'\nname='Stone'\nslots=[{{suffix='',type='diffuse'}},{{suffix='_n',type='gray'}},{{suffix='_detailp',type='gray',required=true}}]\n[[extra]]\nsuffix='_unused'\ntype='height'")).unwrap();
     let targets = Targets::load(Some(d.path()));
     for ending in ["_Other", "_n"] {
         let mut files = (0..20_000)

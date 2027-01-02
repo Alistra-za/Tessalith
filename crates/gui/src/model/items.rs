@@ -57,6 +57,8 @@ pub use engine::policy::allow_lifts as ack_clears;
 
 #[derive(Debug, Clone)]
 pub struct TextureItem {
+    /// Optional target slot, including its sources and kept DDS inputs.
+    pub extra: Option<usize>,
     /// The `[files]` key: project-relative, packed outputs without extension.
     pub key: String,
     /// The output key (`""` when the item has no output).
@@ -100,6 +102,18 @@ pub struct TextureItem {
 }
 
 impl TextureItem {
+    pub(super) fn extra_tail<'a>(&self, m: &super::AppModel, stem: &'a str) -> Option<&'a str> {
+        let slot = m.target_rules.as_ref()?.extras.get(self.extra?)?;
+        let matches = |suffix: &str| {
+            stem.get(stem.len().checked_sub(suffix.len())?..)
+                .filter(|end| end.eq_ignore_ascii_case(suffix))
+        };
+        slot.ingredients()
+            .filter_map(matches)
+            .chain(matches(&slot.suffix))
+            .max_by_key(|tail| tail.len())
+    }
+
     pub(super) fn recipe_base(&self) -> Option<&str> {
         self.recipe_names
             .as_ref()
@@ -117,6 +131,7 @@ impl TextureItem {
         status: ItemStatus,
     ) -> TextureItem {
         TextureItem {
+            extra: None,
             key,
             job_key: String::new(),
             game_path: None,
@@ -422,7 +437,7 @@ impl PlanView {
                 .entry(job.set_key.clone())
                 .or_default()
                 .push(Producer {
-                    kind: super::sets::slot_kind(job.profile.subtype),
+                    kind: super::sets::job_slot(job),
                     ready: matches!(job.status, JobStatus::Ready),
                     output: job.output.clone(),
                     sources: job.pack.as_ref().map_or_else(
@@ -479,6 +494,7 @@ impl PlanView {
             };
             items.push(TextureItem {
                 job_key: output_key(out_root, &job.output),
+                extra: job.offer.extra,
                 set_key: Some(job.set_key.clone()),
                 decisions: decisions_of(job),
                 warnings: job.warnings.clone(),
@@ -503,6 +519,7 @@ impl PlanView {
                     items.push(TextureItem {
                         set_key: Some(job.set_key.clone()),
                         thumb: session.cache().thumbnail_of(&s.path),
+                        extra: job.offer.extra,
                         ..TextureItem::inert(
                             key_of(root, &s.path),
                             s.path.clone(),
@@ -552,6 +569,7 @@ impl PlanView {
             let kind = if dds { ItemKind::Dds } else { ItemKind::Image };
             items.push(TextureItem {
                 job_key: output_key(out_root, &s.output),
+                extra: plan.extra_slot(&s.path),
                 game_path: kept.map(|k| k.game_path.clone()),
                 kept_map: kept.and_then(|k| k.map.clone()),
                 set_key: s.set.clone(),
@@ -576,6 +594,7 @@ impl PlanView {
         for f in &plan.failed {
             items.push(TextureItem {
                 job_key: output_key(out_root, &f.output),
+                extra: plan.extra_slot(&f.path),
                 set_key: f.set.clone(),
                 // A source DDS that its own output would overwrite fails at the same stage; it reads.
                 unreadable: f.stage == engine::events::Stage::Load

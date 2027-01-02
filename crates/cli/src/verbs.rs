@@ -869,7 +869,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
     // DDS is read once and can be dropped before opening the next one.
     let groups = chosen
         .rules()
-        .filter(|r| explicit.is_none() && !r.groups.is_empty());
+        .filter(|r| explicit.is_none() && (!r.groups.is_empty() || !r.extras.is_empty()));
     let mut pending = groups.map(|_| Vec::new());
     let mut emit = |stderr: bool, line: String| {
         if let Some(lines) = &mut pending {

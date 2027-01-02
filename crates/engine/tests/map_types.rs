@@ -2035,8 +2035,27 @@ fn loose_neutrals_sizes_and_missing_inputs() {
     let r = loose(root, &loose_def());
     grain(root, "wall_grain", 8, 8);
     let b = export(r.clone());
+    let defaults = || {
+        plan(r.clone())
+            .jobs
+            .remove(0)
+            .warnings
+            .into_iter()
+            .filter(|w| w.code == engine::codes::Code::PackDefaulted)
+            .map(|w| w.message)
+            .collect::<Vec<_>>()
+    };
+    let notes = defaults();
+    assert_eq!(notes.len(), 1);
+    assert!(
+        ["G", "39", "wall_grit.*"]
+            .iter()
+            .all(|s| notes[0].contains(s)),
+        "{notes:?}"
+    );
     assert!(levels(&b)[0].2.iter().all(|q| q[1..] == [39, 0, 255]));
     grain(root, "wall_grit", 16, 16);
+    assert!(defaults().is_empty());
     assert_eq!(levels(&export(r.clone()))[0].0, 16);
     grain(root, "wall_grit", 16, 8);
     let check = |parts: &[&str]| {
@@ -2104,9 +2123,21 @@ fn loose_endings_are_group_local_and_order_free() {
 
 #[test]
 fn loose_currency_and_partial_keys() {
+    check_currency(false);
+}
+
+#[test]
+fn extra_map_currency_and_partial_keys() {
+    check_currency(true);
+}
+
+fn check_currency(extra: bool) {
     let d = tempfile::tempdir().unwrap();
     let root = d.path();
     let mut r = loose(root, &loose_def());
+    if extra {
+        fs::write(root.join("targets/game.toml"), EXTRA).unwrap();
+    }
     grain(root, "wall_grain", 16, 16);
     image::ImageBuffer::from_pixel(16, 16, image::Rgb([41u8; 3]))
         .save(root.join("in/textures/other.png"))
@@ -2418,4 +2449,237 @@ fn loose_helpers_and_shared_inputs_stay_separate() {
         .sources
         .iter()
         .all(|s| !s.path.ends_with("wall_grain.png"))));
+}
+
+const EXTRA: &str = "schema_version=1\nname='Trial'\nbased_on='cs'\nnewest_format='bc7'\n[[extra]]\nsuffix='_detailp'\ntype='detail-pack'\n";
+
+#[test]
+fn extra_map_errors_name_the_line_and_remedy() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    loose(root, &loose_def());
+    let check = |txt: String, line, need: &[&str]| {
+        fs::write(root.join("targets/game.toml"), txt).unwrap();
+        let s = snapshot(root);
+        let e = &s.broken[0];
+        assert_eq!(e.line, Some(line), "{e:?}");
+        assert!(need.iter().all(|word| e.reason.contains(word)), "{e:?}");
+    };
+    for tail in [
+        "_n",
+        "_M",
+        "_roughness",
+        "_wet",
+        "_detail",
+        "_flow",
+        "_foo_n",
+    ] {
+        check(
+            EXTRA.replace("_detailp", tail),
+            6,
+            &[tail, "built-in", "Choose"],
+        );
+    }
+    for tail in ["", "x", "_what?"] {
+        check(EXTRA.replace("_detailp", tail), 6, &["suffix", "_"]);
+    }
+    check(
+        EXTRA.replace("detail-pack", "difuse"),
+        7,
+        &["difuse", "diffuse"],
+    );
+    check(format!("{EXTRA}required=true\n"), 8, &["required"]);
+    for tail in ["_DetailP", "_grain"] {
+        check(
+            format!("{EXTRA}[[extra]]\nsuffix='{tail}'\ntype='height'"),
+            9,
+            &["extra", "Choose"],
+        );
+    }
+    check(
+        format!("{EXTRA}[[extra]]\nsuffix='_more'\ntype='detail-pack'"),
+        10,
+        &["from", "_grain", "extra"],
+    );
+    install(root, &loose_def().replace("_grain", "_roughness"));
+    check(
+        EXTRA.into(),
+        7,
+        &["from", "_roughness", "built-in", "Change"],
+    );
+}
+
+#[test]
+fn extra_map_group_wins_and_release_restores_extra() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let mut r = loose(root, &loose_def());
+    let group = "[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='',type='diffuse',required=true},{suffix='_layer',type='detail-pack'}]";
+    fs::write(root.join("targets/game.toml"), format!("{EXTRA}{group}")).unwrap();
+    grain(root, "wall", 16, 16);
+    grain(root, "wall_grain", 16, 16);
+    for (shader, ending) in [
+        ("default", "detailp"),
+        ("stone", "layer"),
+        ("default", "detailp"),
+    ] {
+        r.set_shaders
+            .insert("textures/wall".into(), shader.parse().unwrap());
+        let p = plan(r.clone());
+        assert_eq!(p.jobs.len(), 2);
+        let j = p.jobs.iter().find(|j| j.pack.is_some()).unwrap();
+        assert!(j.set_key.ends_with("/textures/wall"));
+        assert!(j.output.ends_with(format!("wall_{ending}.dds")));
+    }
+    grain(root, "wall_detailp", 16, 16);
+    let p = plan(r.clone());
+    assert!(p.jobs.iter().all(|j| j.pack.is_none()));
+    assert_eq!(p.jobs.len(), 2);
+    assert!(
+        p.jobs
+            .iter()
+            .any(|j| j.profile.subtype.id() == "detail-pack"
+                && j.output.ends_with("wall_detailp.dds"))
+    );
+    assert_eq!(p.skipped.len(), 1);
+    r.target = Some(Target::Cs.into());
+    let ordinary = plan(r);
+    assert_eq!(ordinary.jobs.len(), 3);
+    assert!(ordinary
+        .jobs
+        .iter()
+        .all(|j| j.profile.subtype.id() != "detail-pack"));
+}
+
+#[test]
+fn extra_map_base_normal_and_builtin_isolation() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let mut r = loose(root, &loose_def().replace("[r]", "variance_bake=true\n[r]"));
+    fs::write(
+        root.join("targets/game.toml"),
+        format!("{EXTRA}[[extra]]\nsuffix='_aux'\ntype='normal'\n"),
+    )
+    .unwrap();
+    for stem in ["wall", "wall_n"] {
+        grain(root, stem, 16, 16);
+    }
+    grain(root, "wall_grain", 16, 16);
+    let undecided = plan(r.clone());
+    r.edge_evidence.insert(
+        "textures/wall_aux.dds".into(),
+        engine::edge_evidence::EdgeEvidence {
+            u_wrap: Some(false),
+            v_wrap: Some(false),
+        },
+    );
+    assert!(undecided
+        .jobs
+        .iter()
+        .find(|j| j.pack.is_some())
+        .unwrap()
+        .bake
+        .is_none());
+    fs::remove_file(root.join("in/textures/wall_grain.png")).unwrap();
+    r.overrides
+        .push(parse_set("file:**/wall_n.png.subtype=normal").unwrap());
+    for stem in ["wall_m", "wall_rmaos", "wall_p", "wall_flow"] {
+        grain(root, stem, 16, 16);
+        let plain = plan(r.clone());
+        let builtins = |p: &Plan| {
+            p.jobs
+                .iter()
+                .filter(|j| {
+                    !j.output.ends_with("wall_detailp.dds") && !j.output.ends_with("wall_aux.dds")
+                })
+                .map(|j| serde_json::to_value(j).unwrap())
+                .collect::<Vec<_>>()
+        };
+        for source in ["wall_grain", "wall_detailp"] {
+            grain(root, source, 16, 16);
+            grain(root, "wall_aux", 16, 16);
+            let p = plan(r.clone());
+            assert_eq!(p.shaders, plain.shaders);
+            assert_eq!(builtins(&p), builtins(&plain), "{stem}");
+            let aux = p
+                .jobs
+                .iter()
+                .find(|j| j.output.ends_with("wall_aux.dds"))
+                .unwrap();
+            assert_eq!(aux.profile.subtype.id(), "normal");
+            assert!(aux.profile.edge_evidence.is_none());
+            let j = p
+                .jobs
+                .iter()
+                .find(|j| j.output.ends_with("wall_detailp.dds"))
+                .unwrap();
+            assert!(j.set_key.ends_with("/textures/wall"));
+            assert!(
+                j.bake
+                    .as_ref()
+                    .is_some_and(|b| b.normal.ends_with("wall_n.png")),
+                "{stem} {source}: {:?}",
+                j.warnings
+            );
+            for s in [source, "wall_aux"] {
+                fs::remove_file(root.join(format!("in/textures/{s}.png"))).unwrap();
+            }
+        }
+        fs::remove_file(root.join(format!("in/textures/{stem}.png"))).unwrap();
+    }
+}
+
+#[test]
+fn extra_map_rejoins_after_an_edit_releases_an_automatic_group() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let mut r = loose(root, &loose_def());
+    let group="[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='',type='diffuse',required=true},{suffix='_seal',type='height',required=true}]";
+    fs::write(root.join("targets/game.toml"), format!("{EXTRA}{group}")).unwrap();
+    for stem in ["wall", "wall_seal", "wall_grain", "other"] {
+        grain(root, stem, 16, 16);
+    }
+    let p = plan(r.clone());
+    assert!(p.shaders.values().any(|s| s.shader.id() == "stone"));
+    assert!(!p.jobs.iter().any(|j| j.pack.is_some()));
+    r.set_edits.push(engine::sets::SetEdit::Move {
+        file: "textures/wall_seal.png".into(),
+        to: "textures/other".into(),
+    });
+    let p = plan(r);
+    assert!(p
+        .jobs
+        .iter()
+        .any(|j| j.set_key.ends_with("/textures/wall") && j.output.ends_with("wall_detailp.dds")));
+}
+
+#[test]
+fn extra_map_only_its_output_goes_stale() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let mut r = loose(root, &loose_def());
+    r.overrides
+        .push(parse_set("file:**/wall.png.subtype=height").unwrap());
+    image::ImageBuffer::from_pixel(16, 16, image::Rgb([41u8; 3]))
+        .save(root.join("in/textures/wall.png"))
+        .unwrap();
+    let run = |suffix: &str| {
+        fs::write(
+            root.join("targets/game.toml"),
+            EXTRA.replace("_detailp", suffix),
+        )
+        .unwrap();
+        let p = plan(r.clone());
+        let n = Engine::new()
+            .unwrap()
+            .run(p, &rep(), &CancelToken::default())
+            .unwrap();
+        (n.converted, n.up_to_date)
+    };
+    assert_eq!(run("_detailp"), (1, 0));
+    grain(root, "wall_grain", 16, 16);
+    assert_eq!(run("_detailp"), (1, 1));
+    assert_eq!(run("_more"), (1, 1));
+    fs::remove_file(root.join("in/textures/wall_grain.png")).unwrap();
+    assert_eq!(run("_more"), (0, 1));
 }

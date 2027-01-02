@@ -862,9 +862,9 @@ impl AppModel {
             };
             let (_, name) = split_path(&cur);
             let (stem, ext) = split_ext(name);
-            let tail = v
-                .incoming(self, it)
-                .and_then(|kind| v.group_suffix(kind))
+            let tail = it
+                .extra_tail(self, stem)
+                .or_else(|| v.incoming(self, it).and_then(|kind| v.group_suffix(kind)))
                 .unwrap_or_else(|| member_tail(stem, v.tails(), &self.suffix_aliases));
             d.keys.push(k.clone());
             d.typed.insert(k.clone(), format!("{new_base}{tail}.{ext}"));

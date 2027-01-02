@@ -201,7 +201,11 @@ fn set_rows(
     for v in views(m).iter().filter(|v| !v.is_group()) {
         let flow = is_hair(v)
             .then(|| {
-                let mut jobs = v.members.iter().filter_map(|k| job(k));
+                let mut jobs = v
+                    .members
+                    .iter()
+                    .filter_map(|k| job(k))
+                    .filter(|j| j.offer.extra.is_none());
                 jobs.find(|j| j.profile.subtype.is_hair_flow())
             })
             .flatten();

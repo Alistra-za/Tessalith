@@ -230,7 +230,8 @@ pub fn run(model: &mut AppModel, st: &mut SlotCmdState, drops: &mut DropState, a
         | MenuAction::OwnLink { set, n, .. }
         | MenuAction::UsePath { set, n, .. }
         | MenuAction::SlotLock { set, n, .. } => (set.clone(), Some(*n)),
-        MenuAction::SlotMove { set, .. }
+        MenuAction::ExtraLock { set, .. }
+        | MenuAction::SlotMove { set, .. }
         | MenuAction::SlotBorrow { set, .. }
         | MenuAction::ClearBorrow { set, .. }
         | MenuAction::RestoreFill { set, .. }

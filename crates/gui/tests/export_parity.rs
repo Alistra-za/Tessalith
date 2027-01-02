@@ -90,9 +90,19 @@ fn unknown_shader_commands_name_the_target_and_its_choices() {
 
 #[test]
 fn installed_maps_export_loose_group_sources() {
+    installed_loose(false);
+}
+
+#[test]
+fn extra_map_export_and_card() {
+    installed_loose(true);
+}
+
+fn installed_loose(extra: bool) {
     let d = tempfile::tempdir().unwrap();
     let at = long(d.path());
     let root = crate::command_check::small(&at, "target='Trial'", "");
+    std::fs::remove_file(root.join("textures/a/wall_n.png")).unwrap();
     let bin = at.join("bin");
     std::fs::create_dir_all(bin.join("types")).unwrap();
     std::fs::create_dir_all(bin.join("targets")).unwrap();
@@ -100,10 +110,22 @@ fn installed_maps_export_loose_group_sources() {
         std::fs::copy(support::exes::stage_exes().join(exe), bin.join(exe)).unwrap();
     }
     std::fs::write(bin.join("types/detail-pack.toml"),
-        "schema_version=1\nname='Detail'\nlayout='normal_ag'\nformat='rgba8'\n[normal]\nfrom='_n'\n[r]\nkind='height'\nfrom='_grain'\n[b]\nkind='gloss'\nneutral=90").unwrap();
+        "schema_version=1\nname='Detail'\nlayout='normal_ag'\nformat='rgba8'\n[normal]\nfrom='_slope'\n[r]\nkind='height'\nfrom='_grain'\n[b]\nkind='gloss'\nneutral=90").unwrap();
     std::fs::write(bin.join("targets/Trial.toml"),
         "schema_version=1\nname='Trial'\nbased_on='cs'\nnewest_format='bc7'\n[[group]]\nid='stone'\nname='Stone'\nslots=[{suffix='_detailp',type='detail-pack',required=true}]").unwrap();
-    for suffix in ["n", "grain"] {
+    if extra {
+        std::fs::write(
+            root.join("sdc.toml"),
+            "target='Trial'\n[files.'textures/a/wall.png']\nsubtype='diffuse'",
+        )
+        .unwrap();
+        std::fs::write(bin.join("targets/Trial.toml"),
+        "schema_version=1\nname='Trial'\nbased_on='cs'\nnewest_format='bc7'\n[[extra]]\nsuffix='_detailp'\ntype='detail-pack'").unwrap();
+        image::ImageBuffer::from_pixel(32, 32, image::Rgb([43u8; 3]))
+            .save(root.join("textures/a/wall.png"))
+            .unwrap();
+    }
+    for suffix in ["slope", "grain"] {
         image::ImageBuffer::from_fn(32, 32, |x, y| {
             image::Rgba([x as u8 * 6, y as u8 * 7, 200, 255])
         })
@@ -121,8 +143,9 @@ fn installed_maps_export_loose_group_sources() {
     );
     let cancel = engine::api::CancelToken::default();
     let p = eng.plan(req, &rep, &cancel).unwrap();
-    assert_eq!(p.jobs.len(), 1);
-    assert_eq!(eng.run(p, &rep, &cancel).unwrap().converted, 1);
+    let count = if extra { 2 } else { 1 };
+    assert_eq!(p.jobs.len(), count);
+    assert_eq!(eng.run(p, &rep, &cancel).unwrap().converted, count as u32);
     let out = "textures/a/wall_detailp.dds";
     let expected = std::fs::read(at.join("engine").join(out)).unwrap();
     for verb in ["export", "status"] {
@@ -147,15 +170,175 @@ fn installed_maps_export_loose_group_sources() {
     let rows = sdc_gui::model::pack_fills::fill_rows(&window, key);
     let text = format!("{rows:?}");
     assert!(
-        text.contains("wall_grain.png") && text.contains("wall_n.png"),
+        text.contains("wall_grain.png") && text.contains("wall_slope.png"),
         "{text}"
     );
     assert_eq!(window.sets.len(), 1);
     let views = sdc_gui::model::sets::views(&window);
     assert!(views[0].slots.values().any(|s| s.item() == Some(key)));
+    if extra {
+        let v = &views[0];
+        let slot = sdc_gui::model::sets::SlotKind::Extra(0);
+        assert_eq!(v.slots[&slot].item(), Some(key));
+        let chips = sdc_gui::model::bulk::kind_chips(&window, std::slice::from_ref(&v.key));
+        assert!(chips
+            .iter()
+            .any(|c| c.kind == Some(slot) && c.members == [key]));
+        let (code, report, err) = ended(
+            command(
+                &bin.join("sdc.exe"),
+                &root,
+                &at.join("app"),
+                &[
+                    "validate",
+                    "../../cli/textures/a/wall_detailp.dds",
+                    "--target",
+                    "Trial",
+                ],
+            )
+            .output()
+            .unwrap(),
+        );
+        assert_eq!(code, 0, "{report} {err}");
+        assert!(report.contains("(detail-pack"), "{report}");
+        assert!(v.slot_label(slot).contains("_detailp"));
+        assert!(sdc_gui::model::sets::view_row(v)
+            .iter()
+            .any(|c| c.kind == slot));
+        assert!(sdc_gui::model::set_preview::member_slots(&window, v, None)
+            .iter()
+            .all(|s| s.kind != slot));
+        let id = v.id.clone();
+        window.set_extra_lock(&id, 0, true).unwrap();
+        let pinned = sdc_gui::model::sets::locked_items(&window);
+        assert!(pinned.contains_key(key));
+        assert!(!pinned.contains_key("textures/a/wall.png"));
+        window.set_extra_lock(&id, 0, false).unwrap();
+        assert!(!sdc_gui::model::sets::locked_items(&window).contains_key(key));
+        let rename = window.input_name_plan(&id, "textures/a/rock").unwrap();
+        for tail in ["grain", "slope"] {
+            assert!(rename
+                .rows
+                .iter()
+                .any(|r| r.new.ends_with(&format!("rock_{tail}.png"))));
+        }
+    }
     support::choose_export(&mut window, at.join("window"));
-    assert_eq!(press(&mut window), 0);
+    if extra {
+        let current = sdc_gui::model::sets::views(&window);
+        window.export_sets([current[0].key.clone()].into(), "Export wall".into());
+        idle_long(&mut window);
+        assert!(
+            window.review.is_some() && window.review_gate().is_ok(),
+            "{:?}",
+            window.review_gate()
+        );
+        window.export_from_review();
+        idle_long(&mut window);
+        assert!(window.output_root().join("textures/a/wall.dds").is_file());
+    } else {
+        assert_eq!(press(&mut window), 0);
+    }
     assert!(std::fs::read(window.output_root().join(out)).unwrap() == expected);
+}
+
+#[test]
+fn extra_map_does_not_change_shader_jobs_json_or_other_outputs() {
+    for (kind, stem, json) in [
+        (
+            FileKind::PgPatcher,
+            "test/wall",
+            "PBRNIFPatcher/textures.json",
+        ),
+        (FileKind::ComplexMaterial, "m/iron", "m/iron_m.json"),
+        (
+            FileKind::Xpmf,
+            "landscape/rock01",
+            "SKSE/Plugins/XPMF/tessalith_rock01.json",
+        ),
+        (FileKind::Hair, "hair/x", "textures/hair/x_n.json"),
+    ] {
+        let p = if kind == FileKind::PgPatcher {
+            Pair::new(|dir| support::pbr_wall(dir, 90, [200, 20, 255]))
+        } else {
+            Pair::new(case(kind))
+        };
+        let dir = p.at.join("targets");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(p.at.join("types")).unwrap();
+        std::fs::write(dir.join("Trial.toml"),"schema_version=1\nname='Trial'\nbased_on='cs'\nnewest_format='bc7'\n[[extra]]\nsuffix='_detailp'\ntype='detail-pack'\n").unwrap();
+        std::fs::write(p.at.join("types/detail-pack.toml"),"schema_version=1\nname='Detail'\nlayout='values'\nformat='rgba8'\n[r]\nkind='data'\nfrom='_grain'").unwrap();
+        let run = |side: &str, suffix: &str| {
+            let root = p.root(side);
+            let cfg = root.join("sdc.toml");
+            let mut doc = std::fs::read_to_string(&cfg)
+                .unwrap_or_default()
+                .parse::<toml_edit::DocumentMut>()
+                .unwrap();
+            doc["target"] = toml_edit::value("Trial");
+            std::fs::write(&cfg, doc.to_string()).unwrap();
+            if !suffix.is_empty() {
+                let base = [root.clone(), root.join("textures")]
+                    .into_iter()
+                    .find(|d| d.join(format!("{stem}.png")).exists())
+                    .unwrap();
+                support::colour(&base.join(format!("{stem}_{suffix}.png")), 71);
+            }
+            let mut w = crate::settings_tab::target_window(&root, &dir);
+            support::choose_export(&mut w, p.out(side));
+            idle_long(&mut w);
+            let whole = p.at.join(side).to_str().unwrap().replace('\\', "/");
+            let planned = w
+                .items
+                .iter()
+                .filter(|i| i.extra.is_none())
+                .filter_map(|i| i.job.as_ref())
+                .map(|j| told_from(serde_json::to_value(j).unwrap(), &whole))
+                .collect::<Vec<_>>();
+            let code = press(&mut w);
+            let mut files = p.files(side, false);
+            assert!(
+                files.keys().any(|s| s.ends_with(json)),
+                "{stem} {:?}",
+                files.keys().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                files.keys().filter(|s| s.ends_with("_detailp.dds")).count(),
+                usize::from(!suffix.is_empty())
+            );
+            files.retain(|s, _| !s.ends_with("_detailp.dds"));
+            for (name, data) in &mut files {
+                if name.ends_with("manifest.jsonl") {
+                    let lines = serde_json::Deserializer::from_slice(data)
+                        .into_iter::<Value>()
+                        .map(Result::unwrap)
+                        .filter(|v| !v["output"].as_str().unwrap().ends_with("_detailp.dds"))
+                        .collect::<Vec<_>>();
+                    *data = serde_json::to_vec(&lines).unwrap();
+                }
+            }
+            (planned, code, files)
+        };
+        let (base, exit, out) = run("w", "");
+        for (side, source) in [("h", "grain"), ("ready", "detailp")] {
+            if side == "ready" {
+                copy_tree(&p.at.join("made").join(&p.name), &p.root(side));
+            }
+            set_out(&p.root(side), &p.out(side), &p.out(side));
+            let (planned, code, files) = run(side, source);
+            assert_eq!(code, exit);
+            assert_eq!(planned, base, "{stem} {source}");
+            assert!(
+                out.keys().eq(files.keys()),
+                "{stem}: {:?} vs {:?}",
+                out.keys(),
+                files.keys()
+            );
+            for (key, bytes) in &out {
+                assert!(bytes == &files[key], "{stem} {source} changed {key}");
+            }
+        }
+    }
 }
 
 #[test]

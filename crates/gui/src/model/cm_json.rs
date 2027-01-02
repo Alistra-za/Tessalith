@@ -192,7 +192,7 @@ pub fn cm_members(m: &AppModel, v: &SetView) -> Vec<String> {
         .filter(|k| {
             m.item(k)
                 .and_then(|i| i.job.as_ref())
-                .is_some_and(|j| is_cm_member(v, j.profile.subtype))
+                .is_some_and(|j| j.offer.extra.is_none() && is_cm_member(v, j.profile.subtype))
         })
         .cloned()
         .collect()

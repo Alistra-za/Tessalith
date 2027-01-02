@@ -2562,13 +2562,11 @@ fn chips_in(m: &AppModel, by_key: &ByKey<'_>, set_keys: &[String]) -> Vec<KindCh
         let Some(v) = by_key.get(s.as_str()) else {
             continue;
         };
-        if v.is_group() {
-            for key in &v.members {
-                if seen.insert(key.as_str()) {
-                    all.push(key.clone());
-                }
-            }
+        if v.is_group() || v.extras.is_some() {
             for (&kind, fill) in &v.slots {
+                if !matches!(kind, SlotKind::Group(..) | SlotKind::Extra(_)) {
+                    continue;
+                }
                 let Some(key) = fill.item() else { continue };
                 let c = groups.entry(kind).or_insert_with(|| KindChip {
                     kind: Some(kind),
@@ -2578,6 +2576,13 @@ fn chips_in(m: &AppModel, by_key: &ByKey<'_>, set_keys: &[String]) -> Vec<KindCh
                 });
                 c.members.push(key.into());
                 c.sets_with += 1;
+            }
+        }
+        if v.is_group() {
+            for key in &v.members {
+                if seen.insert(key.as_str()) {
+                    all.push(key.clone());
+                }
             }
             continue;
         }
@@ -2662,6 +2667,11 @@ pub enum MenuAction {
         set: String,
         n: u8,
         item: String,
+    },
+    ExtraLock {
+        set: String,
+        index: usize,
+        on: bool,
     },
     SlotLock {
         set: String,
@@ -3231,7 +3241,29 @@ impl AppModel {
         kind: SlotKind,
     ) -> (Vec<MenuEntry>, std::sync::Arc<LinkRows>) {
         let mut links = std::sync::Arc::default();
-        if let SlotKind::Group(..) = kind {
+        if let SlotKind::Group(..) | SlotKind::Extra(_) = kind {
+            if let SlotKind::Extra(index) = kind {
+                let mut menu = vec![];
+                if let Some(key) = v.slots.get(&kind).and_then(|f| f.item()) {
+                    menu.push(self.show_entry(key));
+                }
+                let locked = v.locked(kind);
+                menu.push(MenuEntry {
+                    action: MenuAction::ExtraLock {
+                        set: v.id.clone(),
+                        index,
+                        on: !locked,
+                    },
+                    label: if locked {
+                        "Unpin this slot"
+                    } else {
+                        "Pin this slot (always use this file)"
+                    }
+                    .into(),
+                    disabled: self.sets_read_only_reason(),
+                });
+                return (menu, links);
+            }
             let mut menu = vec![];
             if let Some(key) = v.slots.get(&kind).and_then(|f| f.item()) {
                 menu.push(self.show_entry(key));
@@ -3695,6 +3727,9 @@ impl AppModel {
                     self.log_slot_link(&set, n);
                 }
                 return err;
+            }
+            MenuAction::ExtraLock { set, index, on } => {
+                return self.set_extra_lock(&set, index, on).err()
             }
             MenuAction::SlotLock { set, n, on } => return self.set_slot_lock(&set, n, on).err(),
             MenuAction::SlotMove { set, kind, item } => {

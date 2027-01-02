@@ -424,13 +424,13 @@ impl Skeleton {
                         return Err(NeedsFull(DIFFUSE_CHANGE));
                     }
                 }
-                let slot = set.and_then(|s| p.file_scopes.group(&s.key)?.slot(f));
+                let slot = set.and_then(|s| p.file_scopes.bindings(&s.key)?.slot(f));
                 let now_typed =
                     is_typed(&new_ctx, f, hand) || (slot.is_some() && raw_role(f).is_some());
                 // An unclaimed ingredient can become a real map (or vice versa), changing
                 // which groups fit, including sets that previously matched none.
                 if now_typed != typed.contains(&i)
-                    && p.rules.as_ref().is_some_and(|r| !r.groups.is_empty())
+                    && p.rules.as_ref().is_some_and(|r| !r.endings.is_empty())
                 {
                     return Err(NeedsFull(MEMBERSHIP_CHANGE));
                 }
@@ -483,8 +483,11 @@ impl Skeleton {
                 &explicit,
                 p.pre_groups
                     .as_ref()
-                    .map(|held| move |key: &str| held.contains_key(key)),
+                    .map(|held| move |key: &str| held.groups.contains_key(key)),
             );
+            if let Some(picks) = &p.pre_groups {
+                picks.join_extras(&mut joined, &p.files, p.registry.alias_table());
+            }
             next.prepared.file_scopes.groups = final_groups;
             let same = |a: &TextureSet, b: &TextureSet| {
                 a.key == b.key && a.members == b.members && a.shared_skin == b.shared_skin
@@ -629,7 +632,7 @@ impl Skeleton {
         let mut group_endings = BTreeMap::new();
         if scopes.groups.is_some() {
             for set in &sets {
-                if let Some(g) = scopes.group(&set.key) {
+                if let Some(g) = scopes.bindings(&set.key) {
                     for (&tail, &i) in &g.loose {
                         group_endings.insert(rels[i].clone(), tail.to_owned());
                     }

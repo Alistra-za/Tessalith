@@ -82,6 +82,23 @@ impl Engine {
             file_scopes,
         );
 
+        // The set card and writer own all members. Shader decisions and
+        // built-in recipes see only the same inputs as without the extras.
+        let has_extras = file_scopes
+            .groups
+            .as_ref()
+            .is_some_and(|g| !g.extra_paths.is_empty());
+        if has_extras {
+            for s in &mut sets {
+                let extra = file_scopes.extra_members(&s.key);
+                if !extra.is_empty() {
+                    s.members
+                        .retain(|&i| file_scopes.extra_index(&files[i].path).is_none());
+                }
+                s.shares
+                    .retain(|&i| file_scopes.extra_index(&files[i].path).is_none());
+            }
+        }
         let explicit = &p.explicit;
         for set in &mut sets {
             if file_scopes.group(&set.key).is_some() {
@@ -99,7 +116,12 @@ impl Engine {
         );
         let set_of: BTreeMap<usize, &str> = sets
             .iter()
-            .flat_map(|s| s.members.iter().map(|&i| (i, s.key.as_str())))
+            .flat_map(|s| {
+                s.members
+                    .iter()
+                    .chain(file_scopes.extra_members(&s.key))
+                    .map(|&i| (i, s.key.as_str()))
+            })
             .collect();
         let in_scope =
             |set: Option<&String>| scope.is_none_or(|sc| set.is_some_and(|k| sc.contains(k)));
@@ -146,7 +168,7 @@ impl Engine {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
-            if let Some(group) = file_scopes.group(&set.key) {
+            if let Some(group) = file_scopes.bindings(&set.key) {
                 if let Some(slot) = group.slot(f) {
                     return SuffixSplit {
                         base: stem[..stem.len() - slot.suffix.len()].to_owned(),
@@ -162,7 +184,11 @@ impl Engine {
         // In a manual plan no sets exist. Only the worker queue and FileFacts need an index and context.
         let manual = req.manual.map(|_| super::manual::inputs(files.len()));
         for set in sets.iter().chain(&manual) {
-            for &i in &set.members {
+            for &i in set
+                .members
+                .iter()
+                .chain(file_scopes.extra_members(&set.key))
+            {
                 if dup_idx.contains(&i) {
                     continue;
                 }
@@ -177,7 +203,7 @@ impl Engine {
                             output: files[i].output.clone(),
                             set: Some(set.key.clone()),
                             code: Some(Code::PackConflict),
-                            reason: "The group already has a ready-made map.".into(),
+                            reason: "The slot already has a ready-made map.".into(),
                         });
                     }
                     continue;
@@ -185,12 +211,17 @@ impl Engine {
                 if files[i].kind == InputKind::Dds {
                     if !reencodes(&ctx, &files[i]) {
                         // The classification a planned file gets (a kept DDS never waits, Note GY4).
-                        let slot1 = if req.manual.is_some() {
+                        let slot1 = if req.manual.is_some()
+                            || file_scopes.extra_index(&files[i].path).is_some()
+                        {
                             None
                         } else {
                             crate::policy::subtype_override(&ctx, &files[i])
                                 .or_else(|| {
-                                    file_scopes.group(&set.key)?.slot(&files[i]).map(|s| s.st)
+                                    file_scopes
+                                        .bindings(&set.key)?
+                                        .slot(&files[i])
+                                        .map(|s| s.st)
                                 })
                                 .or_else(|| {
                                     crate::suggest::suggest(&SuggestContext {
@@ -249,7 +280,7 @@ impl Engine {
         let gras = &req.gras_diffuses;
         let hints_of = |ctx: &ResolveCtx, set: &TextureSet, f: &InputFile, split: &SuffixSplit| {
             match crate::policy::subtype_override(ctx, f)
-                .or_else(|| Some(file_scopes.group(&set.key)?.slot(f)?.st))
+                .or_else(|| Some(file_scopes.bindings(&set.key)?.slot(f)?.st))
             {
                 Some(st) => crate::checks::hints_for_subtype(st, cache.checks),
                 None => crate::checks::hints_for(split.suffix.as_deref(), cache.checks),
@@ -413,6 +444,7 @@ impl Engine {
         crate::worker_boundary::record_budget(*lock(&budget.used));
 
         // Pass-1 jobs, with the work index, analysis and source info each one needs to be re-resolved (6c).
+        let mut extra_jobs = vec![];
         let mut pass1_jobs: Vec<ResolvedJob> = vec![];
         let mut pass1 = vec![];
         // Note PX53. A plan that is only looked at asks the disk nothing for it.
@@ -432,7 +464,12 @@ impl Engine {
             let path = item.1.path.clone();
             let output = item.1.output.clone();
             match r {
-                Ok((job, a, info)) => {
+                Ok((mut job, a, info)) => {
+                    if let Some(n) = file_scopes.extra_index(&path) {
+                        job.offer.extra = Some(n);
+                        extra_jobs.push(job);
+                        continue;
+                    }
                     pass1_jobs.push(job);
                     pass1.push((wi, a, info));
                 }
@@ -1029,6 +1066,12 @@ impl Engine {
                 }
             }
         }
+        if has_extras {
+            extra_jobs.extend(jobs.extract_if(.., |j| {
+                j.offer.extra = file_scopes.extra_index(&j.input);
+                j.offer.extra.is_some()
+            }));
+        }
         // Note DY: each filled target is loaded, filled and analysed again, then re-resolved as 6c does, so alpha
         // policy, format, coverage and cutout all see the filled image. It runs before the derive step, so a target
         // a derive replaces loses its fill with it (Ruling 15). The filled analysis is cached in memory by both files'
@@ -1379,6 +1422,7 @@ impl Engine {
                 );
             }
         }
+        jobs.append(&mut extra_jobs);
         // Note FM44: a `resize_relative_to` reads its set's final members (after packing and derive), before the bakes
         // and `file_planned` read the sizes. A cube's size comes from pass 1's facts; any other map's
         // from `input_dims`, which reads the file's header again (a few header reads per relative job).
@@ -1520,6 +1564,7 @@ impl Engine {
             .flat_map(|s| {
                 s.members
                     .iter()
+                    .chain(file_scopes.extra_members(&s.key))
                     .map(move |&i| (files[i].path.as_path(), s.key.as_str()))
             })
             .collect();
@@ -1677,7 +1722,9 @@ impl Engine {
             })
             .collect();
         for j in &mut jobs {
-            j.shader = picks.get(&j.set_key).cloned();
+            if j.offer.extra.is_none() {
+                j.shader = picks.get(&j.set_key).cloned();
+            }
         }
         let helpers = crate::helper::report::reports(
             &ctx,
@@ -1709,7 +1756,9 @@ impl Engine {
         };
         if let Some((all, _)) = &mut unrefused {
             for j in all.iter_mut() {
-                j.shader = picks.get(&j.set_key).cloned();
+                if j.offer.extra.is_none() {
+                    j.shader = picks.get(&j.set_key).cloned();
+                }
             }
             let by_set = crate::bake::plan::jobs_by_set(all);
             crate::bake::plan::plan_bakes(&bake_cx, all, &by_set);
@@ -1953,7 +2002,9 @@ impl Engine {
                 set
             };
             let group = file_scopes.group(&set.key);
-            let Some(pbr) = (if group.is_some() {
+            let Some(pbr) = (if group.is_some()
+                || set.members.is_empty() && file_scopes.extras(&set.key).is_some()
+            {
                 Some(false)
             } else {
                 set_is_pbr(target, read, files)
@@ -1963,18 +2014,29 @@ impl Engine {
             if pbr {
                 pbr_sets.insert(set.key.clone());
             }
-            let members = set.members.iter().map(|&m| slash(&files[m].path)).collect();
+            let members = set
+                .members
+                .iter()
+                .chain(file_scopes.extra_members(&set.key))
+                .map(|&m| slash(&files[m].path))
+                .collect();
             let pick = picks.get(&set.key).cloned();
             let mut warnings = vec![];
-            if let Some(p) = &pick {
-                warnings = crate::shader::pick_notes(p, target);
+            if let Some(b) = file_scopes.extras(&set.key) {
+                warnings.extend_from_slice(&b.warnings);
+            }
+            if let Some(p) = pick
+                .as_ref()
+                .filter(|_| group.is_some() || !set.members.is_empty())
+            {
+                warnings.extend(crate::shader::pick_notes(p, target));
                 // Note HG2: a shared set holds only the maps other skin sets use, so no map is missing or extra.
                 if let Some(group) = group {
-                    warnings.extend_from_slice(&group.warnings);
+                    warnings.extend_from_slice(&group.maps.warnings);
                     for &i in &set.members {
                         let f = &files[i];
                         if let (Some(kept), Some(slot)) =
-                            (kept_paths.get_mut(&f.path), group.slot(f))
+                            (kept_paths.get_mut(&f.path), group.maps.slot(f))
                         {
                             kept.map = Some(crate::shader::MemberMap {
                                 name: f

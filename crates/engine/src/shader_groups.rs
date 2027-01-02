@@ -15,6 +15,8 @@ use std::sync::Arc;
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Groups {
     by_key: HashMap<String, Selection>,
+    extras: HashMap<String, Bindings>,
+    pub(crate) extra_paths: HashMap<PathBuf, usize>,
     pub(crate) duplicates: BTreeSet<usize>,
     // Includes the loose members of slots that already have a ready-made
     // file. Only a member used by no recipe gets a separate skip.
@@ -30,33 +32,77 @@ pub(crate) enum Ingredient {
 #[derive(Debug, PartialEq)]
 pub(crate) struct Selection {
     pub(crate) pick: ShaderPick,
-    pub(crate) warnings: Vec<Warning>,
     pub(crate) group: Arc<Group>,
+    pub(crate) maps: Bindings,
+}
+
+/// A chosen group or the optional maps beside a built-in shader.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Bindings {
+    pub(crate) warnings: Vec<Warning>,
+    pub(crate) declared: Arc<[Slot]>,
+    pub(crate) extra_members: Vec<usize>,
     slots: Arc<HashMap<PathBuf, usize>>,
     pub(crate) loose: BTreeMap<&'static str, usize>,
     pub(crate) recipes: Vec<usize>,
 }
 
-impl Selection {
+impl Bindings {
     pub(crate) fn slot(&self, f: &InputFile) -> Option<&Slot> {
-        self.slots.get(&f.path).map(|&i| &self.group.slots[i])
+        self.slots.get(&f.path).map(|&i| &self.declared[i])
     }
 }
 
 impl FileScopes {
+    pub(crate) fn shader_member(&self, key: &str, path: &std::path::Path) -> bool {
+        self.group(key).is_none() && self.extra_index(path).is_none()
+    }
+
+    pub(crate) fn extra_index(&self, path: &std::path::Path) -> Option<usize> {
+        self.groups.as_ref()?.extra_paths.get(path).copied()
+    }
+
+    pub(crate) fn bindings(&self, key: &str) -> Option<&Bindings> {
+        self.group(key)
+            .map(|s| &s.maps)
+            .or_else(|| self.extras(key))
+    }
+
+    pub(crate) fn extras(&self, key: &str) -> Option<&Bindings> {
+        self.groups.as_ref()?.extras.get(key)
+    }
+
+    pub(crate) fn extra_members(&self, key: &str) -> &[usize] {
+        self.extras(key).map_or(&[], |b| &b.extra_members)
+    }
+
     pub(crate) fn group(&self, key: &str) -> Option<&Selection> {
         self.groups.as_ref()?.by_key.get(key)
     }
 }
 
 type Offers = BTreeMap<String, BTreeMap<usize, Vec<usize>>>;
-pub(crate) type Picks = Arc<BTreeMap<String, usize>>;
+pub(crate) struct Picks {
+    pub(crate) groups: Arc<BTreeMap<String, usize>>,
+    extras: BTreeMap<usize, String>,
+}
+
+impl Picks {
+    pub(crate) fn join_extras(
+        &self,
+        sets: &mut Vec<TextureSet>,
+        files: &[InputFile],
+        aliases: &BTreeMap<String, String>,
+    ) {
+        relocate(sets, files, aliases, &self.extras, None);
+    }
+}
 pub(crate) type Matches = BTreeMap<usize, Ending>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ending {
     Slot(usize),
-    From(&'static str),
+    From(&'static str, usize),
 }
 
 #[derive(Default)]
@@ -65,6 +111,8 @@ struct Reading {
     owner: usize,
     // One longest match per group. A bare slot never proposes a join.
     slots: Matches,
+    extra: Option<Ending>,
+    attached: bool,
     bare: bool,
     new: bool,
     ingredient: bool,
@@ -74,13 +122,20 @@ struct Reading {
 
 impl TargetRules {
     pub(crate) fn index_groups(&mut self) {
-        if self.groups.is_empty() {
+        if self.groups.is_empty() && self.extras.is_empty() {
             return;
         }
         visit!(GroupIndexes, 1);
         let mut endings = BTreeMap::<String, Matches>::new();
-        for (g, group) in self.groups.iter().enumerate() {
-            for (slot, s) in group.slots.iter().enumerate() {
+        // Index the optional slots last. They never propose a group.
+        for (g, slots) in self
+            .groups
+            .iter()
+            .map(|g| &g.slots)
+            .chain([&self.extras])
+            .enumerate()
+        {
+            for (slot, s) in slots.iter().enumerate() {
                 endings
                     .entry(s.suffix.to_ascii_lowercase())
                     .or_default()
@@ -89,7 +144,7 @@ impl TargetRules {
                     endings
                         .entry(from.into())
                         .or_default()
-                        .insert(g, Ending::From(from));
+                        .insert(g, Ending::From(from, slot));
                 }
             }
         }
@@ -141,7 +196,7 @@ impl TargetRules {
         })?;
         match ending {
             Ending::Slot(n) => Some(n),
-            Ending::From(_) => None,
+            Ending::From(..) => None,
         }
     }
 
@@ -179,6 +234,10 @@ impl TargetRules {
         builtin: Option<crate::config::Subtype>,
     ) -> impl Iterator<Item = crate::config::Subtype> + '_ {
         let slots = self.longest(stem, false);
+        let extra = match slots.get(&self.groups.len()) {
+            Some(Ending::Slot(n)) => Some(self.extras[*n].st),
+            _ => None,
+        };
         let bare = bare_name(stem, &BTreeMap::new());
         let new = new_ending(stem, bare, &slots);
         builtin.filter(|_| !new).into_iter().chain(
@@ -187,7 +246,8 @@ impl TargetRules {
                 .enumerate()
                 .filter_map(move |(g, group)| {
                     Some(group.slots[self.slot_index(g, &slots, bare)?].st)
-                }),
+                })
+                .chain(extra),
         )
     }
 }
@@ -202,6 +262,11 @@ fn bare_name(stem: &str, aliases: &BTreeMap<String, String>) -> bool {
 // Conditional companions can be bare without supplying the unknown ending G1 needs.
 fn new_ending(stem: &str, bare: bool, slots: &Matches) -> bool {
     bare && !slots.is_empty() && !special(stem.as_bytes())
+}
+
+pub(crate) fn builtin_ending(suffix: &str) -> bool {
+    let name = format!("x{suffix}");
+    special(name.as_bytes()) || !bare_name(&name, &BTreeMap::new())
 }
 
 fn special(stem: &[u8]) -> bool {
@@ -238,7 +303,7 @@ fn empty(key: &str) -> TextureSet {
 pub(crate) struct Membership<'a> {
     rules: &'a TargetRules,
     reads: Vec<Reading>,
-    pub(crate) chosen: Picks,
+    chosen: Arc<BTreeMap<String, usize>>,
     // Natural joins can come undone if a required member moves away.
     origins: BTreeMap<usize, String>,
 }
@@ -251,7 +316,7 @@ impl<'a> Membership<'a> {
         hand: &[Option<HelperRole>],
         typed: &BTreeSet<usize>,
     ) -> Option<Self> {
-        let rules = inputs.rules.filter(|r| !r.groups.is_empty())?;
+        let rules = inputs.rules.filter(|r| !r.endings.is_empty())?;
         let req = inputs.req;
         let manual = req.set_shaders.values().any(|s| s.builtin().is_none())
             || req.overrides.iter().any(|o| {
@@ -293,6 +358,9 @@ impl<'a> Membership<'a> {
                 r.ingredient = !typed.contains(&i) && crate::pack::plan::raw_role(f).is_some();
                 let stem = f.rel.file_stem().unwrap_or_default().to_string_lossy();
                 r.slots = rules.longest(&stem, f.kind.is_image());
+                if !rules.extras.is_empty() {
+                    r.extra = r.slots.remove(&rules.groups.len());
+                }
                 r.bare = ordinary_base(&set.key, stem.as_bytes());
                 r.new = new_ending(&stem, r.bare, &r.slots);
                 if fixed.contains_key(&set.key) {
@@ -305,7 +373,7 @@ impl<'a> Membership<'a> {
                 for (&g, &slot) in &r.slots {
                     let n = match slot {
                         Ending::Slot(n) => rules.groups[g].slots[n].suffix.len(),
-                        Ending::From(from) => from.len(),
+                        Ending::From(from, _) => from.len(),
                     };
                     let key = group::join_key(dir, &stem[..stem.len() - n].to_lowercase());
                     if key != set.key {
@@ -373,20 +441,67 @@ impl<'a> Membership<'a> {
                 sets,
                 files,
                 inputs.registry.alias_table(),
-                std::mem::take(&mut moves),
+                &moves,
                 (!req.set_edits.is_empty()).then_some(&mut this.origins),
             );
         }
+        moves.clear();
         this.automatic(sets, &fixed, &offers, &mut moves, &mut chosen);
         this.chosen = Arc::new(chosen);
         relocate(
             sets,
             files,
             inputs.registry.alias_table(),
-            moves,
+            &moves,
             (!req.set_edits.is_empty()).then_some(&mut this.origins),
         );
         Some(this)
+    }
+
+    // Only after group selection and built-in companion joins. Set edits
+    // then move and rename the complete set, including its loose members.
+    pub(crate) fn picks(&mut self, sets: &[TextureSet], files: &[InputFile]) -> Arc<Picks> {
+        let mut picks = Picks {
+            groups: self.chosen.clone(),
+            extras: BTreeMap::new(),
+        };
+        self.attach(sets, files, &mut picks.extras);
+        Arc::new(picks)
+    }
+
+    fn attach(
+        &mut self,
+        sets: &[TextureSet],
+        files: &[InputFile],
+        moves: &mut BTreeMap<usize, String>,
+    ) {
+        if self.rules.extras.is_empty() {
+            return;
+        }
+        for set in sets.iter() {
+            for &i in &set.members {
+                let Some(end) = self.reads[i].extra.filter(|_| !self.reads[i].attached) else {
+                    continue;
+                };
+                let stem = files[i]
+                    .rel
+                    .file_stem()
+                    .unwrap_or_default()
+                    .to_string_lossy();
+                let len = match end {
+                    Ending::Slot(n) => self.rules.extras[n].suffix.len(),
+                    Ending::From(f, _) => f.len(),
+                };
+                let dir = set.key.rsplit_once('/').map_or("", |(dir, _)| dir);
+                let key = group::join_key(dir, &stem[..stem.len() - len].to_lowercase());
+                if !self.contains(&set.key) && !self.contains(&key) {
+                    self.reads[i].attached = true;
+                    if key != set.key {
+                        moves.insert(i, key);
+                    }
+                }
+            }
+        }
     }
 
     fn automatic(
@@ -486,7 +601,7 @@ impl<'a> Membership<'a> {
             }
             let r = &self.reads[i];
             seed |= r.new && r.slots.contains_key(&g);
-            if let Some(&Ending::From(from)) = r.slots.get(&g) {
+            if let Some(&Ending::From(from, _)) = r.slots.get(&g) {
                 ingredients.insert(from);
             } else if let Some(n) = self.slot(g, i) {
                 filled.insert(n);
@@ -575,6 +690,7 @@ impl<'a> Membership<'a> {
                     picks.insert(s.key.clone(), g);
                     for &i in &s.members {
                         if let Some(home) = companions.remove(&i) {
+                            self.reads[i].attached = false;
                             moves.insert(i, home.clone());
                         }
                     }
@@ -591,9 +707,19 @@ impl<'a> Membership<'a> {
                 }
             }
             changed = moves.values().cloned().collect();
-            relocate(sets, files, inputs.registry.alias_table(), moves, None);
+            relocate(sets, files, inputs.registry.alias_table(), &moves, None);
         }
         self.chosen = after;
+        if !self.rules.extras.is_empty() {
+            // An explicit move keeps its destination. A group that no
+            // longer fits gives its natural extras back to the set.
+            for &i in &edits.moved {
+                self.reads[i].attached = true;
+            }
+            let mut moves = BTreeMap::new();
+            self.attach(sets, files, &mut moves);
+            relocate(sets, files, inputs.registry.alias_table(), &moves, None);
+        }
         released
     }
 
@@ -606,22 +732,34 @@ impl<'a> Membership<'a> {
     ) -> Option<Arc<Groups>> {
         let mut result = Groups::default();
         for set in sets.iter_mut() {
-            let Some(&g) = self.chosen.get(&set.key) else {
-                continue;
-            };
-            let provenance = if explicit.contains_key(&set.key) {
-                ShaderOrigin::Set
+            let selected = self.chosen.get(&set.key).copied();
+            let group = selected.map(|g| &self.rules.groups[g]);
+            let mut present = BTreeSet::new();
+            let mut extra_members = Vec::new();
+            let declared = if let Some(group) = group {
+                group.slots.clone()
             } else {
-                ShaderOrigin::Auto(AutoRule::Group)
+                if self.rules.extras.is_empty() {
+                    continue;
+                }
+                for &i in &set.members {
+                    if let Some(Ending::Slot(n) | Ending::From(_, n)) =
+                        self.reads[i].extra.filter(|_| self.reads[i].attached)
+                    {
+                        extra_members.push(i);
+                        result.extra_paths.insert(files[i].path.clone(), n);
+                        present.insert(n);
+                    }
+                }
+                if present.is_empty() {
+                    continue;
+                }
+                self.rules.extras.clone()
             };
-            let group = &self.rules.groups[g];
-            let mut choice = Selection {
-                pick: ShaderPick {
-                    shader: SetShader::Group(group.id.clone()),
-                    provenance,
-                    wanted: None,
-                },
-                group: group.clone(),
+            let name = group.map_or("This set", |g| g.name.as_str());
+            let mut choice = Bindings {
+                declared,
+                extra_members,
                 slots: Arc::default(),
                 loose: BTreeMap::new(),
                 recipes: Vec::new(),
@@ -629,12 +767,22 @@ impl<'a> Membership<'a> {
             };
             let mut filled: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
             for &i in &set.members {
-                if self.skipped(g, i, &set.members, &[]) {
-                    continue;
-                }
                 let r = &self.reads[i];
+                let end = if let Some(g) = selected {
+                    if self.skipped(g, i, &set.members, &[]) {
+                        continue;
+                    }
+                    r.slots
+                        .get(&g)
+                        .copied()
+                        .or_else(|| self.slot(g, i).map(Ending::Slot))
+                } else if let Some(end) = r.extra.filter(|_| r.attached) {
+                    Some(end)
+                } else {
+                    continue;
+                };
                 let f = &mut files[i];
-                if let Some(&Ending::From(from)) = r.slots.get(&g) {
+                if let Some(Ending::From(from, _)) = end {
                     result.ingredients.insert(i, Ingredient::Unused);
                     if let Some(prev) = choice.loose.insert(from, i) {
                         result.duplicates.extend([prev, i]);
@@ -642,14 +790,14 @@ impl<'a> Membership<'a> {
                             Code::InDuplicate,
                             format!(
                                 "{} has two sources for {from}. Move or exclude {} or {}.",
-                                group.name,
+                                name,
                                 files[prev].rel.display(),
                                 files[i].rel.display()
                             ),
                         ));
                     }
-                } else if let Some(n) = self.slot(g, i) {
-                    let slot = &group.slots[n];
+                } else if let Some(Ending::Slot(n)) = end {
+                    let slot = &choice.declared[n];
                     if r.ingredient {
                         typed.insert(i);
                     }
@@ -661,14 +809,14 @@ impl<'a> Membership<'a> {
                         &stem[..stem.len() - slot.suffix.len()],
                         slot.suffix
                     ));
-                } else if !r.ingredient {
+                } else if let Some(group) = group.filter(|_| !r.ingredient) {
                     let member = f.rel.file_name().unwrap_or_default().to_string_lossy();
                     choice.warnings.push(
                         Warning::new(
                             Code::ShaderExtraMap,
                             format!(
                                 "{} does not use {}. The file is still converted.",
-                                group.name,
+                                name,
                                 f.rel.display()
                             ),
                         )
@@ -676,7 +824,14 @@ impl<'a> Membership<'a> {
                     );
                 }
             }
-            for (i, slot) in group.slots.iter().enumerate() {
+            // Only present extra slots need checking. Groups also report absent required slots.
+            let all = if group.is_some() {
+                choice.declared.len()
+            } else {
+                0
+            };
+            for i in (0..all).chain(present) {
+                let slot = &choice.declared[i];
                 let label = if slot.suffix.is_empty() {
                     "the bare file"
                 } else {
@@ -709,16 +864,21 @@ impl<'a> Membership<'a> {
                     ));
                 }
                 match filled.get(&i) {
-                    None if slot.required => choice.warnings.push(
-                        Warning::new(
-                            Code::ShaderMissingMap,
-                            format!(
-                                "{} needs {label}. Add the map or choose another shader.",
-                                group.name
+                    None if slot.required => {
+                        let group = group.expect("only group slots are required");
+                        choice.warnings.push(
+                            Warning::new(
+                                Code::ShaderMissingMap,
+                                format!(
+                                    "{} needs {label}. Add the map or choose another shader.",
+                                    group.name
+                                ),
+                            )
+                            .with_data(
+                                serde_json::json!({"group_slot":i,"shader":group.id.as_ref()}),
                             ),
                         )
-                        .with_data(serde_json::json!({"group_slot":i,"shader":group.id.as_ref()})),
-                    ),
+                    }
                     Some(ids) if ids.len() > 1 => {
                         let paths = ids
                             .iter()
@@ -729,7 +889,7 @@ impl<'a> Membership<'a> {
                             Code::InDuplicate,
                             format!(
                                 "{} has more than one file for {label}: {paths}. Move or exclude one.",
-                                group.name
+                                name
                             ),
                         ));
                         result.duplicates.extend(ids);
@@ -739,7 +899,11 @@ impl<'a> Membership<'a> {
             }
             choice
                 .recipes
-                .sort_unstable_by_key(|&i| &group.slots[i].suffix);
+                .sort_unstable_by_key(|&i| &choice.declared[i].suffix);
+            let Some(group) = group else {
+                result.extras.insert(set.key.clone(), choice);
+                continue;
+            };
             restore_suffixes(files, set, &choice);
             set.suffixes.extend(choice.recipes.iter().filter_map(|&i| {
                 group.slots[i]
@@ -747,20 +911,40 @@ impl<'a> Membership<'a> {
                     .strip_prefix('_')
                     .map(str::to_ascii_lowercase)
             }));
-            result.by_key.insert(set.key.clone(), choice);
+            let provenance = if explicit.contains_key(&set.key) {
+                ShaderOrigin::Set
+            } else {
+                ShaderOrigin::Auto(AutoRule::Group)
+            };
+            result.by_key.insert(
+                set.key.clone(),
+                Selection {
+                    pick: ShaderPick {
+                        shader: SetShader::Group(group.id.clone()),
+                        provenance,
+                        wanted: None,
+                    },
+                    group: group.clone(),
+                    maps: choice,
+                },
+            );
         }
         if !result.ingredients.is_empty() {
             for set in sets {
                 set.shares.retain(|i| !result.ingredients.contains_key(i));
             }
         }
-        (!result.by_key.is_empty()).then(|| Arc::new(result))
+        (!result.by_key.is_empty() || !result.extras.is_empty()).then(|| Arc::new(result))
     }
 }
 
 impl Groups {
     pub(crate) fn slots(&self, key: &str) -> Option<&Arc<HashMap<PathBuf, usize>>> {
-        Some(&self.by_key.get(key)?.slots)
+        self.by_key
+            .get(key)
+            .map(|s| &s.maps)
+            .or_else(|| self.extras.get(key))
+            .map(|b| &b.slots)
     }
 }
 
@@ -768,14 +952,14 @@ fn relocate(
     sets: &mut Vec<TextureSet>,
     files: &[InputFile],
     aliases: &BTreeMap<String, String>,
-    moves: BTreeMap<usize, String>,
+    moves: &BTreeMap<usize, String>,
     mut origins: Option<&mut BTreeMap<usize, String>>,
 ) {
     if moves.is_empty() {
         return;
     }
     let mut incoming = BTreeMap::<String, Vec<usize>>::new();
-    for (&i, key) in &moves {
+    for (&i, key) in moves {
         incoming.entry(key.clone()).or_default().push(i);
     }
     for s in sets.iter_mut() {
@@ -806,7 +990,7 @@ fn relocate(
     sets.sort_by(|a, b| a.key.cmp(&b.key));
 }
 
-fn restore_suffixes(files: &[InputFile], set: &mut TextureSet, choice: &Selection) {
+fn restore_suffixes(files: &[InputFile], set: &mut TextureSet, choice: &Bindings) {
     set.suffixes = set
         .members
         .iter()

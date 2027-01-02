@@ -391,6 +391,7 @@ impl AppModel {
                         .shader
                         .as_ref()
                         .is_some_and(|p| p.shader.builtin().is_none())
+                    && j.offer.extra.is_none()
                     && engine::edge_evidence::qualifies(j)
             })
             .filter(|(i, _)| {
@@ -461,7 +462,7 @@ impl AppModel {
         let groups = self
             .modes()
             .iter()
-            .any(|mode| !mode.rules.groups.is_empty());
+            .any(|mode| !mode.rules.groups.is_empty() || !mode.rules.extras.is_empty());
         // R5: after a presets save, an untouched sub-type follows the new pick (`presets_saved`). Taken only once the
         // recording can write, so a blocked recording keeps it for the next one.
         let retype = std::mem::take(&mut self.history.retype_untouched);
@@ -494,7 +495,7 @@ impl AppModel {
         });
         // A slot can appear without a Shader edit (discovery, a Mode or target
         // change, or a membership edit). Use the assignments of the landed plan.
-        if let Some(d) = sets.filter(|_| self.has_shader_groups()) {
+        if let Some(d) = sets.filter(|_| self.has_target_slots()) {
             for set in &self.sets {
                 let Some(slots) = &set.group_slots else {
                     continue;
@@ -683,7 +684,7 @@ impl AppModel {
             .map(|w| {
                 let name = file_name(&w.key);
                 let line = if w.value.is_null() {
-                    format!("{name}: use the type from the shader group")
+                    format!("{name}: use the type from the target slot")
                 } else if w.field == "subtype" {
                     match &w.only_if {
                         Some(old) => {

@@ -226,6 +226,9 @@ pub fn member_slots(m: &AppModel, v: &SetView, entry: Option<&EntryInput>) -> Ve
     }
     let mut out = vec![];
     for (kind, fill) in &v.slots {
+        if matches!(kind, SlotKind::Extra(_)) {
+            continue;
+        }
         let (key, own) = match fill {
             SlotFill::Own { item } => (item, true),
             SlotFill::Borrowed { item, .. } => (item, false),

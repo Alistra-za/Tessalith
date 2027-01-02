@@ -1661,7 +1661,7 @@ fn second_line(
 /// The Slot cell: the title, dim when empty, wrapped at `wrap`. Returns its width.
 fn title_cell(ui: &mut egui::Ui, s: &SlotRow, wrap: Option<f32>) -> f32 {
     let (model, v, cell, slot, title) = (s.model, s.v, s.cell, s.cell.kind, s.title);
-    let locked = slot.slot_number().is_some_and(|n| v.locks.contains(&n));
+    let locked = v.locked(slot);
     let text = if locked {
         format!("🔒 {title}")
     } else {
@@ -2591,7 +2591,7 @@ fn slot_menu(
     acts: &mut Vec<Act>,
 ) {
     // The XPMF maps have no slot commands, lock or borrow: no menu.
-    if !matches!(slot, SlotKind::Group(..)) && slot.slot_number().is_none() {
+    if !matches!(slot, SlotKind::Group(..) | SlotKind::Extra(_)) && slot.slot_number().is_none() {
         return;
     }
     resp.context_menu(|ui| {

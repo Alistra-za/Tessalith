@@ -556,8 +556,9 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
     let chain = preset_chain(ctx, f).unwrap_or_default();
     // Note GY6: a scanned mesh that uses the file in slot 0, or a GRAS model, says it is a diffuse, as a path does.
     let group = ctx.files.group(&f.set.key);
-    let slot = group.and_then(|g| g.slot(f.input));
+    let slot = ctx.files.bindings(&f.set.key).and_then(|g| g.slot(f.input));
     let mesh_diffuse = group.is_none()
+        && slot.is_none()
         && (gras_diffuse
             || crate::shader::colour_mesh_key(&f.input.game_path, &f.input.output, None)
                 .is_some_and(|k| ctx.mesh_alpha.contains_key(&k)));
@@ -1256,7 +1257,7 @@ fn layered_profile_with(
         }
     }
     // M6 Track E (spec §4.3, DECISIONS Note U5): what the meshes that use this colour member say about its alpha.
-    let mesh = (st.alpha_from_mesh() && ctx.files.group(&f.set.key).is_none())
+    let mesh = (st.alpha_from_mesh() && ctx.files.shader_member(&f.set.key, &f.input.path))
         .then(|| crate::shader::colour_mesh_key(&f.input.game_path, &f.input.output, Some(st)))
         .flatten()
         .and_then(|k| ctx.mesh_alpha.get(&k))
@@ -2379,6 +2380,8 @@ pub struct ResolvedJob {
 /// What a choice not made yet would give, for a picker to show without rebuilding the plan. It changes no output.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OfferFacts {
+    /// Optional slot beside the built-in shader, never a shader input.
+    pub extra: Option<usize>,
     /// The proposal shown with an unresolved alpha meaning (Note TY4).
     pub alpha: Option<AlphaPolicy>,
     /// Note NZ1: this plain `normal` would not keep its base level as a `pbr_normal` (`judge_retype`). False where the
@@ -3956,7 +3959,7 @@ pub(crate) fn resolve_file_read_by(
     read_by_non_pbr: bool,
 ) -> ResolvedJob {
     let group = ctx.files.group(&f.set.key);
-    let gras_diffuse = gras_diffuse && group.is_none();
+    let gras_diffuse = gras_diffuse && ctx.files.shader_member(&f.set.key, &f.input.path);
     let mut d = decide_subtype_with(ctx, f, gras_diffuse);
     // Note DY (rulings 12, 13): a hand-set helper role on an image wins over its name and a requested sub-type;
     // `none` makes it an ordinary file.
@@ -3982,7 +3985,7 @@ pub(crate) fn resolve_file_read_by(
     }
     // Spec §4.4: a raw map is a packing input unless a rule or --set names its sub-type.
     if let Some(group) = group {
-        if group.slot(f.input).is_none()
+        if group.maps.slot(f.input).is_none()
             && !matches!(
                 d.provenance,
                 Provenance::User | Provenance::Rule(_) | Provenance::ProjectFile
@@ -4202,7 +4205,7 @@ pub fn resolve_decided_inheriting(
 fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
     if !ctx.edge_evidence.is_empty()
         && !job.profile.subtype.is_custom()
-        && ctx.files.group(&job.set_key).is_none()
+        && ctx.files.shader_member(&job.set_key, &job.input)
         && crate::edge_evidence::qualifies(job)
     {
         job.profile.edge_evidence = crate::edge_evidence::edge_key(job, ctx.export)
@@ -4449,7 +4452,7 @@ fn resolve_unhinted(
         filter_key,
         type_availability,
         ctx.rules,
-        ctx.files.group(&f.set.key).is_some(),
+        !ctx.files.shader_member(&f.set.key, &f.input.path),
     ));
     if let Some(rules) = ctx.rules.filter(|_| available) {
         target::judge(

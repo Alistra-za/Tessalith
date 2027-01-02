@@ -115,7 +115,7 @@ pub struct Group {
     pub order: usize,
     pub id: Arc<str>,
     pub name: String,
-    pub slots: Vec<Slot>,
+    pub slots: Arc<[Slot]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -128,7 +128,7 @@ pub struct Slot {
 }
 
 impl Slot {
-    pub(crate) fn ingredients(&self) -> impl Iterator<Item = &'static str> {
+    pub fn ingredients(&self) -> impl Iterator<Item = &'static str> {
         self.st
             .definition()
             .into_iter()
@@ -143,6 +143,7 @@ pub struct TargetRules {
     pub base: Target,
     pub newest_format: NewestFormat,
     pub groups: Vec<Arc<Group>>,
+    pub extras: Arc<[Slot]>,
     pub(crate) endings: Vec<(String, crate::shader_groups::Matches)>,
     pub(crate) group_ids: BTreeMap<Arc<str>, usize>,
     // Window write guard. Even a comment-only edit belongs to a new review.
@@ -430,6 +431,8 @@ struct Document {
     newest_format: Spanned<String>,
     #[serde(default)]
     group: Vec<GroupFile>,
+    #[serde(default)]
+    extra: Vec<ExtraFile>,
 }
 
 #[derive(Deserialize)]
@@ -450,6 +453,17 @@ struct SlotFile {
     required: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    expecting = "an [[extra]] table with suffix and type"
+)]
+struct ExtraFile {
+    suffix: Spanned<String>,
+    #[serde(rename = "type")]
+    st: Spanned<String>,
+}
+
 pub(crate) fn line(text: &str, start: usize) -> usize {
     1 + text.as_bytes()[..start]
         .iter()
@@ -466,7 +480,7 @@ fn syntax(e: &toml::de::Error) -> String {
     } else if message.contains("expected a string") {
         "Use quoted text for name, based_on, newest_format, id, suffix and type.".into()
     } else if message.contains("expected a sequence") {
-        "Start each group with [[group]] and put its slots in a list, slots = [{ ... }].".into()
+        "Start each extra with [[extra]] and each group with [[group]]. Put group slots in a list, slots = [{ ... }].".into()
     } else if message.contains("expected a boolean") {
         "Set required to true or false without quotes.".into()
     } else if message.contains("expected i64") {
@@ -476,14 +490,99 @@ fn syntax(e: &toml::de::Error) -> String {
     }
 }
 
+fn read_slot(
+    source: &str,
+    slot: SlotFile,
+    rules: &TargetRules,
+    types: &crate::type_file::Types,
+) -> Result<Slot, Problem> {
+    use crate::policy::{availability_with, Availability};
+    let at = |span: std::ops::Range<usize>, why| (Some(line(source, span.start)), why);
+    let suffix = slot.suffix.get_ref();
+    let ty = slot.st.get_ref();
+    let st = types.resolve(ty).map_err(|why| at(slot.st.span(), why))?;
+    if availability_with(rules.base, st, Some(rules)) != Availability::Available {
+        return Err(at(
+            slot.st.span(),
+            format!(
+                "{} cannot use '{ty}'. Choose a type available in this mode.",
+                rules.name
+            ),
+        ));
+    }
+    let recipe = st
+        .definition()
+        .filter(|d| d.from.iter().any(Option::is_some))
+        .map(|_| crate::pack::RecipeKind::Group {
+            suffix: suffix.strip_prefix('_').unwrap_or_default().into(),
+            subtype: st,
+        });
+    Ok(Slot {
+        recipe,
+        suffix: slot.suffix.into_inner(),
+        st,
+        required: slot.required,
+    })
+}
+
+fn read_extras(
+    source: &str,
+    extras: Vec<ExtraFile>,
+    rules: &TargetRules,
+    types: &crate::type_file::Types,
+) -> Result<Arc<[Slot]>, Problem> {
+    let mut used = BTreeMap::new();
+    let mut result = Vec::with_capacity(extras.len());
+    for extra in extras {
+        let suffix = extra.suffix.get_ref();
+        let at = |pos, why| (Some(line(source, pos)), why);
+        let pos = extra.suffix.span().start;
+        if !valid_ending(suffix) {
+            return Err(at(pos,"Give the extra a suffix starting with _ followed by letters A-Z, a-z, digits or _.".into()));
+        }
+        if crate::shader_groups::builtin_ending(suffix) {
+            return Err(at(
+                pos,
+                format!("A built-in map uses '{suffix}'. Choose another suffix for the extra."),
+            ));
+        }
+        if used.insert(suffix.to_ascii_lowercase(), None).is_some() {
+            return Err(at(pos,format!("Another extra already uses '{suffix}'. Choose another suffix. Case doesn't count.")));
+        }
+        let pos = extra.st.span().start;
+        let slot = read_slot(
+            source,
+            SlotFile {
+                suffix: extra.suffix,
+                st: extra.st,
+                required: false,
+            },
+            rules,
+            types,
+        )?;
+        for from in slot.ingredients() {
+            let ty = slot.st.id();
+            if crate::shader_groups::builtin_ending(from) {
+                return Err(at(pos,format!("A built-in map uses the from ending '{from}' in '{ty}'. Change that ending in {ty}.toml.")));
+            }
+            if used
+                .insert(from.to_owned(), Some(result.len()))
+                .is_some_and(|owner| owner != Some(result.len()))
+            {
+                return Err(at(pos,format!("An extra already uses the from ending '{from}' in '{ty}'. Change one ending or choose another type.")));
+            }
+        }
+        result.push(slot);
+    }
+    Ok(result.into())
+}
+
 fn read_groups(
     source: &str,
     groups: Vec<GroupFile>,
     rules: &mut TargetRules,
     types: &crate::type_file::Types,
 ) -> Result<Vec<Arc<Group>>, Problem> {
-    use crate::policy::{availability_with, Availability};
-
     let at = |span: std::ops::Range<usize>, why| (Some(line(source, span.start)), why);
     let mut result = Vec::with_capacity(groups.len());
     for group in groups {
@@ -525,30 +624,7 @@ fn read_groups(
                 let why = format!("Group '{id}' already uses suffix '{suffix}'. Choose a different ending. Case doesn't count.");
                 return Err(at(slot.suffix.span(), why));
             }
-            let ty = slot.st.get_ref();
-            let st = types.resolve(ty).map_err(|why| at(slot.st.span(), why))?;
-            if availability_with(rules.base, st, Some(rules)) != Availability::Available {
-                return Err(at(
-                    slot.st.span(),
-                    format!(
-                        "{} cannot use '{ty}'. Choose a type available in this mode.",
-                        rules.name
-                    ),
-                ));
-            }
-            let recipe = st
-                .definition()
-                .filter(|d| d.from.iter().any(Option::is_some))
-                .map(|_| crate::pack::RecipeKind::Group {
-                    suffix: suffix.strip_prefix('_').unwrap_or_default().into(),
-                    subtype: st,
-                });
-            slots.push(Slot {
-                recipe,
-                suffix: slot.suffix.into_inner(),
-                st,
-                required: slot.required,
-            });
+            slots.push(read_slot(source, slot, rules, types)?);
         }
         for slot in &slots {
             for from in slot.ingredients() {
@@ -569,7 +645,7 @@ fn read_groups(
             order: result.len(),
             id,
             name: group.name.into_inner(),
-            slots,
+            slots: slots.into(),
         }));
     }
     Ok(result)
@@ -631,11 +707,13 @@ fn parse(
         base,
         newest_format,
         groups: Vec::new(),
+        extras: Arc::default(),
         group_ids: BTreeMap::new(),
         endings: Default::default(),
         source_hash: Sha256::digest(source).into(),
     };
     rules.groups = read_groups(text, raw.group, &mut rules, types)?;
+    rules.extras = read_extras(text, raw.extra, &rules, types)?;
     rules.index_groups();
     Ok(rules)
 }

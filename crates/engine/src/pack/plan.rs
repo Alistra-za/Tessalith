@@ -1440,8 +1440,8 @@ impl PackPlan {
         packed_outputs: &BTreeMap<(String, String), PathBuf>,
     ) {
         use crate::type_file::Layout;
-        let group = ctx.files.group(&set.key).expect("selected group");
-        let slot = &group.group.slots[index];
+        let group = ctx.files.bindings(&set.key).expect("selected slots");
+        let slot = &group.declared[index];
         let kind = slot.recipe.expect("a loose slot has a recipe");
         let def = slot.st.definition().expect("recipe type");
         let (first, tail) = slot
@@ -1462,6 +1462,7 @@ impl PackPlan {
         let mut sources = Vec::<PackSource>::new();
         let mut missing = vec![];
         let mut green = None;
+        let mut notes = vec![];
         let mut conflict = false;
         let mut table = |label: &str, lanes: &[usize]| {
             let pos = lanes[0];
@@ -1498,6 +1499,14 @@ impl PackPlan {
                     };
                 }
             } else if let Some(code) = def.neutral[pos] {
+                if let Some(ending) = from {
+                    notes.push((
+                        Code::PackDefaulted,
+                        format!(
+                            "{label} uses the neutral value {code}. No {base}{ending}.* was found."
+                        ),
+                    ));
+                }
                 channels[pos] = ChannelSource::Default {
                     value: f32::from(code) / 255.0,
                 };
@@ -1588,7 +1597,7 @@ impl PackPlan {
                 virtual_input: vin,
                 job,
                 defaulted: vec![],
-                notes: vec![],
+                notes,
                 resized,
                 fuzz_why: None,
                 green,
@@ -2394,7 +2403,7 @@ pub fn plan_packing(
     });
     if ctx.files.groups.is_some() {
         for set in sets {
-            if let Some(group) = ctx.files.group(&set.key) {
+            if let Some(group) = ctx.files.bindings(&set.key) {
                 for &slot in &group.recipes {
                     out.group_recipe(ctx, set, files, jobs, slot, packed_outputs);
                 }

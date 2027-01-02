@@ -236,6 +236,11 @@ impl Checked {
 }
 
 impl Plan {
+    /// Optional slot of a ready-made map or one of its loose images.
+    pub fn extra_slot(&self, path: &std::path::Path) -> Option<usize> {
+        self.groups.as_ref()?.extra_paths.get(path).copied()
+    }
+
     /// Slot indices by original input path, including kept DDS files.
     pub fn group_slots(
         &self,

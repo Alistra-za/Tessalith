@@ -461,6 +461,9 @@ pub(crate) fn jobs_by_set(jobs: &[ResolvedJob]) -> BTreeMap<String, Vec<usize>> 
     JOB_INDEX_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut by_set: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, j) in jobs.iter().enumerate() {
+        if j.offer.extra.is_some() {
+            continue;
+        }
         by_set.entry(j.set_key.clone()).or_default().push(i);
     }
     by_set
@@ -594,6 +597,31 @@ pub(crate) fn plan_bakes(
                 None,
             ),
             Err(_) => {}
+        }
+    }
+    // Extras can read the base normal but never supply a shader companion
+    // or suppress a missing-map warning on the normal.
+    for m in 0..jobs.len() {
+        let j = &jobs[m];
+        if j.offer.extra.is_none() || !j.profile.bakes_variance() || !writable(j) || is_dds(j) {
+            continue;
+        }
+        let key = &j.set_key;
+        if j.profile.subtype.info().self_bakes() {
+            baking.insert(key.clone());
+        } else if let Some(n) = of(key).iter().copied().find(|&i| {
+            jobs[i].profile.subtype.is_base_normal() && decided(&jobs[i]) && !is_dds(&jobs[i])
+        }) {
+            if bake_set(jobs, n, &[m]) {
+                baking.insert(jobs[m].set_key.clone());
+            }
+        } else {
+            note(
+                &mut jobs[m],
+                Code::SetMissingCompanion,
+                NO_NORMAL.into(),
+                None,
+            );
         }
     }
     for set in cx.sets {

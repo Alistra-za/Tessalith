@@ -600,11 +600,16 @@ fn vanilla_keeps(m: &AppModel, v: &SetView) -> bool {
     let filled = |k| v.slots.get(&k).is_some_and(SlotFill::is_filled);
     is_pbr_landscape(v)
         && (filled(SlotKind::Diffuse) || filled(SlotKind::Normal))
-        && !v.members.iter().filter_map(|k| m.item(k)).any(|i| {
-            i.input
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
-        })
+        && !v
+            .members
+            .iter()
+            .filter_map(|k| m.item(k))
+            .filter(|i| i.extra.is_none())
+            .any(|i| {
+                i.input
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("dds"))
+            })
 }
 
 /// What refuses a built profile `doc` of `e` (M1; `prepare` and the card both ask): a file name that folds like another

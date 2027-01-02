@@ -33,7 +33,7 @@ pub(crate) struct GroupInputs<'a> {
 /// The sets of a plan's files, and what making them worked out.
 #[derive(Default)]
 pub(crate) struct Grouping {
-    pub(crate) pre_groups: Option<crate::shader_groups::Picks>,
+    pub(crate) pre_groups: Option<std::sync::Arc<crate::shader_groups::Picks>>,
     pub(crate) file_scopes: FileScopes,
     pub(crate) hand: Vec<Option<crate::helper::HelperRole>>,
     pub(crate) typed: BTreeSet<usize>,
@@ -173,7 +173,10 @@ pub(crate) fn group_files(
             .as_ref()
             .map(|m| move |key: &str| m.contains(key)),
     );
-    let pre_groups = membership.as_ref().map(|m| m.chosen.clone());
+    let pre_groups = membership.as_mut().map(|m| m.picks(&sets, files));
+    if let Some(picks) = &pre_groups {
+        picks.join_extras(&mut sets, files, registry.alias_table());
+    }
     let joined = sets.clone();
     let mut changes = crate::sets::Changes::default();
     let stale = crate::sets::edit_members(
@@ -300,7 +303,7 @@ pub(crate) fn waiting_images(
                     .groups
                     .as_ref()
                     .is_some_and(|g| g.ingredients.contains_key(&i))
-                    || group.slot(f).is_none()
+                    || group.maps.slot(f).is_none()
                         && f.kind.is_image()
                         && !typed.contains(&i)
                         && (matches!(hand[i], Some(crate::helper::HelperRole::Raw(_)))
@@ -310,6 +313,16 @@ pub(crate) fn waiting_images(
                 }
             }
             continue;
+        }
+        for &i in ctx.files.extra_members(&set.key) {
+            if ctx
+                .files
+                .groups
+                .as_ref()
+                .is_some_and(|g| g.ingredients.contains_key(&i))
+            {
+                waits.insert(files[i].path.clone());
+            }
         }
         let mut predicted = set.clone();
         let skin_fuzz = skin_fuzz(ctx, set, files);
