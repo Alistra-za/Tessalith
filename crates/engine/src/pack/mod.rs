@@ -45,6 +45,35 @@ pub enum RecipeKind {
     CpmM,
     /// `vanilla` env-mask `<base>_m.dds` (BC4).
     VanillaM,
+    Group {
+        suffix: GroupSuffix,
+        subtype: Subtype,
+    },
+}
+
+// Recipes, like subtype ids, are Copy. Keep a single spelling per distinct
+// group suffix across reloads, never one allocation per packed texture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, JsonSchema)]
+pub struct GroupSuffix(&'static str);
+
+impl From<&str> for GroupSuffix {
+    fn from(s: &str) -> Self {
+        use std::{collections::BTreeSet, sync::Mutex};
+        static SUFFIXES: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+        let mut suffixes = SUFFIXES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&known) = suffixes.get(s) {
+            return Self(known);
+        }
+        let suffix = &*Box::leak(s.to_owned().into_boxed_str());
+        suffixes.insert(suffix);
+        Self(suffix)
+    }
+}
+
+impl<'de> Deserialize<'de> for GroupSuffix {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        String::deserialize(de).map(|s| Self::from(s.as_str()))
+    }
 }
 
 impl RecipeKind {
@@ -55,6 +84,7 @@ impl RecipeKind {
             RecipeKind::Parallax => Subtype::Height,
             RecipeKind::CpmM => Subtype::ComplexMaterial,
             RecipeKind::VanillaM => Subtype::Envmask,
+            RecipeKind::Group { subtype, .. } => subtype,
         }
     }
 
@@ -65,6 +95,7 @@ impl RecipeKind {
             RecipeKind::Rfaos => "rfaos",
             RecipeKind::Parallax => "p",
             RecipeKind::CpmM | RecipeKind::VanillaM => "m",
+            RecipeKind::Group { suffix, .. } => suffix.0,
         }
     }
 
@@ -75,6 +106,7 @@ impl RecipeKind {
             RecipeKind::Parallax => "parallax",
             RecipeKind::CpmM => "cpm_m",
             RecipeKind::VanillaM => "vanilla_m",
+            RecipeKind::Group { subtype, .. } => subtype.id(),
         }
     }
 }
@@ -579,7 +611,15 @@ pub(crate) fn set_recipes(
                     continue;
                 }
             };
-            let bit = 1 << (kind as u32 * 4 + ch as u32);
+            let index = match kind {
+                RecipeKind::Rmaos => 0,
+                RecipeKind::Rfaos => 1,
+                RecipeKind::Parallax => 2,
+                RecipeKind::CpmM => 3,
+                RecipeKind::VanillaM => 4,
+                RecipeKind::Group { .. } => continue,
+            };
+            let bit = 1 << (index * 4 + ch as u32);
             if asked & bit != 0 {
                 continue;
             }

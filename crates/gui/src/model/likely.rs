@@ -85,6 +85,7 @@ pub fn likely_types(m: &AppModel, keys: &[String]) -> Vec<(Subtype, String)> {
             else {
                 continue;
             };
+            let st = m.type_mode().bind(st);
             let e = written_votes
                 .entry(st.id().to_string())
                 .or_insert_with(|| (st, 0, format!("{} has this type.", file_name(&k))));

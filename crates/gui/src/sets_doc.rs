@@ -960,6 +960,8 @@ pub struct SetEntry {
     pub shader: Option<engine::shader::SetShader>,
     /// F3a Task 8: locked slot numbers (`lock = ["slot2"]`), kept as they are by drops, slot commands and bulk edits.
     pub lock: BTreeSet<u8>,
+    /// A target can reorder extras. Pin their folded suffix, never the row index.
+    pub extra_locks: BTreeSet<String>,
     /// The texture set record the set is mapped to (`[sets.txst]`); its paths name the set's outputs.
     pub txst: Option<TxstMap>,
     /// 1-based record slots the user chose to leave empty (`no_fill = ["slot2"]`).
@@ -1403,6 +1405,11 @@ fn entry_of(t: &Table) -> Option<SetEntry> {
             .get("shader")
             .and_then(Item::as_str)
             .and_then(|s| s.parse().ok()),
+        extra_locks: strings(t.get("lock"))
+            .into_iter()
+            .filter(|s| s.starts_with('_'))
+            .map(|s| s.to_ascii_lowercase())
+            .collect(),
         lock: strings(t.get("lock"))
             .iter()
             .filter_map(|s| slot_no(s))
@@ -3903,6 +3910,10 @@ impl SetsDoc {
             }
         }
         self.f.touch();
+    }
+
+    pub(crate) fn set_extra_lock(&mut self, id: &str, suffix: &str, on: bool) {
+        self.list_edit(id, "lock", &suffix.to_ascii_lowercase(), on);
     }
 
     /// F3a Task 8: lock (or unlock) slot `slot` of set `id`.

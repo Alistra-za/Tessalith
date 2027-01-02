@@ -4993,3 +4993,9 @@ ARCHIVED (wording before the edit; superseded in part by Note XG, 2027-01-01)
 
 ARCHIVED (wording before the edit; superseded in part by Note QJ, 2026-12-31)
 - **QF7 Not there:** the body and other worn meshes (told by a note when the physics file names them), clips, physics during Edit, changing or saving values, `defaultBBPs.xml`, patterns in an archive. A file made to do harm can end the program: a physics file nested thousands deep, a skeleton whose nodes form a ring of 260 or more, two touching shapes with tens of thousands of bones, `<repeat>` in `<repeat>` by the thousand.
+
+## Note XI — Map descriptions and type files (agent rulings, 2027-01-01)
+
+ARCHIVED (wording before the edit, superseded in part by XI12, 2027-01-01)
+- **XI5** Compare reviewed types again before writing. Unused files can report problems without holding the export. Until a layout has a pixel path, keep its job visible and refuse the entire export before any write.
+- **XI8** Use the standard BC7 route for a file’s tuple or four equal weights. Apply the existing best-effort guards to metallic. Report unsupported weights on BC1 and BC3 and an explicit RDO request on the texture.

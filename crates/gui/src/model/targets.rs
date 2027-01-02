@@ -10,6 +10,7 @@ type Pairs = OnceCell<Vec<(Format, ColorTag)>>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ModeKey {
+    folder: u64,
     planned: Target,
     selected: Target,
     id: Option<Arc<str>>,
@@ -23,10 +24,11 @@ pub(crate) struct MenuMode {
 
 // A pick is visible immediately. Only a full plan can change the rules a write was reviewed under.
 #[derive(Default)]
-pub(super) struct WindowTargets {
+pub(crate) struct WindowTargets {
     pub pending: Option<Arc<CommandTargets>>,
     active: Option<Arc<CommandTargets>>,
     menu: Vec<MenuMode>,
+    pub(super) installed: Vec<Subtype>,
     revision: u64,
     selected: Option<Selection>,
 }
@@ -38,7 +40,36 @@ struct Selection {
     choices: Vec<Pairs>,
 }
 
+// TargetId compares without case. A spelling change still needs a fresh menu.
+pub(super) fn same_files(old: &CommandTargets, new: &CommandTargets) -> bool {
+    let (a, b) = (old.loaded(), new.loaded());
+    a == b
+        && a.zip(b).is_none_or(|(a, b)| {
+            a.rules
+                .keys()
+                .map(TargetId::as_str)
+                .eq(b.rules.keys().map(TargetId::as_str))
+        })
+}
+
 impl WindowTargets {
+    pub(super) fn bind(&self, st: Subtype) -> Subtype {
+        self.active
+            .as_ref()
+            .and_then(|s| s.loaded())
+            .and_then(|f| f.types.bind(st))
+            .unwrap_or_else(|| st.text_key())
+    }
+
+    pub(crate) fn label<'a>(&self, id: &'a str) -> &'a str {
+        self.active
+            .as_ref()
+            .and_then(|s| s.loaded())
+            .and_then(|f| f.types.lookup(id))
+            .and_then(|st| st.definition())
+            .map_or(id, |d| d.name.as_str())
+    }
+
     pub(super) fn snapshot(&self) -> Arc<CommandTargets> {
         self.active
             .clone()
@@ -77,6 +108,9 @@ pub struct Mode<'a> {
     pub(crate) base: Target,
     pub(crate) rules: Option<&'a TargetRules>,
     choices: &'a [Pairs],
+    types: Option<&'a WindowTargets>,
+    pub(crate) installed: &'a [Subtype],
+    pub(crate) revision: u64,
     unavailable: bool,
 }
 
@@ -86,12 +120,20 @@ impl From<Target> for Mode<'_> {
             base,
             rules: None,
             choices: &[],
+            types: None,
+            installed: &[],
+            revision: 0,
             unavailable: false,
         }
     }
 }
 
 impl Mode<'_> {
+    /// Text from the document has no revision. Keep it visible even if the file is missing.
+    pub(crate) fn bind(self, st: Subtype) -> Subtype {
+        self.types.map_or(st, |types| types.bind(st))
+    }
+
     // The engine's static lists cover only immutable built-in bases. Each custom
     // mode keeps the intersection for this id and directory revision.
     pub(super) fn encodings(self, st: Subtype) -> Vec<(Format, ColorTag)> {
@@ -124,13 +166,23 @@ impl Mode<'_> {
         if self.unavailable {
             return Some("Choose a mode with a readable target file");
         }
-        (availability_with(self.base, st, self.rules) != Availability::Available)
-            .then_some("this target does not have the type")
+        let st = self.bind(st);
+        (availability_with(self.base, st, self.rules) != Availability::Available).then_some(
+            if st.is_custom() {
+                if st.definition().is_none() {
+                    "Install this type file first"
+                } else {
+                    "No format in this mode can store all the channels"
+                }
+            } else {
+                "this target does not have the type"
+            },
+        )
     }
 
     pub fn offered(self, st: Subtype, grass: bool) -> bool {
         !self.unavailable
-            && engine::policy::offered_for(self.base, st, grass)
+            && engine::policy::offered_for(self.base, self.bind(st), grass)
             && (self.rules.is_none() || self.lock(st).is_none())
     }
 }
@@ -151,19 +203,21 @@ impl AppModel {
     pub(super) fn land_targets(&mut self, success: bool) {
         let t = &mut self.targets;
         if let Some(snapshot) = t.pending.take() {
-            let old = t.active.as_ref().and_then(|s| s.loaded());
             let files = snapshot.loaded();
-            let renamed = files.zip(old).is_some_and(|(a, b)| {
-                a.rules
-                    .keys()
-                    .map(TargetId::as_str)
-                    .ne(b.rules.keys().map(TargetId::as_str))
-            });
-            if files != old || renamed {
+            if !t
+                .active
+                .as_ref()
+                .is_some_and(|old| same_files(old, &snapshot))
+            {
                 t.revision += 1;
                 t.menu.clear();
+                t.installed.clear();
                 t.selected = None;
                 if let Some(files) = files {
+                    t.installed
+                        .extend(files.types.all().filter(|s| s.is_custom()));
+                    t.installed
+                        .sort_by_cached_key(|&s| super::labels::type_info(s).label.to_lowercase());
                     let mut counts = std::collections::BTreeMap::new();
                     for label in [Target::Cs, Target::Vanilla]
                         .map(code_text::target_label)
@@ -201,6 +255,7 @@ impl AppModel {
 
     pub(crate) fn mode_key(&self) -> ModeKey {
         ModeKey {
+            folder: self.folder_epoch,
             planned: self.target,
             selected: self.type_target(),
             id: self.targets.selected.as_ref().map(|s| s.id.clone()),
@@ -243,22 +298,31 @@ impl AppModel {
     }
 
     pub fn type_mode(&self) -> Mode<'_> {
-        let Some(s) = &self.targets.selected else {
-            if self.export_mode.is_some() {
-                return self.target.into();
-            }
-            return self
-                .project
+        let types = Some(&self.targets);
+        if let Some(s) = &self.targets.selected {
+            return Mode {
+                base: s.rules.as_ref().map_or(self.target, |r| r.base),
+                rules: s.rules.as_deref(),
+                choices: &s.choices,
+                unavailable: s.rules.is_none(),
+                types,
+                installed: &self.targets.installed,
+                revision: self.targets.revision,
+            };
+        }
+        let base = if self.export_mode.is_some() {
+            self.target
+        } else {
+            self.project
                 .as_ref()
                 .and_then(|p| p.target())
                 .unwrap_or(self.target)
-                .into();
         };
         Mode {
-            base: s.rules.as_ref().map_or(self.target, |r| r.base),
-            rules: s.rules.as_deref(),
-            choices: &s.choices,
-            unavailable: s.rules.is_none(),
+            types,
+            installed: &self.targets.installed,
+            revision: self.targets.revision,
+            ..base.into()
         }
     }
 
@@ -276,13 +340,22 @@ impl AppModel {
             (TargetProblem::Broken(e.clone()), used)
         });
         let referenced = snap.map_or(&[][..], |s| s.type_problems());
+        let used_by_slot = move |id: &str| {
+            files
+                .and_then(|f| f.unresolved_slots.get(id))
+                .is_some_and(|set| {
+                    snap.and_then(|s| s.requested_custom())
+                        .is_some_and(|id| set.contains(id))
+                })
+        };
         let type_errors = files
             .into_iter()
             .flat_map(|f| &f.types.broken)
             .map(move |e| {
-                let used = referenced
-                    .iter()
-                    .any(|p| matches!(p, TargetProblem::Broken(b) if b == e));
+                let used = used_by_slot(&e.id)
+                    || referenced
+                        .iter()
+                        .any(|p| matches!(p, TargetProblem::Broken(b) if b == e));
                 (TargetProblem::Broken(e.clone()), used)
             });
         let missing_type = referenced
@@ -290,7 +363,21 @@ impl AppModel {
             .filter(|e| matches!(e, TargetProblem::Missing(_)))
             .cloned()
             .map(|e| (e, true));
-        broken.chain(missing).chain(type_errors).chain(missing_type)
+        let slot_errors = files.into_iter().flat_map(move |f| {
+            f.unresolved_slots.keys().filter_map(move |id| {
+                let problem = f.types.problem(id);
+                (matches!(&problem, TargetProblem::Missing(_))
+                    && !referenced
+                        .iter()
+                        .any(|p| matches!(p,TargetProblem::Missing(e) if e.id==*id)))
+                .then(|| (problem, used_by_slot(id)))
+            })
+        });
+        broken
+            .chain(missing)
+            .chain(type_errors)
+            .chain(missing_type)
+            .chain(slot_errors)
     }
 
     fn reviewed_types(&self) -> impl Iterator<Item = Subtype> + '_ {
@@ -436,6 +523,22 @@ mod tests {
         let mut m = window(&dir, "");
         fs::remove_file(file).unwrap();
         assert_eq!(m.write_refused(), None);
+    }
+
+    #[test]
+    fn bulk_reads_the_reviewed_definition_of_a_text_id() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("targets");
+        let types = d.path().join("types");
+        fs::create_dir_all(&types).unwrap();
+        fs::write(types.join("stone.toml"), "schema_version=1\nname='Stone'\nlayout='normal_ag'\nformat='bc7'\n[normal]\n[r]\nkind='roughness'").unwrap();
+        let m = window(&dir, "[files.'textures/wall_n.png']\nsubtype='stone'");
+        let item = &m.items[0];
+        let st = item.job.as_ref().unwrap().profile.subtype;
+        assert_eq!(st.id(), "stone");
+        assert_eq!(m.own_type(&item.key), Some(st));
+        assert!(m.format_write_ok(&item.key, "format", &serde_json::json!("bc3")));
+        assert!(!m.format_write_ok(&item.key, "format", &serde_json::json!("bc5")));
     }
 
     #[test]

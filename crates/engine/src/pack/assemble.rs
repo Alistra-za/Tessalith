@@ -40,6 +40,7 @@ pub struct Assembled {
     pub info: SourceInfo,
     /// Sources whose R, G and B differ by more than 4/255 somewhere (`CHAN-NOT-GRAY`).
     pub non_gray: Vec<PathBuf>,
+    pub ignored_alpha: Vec<PathBuf>,
 }
 
 #[cfg(feature = "test-hooks")]
@@ -207,6 +208,7 @@ pub(crate) fn assemble_into(
         }
     }
     let mut non_gray = vec![];
+    let mut ignored_alpha = vec![];
     for s in sources {
         let targets: Vec<(usize, bool, Option<u8>)> = channels
             .iter()
@@ -223,8 +225,16 @@ pub(crate) fn assemble_into(
             .collect();
         // An `_orm` is colour by design (Note AL), and an explicit `helper.read` chose its channel (Note DY): never
         // `CHAN-NOT-GRAY`.
-        let multi = targets.iter().any(|t| t.2.is_some());
+        let ingredient = s.role == crate::config::RawMap::Ingredient;
+        let multi = if ingredient {
+            targets.iter().all(|t| t.2.is_some())
+        } else {
+            targets.iter().any(|t| t.2.is_some())
+        };
         let (src, si) = load(&s.path)?;
+        if ingredient && si.has_alpha && src.px.iter().any(|q| q[3] != src.px[0][3]) {
+            ignored_alpha.push(s.path.clone());
+        }
         // `check_sizes_found` read the sizes; a file replaced since then is caught here.
         let src = fit_source(src, (w, h), false, canvas, &s.path)?;
         info.bit_depth = info.bit_depth.max(si.bit_depth);
@@ -270,5 +280,6 @@ pub(crate) fn assemble_into(
         image,
         info,
         non_gray,
+        ignored_alpha,
     })
 }

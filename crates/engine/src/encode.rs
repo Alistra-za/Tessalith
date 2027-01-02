@@ -276,7 +276,11 @@ fn encode_bc7_band(
     // weights and signed partitions would change or constrain that metric.
     let mut tune = bc7_tune(e);
     let route = if let Some(def) = p.subtype.definition() {
-        tune.get_or_insert_default().weights = Some(def.weights.unwrap_or([1; 4]).map(u32::from));
+        tune.get_or_insert_default().weights = Some(
+            e.bc7_weights
+                .map(Bc7Weights::weights)
+                .unwrap_or_else(|| def.weights.unwrap_or([1; 4]).map(u32::from)),
+        );
         Bc7Route::Std
     } else {
         if route == Bc7Route::PdmSigned {

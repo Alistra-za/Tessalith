@@ -476,6 +476,29 @@ fn selector_in<'a>(
         .map(|o| &o.value)
 }
 
+/// A group normal keeps the convention of the image it came from. Look at
+/// the source name and its green settings only. The packed output owns the rest.
+pub(crate) fn loose_green(ctx: &ResolveCtx, input: &InputFile) -> Option<GreenConvention> {
+    let forms = LazyForms::new();
+    let ranked = ranked_overrides(ctx, input, &forms);
+    let get = |field| selector_in(ctx, input, &forms, &ranked, field);
+    if let Some(flip) = get("channels.flip_green").and_then(Value::as_bool) {
+        return Some(if flip {
+            GreenConvention::Opengl
+        } else {
+            GreenConvention::Directx
+        });
+    }
+    if let Some(v) = get("channels.green_convention") {
+        return serde_json::from_value(v.clone()).ok();
+    }
+    let stem = input.rel.file_stem()?.to_str()?;
+    match crate::group::split_vocab(stem)?.1.role {
+        VocabRole::Normal(g) => g,
+        _ => None,
+    }
+}
+
 /// Note DY: what the `helper.*` selectors hand-set for `input`, each field as [`selector_value`] reads its key.
 pub fn helper_requested(ctx: &ResolveCtx, input: &InputFile) -> crate::helper::HelperSel {
     use crate::helper::*;
@@ -533,8 +556,9 @@ fn decide_subtype_with(ctx: &ResolveCtx, f: &FileFacts, gras_diffuse: bool) -> S
     let chain = preset_chain(ctx, f).unwrap_or_default();
     // Note GY6: a scanned mesh that uses the file in slot 0, or a GRAS model, says it is a diffuse, as a path does.
     let group = ctx.files.group(&f.set.key);
-    let slot = group.and_then(|g| g.slot(f.input));
+    let slot = ctx.files.bindings(&f.set.key).and_then(|g| g.slot(f.input));
     let mesh_diffuse = group.is_none()
+        && slot.is_none()
         && (gras_diffuse
             || crate::shader::colour_mesh_key(&f.input.game_path, &f.input.output, None)
                 .is_some_and(|k| ctx.mesh_alpha.contains_key(&k)));
@@ -1063,6 +1087,7 @@ enum Inherit<'a> {
     Filled(&'a ResolvedJob),
     /// The job's own type, without what [files] writes as `packing.recipe`: what is left when a pick takes it away.
     NoFileRecipe,
+    LooseGreen(GreenConvention),
 }
 
 /// Note PP: `patch` without what the packed hair type `st` refuses: `channels.swizzle`, an `alpha.*` other than the type's
@@ -1232,7 +1257,7 @@ fn layered_profile_with(
         }
     }
     // M6 Track E (spec §4.3, DECISIONS Note U5): what the meshes that use this colour member say about its alpha.
-    let mesh = (st.alpha_from_mesh() && ctx.files.group(&f.set.key).is_none())
+    let mesh = (st.alpha_from_mesh() && ctx.files.shader_member(&f.set.key, &f.input.path))
         .then(|| crate::shader::colour_mesh_key(&f.input.game_path, &f.input.output, Some(st)))
         .flatten()
         .and_then(|k| ctx.mesh_alpha.get(&k))
@@ -1378,6 +1403,16 @@ fn layered_profile_with(
             shader_layer(ctx, shader, st, &mut doc, &mut prov, &mut sources);
         }
     }
+    if let Inherit::LooseGreen(g) = inherit {
+        apply(
+            &mut doc,
+            &mut prov,
+            &mut sources,
+            &to_patch("channels.green_convention", &json!(g)),
+            Provenance::Source("normal image".into()),
+            GENERIC,
+        );
+    }
     // Spec §4.4: `_normalgl`/`_normaldx` state the green convention, a fact at the analysis position (--set wins).
     if let Some(Vocab {
         term,
@@ -1419,7 +1454,7 @@ fn layered_profile_with(
             analysis: f.analysis,
             info: f.info,
         }),
-        Inherit::Own | Inherit::Filled(_) | Inherit::NoFileRecipe => None,
+        Inherit::Own | Inherit::Filled(_) | Inherit::NoFileRecipe | Inherit::LooseGreen(_) => None,
     };
     let from_source = |o: &SetOverride| {
         own_scope(o)
@@ -1494,6 +1529,11 @@ fn layered_profile_with(
         if let Some(from) = prov.insert(FIELD.into(), Provenance::Builtin) {
             dropped_inherited.push((FIELD.into(), json!(false), from));
         }
+    }
+    // S6 also covers a self-bake, which the mip builder reads directly from the profile.
+    if st.is_custom() && f.input.kind == crate::discover::InputKind::Dds && profile.bakes_variance()
+    {
+        profile.mips.variance_bake = Some(false);
     }
     if st.info().normal_ag() && profile.alpha.exact_opaque {
         profile.alpha.exact_opaque = false;
@@ -2340,6 +2380,8 @@ pub struct ResolvedJob {
 /// What a choice not made yet would give, for a picker to show without rebuilding the plan. It changes no output.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OfferFacts {
+    /// Optional slot beside the built-in shader, never a shader input.
+    pub extra: Option<usize>,
     /// The proposal shown with an unresolved alpha meaning (Note TY4).
     pub alpha: Option<AlphaPolicy>,
     /// Note NZ1: this plain `normal` would not keep its base level as a `pbr_normal` (`judge_retype`). False where the
@@ -3329,7 +3371,10 @@ fn check_profile_with(
                 add(CfgKeyIgnored, message);
             }
         }
-        if def.weights.is_some() && matches!(p.format, Format::Bc1 | Format::Bc3) {
+        if p.encoder.bc7_weights.is_none()
+            && def.weights.is_some()
+            && matches!(p.format, Format::Bc1 | Format::Bc3)
+        {
             add(
                 EncWeightsIgnored,
                 format!(
@@ -3914,7 +3959,7 @@ pub(crate) fn resolve_file_read_by(
     read_by_non_pbr: bool,
 ) -> ResolvedJob {
     let group = ctx.files.group(&f.set.key);
-    let gras_diffuse = gras_diffuse && group.is_none();
+    let gras_diffuse = gras_diffuse && ctx.files.shader_member(&f.set.key, &f.input.path);
     let mut d = decide_subtype_with(ctx, f, gras_diffuse);
     // Note DY (rulings 12, 13): a hand-set helper role on an image wins over its name and a requested sub-type;
     // `none` makes it an ordinary file.
@@ -3940,7 +3985,7 @@ pub(crate) fn resolve_file_read_by(
     }
     // Spec §4.4: a raw map is a packing input unless a rule or --set names its sub-type.
     if let Some(group) = group {
-        if group.slot(f.input).is_none()
+        if group.maps.slot(f.input).is_none()
             && !matches!(
                 d.provenance,
                 Provenance::User | Provenance::Rule(_) | Provenance::ProjectFile
@@ -4065,6 +4110,19 @@ pub fn resolve_decided(ctx: &ResolveCtx, f: &FileFacts, d: SubtypeDecision) -> R
     resolve_decided_inheriting(ctx, f, d, None)
 }
 
+pub(crate) fn resolve_pack(
+    ctx: &ResolveCtx,
+    f: &FileFacts,
+    d: SubtypeDecision,
+    green: Option<GreenConvention>,
+) -> ResolvedJob {
+    if let Some(g) = green {
+        resolve_unhinted(ctx, f, d, Inherit::LooseGreen(g), false)
+    } else {
+        resolve_decided(ctx, f, d)
+    }
+}
+
 /// [`resolve_file_with`] for a target whose filled image `f` describes, filled by a helper of `role`. A hair flow makes it
 /// `hair_normal_flow` (Note PP), decided by the set, with the suggestions its name gives a plain normal. `unfilled` is the
 /// target's job without the helper.
@@ -4147,7 +4205,7 @@ pub fn resolve_decided_inheriting(
 fn attach_edge_evidence(ctx: &ResolveCtx, job: &mut ResolvedJob) {
     if !ctx.edge_evidence.is_empty()
         && !job.profile.subtype.is_custom()
-        && ctx.files.group(&job.set_key).is_none()
+        && ctx.files.shader_member(&job.set_key, &job.input)
         && crate::edge_evidence::qualifies(job)
     {
         job.profile.edge_evidence = crate::edge_evidence::edge_key(job, ctx.export)
@@ -4394,7 +4452,7 @@ fn resolve_unhinted(
         filter_key,
         type_availability,
         ctx.rules,
-        ctx.files.group(&f.set.key).is_some(),
+        !ctx.files.shader_member(&f.set.key, &f.input.path),
     ));
     if let Some(rules) = ctx.rules.filter(|_| available) {
         target::judge(

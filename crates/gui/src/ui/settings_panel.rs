@@ -17,7 +17,7 @@ use crate::model::fields::{
     BC3_STORAGE_LABEL, CHANNEL_GUARD, EDGE_FIELD, EXR_STRAIGHT_HOVER, FILTER_FIELD, FILTER_OPTIONS,
     GREEN_FIELD, GUARD_A_HOVER, GUARD_FIELDS, GUARD_LETTERS, GUARD_RGB_HOVER, HEADER_OPTIONS,
     HELPER_HELP, LEVELS_FIELD, NOT_VALID, PACKED_LOCK, PARALLAX_HOVER, UNIT_BASE_LABEL,
-    VARIANCE_BAKE,
+    VARIANCE_BAKE, WEIGHTING,
 };
 use crate::model::format_rule::Retype;
 use crate::model::helpers::packed_flow;
@@ -205,7 +205,11 @@ pub fn offered_groups<'a>(
     grass: bool,
 ) -> Vec<(&'static str, Vec<Subtype>)> {
     let mode = target.into();
-    subtype_groups(|s| mode.offered(s, grass))
+    let mut groups = subtype_groups(|s| mode.offered(s, grass));
+    if !mode.installed.is_empty() {
+        groups.push(("Your types", mode.installed.to_vec()));
+    }
+    groups
 }
 
 const ALPHA_POLICIES: [AlphaPolicy; 5] = [
@@ -345,7 +349,11 @@ pub(super) const RESIZE_OPTIONS: [(ResizeMode, &str); 4] = [
 
 /// The types the target has, under their headings, and `current` whatever the target.
 pub(super) fn type_options(target: crate::model::Mode<'_>, current: Option<Subtype>) -> Options {
-    subtype_groups(|s| Some(s) == current || target.offered(s, false))
+    let mut groups = subtype_groups(|s| Some(s) == current || target.offered(s, false));
+    if !target.installed.is_empty() {
+        groups.push(("Your types", target.installed.to_vec()));
+    }
+    groups
         .into_iter()
         .flat_map(|(heading, members)| {
             std::iter::once((Value::Null, heading.to_string()))
@@ -385,7 +393,14 @@ pub(super) fn picker_options<'a>(
         ],
         f if f == GREEN_FIELD.0 => vec![
             opt(json!(GreenConvention::Directx), "DirectX"),
-            opt(json!(GreenConvention::Opengl), "OpenGL (flip green)"),
+            opt(
+                json!(GreenConvention::Opengl),
+                if p.subtype.is_custom() {
+                    "OpenGL (flip normal Y)"
+                } else {
+                    "OpenGL (flip green)"
+                },
+            ),
         ],
         "color.content" => vec![
             opt(json!("srgb"), "sRGB-encoded colour"),
@@ -1497,12 +1512,28 @@ fn guard_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Actio
     ui.end_row();
 }
 
+fn lock_text(cx: &Ctx, why: &str) -> String {
+    let st = cx.job.profile.subtype;
+    if st.is_custom() && why == crate::model::fields::FIXED_BY_TYPE {
+        format!("Set by {}.toml", st.id())
+    } else {
+        why.into()
+    }
+}
+
 /// One grid row of a field: its label, its editor (disabled with the reason when locked), where the value came from
 /// (or the lock's reason), and a reset when the texture's own entry sets it. `compact` leaves the provenance blank. The
 /// row's edit goes to `actions`, and a waiting Go to for this field takes the focus here.
 pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<Action>) {
     let mut edit = None;
-    let help = if f.field == VARIANCE_BAKE {
+    let custom = cx.job.profile.subtype.is_custom();
+    let help = if custom && f.field == GREEN_FIELD.0 {
+        Some("OpenGL flips the Y component of each normal. Direction and scalar channels stay as stored.")
+    } else if custom && f.field == "mips.normal_base" {
+        Some("This type writes unit vectors at every mip level.")
+    } else if custom && f.field == WEIGHTING {
+        Some("The four weights are in R, G, B, A order. Pick a weighting to override the type file. Linear gives all channels equal weight.")
+    } else if f.field == VARIANCE_BAKE {
         let own_bumps = cx.job.profile.subtype.info().self_bakes();
         Some(variance_bake_help(own_bumps))
     } else if f.field == "alpha.keep_hidden_color" {
@@ -1536,7 +1567,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
         r.on_disabled_hover_ui(|ui| {
             ui.label(packed_hover(flow));
         });
-    } else if let Some(reason) = f.lock.map(str::to_string).or(cx.edit_off.clone()) {
+    } else if let Some(reason) = f.lock.map(|why| lock_text(cx, why)).or(cx.edit_off.clone()) {
         r.on_disabled_hover_text(reason);
     }
     if let Some(v) = set {
@@ -1546,7 +1577,7 @@ pub fn field_row(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView, actions: &mut Vec<A
         if cx.compact {
             ui.label("");
         } else if let Some(reason) = f.lock {
-            hint_label(ui, reason);
+            hint_label(ui, &lock_text(cx, reason));
         } else if let Some(reason) =
             crate::model::fields::no_effect_reason(&cx.job.profile, f.field)
                 .or_else(|| crate::model::fields::bake_limit_idle(cx.job, f.field, cx.mips))
@@ -1697,11 +1728,23 @@ pub(super) fn name_reset(r: egui::Response, label: &str) -> egui::Response {
 /// The Sub-type field (Note FB9, owner amendment J): a button showing the type that opens the type picker, the
 /// engine's suggestion pinned on top. Named and valued as the combo it replaces.
 fn subtype_field(ui: &mut egui::Ui, cx: &Ctx, f: &FieldView) -> (Option<Value>, egui::Response) {
-    let current = serde_json::from_value::<Subtype>(f.value.clone()).ok();
+    let current = serde_json::from_value::<Subtype>(f.value.clone())
+        .ok()
+        .map(|s| cx.target.bind(s));
     let shown = current.map_or_else(|| display_value(&f.value), subtype_label);
     // It fills its cell, as the combos do (Note HI1); capped at CONTROL_W in case a cell is ever unbounded.
     let fill = egui::vec2(ui.available_width().min(CONTROL_W), 0.0);
-    let r = ui.add(egui::Button::new(format!("{shown} \u{25BE}")).min_size(fill));
+    let r = if let Some(st) = current.filter(|st| st.is_custom()) {
+        ui.add(
+            egui::Button::new(format!("▾ {shown}"))
+                .min_size(fill)
+                .truncate(),
+        )
+        .on_hover_text(type_hover(st))
+        .on_disabled_hover_text(&shown)
+    } else {
+        ui.add(egui::Button::new(format!("{shown} \u{25BE}")).min_size(fill))
+    };
     r.widget_info(|| {
         let mut i = egui::WidgetInfo::labeled(egui::Role::ComboBox, r.enabled(), f.label);
         i.current_text_value = Some(shown.clone());
@@ -2659,6 +2702,7 @@ fn subtype_decision(
     let mut pick: Option<Subtype> = ui
         .data(|d| d.get_temp(id))
         .flatten()
+        .map(|st| cx.target.bind(st))
         .filter(|st| cx.target.offered(*st, grass));
     let mut chosen = pick.unwrap_or_else(|| suggested.unwrap_or(cx.job.profile.subtype));
     if let Some(st) = likely_buttons(ui, likely) {
@@ -2672,10 +2716,14 @@ fn subtype_decision(
                 for (heading, members) in offered_groups(cx.target, grass) {
                     ui.label(egui::RichText::new(heading).weak());
                     for st in members {
-                        let r = ui
-                            .selectable_value(&mut chosen, st, subtype_label(st))
-                            .on_hover_text(type_hover(st));
-                        if r.clicked() {
+                        if super::type_picker::choice(
+                            ui,
+                            st,
+                            chosen == st,
+                            &subtype_label(st),
+                            cx.target.lock(st),
+                        ) {
+                            chosen = st;
                             pick = Some(st);
                         }
                     }
@@ -3186,6 +3234,22 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
             let tick = (tick.as_ref(), &flow as &dyn Fn() -> bool);
             let green = pc.green.as_ref();
             first_screen(ui, &cx, &pc.views, tick, !asks_type, green, &mut actions);
+            if let Some(d) = job.profile.subtype.definition() {
+                ui.label(format!("Set by {}.toml", d.id));
+                for i in 0..4 {
+                    if let Some(label) = crate::model::labels::lane(d, i) {
+                        if let Some(pk) = &job.pack {
+                            let value = crate::model::pack_fills::packed_lane(
+                                &pk.channels[i],
+                                d.neutral[i],
+                            );
+                            ui.label(format!("{label}  {value}"));
+                        } else {
+                            ui.label(label);
+                        }
+                    }
+                }
+            }
             if let Some(size) = size {
                 size_line(ui, size, || model.dims_pending_for(key));
                 first_screen_problems(ui, &problems.rows, &problems.lines, &mut actions);
@@ -3215,7 +3279,11 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, key: &str, surface: Surface
                         }
                         cube_edits = edits;
                     }
-                    PanelGroup::Channels if !compact && kind == ItemKind::Packed => {
+                    PanelGroup::Channels
+                        if !compact
+                            && kind == ItemKind::Packed
+                            && !job.profile.subtype.is_custom() =>
+                    {
                         grouped(ui, &cx, g, &mut actions, |ui, _| channels(ui, job));
                     }
                     PanelGroup::Cubemap | PanelGroup::Channels => {}

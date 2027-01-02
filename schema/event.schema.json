@@ -194,6 +194,27 @@
             "null"
           ]
         },
+        "loose_canvas": {
+          "description": "For a group recipe, fit the loose normal to the same canvas before decoding its directions.",
+          "maxItems": 2,
+          "minItems": 2,
+          "prefixItems": [
+            {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          ],
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "normal": {
           "description": "The set's tangent-space `_n` source (Note JS2: `pbr_normal`, else under a PBR-set shader `normal` or `landscape_normal`).",
           "type": "string"
@@ -517,6 +538,8 @@
         "PACK-DEFAULTED",
         "PACK-SOURCE-RESIZED",
         "FILL-COLOUR-UPSCALED",
+        "PACK-MISSING-SOURCE",
+        "PACK-ALPHA-IGNORED",
         "PACK-SIZE-MISMATCH",
         "PACK-ALPHA-REPLACED",
         "PACK-CONFLICT",
@@ -1166,6 +1189,9 @@
       ],
       "type": "string"
     },
+    "GroupSuffix": {
+      "type": "string"
+    },
     "HeaderForm": {
       "enum": [
         "auto",
@@ -1794,7 +1820,8 @@
         "rmaos",
         "fuzzweight",
         "subsurfaceweight",
-        "hairflow"
+        "hairflow",
+        "ingredient"
       ],
       "type": "string"
     },
@@ -1833,6 +1860,30 @@
           "const": "vanilla_m",
           "description": "`vanilla` env-mask `<base>_m.dds` (BC4).",
           "type": "string"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "group": {
+              "properties": {
+                "subtype": {
+                  "$ref": "#/$defs/Subtype"
+                },
+                "suffix": {
+                  "$ref": "#/$defs/GroupSuffix"
+                }
+              },
+              "required": [
+                "suffix",
+                "subtype"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "group"
+          ],
+          "type": "object"
         }
       ]
     },

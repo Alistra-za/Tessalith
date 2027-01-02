@@ -151,6 +151,8 @@ The rules and thresholds are on [Validation and output](Validation-and-Output.md
 | Code | Severity | Meaning | Fix |
 |---|---|---|---|
 | `PACK-DEFAULTED` | warning | A packed channel has no source and uses the neutral default. | Supply the map, set a fill, or accept. |
+| `PACK-MISSING-SOURCE` | error | A group has some of the images for a packed map, but a channel has no source. | Add the named image or correct `from` in the type file. A scalar channel can also use a `neutral` byte. |
+| `PACK-ALPHA-IGNORED` | info | A loose image for a group has varying alpha. Packing reads only its RGB channels. | To keep the alpha data, supply it as a separate greyscale image for a scalar channel. |
 | `PACK-SIZE-MISMATCH` | error | Sources of one recipe, or an assigned helper and its target, have different aspect ratios. | Crop or resize the sources to one aspect ratio. |
 | `PACK-SOURCE-RESIZED` | info | Sources of one aspect ratio and different sizes: each smaller one was enlarged to the largest. | Nothing; supply maps of one size for exact control. |
 | `FILL-COLOUR-UPSCALED` | warning | A helper you assigned is larger than its colour map, so the colour map is enlarged to match. It gains no detail and the file grows. <!-- D:NS18 --> | Use a helper of the colour map's size. |

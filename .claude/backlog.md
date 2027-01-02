@@ -5,12 +5,14 @@ Findings that a plan did not fix before its merge, whose reach is **normal use**
 How it is kept:
 - At each merge, the controller copies the plan's after-merge items (the `sdd-triage` list and anything left in the plan's `deferred.md` with reach normal use or edge case) here, before the worktree is removed.
 - One row per item. `Nr` is the row's own number: it never changes, a new row takes the next free one (also past dropped rows; `Next number` below), and commits, notes and prompts name a row by it. The newest row stands on top. `tools/index-lint.py` checks the numbers.
-- Next number: bug-284
+- Next number: bug-286
 - Tier and reach follow `.claude/review-rubric.md`. "Where" is the file (and line at the commit named) a fix would start from.
 - When an item is fixed, set its status to the fixing commit; drop the row at the next release.
 
 | Nr | Added | Plan | Id | Finding | Tier, reach | Where | Status |
 |---|---|---|---|---|---|---|---|
+| bug-285 | 2027-01-01 | custom-targets | VM timing | `sdc convert` (main de94a21a5) ended once with a segmentation fault at exit under Wine 11, after all 32 files were written right. 0 in 60 more exports of that version on the VM, 0 in 60 of the next version, 0 in 60 on Windows. Cause unknown. Wine and our exit are both possible. Look again if it is seen on Windows. | Minor, rare | cli/src/main.rs | open |
+| bug-284 | 2027-01-01 | custom-targets | types review 2 | Negative EXR roughness turns positive when squared. A 16×16 RGBA32F EXR filled with (-0.5, 0.2, 0.4, 0.8), CS defaults, type rmaos, format rgba8 and mips.variance_bake=false gives red 0, 159, 159, 159, 159 across the chain. Clip negative roughness before filtering. | Important, edge case | engine/src/ops.rs, mips.rs | open |
 | bug-283 | 2027-01-01 | NB-28 | review 2 I | Meshes offers a swap whose TXST is deleted; choosing it finds no textures. Fix: carry the target's deleted state and label or disable the choice. | Important | modscan/src/plugin_store.rs, gui/src/model/meshes/txst_preview.rs, ui/meshes.rs | open |
 | bug-282 | 2027-01-01 | NB-28 | review 2 F | The public `plugins::scan_plugins`, `set_winners` and `set_textures` change a finished database without touching its outcome, and direct plugin scans add gaps nothing clears. Fix: make them crate-private or mark the scan unfinished first. | Important | modscan/src/plugins.rs, store.rs | open |
 | bug-281 | 2027-01-01 | NB-28 | review 2 E | PGPatcher starting after the meshes were parsed is not seen, and a failed process snapshot reads as "not running". Fix: check again before the outcome is written, and tell the two apart. | Important | modscan/src/scan.rs, win.rs | open |

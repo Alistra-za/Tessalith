@@ -893,6 +893,9 @@ impl<'a> JobIndex<'a> {
         let mut by_input: HashMap<&Path, Vec<usize>> = HashMap::new();
         let mut by_set: HashMap<&str, Vec<usize>> = HashMap::new();
         for (i, j) in jobs.iter().enumerate() {
+            if j.offer.extra.is_some() {
+                continue;
+            }
             by_input.entry(j.input.as_path()).or_default().push(i);
             by_set.entry(j.set_key.as_str()).or_default().push(i);
         }

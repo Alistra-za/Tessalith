@@ -49,9 +49,9 @@ fn show(v: &serde_json::Value) -> String {
 }
 
 /// A written sub-type as the type picker shows it (`landscape diffuse`), not its id.
-fn show_type(v: &serde_json::Value) -> String {
+fn show_type(mode: &super::targets::WindowTargets, v: &serde_json::Value) -> String {
     serde_json::from_value::<Subtype>(v.clone())
-        .map_or_else(|_| show(v), super::labels::subtype_name)
+        .map_or_else(|_| show(v), |st| super::labels::subtype_name(mode.bind(st)))
 }
 
 /// Ends the row's hover, after a blank line, only when a first automatic sub-type was set, not a guarded retype such
@@ -391,6 +391,7 @@ impl AppModel {
                         .shader
                         .as_ref()
                         .is_some_and(|p| p.shader.builtin().is_none())
+                    && j.offer.extra.is_none()
                     && engine::edge_evidence::qualifies(j)
             })
             .filter(|(i, _)| {
@@ -461,7 +462,7 @@ impl AppModel {
         let groups = self
             .modes()
             .iter()
-            .any(|mode| !mode.rules.groups.is_empty());
+            .any(|mode| !mode.rules.groups.is_empty() || !mode.rules.extras.is_empty());
         // R5: after a presets save, an untouched sub-type follows the new pick (`presets_saved`). Taken only once the
         // recording can write, so a blocked recording keeps it for the next one.
         let retype = std::mem::take(&mut self.history.retype_untouched);
@@ -494,7 +495,7 @@ impl AppModel {
         });
         // A slot can appear without a Shader edit (discovery, a Mode or target
         // change, or a membership edit). Use the assignments of the landed plan.
-        if let Some(d) = sets.filter(|_| self.has_shader_groups()) {
+        if let Some(d) = sets.filter(|_| self.has_target_slots()) {
             for set in &self.sets {
                 let Some(slots) = &set.group_slots else {
                     continue;
@@ -677,19 +678,24 @@ impl AppModel {
                 .collect();
             writes.extend(others);
         }
+        let mode = &self.targets;
         let lines: Vec<_> = writes[..decisions]
             .iter()
             .filter(|w| w.field != "alpha.threshold")
             .map(|w| {
                 let name = file_name(&w.key);
                 let line = if w.value.is_null() {
-                    format!("{name}: use the type from the shader group")
+                    format!("{name}: use the type from the target slot")
                 } else if w.field == "subtype" {
                     match &w.only_if {
                         Some(old) => {
-                            format!("{name}: {} → {}", show_type(old), show_type(&w.value))
+                            format!(
+                                "{name}: {} → {}",
+                                show_type(mode, old),
+                                show_type(mode, &w.value)
+                            )
                         }
-                        None => format!("{name}: {}", show_type(&w.value)),
+                        None => format!("{name}: {}", show_type(mode, &w.value)),
                     }
                 } else if w.field == EDGE_FIELD {
                     format!("{name}: edge {}", show(&w.value))

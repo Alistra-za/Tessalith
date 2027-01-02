@@ -12,6 +12,10 @@ pub enum Channel {
     B,
     A,
     AlphaMask,
+    NormalRgb,
+    NormalAg,
+    NormalRg,
+    NormalBa,
 }
 
 impl Channel {
@@ -28,6 +32,10 @@ impl Channel {
             Channel::B,
             Channel::A,
             Channel::AlphaMask,
+            Channel::NormalRgb,
+            Channel::NormalAg,
+            Channel::NormalRg,
+            Channel::NormalBa,
         ]
         .into_iter()
         .find(|c| c.shader_id() == id)
@@ -294,7 +302,10 @@ pub fn channel_error(e: [f32; 4], channel: Channel) -> f32 {
         Channel::G => e[1],
         Channel::B => e[2],
         Channel::A | Channel::AlphaMask => e[3],
-        Channel::Rgba => e[0].max(e[1]).max(e[2]),
+        Channel::NormalAg => e[3].max(e[1]),
+        Channel::NormalRg => e[0].max(e[1]),
+        Channel::NormalBa => e[2].max(e[3]),
+        Channel::NormalRgb | Channel::Rgba => e[0].max(e[1]).max(e[2]),
     }
 }
 

@@ -4,8 +4,7 @@ use super::export::{Finishing, Row, RowState};
 use super::sets::{
     add_stored_names, engine_inputs, feature_slots, has_slot_clear, has_slot_link,
     item_output_key_in, json_files, json_keeps_fill, output_candidates, packed_owners,
-    projected_slot, set_views, slot_kind, slot_string, JsonFile, Missing, SetView, SlotFill,
-    SlotKind,
+    projected_slot, set_views, slot_string, JsonFile, Missing, SetView, SlotFill, SlotKind,
 };
 use super::txst_map::{record_entries, slot_path_key};
 use super::{AppModel, SetTarget, TextureItem};
@@ -1205,7 +1204,7 @@ fn refused_dependencies<'a, 'i: 'a>(
     refused
         .filter_map(|(set, i)| {
             let job = i.job.as_ref()?;
-            let kind = slot_kind(job.profile.subtype)?;
+            let kind = super::sets::job_slot(job)?;
             let lent =
                 |(slot, from): &(u8, &str)| Some(*slot) == kind.slot_number() && same_id(from, set);
             let named = (same_id(&v.id, set) || borrowed.iter().any(lent))

@@ -869,7 +869,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
     // DDS is read once and can be dropped before opening the next one.
     let groups = chosen
         .rules()
-        .filter(|r| explicit.is_none() && !r.groups.is_empty());
+        .filter(|r| explicit.is_none() && (!r.groups.is_empty() || !r.extras.is_empty()));
     let mut pending = groups.map(|_| Vec::new());
     let mut emit = |stderr: bool, line: String| {
         if let Some(lines) = &mut pending {
@@ -924,7 +924,8 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
         };
         let mut policy = None;
         let mut judged = true;
-        let mut report = match engine::validate::validation_format(file.format, st) {
+        let storage = engine::validate::validation_format(file.format, st);
+        let mut report = match storage {
             None if st.is_custom() => {
                 let mut report = header_only_report(&file);
                 report.summary.passed = false;
@@ -981,7 +982,7 @@ pub fn validate_files(a: ValidateArgs) -> Result<i32, EngineError> {
             // The exporter writes blue first. The target accepts either legacy channel order.
             let format = match file.format {
                 DdsPixelFormat::Rgba8 { .. } if file.dx10.is_none() => Some(Format::Rgba8),
-                other => other.as_format().map(|(f, _)| f),
+                _ => storage.map(|(f, _)| f),
             };
             let problem = if availability_with(target, st, rules) != Availability::Available {
                 Some(Warning::new(

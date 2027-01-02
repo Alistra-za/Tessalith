@@ -14,7 +14,7 @@ pub struct TypeLabel {
 pub fn type_info(st: Subtype) -> TypeLabel {
     use Subtype::*;
     let (label, description, suffix) = match st {
-        Custom(c)=>(c.id(), c.definition().map_or("Missing map type",|d|d.name.as_str()),"none"),
+        Custom(c) => c.definition().map_or((c.id(), "Missing map type", "none"), |d| (d.name.as_str(), d.layout.id(), "none")),
         Diffuse => ("Diffuse", "The colour map of an ordinary (non-PBR) material.", "none, or _d"),
         LandscapeDiffuse => ("Landscape diffuse", "A landscape colour map; its alpha is the snow or height mask.", "none, under a landscape folder"),
         PbrAlbedo => ("PBR albedo", "The base colour of a Community Shaders PBR material.", "none, in a PBR set"),
@@ -62,6 +62,9 @@ pub const OWN_SET_HOVER: &str =
     "A file alone under its base name becomes a set of its own once it has a type.";
 
 pub fn type_hover(st: Subtype) -> String {
+    if let Some(d) = st.definition() {
+        return format!("{}\n{} · {}", d.name, d.id, d.layout.id());
+    }
     let info = type_info(st);
     let name = match info.suffix.strip_prefix("none ") {
         Some(reason) => format!("No file ending gives this type {reason}"),
@@ -99,6 +102,7 @@ pub fn slot_type_label(kind: SlotKind, pbr: bool, skin: bool, rfaos: bool) -> &'
         SlotKind::SkinWet => "Skin wet",
         SlotKind::SkinDetail => "Skin detail",
         SlotKind::Group(..) => "Group map",
+        SlotKind::Extra(_) => "Extra map",
     }
 }
 
@@ -253,6 +257,27 @@ pub fn readable(key: &str) -> String {
         out.push_str(&word);
     }
     out
+}
+
+/// Shared by the texture panel and the preview. A direction also uses X and Y in the engine.
+pub(crate) fn lane(d: &engine::type_file::TypeDef, i: usize) -> Option<String> {
+    use engine::config::{ChannelKind::*, NormalFamily, Renorm};
+    let direction = matches!(d.normal_family, Some(NormalFamily::Dual(v)) if
+        (if i < 2 {v.first} else {v.second}) == Renorm::Flat);
+    let name = match d.channels[i]? {
+        TangentX if direction => "Direction X",
+        TangentY if direction => "Direction Y",
+        TangentX => "Normal X",
+        TangentY => "Normal Y",
+        TangentZ => "Normal Z",
+        Roughness => "Roughness",
+        Glossiness => "Gloss",
+        Metallic => "Metallic",
+        Opacity => "Opacity",
+        Height => "Height",
+        _ => "Data",
+    };
+    Some(format!("{}  {name}", ["R", "G", "B", "A"][i]))
 }
 
 #[cfg(test)]

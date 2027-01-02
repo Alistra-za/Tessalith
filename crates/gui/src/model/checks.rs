@@ -173,6 +173,9 @@ fn parallax_checks(
     neutral: HeightNeutral,
 ) -> Vec<Warning> {
     let st = job.profile.subtype;
+    if st.is_custom() {
+        return vec![];
+    }
     let Some(h) = st.info().channel_of(ChannelKind::Height) else {
         return vec![];
     };

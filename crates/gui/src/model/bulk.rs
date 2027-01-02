@@ -164,6 +164,8 @@ fn copy_rows() -> Vec<(&'static str, &'static str)> {
 /// A3-1, A3-4: what the bulk panel's Green row reaches. Built in `bulk_view()`'s cache, never per frame.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GreenReach {
+    /// A file-defined normal may have its Y in alpha.
+    pub custom: bool,
     /// Typed textures in no locked slot whose type reads `channels.green_convention` (`engine::policy::takes_green`),
     /// in order.
     pub takes: Vec<String>,
@@ -257,6 +259,7 @@ pub fn green_reach(m: &AppModel, keys: &[String]) -> GreenReach {
         let reason = match green_verdict(m, &locked, &dirty, k, None) {
             Ok(g) => {
                 r.takes.push(k.clone());
+                r.custom |= landed().is_some_and(Subtype::is_custom);
                 if !values.contains(&g) {
                     values.push(g);
                 }
@@ -569,6 +572,20 @@ impl AppModel {
         self.put_selection(keys, active, sets);
         self.new_selections += 1;
         self.bulk = BulkState::default();
+    }
+
+    pub(crate) fn select_affected(&mut self, keys: &[String]) {
+        let keys: Vec<_> = keys
+            .iter()
+            .filter(|k| self.item(k).is_some())
+            .cloned()
+            .collect();
+        if let Some(first) = keys.first() {
+            self.select_linked_item(first);
+            if keys.len() > 1 {
+                self.set_selection(keys.clone(), Some(first.clone()), false);
+            }
+        }
     }
 
     /// F3a D1 Ctrl+A: every visible texture, or every visible set when a set is the active entry (search and filters
@@ -1043,7 +1060,9 @@ fn type_change_offs<'a>(
     op: &BulkOp,
 ) -> impl Fn(&str) -> Option<String> + 'a {
     let new = match op {
-        BulkOp::Set(v) if field == "subtype" => serde_json::from_value::<Subtype>(v.clone()).ok(),
+        BulkOp::Set(v) if field == "subtype" => serde_json::from_value::<Subtype>(v.clone())
+            .ok()
+            .map(|s| m.type_mode().bind(s)),
         _ => None,
     };
     let index = std::cell::OnceCell::new();
@@ -2140,7 +2159,13 @@ impl AppModel {
         if job.is_some_and(|j| j.pack.is_some()) {
             return None;
         }
-        serde_json::from_value(table_value(self.project.as_ref()?, job, k, "subtype")?).ok()
+        let st: Subtype =
+            serde_json::from_value(table_value(self.project.as_ref()?, job, k, "subtype")?).ok()?;
+        Some(if st.is_custom() {
+            self.type_mode().bind(st)
+        } else {
+            st
+        })
     }
 
     /// Why texture `k`'s landed type is not to be used: the document gives it another type of its own, or none any more,
@@ -2326,9 +2351,9 @@ impl AppModel {
                 let retyped = writes.iter().any(|(f, v, plan)| {
                     f == "subtype"
                         && plan[n].1 == Change::Write
-                        && self.own_type(k).is_none_or(|own| {
-                            serde_json::from_value::<Subtype>(v.clone()).ok() != Some(own)
-                        })
+                        && self
+                            .own_type(k)
+                            .is_none_or(|own| v.as_str() != Some(own.id()))
                 });
                 let policy = writes
                     .iter()
@@ -2367,7 +2392,16 @@ impl AppModel {
                                 .then(|| serde_json::from_value::<Subtype>(v.clone()).ok())
                                 .flatten()
                         });
-                        let c = match (&off, green_verdict(self, &locked, &dirty, k, will_be)) {
+                        let c = match (
+                            &off,
+                            green_verdict(
+                                self,
+                                &locked,
+                                &dirty,
+                                k,
+                                will_be.map(|st| self.type_mode().bind(st)),
+                            ),
+                        ) {
                             (Some(why), _) => Change::Skip(why.clone()),
                             (_, Err(why)) => Change::Skip(why),
                             (_, Ok(_)) => Change::Write,
@@ -2544,13 +2578,11 @@ fn chips_in(m: &AppModel, by_key: &ByKey<'_>, set_keys: &[String]) -> Vec<KindCh
         let Some(v) = by_key.get(s.as_str()) else {
             continue;
         };
-        if v.is_group() {
-            for key in &v.members {
-                if seen.insert(key.as_str()) {
-                    all.push(key.clone());
-                }
-            }
+        if v.is_group() || v.extras.is_some() {
             for (&kind, fill) in &v.slots {
+                if !matches!(kind, SlotKind::Group(..) | SlotKind::Extra(_)) {
+                    continue;
+                }
                 let Some(key) = fill.item() else { continue };
                 let c = groups.entry(kind).or_insert_with(|| KindChip {
                     kind: Some(kind),
@@ -2560,6 +2592,13 @@ fn chips_in(m: &AppModel, by_key: &ByKey<'_>, set_keys: &[String]) -> Vec<KindCh
                 });
                 c.members.push(key.into());
                 c.sets_with += 1;
+            }
+        }
+        if v.is_group() {
+            for key in &v.members {
+                if seen.insert(key.as_str()) {
+                    all.push(key.clone());
+                }
             }
             continue;
         }
@@ -2644,6 +2683,11 @@ pub enum MenuAction {
         set: String,
         n: u8,
         item: String,
+    },
+    ExtraLock {
+        set: String,
+        index: usize,
+        on: bool,
     },
     SlotLock {
         set: String,
@@ -2837,7 +2881,9 @@ impl AppModel {
             .filter(|_| !undecided.0.is_empty());
         let target = self.type_mode();
         let offered_to_all: Vec<Subtype> = grass.map_or_else(Vec::new, |grass| {
-            (Subtype::ALL.into_iter())
+            Subtype::ALL
+                .into_iter()
+                .chain(target.installed.iter().copied())
                 .filter(|&s| target.offered(s, grass))
                 .collect()
         });
@@ -3213,7 +3259,29 @@ impl AppModel {
         kind: SlotKind,
     ) -> (Vec<MenuEntry>, std::sync::Arc<LinkRows>) {
         let mut links = std::sync::Arc::default();
-        if let SlotKind::Group(..) = kind {
+        if let SlotKind::Group(..) | SlotKind::Extra(_) = kind {
+            if let SlotKind::Extra(index) = kind {
+                let mut menu = vec![];
+                if let Some(key) = v.slots.get(&kind).and_then(|f| f.item()) {
+                    menu.push(self.show_entry(key));
+                }
+                let locked = v.locked(kind);
+                menu.push(MenuEntry {
+                    action: MenuAction::ExtraLock {
+                        set: v.id.clone(),
+                        index,
+                        on: !locked,
+                    },
+                    label: if locked {
+                        "Unpin this slot"
+                    } else {
+                        "Pin this slot (always use this file)"
+                    }
+                    .into(),
+                    disabled: self.sets_read_only_reason(),
+                });
+                return (menu, links);
+            }
             let mut menu = vec![];
             if let Some(key) = v.slots.get(&kind).and_then(|f| f.item()) {
                 menu.push(self.show_entry(key));
@@ -3677,6 +3745,9 @@ impl AppModel {
                     self.log_slot_link(&set, n);
                 }
                 return err;
+            }
+            MenuAction::ExtraLock { set, index, on } => {
+                return self.set_extra_lock(&set, index, on).err()
             }
             MenuAction::SlotLock { set, n, on } => return self.set_slot_lock(&set, n, on).err(),
             MenuAction::SlotMove { set, kind, item } => {

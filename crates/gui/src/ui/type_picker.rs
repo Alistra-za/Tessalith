@@ -17,6 +17,25 @@ pub enum TypeKind {
 /// The list's height before it scrolls.
 pub const LIST_HEIGHT: f32 = 320.0;
 
+pub(super) fn choice(
+    ui: &mut egui::Ui,
+    st: Subtype,
+    selected: bool,
+    label: &str,
+    lock: Option<&str>,
+) -> bool {
+    let button = egui::Button::selectable(selected, label).truncate();
+    let r = ui
+        .add_enabled(lock.is_none(), button)
+        .accessible_name(label)
+        .on_hover_text(type_hover(st));
+    match lock {
+        Some(why) => r.on_disabled_hover_text(format!("{}\n{why}", type_hover(st))),
+        None => r,
+    }
+    .clicked()
+}
+
 fn type_row(ui: &mut egui::Ui, st: Subtype, selected: bool, label: &str) -> egui::Response {
     let mut text = egui::text::LayoutJob::default();
     for span in [
@@ -54,6 +73,7 @@ pub fn show<'a>(
 ) -> Option<Subtype> {
     let mode = target.into();
     let query_id = id.with("query");
+    let results = id.with("installed");
     let was_open = egui::Popup::is_id_open(ui.ctx(), id);
     let mut picked = None;
     egui::Popup::from_toggle_button_response(anchor)
@@ -124,6 +144,58 @@ pub fn show<'a>(
                             }
                         }
                     }
+                    if !mode.installed.is_empty() {
+                        // Search only on a new query or directory revision. Keep off-screen rows out of layout.
+                        type Hits = (u64, String, std::sync::Arc<Vec<Subtype>>);
+                        let shown = ui
+                            .data(|d| d.get_temp::<Hits>(results))
+                            .filter(|(rev, q, _)| *rev == mode.revision && *q == needle)
+                            .map(|v| v.2)
+                            .unwrap_or_else(|| {
+                                let list = std::sync::Arc::new(
+                                    mode.installed
+                                        .iter()
+                                        .copied()
+                                        .filter(|s| hit(*s))
+                                        .collect::<Vec<_>>(),
+                                );
+                                ui.data_mut(|d| {
+                                    d.insert_temp(
+                                        results,
+                                        (mode.revision, needle.clone(), list.clone()),
+                                    )
+                                });
+                                list
+                            });
+                        if !shown.is_empty() {
+                            any = true;
+                            ui.weak("Your types");
+                            let height = ui.spacing().interact_size.y.max(
+                                ui.text_style_height(&egui::TextStyle::Button)
+                                    + 2. * ui.spacing().button_padding.y,
+                            );
+                            let stride = height + ui.spacing().item_spacing.y;
+                            let top = ui.cursor().top();
+                            let first = ((ui.clip_rect().top() - top) / stride) as usize;
+                            let end = (((ui.clip_rect().bottom() - top) / stride).ceil() as usize)
+                                .min(shown.len());
+                            let start = first.min(end);
+                            ui.add_space(start as f32 * stride);
+                            ui.skip_ahead_auto_ids(start);
+                            for &st in &shown[start..end] {
+                                if choice(
+                                    ui,
+                                    st,
+                                    current == Some(st),
+                                    type_info(st).label,
+                                    mode.lock(st),
+                                ) {
+                                    picked = Some(st);
+                                }
+                            }
+                            ui.add_space((shown.len() - end) as f32 * stride);
+                        }
+                    }
                     if !any {
                         ui.weak("No type matches");
                     }
@@ -133,7 +205,10 @@ pub fn show<'a>(
         egui::Popup::close_id(ui.ctx(), id);
     }
     if !egui::Popup::is_id_open(ui.ctx(), id) {
-        ui.data_mut(|d| d.remove::<String>(query_id));
+        ui.data_mut(|d| {
+            d.remove::<String>(query_id);
+            d.remove::<(u64, String, std::sync::Arc<Vec<Subtype>>)>(results);
+        });
     }
     picked
 }

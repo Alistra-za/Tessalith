@@ -83,6 +83,7 @@ impl HelperRole {
                 RawMap::Cavity => "Cavity",
                 RawMap::Rmaos => "RMAOS",
                 RawMap::HairFlow => "Hair flow",
+                RawMap::Ingredient => "Group ingredient",
             }
             .into(),
         }

@@ -88,7 +88,7 @@ pub fn row_class(code: Code) -> RowClass {
         FmtTargetReplaced | FmtBc3AsBc1 | FmtHdrSource | CfgFileUnmatched | CfgFilterIgnored | CfgInheritDropped | CfgFilterRange | CfgKeyIgnored | RdoNoLevel | DimResized
         | ResizeNoReference
         | SetMissingCompanion | SetEditStale | InDdsSkipped | InGreenUnstated | InAliasStale
-        | OutKeptOlderEncode | OutKeptLowerTarget | PackSourceResized | ShaderAuto
+        | OutKeptOlderEncode | OutKeptLowerTarget | PackSourceResized | PackAlphaIgnored | ShaderAuto
         | DeriveNotConverted | GenReplaced | GenAo => Note,
         // The Warning codes whose output is valid as it is.
         DimNpot | EncWeightsIgnored | EncBc1WeightsIgnored | PackDefaulted | PackUnusedInput
@@ -150,7 +150,7 @@ pub fn row_class(code: Code) -> RowClass {
         | FmtRgb8Alpha | FmtBc6hSource | FmtPerceptualData | AlphaExactOffM | TagSrgbVanilla | TagSrgbNonpbr
         | TagUnormPbr | TagSrgbLod | CfgUnavailable | CfgInvalid | DimSmall | DimTooLarge
         | SugLowConfidence | ValAlphaGuarantee | ValHeader | InDuplicate | InDecode
-        | PackSizeMismatch | GrassShape | ValGrassDetect | DerivePathConflict | AlsoPhaseFailed
+        | PackMissingSource | PackSizeMismatch | GrassShape | ValGrassDetect | DerivePathConflict | AlsoPhaseFailed
         | CubeFaces => Problem,
     }
 }

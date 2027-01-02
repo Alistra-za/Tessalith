@@ -92,6 +92,7 @@ pub(crate) struct PackEntry {
     pub analysis: Analysis,
     pub info: SourceInfo,
     pub non_gray: Vec<PathBuf>,
+    pub ignored_alpha: Vec<PathBuf>,
     pub thumb: Option<Arc<Thumbnail>>,
     /// The hints it was analysed with: another set is another entry (Note DZ).
     pub hints: AnalyseHints,
@@ -302,6 +303,7 @@ impl AnalysisCache {
             analysis,
             info,
             non_gray: vec![],
+            ignored_alpha: vec![],
             thumb,
             hints,
         };

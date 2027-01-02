@@ -44,7 +44,7 @@ pub(crate) struct Prepared {
     pub(crate) files: Arc<Vec<InputFile>>,
     /// `group_sets_with`'s sets, before `drop_typed_roles` and the joins.
     pub(crate) grouped: Arc<Vec<TextureSet>>,
-    pub(crate) pre_groups: Option<crate::shader_groups::Picks>,
+    pub(crate) pre_groups: Option<std::sync::Arc<crate::shader_groups::Picks>>,
     /// The sets after [`join_members`], before set edits.
     pub(crate) joined: Arc<Vec<TextureSet>>,
     /// The sets of [`group_files`], before a generated map that loses to a real one leaves its set.

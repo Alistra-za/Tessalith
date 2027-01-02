@@ -178,10 +178,9 @@ fn build_plan(m: &AppModel) -> Plan {
     let out_root = m.output_root();
     for v in vs.iter().filter(|v| !v.is_group()) {
         let job = |k: &str| m.item(k).and_then(|i| i.job.as_ref());
-        let has_skin_member = v
-            .members
-            .iter()
-            .any(|k| job(k).is_some_and(|j| skin_only(j.profile.subtype)));
+        let has_skin_member = v.members.iter().any(|k| {
+            job(k).is_some_and(|j| j.offer.extra.is_none() && skin_only(j.profile.subtype))
+        });
         if v.shared || (!v.skin && !has_skin_member) {
             continue;
         }

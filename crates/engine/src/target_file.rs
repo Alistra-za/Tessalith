@@ -3,7 +3,7 @@
 use crate::config::{Format, Subtype, Target};
 use crate::presets;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::{fs, io, str::FromStr};
@@ -115,7 +115,7 @@ pub struct Group {
     pub order: usize,
     pub id: Arc<str>,
     pub name: String,
-    pub slots: Vec<Slot>,
+    pub slots: Arc<[Slot]>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -124,6 +124,16 @@ pub struct Slot {
     pub suffix: String,
     pub st: Subtype,
     pub required: bool,
+    pub recipe: Option<crate::pack::RecipeKind>,
+}
+
+impl Slot {
+    pub fn ingredients(&self) -> impl Iterator<Item = &'static str> {
+        self.st
+            .definition()
+            .into_iter()
+            .flat_map(|d| d.from.iter().filter_map(Option::as_deref))
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -133,7 +143,8 @@ pub struct TargetRules {
     pub base: Target,
     pub newest_format: NewestFormat,
     pub groups: Vec<Arc<Group>>,
-    pub(crate) endings: Vec<(String, BTreeMap<usize, usize>)>,
+    pub extras: Arc<[Slot]>,
+    pub(crate) endings: Vec<(String, crate::shader_groups::Matches)>,
     pub(crate) group_ids: BTreeMap<Arc<str>, usize>,
     // Window write guard. Even a comment-only edit belongs to a new review.
     source_hash: [u8; 32],
@@ -188,7 +199,7 @@ impl CommandTargets {
         }
     }
 
-    pub(crate) fn load(&self, dir: Option<&Path>) -> &Targets {
+    pub fn load(&self, dir: Option<&Path>) -> &Targets {
         self.files.get_or_init(|| Targets::load(dir))
     }
 
@@ -220,6 +231,8 @@ impl CommandTargets {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Targets {
     pub types: Arc<crate::type_file::Types>,
+    /// A bad slot prevents a plan. Keep the dependency for the window even then.
+    pub unresolved_slots: BTreeMap<String, std::collections::BTreeSet<TargetId>>,
     pub rules: BTreeMap<TargetId, Arc<TargetRules>>,
     pub broken: Vec<BrokenTarget>,
     pub folder: Option<PathBuf>,
@@ -334,7 +347,7 @@ impl Targets {
                 } else if file.file_name().and_then(|s| s.to_str()).is_none() {
                     Err((None, "Rename this file using Unicode characters.".into()))
                 } else {
-                    read(&file, &id, &self.types)
+                    read(&file, &id, self)
                 };
                 match result {
                     Ok(rules) => {
@@ -390,11 +403,11 @@ impl Targets {
 
 pub(crate) type Problem = (Option<usize>, String);
 
-fn read(path: &Path, stem: &str, types: &crate::type_file::Types) -> Result<TargetRules, Problem> {
+fn read(path: &Path, stem: &str, files: &mut Targets) -> Result<TargetRules, Problem> {
     let id = stem
         .parse()
         .map_err(|e| (None, format!("Rename this file. {e}")))?;
-    parse(id, &read_document(path, "target")?, types)
+    parse(id, &read_document(path, "target")?, files)
 }
 
 pub(crate) fn read_document(path: &Path, kind: &str) -> Result<String, Problem> {
@@ -420,6 +433,8 @@ struct Document {
     newest_format: Spanned<String>,
     #[serde(default)]
     group: Vec<GroupFile>,
+    #[serde(default)]
+    extra: Vec<ExtraFile>,
 }
 
 #[derive(Deserialize)]
@@ -440,6 +455,17 @@ struct SlotFile {
     required: bool,
 }
 
+#[derive(Deserialize)]
+#[serde(
+    deny_unknown_fields,
+    expecting = "an [[extra]] table with suffix and type"
+)]
+struct ExtraFile {
+    suffix: Spanned<String>,
+    #[serde(rename = "type")]
+    st: Spanned<String>,
+}
+
 pub(crate) fn line(text: &str, start: usize) -> usize {
     1 + text.as_bytes()[..start]
         .iter()
@@ -456,7 +482,7 @@ fn syntax(e: &toml::de::Error) -> String {
     } else if message.contains("expected a string") {
         "Use quoted text for name, based_on, newest_format, id, suffix and type.".into()
     } else if message.contains("expected a sequence") {
-        "Start each group with [[group]] and put its slots in a list, slots = [{ ... }].".into()
+        "Start each extra with [[extra]] and each group with [[group]]. Put group slots in a list, slots = [{ ... }].".into()
     } else if message.contains("expected a boolean") {
         "Set required to true or false without quotes.".into()
     } else if message.contains("expected i64") {
@@ -466,14 +492,99 @@ fn syntax(e: &toml::de::Error) -> String {
     }
 }
 
+fn read_slot(
+    source: &str,
+    slot: SlotFile,
+    rules: &TargetRules,
+    types: &crate::type_file::Types,
+) -> Result<Slot, Problem> {
+    use crate::policy::{availability_with, Availability};
+    let at = |span: std::ops::Range<usize>, why| (Some(line(source, span.start)), why);
+    let suffix = slot.suffix.get_ref();
+    let ty = slot.st.get_ref();
+    let st = types.resolve(ty).map_err(|why| at(slot.st.span(), why))?;
+    if availability_with(rules.base, st, Some(rules)) != Availability::Available {
+        return Err(at(
+            slot.st.span(),
+            format!(
+                "{} cannot use '{ty}'. Choose a type available in this mode.",
+                rules.name
+            ),
+        ));
+    }
+    let recipe = st
+        .definition()
+        .filter(|d| d.from.iter().any(Option::is_some))
+        .map(|_| crate::pack::RecipeKind::Group {
+            suffix: suffix.strip_prefix('_').unwrap_or_default().into(),
+            subtype: st,
+        });
+    Ok(Slot {
+        recipe,
+        suffix: slot.suffix.into_inner(),
+        st,
+        required: slot.required,
+    })
+}
+
+fn read_extras(
+    source: &str,
+    extras: Vec<ExtraFile>,
+    rules: &TargetRules,
+    types: &crate::type_file::Types,
+) -> Result<Arc<[Slot]>, Problem> {
+    let mut used = BTreeMap::new();
+    let mut result = Vec::with_capacity(extras.len());
+    for extra in extras {
+        let suffix = extra.suffix.get_ref();
+        let at = |pos, why| (Some(line(source, pos)), why);
+        let pos = extra.suffix.span().start;
+        if !valid_ending(suffix) {
+            return Err(at(pos,"Give the extra a suffix starting with _ followed by letters A-Z, a-z, digits or _.".into()));
+        }
+        if crate::shader_groups::builtin_ending(suffix) {
+            return Err(at(
+                pos,
+                format!("A built-in map uses '{suffix}'. Choose another suffix for the extra."),
+            ));
+        }
+        if used.insert(suffix.to_ascii_lowercase(), None).is_some() {
+            return Err(at(pos,format!("Another extra already uses '{suffix}'. Choose another suffix. Case doesn't count.")));
+        }
+        let pos = extra.st.span().start;
+        let slot = read_slot(
+            source,
+            SlotFile {
+                suffix: extra.suffix,
+                st: extra.st,
+                required: false,
+            },
+            rules,
+            types,
+        )?;
+        for from in slot.ingredients() {
+            let ty = slot.st.id();
+            if crate::shader_groups::builtin_ending(from) {
+                return Err(at(pos,format!("A built-in map uses the from ending '{from}' in '{ty}'. Change that ending in {ty}.toml.")));
+            }
+            if used
+                .insert(from.to_owned(), Some(result.len()))
+                .is_some_and(|owner| owner != Some(result.len()))
+            {
+                return Err(at(pos,format!("An extra already uses the from ending '{from}' in '{ty}'. Change one ending or choose another type.")));
+            }
+        }
+        result.push(slot);
+    }
+    Ok(result.into())
+}
+
 fn read_groups(
     source: &str,
     groups: Vec<GroupFile>,
     rules: &mut TargetRules,
     types: &crate::type_file::Types,
 ) -> Result<Vec<Arc<Group>>, Problem> {
-    use crate::policy::{availability_with, Availability};
-
     let at = |span: std::ops::Range<usize>, why| (Some(line(source, span.start)), why);
     let mut result = Vec::with_capacity(groups.len());
     for group in groups {
@@ -499,7 +610,7 @@ fn read_groups(
                 format!("Give group '{id}' a name to show in the window."),
             ));
         }
-        let mut endings = BTreeSet::new();
+        let mut endings = BTreeMap::new();
         let mut slots = Vec::with_capacity(group.slots.get_ref().len());
         let span = group.slots.span();
         for slot in group.slots.into_inner() {
@@ -508,26 +619,23 @@ fn read_groups(
                 let why = "Use suffix = \"\" for the bare file, or put one or more letters A-Z, a-z, digits or _ after the first _.";
                 return Err(at(slot.suffix.span(), why.into()));
             }
-            if !endings.insert(suffix.to_ascii_lowercase()) {
+            if endings
+                .insert(suffix.to_ascii_lowercase(), slot.suffix.span())
+                .is_some()
+            {
                 let why = format!("Group '{id}' already uses suffix '{suffix}'. Choose a different ending. Case doesn't count.");
                 return Err(at(slot.suffix.span(), why));
             }
-            let ty = slot.st.get_ref();
-            let st = types.resolve(ty).map_err(|why| at(slot.st.span(), why))?;
-            if availability_with(rules.base, st, Some(rules)) != Availability::Available {
-                return Err(at(
-                    slot.st.span(),
-                    format!(
-                        "{} cannot use '{ty}'. Choose a type available in this mode.",
-                        rules.name
-                    ),
-                ));
+            slots.push(read_slot(source, slot, rules, types)?);
+        }
+        for slot in &slots {
+            for from in slot.ingredients() {
+                if let Some(line) = endings.get(from) {
+                    let ty = slot.st.id();
+                    let why=format!("Group '{id}' uses '{from}' for a slot and a from ending in '{ty}'. Change one of the endings.");
+                    return Err(at(line.clone(), why));
+                }
             }
-            slots.push(Slot {
-                suffix: slot.suffix.into_inner(),
-                st,
-                required: slot.required,
-            });
         }
         if !slots.iter().any(|s| s.required) {
             return Err(at(
@@ -539,17 +647,14 @@ fn read_groups(
             order: result.len(),
             id,
             name: group.name.into_inner(),
-            slots,
+            slots: slots.into(),
         }));
     }
     Ok(result)
 }
 
-fn parse(
-    id: TargetId,
-    source: &str,
-    types: &crate::type_file::Types,
-) -> Result<TargetRules, Problem> {
+fn parse(id: TargetId, source: &str, files: &mut Targets) -> Result<TargetRules, Problem> {
+    let types = &files.types;
     use sha2::{Digest, Sha256};
     let text = presets::without_bom(source);
     let raw: Document = toml::from_str(text).map_err(|e| {
@@ -559,6 +664,21 @@ fn parse(
         )
     })?;
     let at = |span: std::ops::Range<usize>, reason| (Some(line(text, span.start)), reason);
+    for name in raw
+        .group
+        .iter()
+        .flat_map(|g| g.slots.get_ref())
+        .map(|s| s.st.get_ref())
+        .chain(raw.extra.iter().map(|s| s.st.get_ref()))
+    {
+        if types.lookup(name).is_none() {
+            files
+                .unresolved_slots
+                .entry(name.clone())
+                .or_default()
+                .insert(id.clone());
+        }
+    }
     if *raw.schema_version.get_ref() != 1 {
         return Err(at(
             raw.schema_version.span(),
@@ -601,11 +721,13 @@ fn parse(
         base,
         newest_format,
         groups: Vec::new(),
+        extras: Arc::default(),
         group_ids: BTreeMap::new(),
         endings: Default::default(),
         source_hash: Sha256::digest(source).into(),
     };
     rules.groups = read_groups(text, raw.group, &mut rules, types)?;
+    rules.extras = read_extras(text, raw.extra, &rules, types)?;
     rules.index_groups();
     Ok(rules)
 }
@@ -629,10 +751,10 @@ mod tests {
         text.push_str("\n#");
         text.push_str(&"x".repeat(1024 * 1024 - text.len()));
         fs::write(&path, &text).unwrap();
-        assert!(read(&path, "Trial", &Default::default()).is_ok());
+        assert!(read(&path, "Trial", &mut Default::default()).is_ok());
         text.push('x');
         fs::write(&path, &text).unwrap();
-        let e = read(&path, "Trial", &Default::default()).unwrap_err();
+        let e = read(&path, "Trial", &mut Default::default()).unwrap_err();
         assert!(e.1.contains("1 MB"), "{e:?}");
     }
 

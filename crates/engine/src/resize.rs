@@ -120,7 +120,10 @@ pub(crate) fn plan_references(
     let mut in_slot: HashMap<(&str, u8), Vec<&crate::policy::ResolvedJob>> = HashMap::new();
     if jobs.iter().any(|j| slot_of(&j.profile).is_some()) {
         // Note PY7: a recipe that failed writes nothing in its slot, and its job has only the first source's size.
-        for j in jobs.iter().filter(|j| refused_name(j).is_none()) {
+        for j in jobs
+            .iter()
+            .filter(|j| j.offer.extra.is_none() && refused_name(j).is_none())
+        {
             if let Some(n) = j.profile.subtype.txst_slot() {
                 in_slot.entry((&j.set_key, n)).or_default().push(j);
             }

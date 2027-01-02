@@ -12,7 +12,7 @@ use crate::config_clean::{
 use crate::overrides::{to_patch, Scope, SetOverride};
 use crate::policy::*;
 use crate::presets::*;
-use crate::target_file::{Chosen, TargetId, TargetRules};
+use crate::target_file::{Chosen, TargetId, TargetProblem, TargetRules};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -432,7 +432,10 @@ fn clean_presets(
         .chain(aliases.map(|id| ids(id, registry.alias_chain(id, target))))
         .collect();
     let configs: Vec<_> = sources.iter().flatten().map(|s| &s.config).collect();
-    registry.clean_failing(&chains, |c| check_chain(c, &configs, target).is_ok())
+    let types = Arc::clone(&registry.types);
+    registry.clean_failing(&chains, |c| {
+        check_chain_for(c, &configs, target, types.all()).is_ok()
+    })
 }
 
 /// The batch target, where it came from, and the preset. An explicitly chosen preset may state the target; otherwise the
@@ -484,7 +487,9 @@ fn check_sources(
     selected: Option<&(Chosen, Provenance)>,
     registry: &PresetRegistry,
     sources: &[Option<ConfigSource>; 2],
+    problems: &mut Vec<TargetProblem>,
 ) -> Result<(Target, Provenance, String), EngineError> {
+    problems.clear();
     #[cfg(feature = "test-hooks")]
     UP_FRONT.with(|n| n.set(n.get() + 1));
     let (target, target_src, preset_id) = resolve_batch(req, selected, registry, sources)?;
@@ -496,6 +501,7 @@ fn check_sources(
         &chain,
         sources,
         matches!(selected, Some((Chosen::Custom(_), _))),
+        problems,
     )?;
     Ok((target, target_src, preset_id))
 }
@@ -512,6 +518,7 @@ fn check_up_front(
     chain: &[&PresetFile],
     sources: &[Option<ConfigSource>; 2],
     custom: bool,
+    problems: &mut Vec<TargetProblem>,
 ) -> Result<(), EngineError> {
     let usage = EngineError::Usage;
     req.ev.check_types(&registry.types).map_err(usage)?;
@@ -582,10 +589,7 @@ fn check_up_front(
         })?;
     }
     if let Some(error) = first {
-        if let Some(s) = window {
-            s.type_problems
-                .get_or_init(|| failures.into_values().collect());
-        }
+        problems.extend(failures.into_values());
         return Err(error);
     }
     // Audit #7 (Note BC): a glob that does not compile would match nothing, silently.
@@ -748,7 +752,9 @@ impl Engine {
         let named = named_target(req, snapshot, &sources)?;
         refuse_project_files(req, req.export_root.as_ref().unwrap_or(&req.output_root))?;
         let selected = named.as_ref();
-        let mut checked = check_sources(req, selected, &registry, &sources);
+        // A retry may discard an invalid reference. Publish only the last check's problems.
+        let mut problems = vec![];
+        let mut checked = check_sources(req, selected, &registry, &sources, &mut problems);
         if matches!(checked, Err(EngineError::Config(_))) {
             // A file that can't be used even so keeps the error it has.
             let mut cleaned = false;
@@ -756,7 +762,7 @@ impl Engine {
                 cleaned |= s.clean().is_ok();
             }
             if cleaned {
-                checked = check_sources(req, selected, &registry, &sources);
+                checked = check_sources(req, selected, &registry, &sources, &mut problems);
             }
         }
         let chosen = chosen_of(req, &sources);
@@ -765,10 +771,15 @@ impl Engine {
         if matches!(checked, Err(EngineError::Config(_))) || lost(&registry).is_some() {
             match clean_presets(req, selected, &mut registry, &sources) {
                 Ok(false) => {}
-                Ok(true) => checked = check_sources(req, selected, &registry, &sources),
+                Ok(true) => {
+                    checked = check_sources(req, selected, &registry, &sources, &mut problems)
+                }
                 Err(PresetError::NeedsChoice(asks)) => asked.extend(asks),
                 Err(e) => checked = Err(config_err(e)),
             }
+        }
+        if !problems.is_empty() {
+            snapshot.type_problems.get_or_init(|| problems);
         }
         settle(req, &mut sources);
         let skipped = skipped_settings(&sources);

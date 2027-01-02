@@ -199,6 +199,17 @@ pub fn summary(
         .collect();
     let changed = rows.iter().any(|v| v.edited);
     if !rows.is_empty() && rows.iter().all(|v| v.lock.is_some()) {
+        if let Some(d) = p.subtype.definition().filter(|_| {
+            rows.iter()
+                .any(|v| v.lock == Some(super::fields::FIXED_BY_TYPE))
+        }) {
+            return GroupSummary {
+                text: format!("Set by {}.toml", d.id),
+                hover: Some(super::labels::type_hover(p.subtype)),
+                changed,
+                all_locked: true,
+            };
+        }
         let first = rows[0].lock;
         let hover = if rows.iter().all(|v| v.lock == first) {
             format!("Every row here: {}.", first.unwrap_or_default())

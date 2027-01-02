@@ -246,8 +246,8 @@ fn top_bar(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
         }
     });
     let Some(d) = &pm.draft else { return };
-    let ro = d.read_only;
-    if ro {
+    let ro = d.read_only || pm.missing_type();
+    if d.read_only {
         ui.weak("Built-in presets are read-only: Duplicate makes an editable copy.");
     }
     ui.add_enabled_ui(!ro, |ui| {
@@ -419,7 +419,7 @@ fn target_text(t: Target) -> &'static str {
 }
 
 fn body(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
-    let ro = pm.draft.as_ref().is_some_and(|d| d.read_only);
+    let ro = pm.missing_type() || pm.draft.as_ref().is_some_and(|d| d.read_only);
     left_out(ui, pm);
     // AP4: rules the creator does not own are kept as they are and shown read-only.
     if pm.hand_rule_count > 0 {
@@ -446,11 +446,56 @@ fn body(ui: &mut egui::Ui, pm: &PresetsModel, acts: &mut Vec<Act>) {
                 ui.weak(format!("{family} — {hint}"));
                 for (_, g, sts) in layout.iter().filter(|(f, _, _)| *f == family) {
                     ui.strong(*g);
-                    for row in pm.rows().iter().filter(|r| sts.contains(&r.subtype)) {
+                    for row in pm
+                        .rows()
+                        .iter()
+                        .take(Subtype::ALL.len())
+                        .filter(|r| sts.contains(&r.subtype))
+                    {
                         row_header(ui, pm, row, ro, acts);
                     }
                 }
             });
+    }
+    let custom = pm.rows().get(Subtype::ALL.len()..).unwrap_or_default();
+    if !custom.is_empty() {
+        ui.heading("Your types");
+        let id = ui.scope_id().with("preset-type");
+        // The index is a fast path. Adding a definition or editing its name can move the row.
+        let chosen = ui.data(|d| d.get_temp::<(usize, &'static str)>(id));
+        let mut index = chosen
+            .and_then(|(i, name)| {
+                if custom.get(i).is_some_and(|r| r.subtype.id() == name) {
+                    Some(i)
+                } else {
+                    custom.iter().position(|r| r.subtype.id() == name)
+                }
+            })
+            .unwrap_or(0);
+        let name = subtype_label(custom[index].subtype);
+        let r = egui::ComboBox::from_id_salt(id)
+            .selected_text(&name)
+            .width(width_in_view(ui).min(280.))
+            .show_ui_036(ui, |ui| {
+                for (i, row) in custom.iter().enumerate() {
+                    let st = row.subtype;
+                    if ui
+                        .add(egui::Button::selectable(index == i, subtype_label(st)).truncate())
+                        .on_hover_text(crate::model::labels::type_hover(st))
+                        .clicked()
+                    {
+                        index = i;
+                    }
+                }
+            })
+            .response;
+        super::helper_panel::named(&r, egui::Role::ComboBox, "Preset type", Some(&name));
+        r.on_hover_text(name);
+        let selected = (index, custom[index].subtype.id());
+        if Some(selected) != chosen {
+            ui.data_mut(|d| d.insert_temp(id, selected));
+        }
+        row_header(ui, pm, &custom[index], ro, acts);
     }
 }
 
@@ -632,9 +677,11 @@ fn sub(ui: &mut egui::Ui, st: Subtype, scope: Scope, name: &str, body: impl FnOn
 }
 
 fn subtype_body(ui: &mut egui::Ui, pm: &PresetsModel, row: &Row, p: &Profile, acts: &mut Vec<Act>) {
-    sub(ui, row.subtype, None, "Suffixes", |ui| {
-        suffixes(ui, pm, row, acts)
-    });
+    if !row.subtype.is_custom() {
+        sub(ui, row.subtype, None, "Suffixes", |ui| {
+            suffixes(ui, pm, row, acts)
+        });
+    }
     tree(ui, pm, row, p, None, acts);
 }
 

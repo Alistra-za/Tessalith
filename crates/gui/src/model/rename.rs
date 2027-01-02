@@ -315,27 +315,28 @@ fn row(key: &str, old: String) -> RenameRow {
     }
 }
 
-/// Per member, the slots some set holding it has locked; built once per plan (Note FA).
-fn locked_slots(views: &[SetView]) -> HashMap<&str, BTreeSet<u8>> {
-    let mut out: HashMap<&str, BTreeSet<u8>> = HashMap::new();
-    for v in views.iter().filter(|v| !v.locks.is_empty()) {
+/// A pin also protects a loose image when the output is packed.
+fn locked_slots<'a>(m: &AppModel, views: &'a [SetView]) -> std::collections::HashSet<&'a str> {
+    let mut out = std::collections::HashSet::new();
+    for v in views
+        .iter()
+        .filter(|v| !v.locks.is_empty() || v.extras.is_some())
+    {
         for k in &v.members {
-            out.entry(k).or_default().extend(&v.locks);
+            let Some(item) = m.item(k) else {
+                continue;
+            };
+            if item
+                .extra
+                .map(super::sets::SlotKind::Extra)
+                .or_else(|| slot_of(item))
+                .is_some_and(|kind| v.locked(kind))
+            {
+                out.insert(k.as_str());
+            }
         }
     }
     out
-}
-
-/// The slot `item` fills in its set is locked (F3a Task 8).
-fn fills_locked_slot(locked: &HashMap<&str, BTreeSet<u8>>, m: &AppModel, key: &str) -> bool {
-    let Some(it) = m.item(key) else { return false };
-    let Some(slot) = slot_of(it) else {
-        return false;
-    };
-    let Some(n) = slot.slot_number() else {
-        return false;
-    };
-    locked.get(key).is_some_and(|l| l.contains(&n))
 }
 
 /// The index of the first set per folded id (`same_id`'s fold); the first one wins, as a front-to-back search did.
@@ -355,7 +356,7 @@ fn group_role(suffix: Option<&str>) -> String {
     }
 }
 fn renamed_slots(m: &AppModel, rows: &mut [RenameRow]) {
-    let endings = if m.has_shader_groups() && rows.iter().any(RenameRow::writes) {
+    let endings = if m.has_target_slots() && rows.iter().any(RenameRow::writes) {
         match m.renamed_endings(rows) {
             Ok(endings) => endings,
             Err(why) => {
@@ -387,7 +388,7 @@ fn renamed_slots(m: &AppModel, rows: &mut [RenameRow]) {
 }
 fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameRow> {
     let views = views(m);
-    let locked = locked_slots(&views);
+    let locked = locked_slots(m, &views);
     // The members of skin and landscape sets: their `_wet` and `_detail_n` are tails (`member_tail`).
     let groups = m.has_shader_groups().then(|| m.view_index());
     let tails_of: HashMap<&str, Tails> = views
@@ -408,7 +409,7 @@ fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameR
             out.push(r);
             continue;
         }
-        if fills_locked_slot(&locked, m, key) {
+        if locked.contains(key.as_str()) {
             r.skipped = Some(LOCKED.into());
         }
         let real_ext = split_ext(split_path(key).1).1.to_string();
@@ -418,8 +419,9 @@ fn input_rows(m: &AppModel, d: &RenameDialog, re: Option<&Regex>) -> Vec<RenameR
             .as_ref()
             .and_then(|idx| idx.of_member(key))
             .filter(|v| v.is_group());
-        let suffix = group
-            .and_then(|v| v.group_suffix(v.incoming(m, it)?))
+        let suffix = it
+            .extra_tail(m, stem)
+            .or_else(|| group.and_then(|v| v.group_suffix(v.incoming(m, it)?)))
             .filter(|end| {
                 stem.get(stem.len().saturating_sub(end.len())..)
                     .is_some_and(|s| s.eq_ignore_ascii_case(end))

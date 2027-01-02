@@ -102,6 +102,10 @@ const NAMES: [&str; 4] = ["R", "G", "B", "A"];
 fn channels(c: Channel) -> &'static [usize] {
     match c {
         Channel::Rgba => &[0, 1, 2, 3],
+        Channel::NormalRgb => &[0, 1, 2],
+        Channel::NormalAg => &[3, 1],
+        Channel::NormalRg => &[0, 1],
+        Channel::NormalBa => &[2, 3],
         Channel::R => &[0],
         Channel::G => &[1],
         Channel::B => &[2],

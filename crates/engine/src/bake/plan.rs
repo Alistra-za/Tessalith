@@ -313,7 +313,31 @@ fn attach(jobs: &mut [ResolvedJob], n: usize, members: &[usize]) -> bool {
     let Some(ndims) = post_resize_dims(nj) else {
         return false;
     };
-    let (normal, normal_profile, stamp) = (nj.input.clone(), nj.profile.clone(), nj.source);
+    // A group recipe's first source can be a scalar or a direction. Only
+    // the normal image and the size it was fitted to shape this bake.
+    let normal_profile = nj.profile.clone();
+    let (normal, stamp, loose_canvas) = if let Some(pk) = &nj.pack {
+        let x = normal_profile
+            .subtype
+            .info()
+            .normal_pair()
+            .unwrap_or([0, 1])[0];
+        let crate::pack::ChannelSource::Source { path, .. } = &pk.channels[x] else {
+            return false;
+        };
+        let stamp = pk
+            .sources
+            .iter()
+            .find(|s| s.path == *path)
+            .and_then(|s| s.stamp);
+        (
+            path.clone(),
+            stamp,
+            crate::api::job_dims(nj, crate::load::image_size(&nj.input).ok()),
+        )
+    } else {
+        (nj.input.clone(), nj.source, None)
+    };
     let mut any = false;
     for &m in members {
         let Some(mdims) = post_resize_dims(&jobs[m]) else {
@@ -329,6 +353,7 @@ fn attach(jobs: &mut [ResolvedJob], n: usize, members: &[usize]) -> bool {
             BakeDecision::Fit => (0, Some(mdims)),
         };
         jobs[m].bake = Some(BakeJob {
+            loose_canvas,
             normal: normal.clone(),
             normal_profile: normal_profile.clone(),
             fill: jobs[n].fill.clone(),
@@ -436,6 +461,9 @@ pub(crate) fn jobs_by_set(jobs: &[ResolvedJob]) -> BTreeMap<String, Vec<usize>> 
     JOB_INDEX_BUILDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let mut by_set: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, j) in jobs.iter().enumerate() {
+        if j.offer.extra.is_some() {
+            continue;
+        }
         by_set.entry(j.set_key.clone()).or_default().push(i);
     }
     by_set
@@ -459,14 +487,12 @@ fn group(jobs: &[ResolvedJob], idx: &[usize]) -> bool {
         .is_some_and(|p| p.shader.builtin().is_none())
 }
 
-fn file_bakes(jobs: &mut [ResolvedJob], idx: &[usize]) -> bool {
+fn file_bakes(jobs: &mut [ResolvedJob], idx: &[usize], lent: &mut BTreeSet<usize>) -> bool {
     let mut source = None;
     let mut any = false;
     for &m in idx {
         let p = &jobs[m].profile;
-        if !p.subtype.is_custom()
-            || !p.bakes_variance()
-            || !matches!(jobs[m].status, JobStatus::Ready)
+        if !p.subtype.is_custom() || !p.bakes_variance() || !writable(&jobs[m]) || is_dds(&jobs[m])
         {
             continue;
         }
@@ -478,7 +504,7 @@ fn file_bakes(jobs: &mut [ResolvedJob], idx: &[usize]) -> bool {
             let mut normals = idx
                 .iter()
                 .copied()
-                .filter(|&i| matches!(jobs[i].status, JobStatus::Ready))
+                .filter(|&i| decided(&jobs[i]) && !is_dds(&jobs[i]))
                 .flat_map(|i| {
                     std::iter::repeat_n(i, jobs[i].profile.subtype.info().normal_count())
                 });
@@ -490,7 +516,10 @@ fn file_bakes(jobs: &mut [ResolvedJob], idx: &[usize]) -> bool {
         });
         let why = match source {
             Ok(n) => {
-                any |= bake_set(jobs, n, &[m]);
+                if bake_set(jobs, n, &[m]) {
+                    lent.insert(n);
+                    any = true;
+                }
                 continue;
             }
             Err(why) => why,
@@ -570,9 +599,34 @@ pub(crate) fn plan_bakes(
             Err(_) => {}
         }
     }
+    // Extras can read the base normal but never supply a shader companion
+    // or suppress a missing-map warning on the normal.
+    for m in 0..jobs.len() {
+        let j = &jobs[m];
+        if j.offer.extra.is_none() || !j.profile.bakes_variance() || !writable(j) || is_dds(j) {
+            continue;
+        }
+        let key = &j.set_key;
+        if j.profile.subtype.info().self_bakes() {
+            baking.insert(key.clone());
+        } else if let Some(n) = of(key).iter().copied().find(|&i| {
+            jobs[i].profile.subtype.is_base_normal() && decided(&jobs[i]) && !is_dds(&jobs[i])
+        }) {
+            if bake_set(jobs, n, &[m]) {
+                baking.insert(jobs[m].set_key.clone());
+            }
+        } else {
+            note(
+                &mut jobs[m],
+                Code::SetMissingCompanion,
+                NO_NORMAL.into(),
+                None,
+            );
+        }
+    }
     for set in cx.sets {
         let idx = of(&set.key);
-        if file_bakes(jobs, idx) {
+        if file_bakes(jobs, idx, &mut lent) {
             baking.insert(set.key.clone());
         }
         if group(jobs, idx) {

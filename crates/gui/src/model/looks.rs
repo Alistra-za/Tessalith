@@ -283,10 +283,11 @@ type SourceLook = Arc<dyn Fn(&Path) -> Option<SourceStamp> + Send + Sync>;
 
 /// The answer to one look at a folder's source files.
 struct Sources {
-    root: PathBuf,
+    root: Option<PathBuf>,
     /// The plan whose files were looked at: `(generation, applied_seq)`.
     plan: (u64, u64),
     stamps: HashMap<PathBuf, Option<SourceStamp>>,
+    definitions: Option<Arc<engine::target_file::CommandTargets>>,
     ctx: egui::Context,
 }
 
@@ -294,7 +295,7 @@ struct Sources {
 pub struct SourceLooks {
     /// The folders whose look has not answered: one each at most. `Some` holds a window to wake: it was returned to
     /// while the look was out, so another follows it.
-    out: HashMap<PathBuf, Option<egui::Context>>,
+    out: HashMap<Option<PathBuf>, Option<egui::Context>>,
     /// A matching answer can still precede the full plan that clears its marks (TR2).
     after_plan: Option<(PathBuf, egui::Context)>,
     tx: Sender<Sources>,
@@ -369,13 +370,12 @@ impl AppModel {
     }
 
     fn look_at_sources(&mut self, ctx: &egui::Context) {
-        let Some(root) = self.root.clone() else {
+        let root = self.root.clone();
+        if root.is_none() && !self.presets_open {
             return;
-        };
-        if self.items.is_empty() {
-            if self.planning.is_some() {
-                self.source_looks.after_plan = Some((root, ctx.clone()));
-            }
+        }
+        if self.items.is_empty() && self.planning.is_some() {
+            self.source_looks.after_plan = root.map(|root| (root, ctx.clone()));
             return;
         }
         self.source_looks.after_plan = None;
@@ -399,6 +399,12 @@ impl AppModel {
             ctx.clone(),
             self.source_looks.look.clone(),
         );
+        // A failed plan can leave no source rows. Still notice a repaired definition.
+        let reviewed = self.targets.snapshot();
+        let dir = self
+            .targets_dir
+            .clone()
+            .filter(|_| self.export_mode.is_none());
         let folder = root.clone();
         let started = std::thread::Builder::new()
             .name("source look".into())
@@ -408,7 +414,15 @@ impl AppModel {
                     (p, now)
                 });
                 let stamps = stamps.collect();
+                let definitions = dir
+                    .map(|dir| {
+                        let fresh = Arc::new(engine::target_file::CommandTargets::window());
+                        fresh.load(Some(&dir));
+                        fresh
+                    })
+                    .filter(|fresh| !super::targets::same_files(&reviewed, fresh));
                 let _ = tx.send(Sources {
+                    definitions,
                     root: folder,
                     plan,
                     stamps,
@@ -451,17 +465,26 @@ impl AppModel {
     pub(super) fn sources_landed(&mut self) {
         while let Ok(a) = self.source_looks.rx.try_recv() {
             let again = self.source_looks.out.remove(&a.root).flatten();
-            if self.root.as_ref() != Some(&a.root) {
+            if self.root != a.root {
                 continue;
             }
             let fits = a.plan == (self.generation, self.applied_seq);
             if fits {
                 self.flag_changed(|p| a.stamps.get(p).copied());
+                if let Some(snapshot) = a.definitions {
+                    if self.root.is_none() {
+                        self.targets.pending = Some(snapshot);
+                        self.land_targets(true);
+                    } else if self.planning.is_none() && !self.export.in_flight() {
+                        self.drop_waiting_export();
+                        self.replan();
+                    }
+                }
             }
             if let Some(ctx) = again {
                 self.look_at_sources(&ctx);
             } else if self.planning.is_some() {
-                self.source_looks.after_plan = Some((a.root, a.ctx));
+                self.source_looks.after_plan = a.root.map(|root| (root, a.ctx));
             } else if !fits {
                 self.look_at_sources(&a.ctx);
             }

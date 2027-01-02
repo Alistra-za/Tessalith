@@ -47,6 +47,7 @@ fn channels_image(
                 reread: false,
             },
             non_gray: vec![],
+            ignored_alpha: vec![],
         });
     }
     assemble_into(&channels, &sources, gray, ((w, h), canvas), |p| {
@@ -236,6 +237,7 @@ pub(crate) fn assemble_for_plan(job: &DeriveJob) -> Result<(Assembled, f64, bool
             image,
             info,
             non_gray,
+            ignored_alpha: vec![],
         },
         mean_rough,
         albedo.is_some_and(|c| c.1.is_float),

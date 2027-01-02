@@ -81,7 +81,10 @@ pub fn record_rel(root: &Path, item_key: &str, record: &str) -> Option<PathBuf> 
 /// The record slot (1-based) a file fills: none for a raw packing source or a helper, as `slot_of` is; unlike
 /// `slot_kind` it covers the env mask, complex material and `msn_specular`.
 pub fn record_slot(item: &TextureItem) -> Option<u8> {
-    if matches!(item.status, ItemStatus::PackedInto(_)) || item.kind == ItemKind::Helper {
+    if item.extra.is_some()
+        || matches!(item.status, ItemStatus::PackedInto(_))
+        || item.kind == ItemKind::Helper
+    {
         return None;
     }
     item.job.as_ref()?.profile.subtype.txst_slot()
@@ -237,7 +240,10 @@ fn written_index<'a, 'b>(
 fn key_of(m: &AppModel, v: &SetView) -> String {
     v.members
         .iter()
-        .find(|k| m.item(k).is_some_and(|i| i.kind != ItemKind::Packed))
+        .find(|k| {
+            m.item(k)
+                .is_some_and(|i| i.extra.is_none() && i.kind != ItemKind::Packed)
+        })
         .cloned()
         .unwrap_or_default()
 }
@@ -891,7 +897,10 @@ pub(super) fn record_shared_sets(m: &AppModel, views: &[SetView]) -> Vec<String>
             let stems: Vec<String> = v
                 .members
                 .iter()
-                .filter(|k| m.item(k).is_some_and(|i| i.kind != ItemKind::Packed))
+                .filter(|k| {
+                    m.item(k)
+                        .is_some_and(|i| i.extra.is_none() && i.kind != ItemKind::Packed)
+                })
                 .map(|k| {
                     let rel = m.read_as_of(k).unwrap_or_else(|| k.clone());
                     let stem = Path::new(&rel).file_stem().unwrap_or_default();
