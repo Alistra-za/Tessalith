@@ -515,6 +515,8 @@ pub enum Fix {
     /// has `Reload`.
     OpenInEditor(PathBuf),
     TargetFile {
+        keys: std::sync::Arc<[String]>,
+        file: String,
         path: PathBuf,
         folder: bool,
         used: bool,
@@ -1450,8 +1452,47 @@ fn build_problems(m: &AppModel) -> Vec<Problem> {
             TargetProblem::Broken(e) => (e.file.clone(), e.id.is_empty()),
             TargetProblem::Missing(e) => (e.file.parent().unwrap_or(&e.file).to_owned(), true),
         };
+        let (TargetProblem::Broken(e) | TargetProblem::Missing(e)) = &problem;
+        let file = e
+            .file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let is_type = e
+            .file
+            .parent()
+            .and_then(|p| p.file_name())
+            .is_some_and(|s| s == "types");
+        let keys = if used {
+            m.items
+                .iter()
+                .filter(|item| {
+                    if !is_type {
+                        return item.job.is_some();
+                    }
+                    let own = m
+                        .project
+                        .as_ref()
+                        .and_then(|p| p.file_value(&item.key, "subtype"));
+                    own.as_ref()
+                        .and_then(|v| v.as_str())
+                        .or_else(|| item.job.as_ref().map(|j| j.profile.subtype.id()))
+                        == Some(e.id.as_str())
+                })
+                .map(|item| item.key.clone())
+                .collect()
+        } else {
+            std::sync::Arc::default()
+        };
         out.push(Problem {
-            fix: Some(Fix::TargetFile { path, folder, used }),
+            fix: Some(Fix::TargetFile {
+                keys,
+                file,
+                path,
+                folder,
+                used: used && !is_type,
+            }),
             ..row(
                 if used { Level::Blocks } else { Level::Info },
                 At::Project,

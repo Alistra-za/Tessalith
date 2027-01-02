@@ -49,9 +49,9 @@ fn show(v: &serde_json::Value) -> String {
 }
 
 /// A written sub-type as the type picker shows it (`landscape diffuse`), not its id.
-fn show_type(v: &serde_json::Value) -> String {
+fn show_type(mode: &super::targets::WindowTargets, v: &serde_json::Value) -> String {
     serde_json::from_value::<Subtype>(v.clone())
-        .map_or_else(|_| show(v), super::labels::subtype_name)
+        .map_or_else(|_| show(v), |st| super::labels::subtype_name(mode.bind(st)))
 }
 
 /// Ends the row's hover, after a blank line, only when a first automatic sub-type was set, not a guarded retype such
@@ -678,6 +678,7 @@ impl AppModel {
                 .collect();
             writes.extend(others);
         }
+        let mode = &self.targets;
         let lines: Vec<_> = writes[..decisions]
             .iter()
             .filter(|w| w.field != "alpha.threshold")
@@ -688,9 +689,13 @@ impl AppModel {
                 } else if w.field == "subtype" {
                     match &w.only_if {
                         Some(old) => {
-                            format!("{name}: {} → {}", show_type(old), show_type(&w.value))
+                            format!(
+                                "{name}: {} → {}",
+                                show_type(mode, old),
+                                show_type(mode, &w.value)
+                            )
                         }
-                        None => format!("{name}: {}", show_type(&w.value)),
+                        None => format!("{name}: {}", show_type(mode, &w.value)),
                     }
                 } else if w.field == EDGE_FIELD {
                     format!("{name}: edge {}", show(&w.value))

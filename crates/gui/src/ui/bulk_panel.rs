@@ -99,7 +99,9 @@ fn undecided_card(
                     .map(|(h, ms)| {
                         (
                             h,
-                            ms.into_iter().filter(|st| offered.contains(st)).collect(),
+                            ms.into_iter()
+                                .filter(|st| st.is_custom() || offered.contains(st))
+                                .collect(),
                         )
                     })
                     .filter(|(_, ms): &(&str, Vec<Subtype>)| !ms.is_empty())
@@ -107,13 +109,23 @@ fn undecided_card(
                 for (heading, members) in &groups {
                     ui.label(egui::RichText::new(*heading).weak());
                     for &st in members {
-                        ui.selectable_value(&mut chosen, Some(st), subtype_label(st))
-                            .on_hover_text(type_hover(st));
+                        if super::type_picker::choice(
+                            ui,
+                            st,
+                            chosen == Some(st),
+                            &subtype_label(st),
+                            model.type_mode().lock(st),
+                        ) {
+                            chosen = Some(st);
+                        }
                     }
                 }
             })
             .response;
         super::helper_panel::named(&r, egui::Role::ComboBox, &name, Some(&shown));
+        if let Some(st) = chosen.filter(|s| s.is_custom()) {
+            r.on_hover_text(type_hover(st));
+        }
     });
     ui.data_mut(|d| {
         let stored = d.get_temp_mut_or_default::<Pick>(id);
@@ -402,7 +414,11 @@ fn type_combo(
     r: &BulkField,
     mixed: bool,
 ) -> (Option<Value>, egui::Response) {
-    let current = r.value.as_ref().and_then(|v| Subtype::deserialize(v).ok());
+    let current = r
+        .value
+        .as_ref()
+        .and_then(|v| Subtype::deserialize(v).ok())
+        .map(|s| target.bind(s));
     let shown = match current {
         Some(st) => egui::RichText::new(subtype_label(st)),
         None if mixed => egui::RichText::new("— mixed").weak(),
@@ -438,14 +454,13 @@ fn type_combo(
                 ui.label(egui::RichText::new(label).weak());
                 continue;
             };
-            let entry = egui::Button::selectable(current == Some(st), label);
-            let entry = ui
-                .add_enabled(*reached, entry)
-                .on_hover_ui(|ui| {
-                    ui.label(type_hover(st));
-                })
-                .on_disabled_hover_text(NO_REACH_HOVER);
-            if entry.clicked() && current != Some(st) {
+            let st = target.bind(st);
+            let lock = target
+                .lock(st)
+                .or_else(|| (!*reached).then_some(NO_REACH_HOVER));
+            if super::type_picker::choice(ui, st, current == Some(st), label, lock)
+                && current != Some(st)
+            {
                 picked = Some(v.clone());
             }
         }
@@ -453,7 +468,12 @@ fn type_combo(
     if open.inner.is_none() {
         ui.data_mut(|d| d.remove::<TypeList>(id));
     }
-    (picked, open.response)
+    let response = if let Some(st) = current.filter(|s| s.is_custom()) {
+        open.response.on_hover_text(type_hover(st))
+    } else {
+        open.response
+    };
+    (picked, response)
 }
 
 /// One bulk row: the label; the editor (its mixed state, disabled when the field applies to none); the note, with

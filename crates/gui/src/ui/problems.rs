@@ -382,6 +382,7 @@ pub fn forget_focus(ctx: &egui::Context) {
 enum Act {
     /// The row's texture and its code: a code that maps to a panel field opens that field's group and focuses it.
     Texture(String, Option<&'static str>),
+    Affected(std::sync::Arc<[String]>),
     /// The source set and, from Go to set, the slot or file to outline (review E10).
     Set(SetTarget, Option<SlotTarget>),
     File(String),
@@ -566,17 +567,23 @@ pub(super) fn fix_click(
     off: Option<&str>,
     sets_off: Option<&str>,
 ) -> Option<Fix> {
-    if let Fix::TargetFile { path, folder, used } = fix {
+    if let Fix::TargetFile {
+        path,
+        folder,
+        used,
+        file,
+        ..
+    } = fix
+    {
         let choose = used
             .then(|| fix_click(ui, m, p, &Fix::ChooseMode, off, sets_off))
             .flatten();
-        let file = path.file_name().unwrap_or_default().to_string_lossy();
         let r = ui.button("Reload");
         r.widget_info(|| {
             egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Reload {file}"))
         });
         let reload = r
-            .on_hover_text("Read the targets again and keep your project edits")
+            .on_hover_text("Read types and targets again and keep your project edits")
             .clicked()
             .then_some(Fix::ReloadTargets);
         let label = if *folder {
@@ -1089,7 +1096,21 @@ fn row_ui(ui: &mut egui::Ui, c: &RowsIn, i: usize, out: &mut RowsOut) {
                     let mut a = None;
                     dot(ui, status);
                     let link = link_text(p);
-                    if matches!(p.at, At::Project) {
+                    if let Some(Fix::TargetFile { keys, file, .. }) = p
+                        .fix
+                        .as_ref()
+                        .filter(|f| matches!(f, Fix::TargetFile{keys,..} if !keys.is_empty()))
+                    {
+                        let label = format!("Select textures for {file}");
+                        if ui
+                            .link(file)
+                            .accessible_name(&label)
+                            .on_hover_text(label)
+                            .clicked()
+                        {
+                            a = Some(Act::Affected(keys.clone()));
+                        }
+                    } else if matches!(p.at, At::Project) {
                         ui.label(link.as_ref());
                     } else if ui.link(link.as_ref()).clicked() {
                         a = match &p.at {
@@ -1438,6 +1459,9 @@ pub fn tab(ui: &mut egui::Ui, model: &mut AppModel) {
     });
     // Every click-through lands in the Textures view.
     match act {
+        Some(Act::Affected(keys)) => super::navigate(ui.ctx(), model, move |_, model| {
+            model.select_affected(&keys);
+        }),
         Some(Act::Texture(k, field)) => super::navigate(ui.ctx(), model, move |ctx, model| {
             model.select_linked_item(&k);
             super::header::set_meshes_view(ctx, false);

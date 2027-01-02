@@ -305,7 +305,7 @@ fn in_textures<'a>(
         .collect()
 }
 
-fn filter_button<'a>(h: &'a Harness<'static, AppModel>) -> egui_kittest::Node<'a> {
+pub(crate) fn filter_button<'a>(h: &'a Harness<'static, AppModel>) -> egui_kittest::Node<'a> {
     let mut v: Vec<_> = in_textures(h, "Filter")
         .into_iter()
         .filter(|n| n.accesskit_node().role() == egui::accesskit::Role::Button)
@@ -673,7 +673,7 @@ fn the_index_list_is_built_once_per_change_at_10k() {
 }
 
 /// A combo in the open Filter ▾ popup, by its name.
-fn combo<'a>(h: &'a Harness<'static, AppModel>, name: &str) -> egui_kittest::Node<'a> {
+pub(crate) fn combo<'a>(h: &'a Harness<'static, AppModel>, name: &str) -> egui_kittest::Node<'a> {
     h.query_all_by_role(egui::accesskit::Role::ComboBox)
         .find(|n| {
             n.accesskit_node()

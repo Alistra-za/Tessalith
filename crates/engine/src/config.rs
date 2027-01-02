@@ -777,7 +777,7 @@ impl Subtype {
         matches!(self, Self::Custom(_))
     }
 
-    pub(crate) fn text_key(self) -> Self {
+    pub fn text_key(self) -> Self {
         match self {
             Self::Custom(c) if c.definition().is_some() => c.text_key(),
             _ => self,

@@ -549,7 +549,7 @@ fn harness_sized(m: AppModel, size: egui::Vec2) -> H {
     h
 }
 
-fn harness(m: AppModel, width: f32) -> H {
+pub(crate) fn harness(m: AppModel, width: f32) -> H {
     harness_sized(m, egui::vec2(width, 1000.0))
 }
 

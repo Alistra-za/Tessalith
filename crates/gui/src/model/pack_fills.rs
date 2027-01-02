@@ -1014,6 +1014,17 @@ pub enum FillRow {
     },
 }
 
+pub(crate) fn packed_lane(channel: &ChannelSource, neutral: Option<u8>) -> String {
+    match channel {
+        ChannelSource::Source { path, channel, .. } => {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            let source = ["R", "G", "B", "A"][usize::from(channel.unwrap_or(0))];
+            format!("{file} ({source})")
+        }
+        _ => neutral.map_or_else(|| "Missing image".to_string(), |v| format!("Neutral {v}")),
+    }
+}
+
 /// The fill rows of the packed item `key`, in channel order (empty for vanilla `_m` and the parallax map).
 pub fn fill_rows(model: &AppModel, key: &str) -> Vec<FillRow> {
     let Some(item) = model.item(key) else {
@@ -1023,21 +1034,16 @@ pub fn fill_rows(model: &AppModel, key: &str) -> Vec<FillRow> {
         return vec![];
     };
     if matches!(pk.kind, RecipeKind::Group { .. }) {
-        return ["R", "G", "B", "A"]
-            .into_iter()
-            .zip(&pk.channels)
-            .filter_map(|(label, ch)| {
-                let value = match ch {
-                    ChannelSource::Source { path, channel, .. } => {
-                        let file = path.file_name().unwrap_or_default().to_string_lossy();
-                        let source = ["R", "G", "B"][usize::from(channel.unwrap_or(0))];
-                        format!("{file} ({source})")
-                    }
-                    ChannelSource::Default { value } => {
-                        format!("{}", (value * 255.0).round() as u8)
-                    }
-                    _ => return None,
-                };
+        let Some(d) = pk.kind.subtype().definition() else {
+            return vec![];
+        };
+        return pk
+            .channels
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ch)| {
+                let label = super::labels::lane(d, i)?;
+                let value = packed_lane(ch, d.neutral[i]);
                 Some(FillRow::ReadOnly(format!("{label}  {value}")))
             })
             .collect();

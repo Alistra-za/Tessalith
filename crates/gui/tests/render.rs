@@ -1049,3 +1049,42 @@ fn a_normal_source_is_in_stored_values() {
         }
     }
 }
+
+#[test]
+fn vector_views_read_the_selected_pair_and_ignore_coverage() {
+    use sdc_gui::model::view::Channel;
+    let Some(rs) = render_state() else { return };
+    let mut renderer = PreviewRenderer::new(rs);
+    let src = SourcePreview {
+        first_level: 0,
+        dims: vec![(1, 1)],
+        levels: vec![Rgba32F {
+            width: 1,
+            height: 1,
+            px: vec![[0.8, 0.5, 0.9, 0.0]],
+        }],
+        display: None,
+    };
+    assert!(renderer.set_source(rs, &SourceOut::new(src)));
+    for (channel, want) in [
+        (Channel::NormalRgb, [204, 128, 230, 255]),
+        (Channel::NormalRg, [204, 128, 230, 255]),
+        (Channel::NormalAg, [0, 128, 128, 255]),
+        (Channel::NormalBa, [207, 28, 128, 255]),
+        (Channel::Rgba, [204, 128, 230, 255]),
+        (Channel::A, [0, 0, 0, 255]),
+    ] {
+        near(
+            draw(
+                rs,
+                &renderer,
+                Slot::Source,
+                Params {
+                    channel: channel.shader_id(),
+                    ..params()
+                },
+            )[MIDDLE],
+            want,
+        );
+    }
+}

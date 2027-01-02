@@ -405,8 +405,8 @@ impl FilterFallback {
 fn may_change_filter(r: &engine::presets::Rule, st: Subtype, canon: Option<&str>) -> bool {
     let m = &r.matcher;
     let o = &r.overrides;
-    r.subtype.is_none_or(|s| s == st)
-        && (m.subtypes.is_empty() || m.subtypes.contains(&st))
+    r.subtype.is_none_or(|s| s == st.text_key())
+        && (m.subtypes.is_empty() || m.subtypes.contains(&st.text_key()))
         && canon.is_none_or(|c| {
             m.suffix
                 .as_deref()
@@ -438,7 +438,7 @@ fn own_fields(
             (category.is_some_and(|own| std::ptr::eq(t.patch, own))).then(|| category_title(c))
         };
         let mut paths = vec![];
-        leaf_paths(t.patch, "", &mut paths);
+        leaf_paths(&t.settings(st), "", &mut paths);
         for path in paths {
             match place {
                 Some(place) => fields.insert(path, place),
@@ -536,6 +536,8 @@ pub struct PresetsModel {
     unusable_text: Vec<String>,
     /// `suffixes_of` for every sub-type under `.0` (thousands of `suggest` calls, so once per target).
     suffixes: (Option<Target>, Vec<Vec<&'static str>>),
+    installed: Vec<Subtype>,
+    missing: Option<String>,
     mode: Option<super::ModeKey>,
     /// Note JG4: what loading the draft changed so no row keeps a format its type does not allow, until the next load.
     note: Option<String>,
@@ -631,6 +633,8 @@ impl PresetsModel {
             unusable: vec![],
             unusable_text: vec![],
             suffixes: (None, vec![]),
+            installed: vec![],
+            missing: None,
             mode: None,
             note: None,
         };
@@ -1392,6 +1396,7 @@ impl PresetsModel {
     /// The draft through the engine loader: its id rule (AM6), then [`Self::loads`], without what could not be used when it
     /// was opened (Note PV).
     fn validate(&self) -> Result<String, String> {
+        self.require_types()?;
         let d = self.draft.as_ref().ok_or("no preset")?;
         check_id(&self.id())?;
         let text = output(d)?;
@@ -1436,7 +1441,15 @@ impl PresetsModel {
         Ok(())
     }
 
-    pub(super) fn project_mode(&mut self, key: super::ModeKey) {
+    pub(super) fn project_mode(&mut self, key: super::ModeKey, installed: &[Subtype]) {
+        if self.mode.as_ref() == Some(&key) {
+            return;
+        }
+        if self.installed != installed {
+            self.installed.clear();
+            self.installed.extend_from_slice(installed);
+            self.quietly(Self::refresh);
+        }
         if self.mode.as_ref().is_some_and(|old| *old != key) && self.suffixes.0.is_some() {
             self.suffixes.1 = Subtype::ALL.map(|st| suffixes_of(st, self.target)).to_vec();
         }
@@ -1444,6 +1457,7 @@ impl PresetsModel {
     }
 
     fn refresh(&mut self) {
+        self.missing = None;
         self.rows_fallback = self.fallback;
         self.error = None;
         self.changed_on_disk = false;
@@ -1521,8 +1535,24 @@ impl PresetsModel {
             (Ok(p), Ok(c)) => Ok((p, c.iter().copied().chain([p]).collect())),
             (Err(e), _) | (_, Err(e)) => Err(e.clone()),
         };
+        if let Ok((_, chain)) = &all {
+            self.missing = chain.iter().find_map(|p| {
+                engine::type_file::check_references(&p.subtypes, &p.rules, |st, _| {
+                    if self.installed.iter().any(|s| s.id() == st.id()) {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "Missing type {}.toml. Install or repair it to edit this preset.",
+                            st.id()
+                        ))
+                    }
+                })
+                .err()
+            });
+        }
         let rows: Vec<Row> = Subtype::ALL
             .into_iter()
+            .chain(self.installed.iter().copied())
             .map(|st| {
                 let mut weighting_doc = None;
                 let mut base_doc = None;
@@ -1534,7 +1564,9 @@ impl PresetsModel {
                     Ok((p, all)) => {
                         tables.extend(PresetRegistry::tables_of(all, st));
                         // The draft's own `[subtypes.<st>]` is the last table.
-                        let own = tables.split_last().filter(|_| p.subtypes.contains_key(&st));
+                        let own = tables
+                            .split_last()
+                            .filter(|_| p.subtypes.contains_key(&st.text_key()));
                         let below = own.map_or(&tables[..], |(_, below)| below);
                         let chooses = |t: &PresetTable| {
                             t.patch.get("format").is_some()
@@ -1545,7 +1577,7 @@ impl PresetsModel {
                         chosen = tables.iter().any(chooses);
                         let mut doc = Value::Object(Map::new());
                         for t in below {
-                            merge_json(&mut doc, t.patch);
+                            merge_json(&mut doc, &t.settings(st));
                         }
                         own_below = own_fields(p, st, below);
                         base_doc = Some(doc.clone());
@@ -1780,7 +1812,7 @@ impl PresetsModel {
 
     /// A user preset loaded from a file: Delete is offered.
     pub fn deletable(&self) -> bool {
-        self.draft.as_ref().is_some_and(|d| d.orig.is_some())
+        self.missing.is_none() && self.draft.as_ref().is_some_and(|d| d.orig.is_some())
     }
 
     /// Save (AM8): validate, write the preset's own file (a new preset: `<folder>/<id>.toml`, never over an existing
@@ -1912,9 +1944,17 @@ impl PresetsModel {
         self.dir.as_deref()
     }
 
-    /// What Delete's question holds when it opens (spec C12): the shown user preset's file and its hash now. Reads the
-    /// file once, so it runs on the click that opens the question, never per frame.
+    pub(crate) fn missing_type(&self) -> bool {
+        self.missing.is_some()
+    }
+
+    fn require_types(&self) -> Result<(), String> {
+        self.missing.clone().map_or(Ok(()), Err)
+    }
+
+    /// Bind the question to the file and hash seen on the click.
     pub fn delete_seen(&self) -> Result<(String, String), String> {
+        self.require_types()?;
         let src = self
             .source_file()
             .ok_or("only a user preset can be deleted")?;
@@ -1926,6 +1966,7 @@ impl PresetsModel {
     /// question opened ([`Self::delete_seen`]), then rescan. Else it is kept (spec C12), and so is the draft; the error
     /// says where the file is when its name was taken meanwhile.
     pub fn delete(&mut self, src: &str, seen_sha256: &str) -> Result<(), String> {
+        self.require_types()?;
         match self.source_file() {
             None => return Err("only a user preset can be deleted".into()),
             Some(shown) if shown != src => {

@@ -6532,7 +6532,7 @@ fn group_transitions_stonewall_mask_follows_the_picked_group() {
     assert_eq!(ty(&m), Subtype::Gray);
 }
 
-fn matches_full_plan(m: &mut AppModel, step: &str) {
+pub(crate) fn matches_full_plan(m: &mut AppModel, step: &str) {
     use engine::api::CancelToken;
     use engine::events::{Reporter, VecSink};
     use engine::policy::ResolvedJob;

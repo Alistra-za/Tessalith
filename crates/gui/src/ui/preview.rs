@@ -86,6 +86,7 @@ struct Info {
     has_source: bool,
     /// On either side of a pending edit the fourth channel can be vector or scalar data.
     raw_alpha: bool,
+    definition: Option<&'static engine::type_file::TypeDef>,
     /// The result on show is a cube: the encoded pane draws its cross (4×3 faces), and `size_of` is the cross's size.
     cross: bool,
     /// `AppModel::shows_cube`.
@@ -95,6 +96,16 @@ struct Info {
 }
 
 impl Info {
+    fn vectors(&self) -> &'static [Channel] {
+        use engine::type_file::Layout;
+        match self.definition.map(|d| d.layout) {
+            Some(Layout::NormalRgb) => &[Channel::NormalRgb],
+            Some(Layout::NormalAg) => &[Channel::NormalAg],
+            Some(Layout::TwoVectors) => &[Channel::NormalRg, Channel::NormalBa],
+            _ => &[],
+        }
+    }
+
     fn new(model: &AppModel, key: &str) -> Info {
         let shown = model.preview.encoded.shown().cloned();
         let job = model.item(key).and_then(|i| i.job.as_ref());
@@ -110,6 +121,7 @@ impl Info {
             six_files: job
                 .and_then(|j| j.cube.as_ref())
                 .is_some_and(|c| c.sources.len() == 6),
+            definition: job.and_then(|j| j.profile.subtype.definition()),
             raw_alpha: job.is_some_and(|j| j.profile.subtype.is_custom())
                 || shown
                     .as_ref()
@@ -169,6 +181,11 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu:
         return;
     };
     let info = Info::new(model, &key);
+    if model.view.channel.shader_id() >= Channel::NormalRgb.shader_id()
+        && !info.vectors().contains(&model.view.channel)
+    {
+        model.view.channel = Channel::Rgba;
+    }
     if info.raw_alpha && model.view.channel == Channel::AlphaMask {
         model.view.channel = Channel::A;
     }
@@ -254,6 +271,10 @@ pub fn draw(ui: &mut egui::Ui, model: &mut AppModel, state: &mut PreviewUi, gpu:
 fn channel_help(c: Channel) -> &'static str {
     match c {
         Channel::Rgba => "All channels",
+        Channel::NormalRgb => "Normal RGB",
+        Channel::NormalAg => "Normal AG",
+        Channel::NormalRg => "Normal RG",
+        Channel::NormalBa => "Normal BA",
         Channel::R => "Red channel as grey",
         Channel::G => "Green channel as grey",
         Channel::B => "Blue channel as grey",
@@ -340,7 +361,17 @@ fn toolbar_row(
     // A caption or the mip label never breaks across rows: the flow wraps whole widgets.
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     caption_label(ui, "Channels");
-    for (channel, name) in CHANNELS {
+    for (channel, name) in CHANNELS
+        .into_iter()
+        .chain(info.vectors().iter().map(|&c| (c, channel_help(c))))
+    {
+        let lane = info.definition.and_then(|d| match channel {
+            Channel::R | Channel::G | Channel::B | Channel::A => {
+                crate::model::labels::lane(d, channel.shader_id() as usize - 1)
+            }
+            _ => None,
+        });
+        let name = lane.as_deref().unwrap_or(name);
         if info.raw_alpha && channel == Channel::AlphaMask {
             continue;
         }

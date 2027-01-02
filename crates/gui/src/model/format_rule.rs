@@ -264,7 +264,7 @@ pub(crate) fn preset_write_ok(
 // branch gives a grey type another format.
 pub(crate) fn fix_preset(pm: &mut super::presets::PresetsModel) -> Option<String> {
     use super::fields::format_label;
-    if pm.draft.as_ref().is_none_or(|d| d.read_only) {
+    if pm.missing_type() || pm.draft.as_ref().is_none_or(|d| d.read_only) {
         return None;
     }
     let bad = |pm: &super::presets::PresetsModel, st: Subtype| {

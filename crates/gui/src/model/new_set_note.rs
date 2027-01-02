@@ -100,7 +100,7 @@ impl AppModel {
             .into_iter()
             .filter_map(|(item, place)| {
                 let st = serde_json::from_value(self.own_subtype(&item)?).ok()?;
-                Some((item, (place, st)))
+                Some((item, (place, self.type_mode().bind(st))))
             })
             .collect();
         let before: HashSet<String> = before.iter().map(|b| engine::sets::fold_id(b)).collect();

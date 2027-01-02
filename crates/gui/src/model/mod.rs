@@ -1677,7 +1677,7 @@ pub struct AppModel {
     pub history: history::History,
     pub target: Target,
     pub targets_dir: Option<PathBuf>,
-    targets: targets::WindowTargets,
+    pub(crate) targets: targets::WindowTargets,
     pub(crate) target_rules: Option<std::sync::Arc<engine::target_file::TargetRules>>,
     pub items: Vec<TextureItem>,
     /// How many of items are flagged changed_on_disk: set by the source check and by every landing that replaces items,
@@ -4133,7 +4133,9 @@ impl AppModel {
         self.plan_exit_code = Some(f.exit_code);
         self.status_line = format!("Planning failed: {}", f.message);
         self.plan_failure = Some(self.status_line.clone());
-        self.raise_error(f.message);
+        if self.dialog.is_none() {
+            self.raise_error(f.message);
+        }
     }
 
     /// An error dialog. (#48's "unless the overwrite question is open" ended with that question, Note FC5.)
@@ -9225,12 +9227,19 @@ impl AppModel {
             .presets
             .get_or_insert_with(|| presets::PresetsModel::new(dir, target));
         pm.fallback = target;
-        pm.project_mode(mode);
+        pm.project_mode(mode, &self.targets.installed);
         pm
     }
 
     /// "Presets…": open the creator on a fresh scan of the presets folder.
     pub fn open_presets(&mut self) {
+        // The preset creator also opens before the first project has supplied a plan.
+        if self.root.is_none() && self.export_mode.is_none() {
+            let files = std::sync::Arc::new(engine::target_file::CommandTargets::window());
+            files.load(self.targets_dir.as_deref());
+            self.targets.pending = Some(files);
+            self.land_targets(true);
+        }
         let preset = self.project_preset();
         let default = engine::presets::default_preset_for(self.type_target());
         let presets = self.presets_model();

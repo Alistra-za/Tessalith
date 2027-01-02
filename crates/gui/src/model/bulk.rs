@@ -574,6 +574,20 @@ impl AppModel {
         self.bulk = BulkState::default();
     }
 
+    pub(crate) fn select_affected(&mut self, keys: &[String]) {
+        let keys: Vec<_> = keys
+            .iter()
+            .filter(|k| self.item(k).is_some())
+            .cloned()
+            .collect();
+        if let Some(first) = keys.first() {
+            self.select_linked_item(first);
+            if keys.len() > 1 {
+                self.set_selection(keys.clone(), Some(first.clone()), false);
+            }
+        }
+    }
+
     /// F3a D1 Ctrl+A: every visible texture, or every visible set when a set is the active entry (search and filters
     /// applied; K18). The active entry stays when it is among them; else the first becomes active. With nothing
     /// visible the selection is kept.
@@ -1046,7 +1060,9 @@ fn type_change_offs<'a>(
     op: &BulkOp,
 ) -> impl Fn(&str) -> Option<String> + 'a {
     let new = match op {
-        BulkOp::Set(v) if field == "subtype" => serde_json::from_value::<Subtype>(v.clone()).ok(),
+        BulkOp::Set(v) if field == "subtype" => serde_json::from_value::<Subtype>(v.clone())
+            .ok()
+            .map(|s| m.type_mode().bind(s)),
         _ => None,
     };
     let index = std::cell::OnceCell::new();
@@ -2865,7 +2881,9 @@ impl AppModel {
             .filter(|_| !undecided.0.is_empty());
         let target = self.type_mode();
         let offered_to_all: Vec<Subtype> = grass.map_or_else(Vec::new, |grass| {
-            (Subtype::ALL.into_iter())
+            Subtype::ALL
+                .into_iter()
+                .chain(target.installed.iter().copied())
                 .filter(|&s| target.offered(s, grass))
                 .collect()
         });

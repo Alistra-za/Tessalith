@@ -208,6 +208,8 @@ mod landscape_slots;
 mod look_036;
 #[path = "../m3b_flow.rs"]
 mod m3b_flow;
+#[path = "../map_window.rs"]
+mod map_window;
 #[path = "../match_mode_undo.rs"]
 mod match_mode_undo;
 #[path = "../match_row.rs"]

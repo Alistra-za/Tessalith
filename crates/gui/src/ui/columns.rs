@@ -998,11 +998,17 @@ fn pick<T: PartialEq + Copy>(
         .selected_text(format!("{name}: {text}"))
         .show_ui_036(ui, |ui| {
             for (v, label) in options {
-                ui.selectable_value(current, *v, label);
+                if ui
+                    .add(egui::Button::selectable(*current == *v, label).truncate())
+                    .on_hover_text(label)
+                    .clicked()
+                {
+                    *current = *v;
+                }
             }
         })
         .response;
-    super::name_input(r, a11y).on_hover_text(hover);
+    super::name_input(r, a11y).on_hover_text(format!("{text}\n{hover}"));
 }
 
 /// "Any or a value" over a filter's `Option<String>`. The current value is listed even if the folder has none of it,
@@ -1182,6 +1188,7 @@ const POPUP_COMBO_WIDTH: f32 = 220.0;
 fn filter_popup(ui: &mut egui::Ui, model: &mut AppModel) {
     let o = model.filter_options();
     let slot = egui::vec2(POPUP_COMBO_WIDTH, ui.spacing().interact_size.y);
+    let types = &model.targets;
     ui.allocate_ui(slot, |ui| {
         value_combo(
             ui,
@@ -1189,7 +1196,7 @@ fn filter_popup(ui: &mut egui::Ui, model: &mut AppModel) {
             "Only textures of this type (the types in this folder)",
             &mut model.filter.subtype,
             &o.subtypes,
-            str::to_string,
+            |id| types.label(id).to_string(),
         )
     });
     ui.allocate_ui(slot, |ui| {

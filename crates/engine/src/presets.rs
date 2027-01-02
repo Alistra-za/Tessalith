@@ -985,7 +985,7 @@ pub(crate) fn general_settings(st: Subtype, patch: &Value) -> std::borrow::Cow<'
 }
 
 impl PresetTable<'_> {
-    pub(crate) fn settings(&self, st: Subtype) -> std::borrow::Cow<'_, Value> {
+    pub fn settings(&self, st: Subtype) -> std::borrow::Cow<'_, Value> {
         if self.preset == BASE_ID || matches!(self.place, TablePlace::Subtype(_)) {
             std::borrow::Cow::Borrowed(self.patch)
         } else {

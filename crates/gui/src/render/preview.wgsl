@@ -83,7 +83,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let z = sqrt(max(0.0, 1.0 - dot(xy, xy)));
         c = vec4<f32>(c.rg, z * 0.5 + 0.5, 1.0);
     }
-    if (params.display == 1u || params.display == 2u) {
+    // Interpret the stored components before display transforms. Never use the data in A as coverage.
+    if (params.channel == 6u) {
+        let n = c.rgb * 2.0 - 1.0;
+        c = vec4<f32>(n * inverseSqrt(max(dot(n,n), 1e-12)) * 0.5 + 0.5, 1.0);
+    } else if (params.channel >= 7u && params.channel <= 9u) {
+        var pair = c.rg;
+        if (params.channel == 7u) { pair = c.ag; }
+        if (params.channel == 9u) { pair = c.ba; }
+        let xy = pair * 2.0 - 1.0;
+        let n = vec3<f32>(xy, sqrt(max(0.0, 1.0 - dot(xy, xy))));
+        c = vec4<f32>(normalize(n) * 0.5 + 0.5, 1.0);
+    } else if (params.display == 1u || params.display == 2u) {
         var v = c.rgb;
         if (params.display == 2u) {
             v = srgb_to_linear(v);

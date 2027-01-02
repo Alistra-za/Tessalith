@@ -223,19 +223,22 @@ impl Types {
             .chain(self.installed.values().copied())
     }
 
+    /// A picker or filter can have an id with no file behind it.
+    pub fn lookup(&self, id: &str) -> Option<Subtype> {
+        Subtype::from_id(id).or_else(|| self.installed.get(id).copied())
+    }
+
     pub fn resolve(&self, id: &str) -> Result<Subtype, String> {
-        Subtype::from_id(id)
-            .or_else(|| self.installed.get(id).copied())
-            .ok_or_else(|| {
-                let choices = self.all().map(Subtype::id).collect::<Vec<_>>().join(", ");
-                let why = match self.problem(id) {
-                    TargetProblem::Missing(m) => {
-                        format!("unknown type; {} ({})", m.reason, m.file.display())
-                    }
-                    broken => format!("Unknown type '{id}'. {broken}"),
-                };
-                format!("{why} Installed types: {choices}.")
-            })
+        self.lookup(id).ok_or_else(|| {
+            let choices = self.all().map(Subtype::id).collect::<Vec<_>>().join(", ");
+            let why = match self.problem(id) {
+                TargetProblem::Missing(m) => {
+                    format!("unknown type; {} ({})", m.reason, m.file.display())
+                }
+                broken => format!("Unknown type '{id}'. {broken}"),
+            };
+            format!("{why} Installed types: {choices}.")
+        })
     }
 
     pub fn problem(&self, id: &str) -> TargetProblem {

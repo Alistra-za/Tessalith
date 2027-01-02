@@ -199,7 +199,7 @@ impl CommandTargets {
         }
     }
 
-    pub(crate) fn load(&self, dir: Option<&Path>) -> &Targets {
+    pub fn load(&self, dir: Option<&Path>) -> &Targets {
         self.files.get_or_init(|| Targets::load(dir))
     }
 
@@ -231,6 +231,8 @@ impl CommandTargets {
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Targets {
     pub types: Arc<crate::type_file::Types>,
+    /// A bad slot prevents a plan. Keep the dependency for the window even then.
+    pub unresolved_slots: BTreeMap<String, std::collections::BTreeSet<TargetId>>,
     pub rules: BTreeMap<TargetId, Arc<TargetRules>>,
     pub broken: Vec<BrokenTarget>,
     pub folder: Option<PathBuf>,
@@ -345,7 +347,7 @@ impl Targets {
                 } else if file.file_name().and_then(|s| s.to_str()).is_none() {
                     Err((None, "Rename this file using Unicode characters.".into()))
                 } else {
-                    read(&file, &id, &self.types)
+                    read(&file, &id, self)
                 };
                 match result {
                     Ok(rules) => {
@@ -401,11 +403,11 @@ impl Targets {
 
 pub(crate) type Problem = (Option<usize>, String);
 
-fn read(path: &Path, stem: &str, types: &crate::type_file::Types) -> Result<TargetRules, Problem> {
+fn read(path: &Path, stem: &str, files: &mut Targets) -> Result<TargetRules, Problem> {
     let id = stem
         .parse()
         .map_err(|e| (None, format!("Rename this file. {e}")))?;
-    parse(id, &read_document(path, "target")?, types)
+    parse(id, &read_document(path, "target")?, files)
 }
 
 pub(crate) fn read_document(path: &Path, kind: &str) -> Result<String, Problem> {
@@ -651,11 +653,8 @@ fn read_groups(
     Ok(result)
 }
 
-fn parse(
-    id: TargetId,
-    source: &str,
-    types: &crate::type_file::Types,
-) -> Result<TargetRules, Problem> {
+fn parse(id: TargetId, source: &str, files: &mut Targets) -> Result<TargetRules, Problem> {
+    let types = &files.types;
     use sha2::{Digest, Sha256};
     let text = presets::without_bom(source);
     let raw: Document = toml::from_str(text).map_err(|e| {
@@ -665,6 +664,21 @@ fn parse(
         )
     })?;
     let at = |span: std::ops::Range<usize>, reason| (Some(line(text, span.start)), reason);
+    for name in raw
+        .group
+        .iter()
+        .flat_map(|g| g.slots.get_ref())
+        .map(|s| s.st.get_ref())
+        .chain(raw.extra.iter().map(|s| s.st.get_ref()))
+    {
+        if types.lookup(name).is_none() {
+            files
+                .unresolved_slots
+                .entry(name.clone())
+                .or_default()
+                .insert(id.clone());
+        }
+    }
     if *raw.schema_version.get_ref() != 1 {
         return Err(at(
             raw.schema_version.span(),
@@ -737,10 +751,10 @@ mod tests {
         text.push_str("\n#");
         text.push_str(&"x".repeat(1024 * 1024 - text.len()));
         fs::write(&path, &text).unwrap();
-        assert!(read(&path, "Trial", &Default::default()).is_ok());
+        assert!(read(&path, "Trial", &mut Default::default()).is_ok());
         text.push('x');
         fs::write(&path, &text).unwrap();
-        let e = read(&path, "Trial", &Default::default()).unwrap_err();
+        let e = read(&path, "Trial", &mut Default::default()).unwrap_err();
         assert!(e.1.contains("1 MB"), "{e:?}");
     }
 

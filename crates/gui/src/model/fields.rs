@@ -123,7 +123,7 @@ pub const GUARD_HELP: &str = "Keeps a channel's flat 0 or 255 exact in BC7 where
 /// Why the A tick of a complex `_m` or an env mask written as BC7 cannot be turned off (`ALPHA-EXACT-OFF-M`).
 pub const GUARD_A_LOCK: &str = "this map keeps alpha 0 and 255 exact wherever the encoder can, and opaque alpha exactly 255: PGPatcher and ENB read it (ALPHA-EXACT-OFF-M)";
 
-const FIXED_BY_TYPE: &str = "fixed for this type";
+pub(crate) const FIXED_BY_TYPE: &str = "fixed for this type";
 
 /// A stays off for a normal's X in alpha. A BC7 complex material or env mask keeps it on once enabled.
 pub fn guard_channel_lock(p: &Profile, channel: char) -> Option<&'static str> {
@@ -859,6 +859,14 @@ pub fn field_hidden(p: &Profile, field: &str) -> bool {
 
 /// Why `field_hidden` leaves `field` out, per field (bulk reports it as the skip reason), or `None`.
 pub fn hidden_reason(p: &Profile, field: &str) -> Option<&'static str> {
+    if p.subtype.is_custom()
+        && (matches!(
+            field,
+            "alpha.threshold" | "alpha.compare" | "encoder.bc1_alpha" | "encoder.rdo"
+        ) || (field == "mips.normal_base" && p.subtype.normal_family().is_none()))
+    {
+        return Some(FIXED_BY_TYPE);
+    }
     match field {
         "alpha.keep_hidden_color" if p.subtype.is_cubemap() => {
             Some("cubemaps always fill transparent areas before filtering")
@@ -924,6 +932,7 @@ fn default_bc5(job: &ResolvedJob) -> bool {
 pub fn field_lock(target: Target, p: &Profile, field: &str) -> Option<&'static str> {
     let cutout = is_cutout(p);
     match field {
+        "color.content" | "color.tag" if p.subtype.is_custom() => Some(FIXED_BY_TYPE),
         "color.tag" if p.format == Format::Bc6hUf16 => Some("BC6H has no _SRGB form"),
         "color.tag" if p.format == Format::Rgba16f => Some("float formats have no _SRGB form"),
         "color.tag" if matches!(p.format, Format::R8 | Format::Rg8) => {
