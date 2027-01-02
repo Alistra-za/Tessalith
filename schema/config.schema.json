@@ -1949,13 +1949,6 @@
           "default": null,
           "description": "The source's alpha content; `none` also matches varying alpha that mesh evidence decided to remove (M6 Track E,\nowner O1)."
         },
-        "bc6h_closer": {
-          "description": "A preset can compare BC6H and BC7 on a sample of a 16-bit or deeper colour source.\nTrue selects BC6H for lower RGB error in sRGB or values above 1. A tie selects BC7.",
-          "type": [
-            "boolean",
-            "null"
-          ]
-        },
         "glob": {
           "default": null,
           "description": "Glob over the game-relative path (lower case, '/'), e.g. \"**/armor/**/*_n.png\".",

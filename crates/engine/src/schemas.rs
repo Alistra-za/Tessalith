@@ -102,7 +102,15 @@ fn schema_value(kind: SchemaKind) -> Value {
     let schema = match kind {
         SchemaKind::Profile => serde_json::to_value(schemars::schema_for!(Profile)),
         SchemaKind::Preset => serde_json::to_value(preset_schema()),
-        SchemaKind::Config => serde_json::to_value(schemars::schema_for!(ConfigFile)),
+        SchemaKind::Config => {
+            let mut schema = schemars::schema_for!(ConfigFile);
+            schema
+                .pointer_mut("/$defs/RuleMatch/properties")
+                .and_then(Value::as_object_mut)
+                .expect("config rule conditions")
+                .remove("bc6h_closer");
+            serde_json::to_value(schema)
+        }
         SchemaKind::Project => {
             serde_json::from_str(include_str!("../../../schema/project.schema.json"))
         }

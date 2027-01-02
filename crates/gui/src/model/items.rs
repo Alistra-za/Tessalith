@@ -620,7 +620,11 @@ impl PlanView {
                     }
                     _ => vec![],
                 },
-                stamp: if dds { SourceStamp::of(&s.path) } else { None },
+                stamp: if dds || s.code == Some(Code::PackConflict) {
+                    SourceStamp::of(&s.path)
+                } else {
+                    None
+                },
                 ..TextureItem::inert(
                     key_of(root, &s.path),
                     s.path.clone(),
@@ -673,7 +677,7 @@ impl PlanView {
         // still hold its thumbnail from before it joined the group.
         if !ingredients.is_empty() {
             for item in &mut items {
-                if matches!(item.status, ItemStatus::PackedInto(_)) {
+                if item.kind != ItemKind::Packed {
                     if let Some(&stamp) = ingredients.get(item.input.as_path()) {
                         item.stamp = Some(stamp);
                         item.thumb = None;

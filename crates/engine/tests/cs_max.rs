@@ -1187,7 +1187,292 @@ overrides={encoder={effort="fast"}}
     let p = run(&[]);
     assert_eq!(job(&p, "black.png").profile.encoder.effort, Effort::Fast);
     assert_eq!(job(&p, "other.png").profile.encoder.effort, Effort::Default);
+    assert!(!job(&p, "black.png")
+        .provenance
+        .contains_key("format.choice"));
     assert_eq!(trials(&s), 1);
     let _ = run(&["subtype=pbr_albedo"]);
     assert_eq!(trials(&s), 2);
+}
+
+#[test]
+fn closer_rechecks_shader_picks_and_fills_on_full_and_partial_plans() {
+    use engine::session::Session;
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    for stem in ["landscape/clover", "pbr/rock", "pbr/face"] {
+        put(root, &format!("{stem}.png"), trial_image(false));
+        put(root, &format!("{stem}_rmaos.png"), rgb8(64));
+    }
+    put(root, "a/wall.png", trial_image(false));
+    put(
+        root,
+        "a/wall_opacity.png",
+        DynamicImage::ImageLuma8(ImageBuffer::from_pixel(64, 64, Luma([255]))),
+    );
+    let grass = ImageBuffer::from_fn(32, 64, |x, y| {
+        let v = (x + 3 * y) as u16;
+        Rgb(if y < 32 {
+            [31500 + v, 39900 + v, 43400 - v]
+        } else {
+            [32768, 32768, 65535]
+        })
+    });
+    for name in ["grass", "fern"] {
+        put(
+            root,
+            &format!("plants/{name}.png"),
+            DynamicImage::ImageRgb16(grass.clone()),
+        );
+    }
+    let mut r = request(
+        root,
+        Some("cs-max"),
+        &[
+            "set:rock.shader=landscape",
+            "set:face.shader=advanced_skin",
+            "set:grass.shader=default",
+            "set:fern.shader=pbr",
+        ],
+    );
+    r.gras_diffuses = [
+        "textures/plants/grass".into(),
+        "textures/plants/fern".into(),
+    ]
+    .into();
+    r.gras_all_diffuses = r.gras_diffuses.clone();
+    r.gras_all_diffuses
+        .insert("textures/landscape/clover".into());
+    r.project_config_inline = Some(engine::presets::ConfigFile::parse("", "test").unwrap());
+    let s = Session::new().unwrap();
+    let rep = Reporter::new(Arc::new(NullSink), "closer");
+    let cancel = CancelToken::default();
+    let check = |p: &Plan| {
+        let got = [
+            "clover.png",
+            "rock.png",
+            "face.png",
+            "wall.png",
+            "grass.png",
+            "fern.png",
+        ]
+        .map(|name| {
+            let j = job(p, name);
+            (j.profile.subtype, j.profile.format)
+        });
+        assert!(job(p, "wall.png").fill.is_some());
+        assert_eq!(
+            got,
+            [
+                Subtype::PbrAlbedo,
+                Subtype::LandscapeDiffuse,
+                Subtype::SkinAlbedo,
+                Subtype::Diffuse,
+                Subtype::Diffuse,
+                Subtype::Diffuse
+            ]
+            .map(|st| (st, Format::Bc6hUf16))
+        );
+    };
+    let first = s.plan_and_keep(r.clone(), &rep, &cancel).unwrap();
+    check(&first);
+    let n = trials(&s);
+    let warm = s.plan_and_keep(r.clone(), &rep, &cancel).unwrap();
+    check(&warm);
+    assert_eq!(trials(&s), n);
+    assert_eq!(warm.peak_admitted_bytes, 0);
+    let mut changes = vec![];
+    for key in [
+        "landscape/clover",
+        "pbr/rock",
+        "pbr/face",
+        "a/wall",
+        "plants/grass",
+        "plants/fern",
+    ] {
+        let file = format!("textures/{key}.png");
+        let edit: toml::Table = toml::from_str("mips.levels=2").unwrap();
+        r.project_config_inline
+            .as_mut()
+            .unwrap()
+            .files
+            .insert(file.clone(), serde_json::to_value(&edit).unwrap());
+        changes.push((file, Some(edit)));
+    }
+    let fast = s.replan_sets(&r, &changes, &rep, &cancel).unwrap();
+    check(&fast.plan);
+    check(&s.plan(r, &rep, &cancel).unwrap());
+}
+
+#[test]
+fn closer_warm_hits_use_no_budget_until_storage_changes() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    for i in 0..8 {
+        put(root, &format!("a/m{i}.png"), trial_image(false));
+    }
+    put(root, "a/wall_n.png", trial_image(false));
+    let s = engine::session::Session::new().unwrap();
+    let run = |args: &[&str]| {
+        let mut r = request(root, Some("cs-max"), args);
+        r.mem_budget = 1;
+        r.jobs = 2;
+        s.plan(
+            r,
+            &Reporter::new(Arc::new(NullSink), "closer"),
+            &CancelToken::default(),
+        )
+        .unwrap()
+        .peak_admitted_bytes
+    };
+    let cold = run(&[]);
+    assert!(cold > 0);
+    assert_eq!(run(&[]), 0);
+    assert_eq!(run(&["subtype=pbr_albedo"]), cold);
+    assert_eq!(run(&["subtype=pbr_albedo"]), 0);
+}
+
+#[test]
+fn closer_manual_hdr_keeps_the_rule_tag_above_a_user_table() {
+    let d = tempfile::tempdir().unwrap();
+    put(d.path(), "a/wall.png", trial_image(true));
+    let path = d.path().join("mine.toml");
+    std::fs::write(&path,"schema_version=1\nid='mine'\nversion='1'\nbase='cs-max'\n[subtypes.diffuse]\ncolor.tag='unorm'").unwrap();
+    for fmt in ["bc6h_uf16", "rgba16f"] {
+        let mut r = request(
+            d.path(),
+            Some("mine"),
+            &[&format!("file:**/wall.png.format={fmt}")],
+        );
+        r.preset_files.push(path.clone());
+        let p = plan_req(r);
+        let j = job(&p, "wall.png");
+        assert_eq!(j.profile.color.tag, ColorTag::NotApplicable);
+        assert_eq!(j.status, JobStatus::Ready);
+    }
+}
+
+#[test]
+fn closer_is_a_preset_condition_only() {
+    use engine::{config_clean::Origin, presets::ConfigFile};
+    for (file, o) in [("sdc.toml", Origin::Project), ("config.toml", Origin::User)] {
+        let text = "[[rules]]\nmatch={bc6h_closer=false}\noverrides={format='bc7'}\n";
+        let (cfg, skips) = ConfigFile::read(text, file, o).unwrap();
+        assert!(cfg.rules.is_empty());
+        assert_eq!(skips.len(), 1);
+        let refused = ConfigFile::parse(text, file).unwrap_err().to_string();
+        for msg in [&refused, &skips[0].reason] {
+            assert!(
+                msg.contains("bc6h_closer") && msg.contains("preset"),
+                "{msg}"
+            );
+        }
+    }
+}
+
+#[test]
+fn closer_keeps_data_alpha_with_specks_or_near_opaque_samples() {
+    let d = tempfile::tempdir().unwrap();
+    for (name, value) in [("mask", 0), ("window", 252 * 257)] {
+        let mut img = trial_image(false).into_rgba16();
+        img.get_pixel_mut(1, 1).0[3] = value;
+        put(
+            d.path(),
+            &format!("a/{name}.png"),
+            DynamicImage::ImageRgba16(img),
+        );
+    }
+    put(d.path(), "a/window_i.png", rgb8(64));
+    // A near-opaque alpha is removed by analysis before the shader
+    // default. Only a resolved Data policy changes the comparison.
+    let automatic = plan(d.path(), Some("cs-max"), &[]);
+    let window = job(&automatic, "window.png");
+    assert_eq!(window.profile.alpha.policy, AlphaPolicy::Remove);
+    assert_eq!(window.provenance["alpha.policy"], Provenance::Analysis);
+    let sets = [
+        "file:**/mask.png.alpha.policy=data",
+        "file:**/window.png.alpha.policy=data",
+    ];
+    let p = plan(d.path(), Some("cs-max"), &sets);
+    for name in ["mask.png", "window.png"] {
+        let j = job(&p, name);
+        assert_eq!(j.profile.alpha.policy, AlphaPolicy::Data);
+        assert_eq!(j.profile.format, Format::Bc7, "{name}");
+    }
+    let manual = plan(
+        d.path(),
+        Some("cs-max"),
+        &[sets[0], "file:**/mask.png.format=bc6h_uf16"],
+    );
+    assert_eq!(job(&manual, "mask.png").profile.format, Format::Bc6hUf16);
+}
+
+#[test]
+fn closer_positive_infinity_is_a_highlight() {
+    let d = tempfile::tempdir().unwrap();
+    let mut img = ImageBuffer::from_pixel(32, 32, Rgb([0.; 3]));
+    img.get_pixel_mut(0, 0).0[0] = f32::INFINITY;
+    put(d.path(), "pbr/fire.exr", DynamicImage::ImageRgb32F(img));
+    let p = plan(d.path(), Some("cs-max"), &[]);
+    assert_eq!(job(&p, "fire.exr").profile.format, Format::Bc6hUf16);
+}
+
+#[test]
+fn closer_straight_exr_uses_stored_rgb_even_when_dividing_overflows() {
+    let d = tempfile::tempdir().unwrap();
+    let mut img = ImageBuffer::from_pixel(64, 64, Rgba([0., 0., 0., 1.]));
+    img.put_pixel(0, 0, Rgba([0.5, 0.5, 0.5, f32::from_bits(1)]));
+    put(d.path(), "pbr/lamp.exr", DynamicImage::ImageRgba32F(img));
+    let p = plan(d.path(), Some("cs-max"), &["alpha.exr_straight=true"]);
+    let j = job(&p, "lamp.exr");
+    assert_eq!(j.profile.format, Format::Bc6hUf16, "{:?}", j.provenance);
+}
+
+#[test]
+fn closer_linear_content_and_float_source_use_their_own_storage() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("probe.toml");
+    std::fs::write(
+        &path,
+        r#"
+schema_version=1
+id="probe"
+base="cs-quality"
+version="1"
+[subtypes.pbr_albedo]
+format="bc6h_uf16"
+color.tag="n/a"
+[[rules]]
+match={bc6h_closer=false}
+overrides={format="bc7",color={tag="srgb"}}
+"#,
+    )
+    .unwrap();
+    let cases = [9, 13, 21, 160];
+    for i in cases {
+        let img = ImageBuffer::from_fn(4, 4, |x, y| {
+            Rgb([0, 1, 2].map(|c| {
+                let h = noise(x + i * 9 + c * 51, y + 9 * c);
+                0.01 + ((i * 2917 + c * 307) % 411) as f32 / 512.
+                    + ((h % 1024) as f32 / 1024.) * (i % 24 + 1) as f32 / 1500.
+            }))
+        });
+        put(
+            d.path(),
+            &format!("a/x{i}.exr"),
+            DynamicImage::ImageRgb32F(img),
+        );
+    }
+    let formats = |preset: &str, sets: &[&str]| {
+        let mut r = request(d.path(), Some(preset), sets);
+        r.preset_files.push(path.clone());
+        let p = plan_req(r);
+        cases.map(|i| job(&p, &format!("x{i}.exr")).profile.format)
+    };
+    let diffuse = formats("cs-max", &["subtype=diffuse", "color.content=linear"]);
+    let linear = formats("cs-max", &["subtype=pbr_albedo", "color.content=linear"]);
+    let pbr = formats("cs-max", &["subtype=pbr_albedo"]);
+    let reverse = formats("probe", &["subtype=pbr_albedo"]);
+    assert_eq!(diffuse, linear);
+    assert_eq!(pbr, reverse);
 }

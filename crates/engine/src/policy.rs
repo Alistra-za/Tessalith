@@ -307,6 +307,9 @@ fn source_matches(
 pub(crate) fn requests_trial(ctx: &ResolveCtx, f: &FileFacts, job: &ResolvedJob) -> bool {
     let st = job.profile.subtype;
     if !st.is_pbr_color() && !crate::ops::encoded_colour(st)
+        || (job.profile.alpha.policy == AlphaPolicy::Data
+            && f.info.has_alpha
+            && !SourceAlpha::Opaque.matches(f.info, f.analysis))
         || !(job.format_from_preset
             || matches!(
                 job.provenance.get("format"),
@@ -1577,7 +1580,7 @@ fn layered_profile_with(
     // rule even though the explicit pick skips the comparison (NC9, XJ2).
     if profile.format.is_hdr()
         && !sources.preset.format
-        && !field_explicit(ctx, &prov, TAG_KEY)
+        && (sources.preset.tag || !field_explicit(ctx, &prov, TAG_KEY))
         && !placeholder
     {
         for preset in &chain {
@@ -1663,6 +1666,14 @@ fn layered_profile_with(
             Format::Bc6hUf16
         };
         if profile.format == winner
+            && chain.iter().any(|p| {
+                p.rules.iter().any(|r| {
+                    r.matcher.bc6h_closer.is_some()
+                        && r.overrides.get("format").is_some()
+                        && r.subtype.is_none_or(|s| s == st)
+                        && source_matches(&r.matcher, f, Some(st), rule_alpha)
+                })
+            })
             && (sources.preset.format
                 || matches!(
                     prov.get("format"),

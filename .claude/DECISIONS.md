@@ -92,7 +92,7 @@ Rules still in force, one or two lines each, with the 1.x IDs (in `.claude/DECIS
 - A PNG decodes with a 64 MiB metadata budget (`load::PNG_METADATA_BUDGET`); other formats have none. Decoded pixels are not counted, so a 16384 px RGBA16 PNG still loads. [AV1]
 - PSD/PSB are inputs (not Krita or OpenRaster): RGB or Grayscale, 8/16/32 bits; alpha is the document transparency (first alpha channel with a Background layer); a white-matted composite (negative layer count or `Mtrn`/`Mt16`/`Mt32`) is un-matted with `(c − (1 − a)) / a`. Bitmap, Indexed, CMYK, Multichannel, Duotone, Lab, no real composite or a ZIP composite is `IN-DECODE` with the reason; over 16384 px is `DIM-TOO-LARGE`. [AC2, AC3, AC4, FM23]
 - `.exr`, `.hdr`, `.bmp` and `.jpg`/`.jpeg` load through the `image` crate; an undecodable file is `IN-DECODE`. [S10]
-- Memory admission: a plan-pass cache hit admits at 0 bytes unless a colour trial may need the pixels (XJ3), a cold file costs one stat; a job over the budget runs alone when nothing else is in flight; a helper's decode bytes count beside its target's. [AV4, BB5, DY10e, XJ3]
+- Memory admission: a plan-pass cache hit admits at 0 bytes until a trial needs to reload pixels (XJ3), a cold file costs one stat; a job over the budget runs alone when nothing else is in flight; a helper's decode bytes count beside its target's. [AV4, BB5, DY10e, XJ3]
 - A `_crn` makes a set PBR like `_cnr`. [BV9]
 
 ### Analysis and alpha
@@ -5510,6 +5510,7 @@ MippRs links `modscan` and opens a database of its own. It gets facts (`modscan:
 - **XJ2 (agent)** A preset rule can ask for `bc6h_closer`. Apply its other conditions first. Compare decoded RGB squared error against the source in sRGB, before export edits including swizzle and resize. Use linear BC6H for PBR and encoded BC6H for ordinary sRGB colour. A tie gives BC7. A float source above one needs BC6H without sampling. The format and tag in the resolved profile decide currency. No encoder or `encode_version` change.
 - **XJ3 (agent)** Version the optional trial separately in the file analysis cache. The entry supplies the source stamp and read hints. Check storage, input transfer, straight EXR handling, CPU vendor and ISPC path on reuse (HZ2, JC1). Discard the verdict for a plan that did not request it. The ordinary analysis and its schema stay the same.
 - **XJ4 (agent)** Trial on 8d4cfdd02. Three original 4096² RGB16 PNGs, two armour maps and one skin bake. One whole 4×4 block from each of 4096 equal intervals in raster order, with fixed jitter. Use all blocks for smaller images. Compare at Default against the full top mip at Max. Mean squared RGB error on the sRGB scale, reported as BC6H PSNR minus BC7 PSNR in dB. Positive favours BC6H. With the PNG already decoded, the finished sampler took 23–27 ms per image on this machine (upper median of ten timed trials after one warm-up for each row). Six matching winners on this sample do not guarantee the same answer on another image.
+  On c877115b9, 21 of the owner’s 22 16-bit maps as PBR albedo matched the full top mip winner at Max. The one miss picked BC7 where BC6H was 0.24 dB closer. Ordinary diffuse was not checked in full.
 
 | Source | BC6H storage | Sample | Full |
 |---|---|---:|---:|
@@ -5519,3 +5520,6 @@ MippRs links `modscan` and opens a database of its own. It gets facts (`modscan:
 | Armour B | Encoded | +0.044 | +0.327 |
 | Skin | Linear | +3.607 | +3.758 |
 | Skin | Encoded | +3.837 | +4.140 |
+
+- **XJ5 (controller, 2027-01-02)** For the preset’s comparison, a resolved data alpha requires no alpha channel or exactly 255 throughout. The previous `cs-max` rules could drop near-opaque data or a stray zero. Keep the existing checks for manual formats.
+- **XJ6 (agent)** Only a preset can request the comparison. Resolve it again after shader picks and fills. Keep both storage verdicts across a shader retype. A worker reserves bytes only on a read and defers a read that would have to wait until the workers have joined. Read straight EXR as at export. Positive infinity needs BC6H.

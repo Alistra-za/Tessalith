@@ -267,7 +267,7 @@ Notice: blended and hair textures keep cs-max's Kaiser.
 
 The tables take the same fields as `sdc.toml` ([fields](Project-Config-Fields.md#fields)); inheritance and rule order follow [How settings layer](Project-Config.md#how-settings-layer).
 
-In a preset rule, add `bc6h_closer = true` to `match` to apply the rule only when BC6H wins. Use `false` for BC7. The comparison runs only for 16-bit or deeper colour that meets the other conditions. Keep your `source_alpha` check because BC6H drops alpha. <!-- D:XJ2 -->
+Only a preset can ask for the comparison. Tessalith rejects this condition in `sdc.toml` and `config.toml`. In a preset rule, add `bc6h_closer = true` to `match` to apply the rule only when BC6H wins. Use `false` for BC7. The comparison runs only for 16-bit or deeper colour that meets the other conditions. Keep your `source_alpha` check because BC6H drops alpha. <!-- D:XJ2 -->
 
 ### Suffix aliases
 

@@ -714,7 +714,7 @@ fn review56_kept_group_and_hand_picked_dds_preview() {
     }
 }
 
-fn pack_card(group: bool, width: f32) -> (tempfile::TempDir, H) {
+fn pack_card(group: bool, width: f32, blue: &str, ready: bool) -> (tempfile::TempDir, H) {
     let d = tempfile::tempdir().unwrap();
     let mut m = window(d.path(), "");
     let slot = if group {
@@ -727,29 +727,29 @@ fn pack_card(group: bool, width: f32) -> (tempfile::TempDir, H) {
         format!("schema_version=1\nname='Trial'\nbased_on='cs'\nnewest_format='bc7'\n{slot}"),
     )
     .unwrap();
-    fs::write(d.path().join("types/detail-pack.toml"),"schema_version=1\nname='Stone relief'\nlayout='values'\nformat='bc7'\n[r]\nkind='roughness'\nfrom='_grain'\n[b]\nkind='gloss'\nneutral=128").unwrap();
+    fs::write(d.path().join("types/detail-pack.toml"), format!("schema_version=1\nname='Stone relief'\nlayout='values'\nformat='bc7'\n[r]\nkind='roughness'\nfrom='_grain'\n[b]\nkind='gloss'\n{blue}")).unwrap();
+    if ready {
+        flat(&m.root.as_ref().unwrap().join("textures/a/wall_detailp.png"));
+    }
     flat(&m.root.as_ref().unwrap().join("textures/a/wall_grain.png"));
     m.set_target_id("Trial".parse().unwrap());
     idle_long(&mut m);
     let key = m
         .sets
         .iter()
-        .find(|s| !s.recipes.is_empty())
+        .find(|s| s.key.ends_with("wall"))
         .unwrap()
         .key
         .clone();
     m.select_set(&key);
     crate::dds_thumbs::wait_thumbs(&mut m);
-    let source = m.item("textures/a/wall_grain.png").unwrap();
-    let thumb = source.thumb.as_ref().expect("ingredient thumbnail");
-    assert_eq!(thumb.rgba[..3], [128, 128, 255]);
     (d, harness(m, width))
 }
 
 #[test]
 fn file_pack_neutral_in_set_panel() {
     for group in [true, false] {
-        let (_d, h) = pack_card(group, 1280.);
+        let (_d, h) = pack_card(group, 1280., "neutral=128", false);
         h.get_by_label("B: neutral 128");
     }
 }
@@ -757,11 +757,38 @@ fn file_pack_neutral_in_set_panel() {
 #[test]
 fn file_pack_ingredient_docks_on_output() {
     for (group, width) in [(false, 1100.), (true, 1280.), (true, 1600.)] {
-        let (_d, h) = pack_card(group, width);
+        let (_d, h) = pack_card(group, width, "neutral=128", false);
+        ingredient_thumb(&h);
         let badge = h.get_by_role_and_label(Role::Button, "wall_grain.png, fills Stone relief R");
         assert!(badge.rect().width() <= 20. && badge.rect().height() <= 20.);
         assert!(h
             .query_by_label_contains("filled by wall_grain.png")
             .is_some());
+    }
+}
+
+fn ingredient_thumb(h: &H) {
+    let source = h.state().item("textures/a/wall_grain.png").unwrap();
+    let thumb = source.thumb.as_ref().expect("ingredient thumbnail");
+    assert_eq!(thumb.rgba[..3], [128, 128, 255]);
+}
+
+#[test]
+fn file_pack_refused_keeps_the_group_chip() {
+    let (_d, h) = pack_card(true, 1100., "from='_shine'", false);
+    h.get_by_role_and_label(Role::Button, "wall_grain.png, fills Stone relief R");
+}
+#[test]
+fn file_pack_refused_keeps_ingredient_thumbnail() {
+    for group in [false, true] {
+        let (_d, h) = pack_card(group, 1280., "from='_shine'", false);
+        ingredient_thumb(&h);
+    }
+}
+#[test]
+fn file_pack_ready_made_keeps_unused_thumbnail() {
+    for group in [true, false] {
+        let (_d, h) = pack_card(group, 1600., "neutral=128", true);
+        ingredient_thumb(&h);
     }
 }

@@ -1514,6 +1514,14 @@ impl Cleaner<'_> {
             Some(Value::Table(m)) => {
                 let at = child(at, "match");
                 conditions.extend(m.iter().filter_map(|(key, v)| {
+                    if key == "bc6h_closer" && self.origin != Origin::Preset {
+                        return Some(Fault::value(
+                            child(&at, key),
+                            v,
+                            crate::presets::PRESET_COMPARISON,
+                            None,
+                        ));
+                    }
                     let bad_glob = || {
                         let e = crate::policy::compile_glob(v.as_str()?).err()?;
                         Some(Fault::value(child(&at, key), v, e, None))

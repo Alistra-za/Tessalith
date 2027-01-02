@@ -47,19 +47,22 @@ impl Trial {
         self.encoded == encoded_colour(st)
     }
 
-    pub fn request(p: &Profile, info: &SourceInfo, unpremultiplied: bool) -> Self {
+    pub fn request(job: &crate::policy::ResolvedJob, info: &SourceInfo) -> Self {
+        let p = &job.profile;
+        let linear_content = p.color.content == ColorContent::Linear
+            && crate::policy::content_from_layer(&job.provenance);
         #[cfg(target_arch = "x86_64")]
         let cpu = std::arch::x86_64::__cpuid(0).ebx;
         #[cfg(not(target_arch = "x86_64"))]
         let cpu = 0;
         Self {
-            version: 1,
+            version: 2,
             cpu,
             target: encoders_sys::ispc_target() as u8,
             encoded: encoded_colour(p.subtype),
-            straight: unpremultiplied && p.alpha.exr_straight,
-            linear_content: p.color.content == ColorContent::Linear,
-            linear_source: p.color.content == ColorContent::Linear
+            straight: p.alpha.exr_straight,
+            linear_content,
+            linear_source: linear_content
                 || SourceTransfer::for_profile(info, p) == SourceTransfer::Linear,
             winner: Winner::Bc7,
         }
@@ -75,7 +78,12 @@ impl Trial {
     }
 
     pub fn measure(mut self, img: &Rgba32F, mut p: Profile) -> Self {
-        let (w, h, source) = sample(img, self.straight);
+        p.color.content = if self.linear_content {
+            ColorContent::Linear
+        } else {
+            ColorContent::Srgb
+        };
+        let (w, h, source) = sample(img);
         let ctx = EncodeCtx::default();
         let mut score = |format, input| {
             p.format = format;
@@ -156,7 +164,7 @@ impl Trial {
 
 // One whole block per equal interval in raster order. Fixed jitter avoids
 // always sampling the same columns on power-of-two images. Repeat edge pixels.
-fn sample(img: &Rgba32F, straight: bool) -> (u32, u32, Vec<[f32; 3]>) {
+fn sample(img: &Rgba32F) -> (u32, u32, Vec<[f32; 3]>) {
     let bw = img.width.div_ceil(4);
     let blocks = u64::from(bw) * u64::from(img.height.div_ceil(4));
     let n = blocks.min(BLOCKS as u64) as usize;
@@ -178,20 +186,12 @@ fn sample(img: &Rgba32F, straight: bool) -> (u32, u32, Vec<[f32; 3]>) {
         for dy in 0..4 {
             let start = (i / cols * 4 + dy) * w + i % cols * 4;
             for dx in 0..4 {
-                let [r, g, b, a] = img.at(
+                let [r, g, b, _] = img.at(
                     (x + dx).min(img.width - 1),
                     (y + dy as u32).min(img.height - 1),
                 );
-                // Undo the EXR reader's RGB / A for a straight read (NC16).
-                let scale = if straight && a > 0. { a } else { 1. };
-                px[start + dx as usize] = [r, g, b].map(|v| {
-                    let v = v * scale;
-                    if v.is_finite() {
-                        v.clamp(0., 1.)
-                    } else {
-                        0.
-                    }
-                });
+                px[start + dx as usize] =
+                    [r, g, b].map(|v| if v.is_finite() { v.clamp(0., 1.) } else { 0. });
             }
         }
     }

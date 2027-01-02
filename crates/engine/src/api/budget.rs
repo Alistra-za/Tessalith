@@ -43,6 +43,21 @@ pub(super) fn admit_all<T: Sync>(
 ) -> Vec<Option<Result<ResolvedJob, PlanFailure>>> {
     let slots: Vec<Mutex<Option<Result<ResolvedJob, PlanFailure>>>> =
         items.iter().map(|_| Mutex::new(None)).collect();
+    let run = |item: &T, admitted: Admitted<'_>| {
+        let stage = Cell::new(Stage::Load);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Named by the output, so the pass-1 hook (named by the input) never fires here.
+            #[cfg(feature = "test-hooks")]
+            panic_while_planning_for_test(output(item), Stage::Load);
+            work(item, admitted, &stage)
+        }));
+        Some(r.unwrap_or_else(|panic| {
+            Err(PlanFailure::Panic(
+                stage.get(),
+                format!("internal error: {}", panic_message(&*panic)),
+            ))
+        }))
+    };
     let join = profile::span(Timing::ScopeJoin);
     pool.in_place_scope(|scope| {
         let _span = profile::span(Timing::Dispatch);
@@ -59,37 +74,34 @@ pub(super) fn admit_all<T: Sync>(
                 budget.acquire(est);
             }
             let admitted = Admitted(budget, est);
-            let work = &work;
-            #[cfg(feature = "test-hooks")]
-            let output = &output;
+            let run = &run;
             scope.spawn(move |_| {
-                if cancel.is_cancelled() {
-                    return;
+                if !cancel.is_cancelled() {
+                    *lock(slot) = run(item, admitted);
                 }
-                let stage = Cell::new(Stage::Load);
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    // Named by the output, so the pass-1 hook (named by the input) never fires here.
-                    #[cfg(feature = "test-hooks")]
-                    panic_while_planning_for_test(output(item), Stage::Load);
-                    work(item, admitted, &stage)
-                }));
-                *lock(slot) = Some(r.unwrap_or_else(|panic| {
-                    Err(PlanFailure::Panic(
-                        stage.get(),
-                        format!("internal error: {}", panic_message(&*panic)),
-                    ))
-                }));
             });
         }
     });
     drop(join);
     slots
         .into_iter()
-        .map(|s| s.into_inner().unwrap_or_else(|e| e.into_inner()))
+        .zip(items)
+        .map(
+            |(s, item)| match s.into_inner().unwrap_or_else(|e| e.into_inner()) {
+                Some(Err(PlanFailure::Deferred(n))) => {
+                    if cancel.is_cancelled() {
+                        return None;
+                    }
+                    budget.acquire(n);
+                    pool.install(|| run(item, Admitted(budget, n)))
+                }
+                r => r,
+            },
+        )
         .collect()
 }
 
-/// Memory admission (spec §5.9). Only the scheduling thread acquires; workers release.
+/// Memory admission (spec §5.9). Only the scheduling thread waits.
 ///
 /// Besides bytes, admission caps the files admitted and not yet finished at `max_files` (the pool size). A pool
 /// worker waiting inside one file's band-parallel encode may pick up another admitted file from rayon's queue and
@@ -138,6 +150,26 @@ impl Budget {
 /// Releases a file's admitted bytes when dropped, so a panic cannot leak budget.
 pub(super) struct Admitted<'a>(pub(super) &'a Budget, pub(super) u64);
 
+impl Admitted<'_> {
+    // The worker already owns a file slot. Never wait for memory here: a
+    // nested Rayon task may be running on the very stack holding the bytes.
+    // On contention the caller retries after joining the workers.
+    pub(super) fn reserve(&mut self, bytes: impl FnOnce() -> u64) -> Result<(), PlanFailure> {
+        if self.1 != 0 {
+            return Ok(());
+        }
+        let n = bytes();
+        let mut used = lock(&self.0.used);
+        if used.0 != 0 && used.0.saturating_add(n) > self.0.limit {
+            return Err(PlanFailure::Deferred(n));
+        }
+        used.0 += n;
+        self.1 = n;
+        self.0.peak.fetch_max(used.0, Ordering::Relaxed);
+        Ok(())
+    }
+}
+
 impl Drop for Admitted<'_> {
     fn drop(&mut self) {
         self.0.release(self.1);
@@ -152,7 +184,7 @@ pub(super) fn estimated_bytes(path: &Path) -> u64 {
 }
 
 /// [`estimated_bytes`] of `path` whose size `dims` is already read.
-fn bytes_at(path: &Path, (w, h): (u32, u32)) -> u64 {
+pub(super) fn bytes_at(path: &Path, (w, h): (u32, u32)) -> u64 {
     let file = if is_dds(path) {
         std::fs::metadata(path).map_or(0, |m| m.len())
     } else {
@@ -195,7 +227,7 @@ pub(super) fn input_dims(path: &Path) -> Option<(u32, u32)> {
 }
 
 /// [`estimated_bytes`] of a `w`×`h` input.
-pub(super) fn input_bytes(w: u32, h: u32) -> u64 {
+fn input_bytes(w: u32, h: u32) -> u64 {
     u64::from(w) * u64::from(h) * 16 * 134 / 100 * 3
 }
 

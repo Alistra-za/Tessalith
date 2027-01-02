@@ -45,6 +45,8 @@ pub struct AnalysisStore {
 struct Head {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     trial: Option<crate::closer::Trial>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    other_trial: Option<crate::closer::Trial>,
     id: String,
     analysis: Analysis,
     info: SourceInfo,
@@ -263,6 +265,7 @@ impl AnalysisStore {
     ) -> Option<(Analysis, SourceInfo, Option<Arc<Thumbnail>>)> {
         let (mut h, t) = self.get(&self.file_id(path, stamp, hints))?;
         h.analysis.trial = h.trial;
+        h.analysis.other_trial = h.other_trial;
         Some((h.analysis, h.info, t))
     }
     pub(crate) fn put_file(
@@ -278,6 +281,7 @@ impl AnalysisStore {
         let head = Head {
             id: self.file_id(path, stamp, hints),
             trial: analysis.trial.take(),
+            other_trial: analysis.other_trial.take(),
             analysis,
             info,
             non_gray: Vec::new(),
@@ -302,6 +306,7 @@ impl AnalysisStore {
         let head = Head {
             id: self.pack_id(key, hints),
             trial: None,
+            other_trial: None,
             analysis: e.analysis.clone(),
             info: e.info,
             non_gray: e.non_gray.clone(),
@@ -934,6 +939,7 @@ mod tests {
         let head = Head {
             id: s.file_id(p, STAMP, h),
             trial: None,
+            other_trial: None,
             analysis: a,
             info,
             non_gray: Vec::new(),

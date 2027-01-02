@@ -442,6 +442,9 @@ pub fn preset_target(chain: &[&PresetFile]) -> (Target, Provenance) {
     (Target::Cs, Provenance::Builtin)
 }
 
+pub(crate) const PRESET_COMPARISON: &str =
+    "bc6h_closer is only available in preset rules. Move this rule to a preset.";
+
 impl ConfigFile {
     /// The strict reading: one setting that can't be used refuses the file.
     pub fn load(path: &Path) -> Result<ConfigFile, PresetError> {
@@ -503,6 +506,11 @@ impl ConfigFile {
         let mut c: ConfigFile = checked
             .try_into()
             .map_err(|e: toml::de::Error| bad(e.to_string()))?;
+        if let Some(i) = c.rules.iter().position(|r| r.matcher.bc6h_closer.is_some()) {
+            return Err(bad(format!(
+                "rules[{i}].match.bc6h_closer: {PRESET_COMPARISON}"
+            )));
+        }
         // `[files]` entries are rewritten by `file_entry`, which the fast re-plan calls too.
         alias_tables(
             origin,

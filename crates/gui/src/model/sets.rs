@@ -2200,7 +2200,7 @@ fn base_view(m: &AppModel, root: &Path, s: &SetItem) -> SetView {
                 ItemKind::Packed => item
                     .job
                     .as_ref()
-                    .and_then(|j| j.pack.as_ref())
+                    .and_then(|j| j.displayed_pack())
                     .and_then(|p| group.slots.iter().position(|s| s.recipe == Some(p.kind))),
                 _ => s
                     .group_slots

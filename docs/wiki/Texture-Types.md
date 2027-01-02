@@ -163,7 +163,7 @@ BC6H and BC7 take the same space. [`cs-max`](Presets-and-Targets.md#built-in-pre
 **Requirements** (colour maps except cubemaps)
 
 - Community Shaders (`cs`). Vanilla's `CFG-UNAVAILABLE` block is final.
-- Float input, or 16 bits per channel or more without varying alpha. Alpha near 255 throughout or 255 with [isolated specks](#types-what-each-file-becomes) counts as opaque. BC6H drops specks. `cs-max` compares `_s`, `_f` and landscape diffuse only with no alpha or solid 255. <!-- D:NC2,NC14 -->
+- Float input, or 16 bits per channel or more without varying alpha. Alpha near 255 throughout or 255 with [isolated specks](#types-what-each-file-becomes) counts as opaque. BC6H drops specks. `cs-max` compares maps with data alpha (including `_s`, `_f` and landscape diffuse) only with no alpha or solid 255. <!-- D:NC2,NC14 -->
 
 Otherwise the picker disables BC6H. To override the source check use `--allow FMT-BC6H-SOURCE`.
 

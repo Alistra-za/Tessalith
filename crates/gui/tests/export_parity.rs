@@ -260,8 +260,16 @@ fn closer_colour_in_status_and_window() {
         std::fs::create_dir_all(root.join("textures/pbr")).unwrap();
         std::fs::create_dir_all(root.join("textures/a")).unwrap();
         std::fs::write(root.join("sdc.toml"), "preset='cs-max'\n").unwrap();
+        std::fs::write(
+            root.join("sdc-project.toml"),
+            "[[sets]]\nid='textures/pbr/rock'\nshader='landscape'\n",
+        )
+        .unwrap();
         closer::trial_image(false)
             .save(root.join("textures/a/skin.png"))
+            .unwrap();
+        image::GrayImage::from_pixel(64, 64, image::Luma([255]))
+            .save(root.join("textures/a/skin_opacity.png"))
             .unwrap();
     }
     let names = ["textures/a/skin.png", "textures/pbr/rock.png"];
@@ -288,6 +296,11 @@ fn closer_colour_in_status_and_window() {
                 Format::Bc6hUf16
             };
             let job = m.item(key).unwrap().job.as_ref().unwrap();
+            if key == names[0] {
+                assert!(job.fill.is_some());
+            } else {
+                assert_eq!(job.profile.subtype.id(), "landscape_diffuse");
+            }
             assert_eq!(job.profile.format, expected);
             let view = field_view(Target::Cs, job, "format").unwrap();
             assert!(
