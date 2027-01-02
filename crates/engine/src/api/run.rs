@@ -1,6 +1,6 @@
 //! Batch execution, publication and cleanup, and run events.
 
-use super::budget::{budget_limit, job_bytes, thread_pool, Admitted, Budget, ProfileCall};
+use super::budget::{budget_limit, job_bytes, thread_pool, Budget, ProfileCall};
 use super::current::{
     at_verdict, claim_spec, classify_ready_jobs, due_check, ready_verdict, scope_verdict, scoped,
     ClaimInput, Ownership, Presence,
@@ -993,11 +993,10 @@ impl Engine {
                     };
                     job_bytes(job, search_workers)
                 };
-                {
+                let admitted = {
                     let _span = profile::span(Timing::RunAdmitWait);
-                    budget.acquire(est);
-                }
-                let admitted = Admitted(&budget, est);
+                    budget.admit(Some(est))
+                };
                 if cancel.is_cancelled() {
                     drop(admitted);
                     lock(&state).cancel(job);
