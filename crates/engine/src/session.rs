@@ -118,6 +118,9 @@ pub struct AnalysisCache {
     loads: AtomicU64,
     #[cfg(feature = "test-hooks")]
     pub colour_trials: AtomicU64,
+    /// Simulate an edit or cancellation between analysis and a colour trial's read.
+    #[cfg(feature = "test-hooks")]
+    pub before_colour_reload: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// The key of a packed image: everything that shapes it, including each source's stamp. `None` when the job cannot

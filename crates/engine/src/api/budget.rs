@@ -22,15 +22,14 @@ pub(super) fn profile_first_source<T>(
     recorder.and_then(|r| sources.first().map(|s| r.enter_input(path(s))))
 }
 
-/// Packing, fills and the derive step (spec §5.9, §6.4; Note CN): each item is admitted on the calling thread at
-/// `est(item)` bytes, then `work` runs on the pool under `catch_unwind`, so a panic fails that item alone at the stage
-/// it had entered (preflight P18). One result per item, in order; `None` = cancelled before its Load started.
+/// Packing, fills and derives (spec §5.9, §6.4; Note CN). A panic fails only that item at the stage it entered
+/// (preflight P18). One result per item, in order; `None` = cancelled before its Load started.
 pub(super) fn admit_all<T: Sync>(
     pool: &rayon::ThreadPool,
     budget: &Budget,
     cancel: &CancelToken,
     items: &[T],
-    est: impl Fn(&T) -> u64,
+    est: impl Fn(&T) -> Option<u64>,
     #[cfg_attr(
         not(feature = "test-hooks"),
         allow(
@@ -62,6 +61,9 @@ pub(super) fn admit_all<T: Sync>(
     slots
 }
 
+/// A possible cache hit returns `None`. A read with an unreadable header returns `Some(0)`.
+type Estimate<'a, T> = dyn Fn(&T) -> Option<u64> + 'a;
+
 /// With an estimate, dispatch all items. Without one, retry just the reads
 /// deferred by the first scope, which now know their full cost.
 /// Only the dispatcher waits. Workers reuse the original slots and panic handling.
@@ -71,7 +73,7 @@ pub(super) fn admit_round<T: Sync, R: Send>(
     cancel: &CancelToken,
     items: &[T],
     slots: &mut [Option<Result<R, PlanFailure>>],
-    estimate: Option<&dyn Fn(&T) -> u64>,
+    estimate: Option<&Estimate<'_, T>>,
     run: impl Fn(&T, Admitted<'_>) -> Result<R, PlanFailure> + Sync,
 ) {
     if estimate.is_none() && !budget.deferred.swap(false, Ordering::Relaxed) {
@@ -95,13 +97,12 @@ pub(super) fn admit_round<T: Sync, R: Send>(
                 if cancel.is_cancelled() {
                     continue;
                 }
-                n
+                Some(n)
             };
-            {
+            let admitted = {
                 let _span = profile::span(Timing::PlanAdmitWait);
-                budget.acquire(n);
-            }
-            let admitted = Admitted(budget, n);
+                budget.admit(n)
+            };
             let run = &run;
             scope.spawn(move |_| {
                 if !cancel.is_cancelled() {
@@ -140,9 +141,20 @@ impl Budget {
             cv: Condvar::new(),
         }
     }
+    /// A possible cache hit needs only a file slot. Even a zero-byte estimate
+    /// is final once the dispatcher has admitted the read.
+    pub(super) fn admit(&self, estimate: Option<u64>) -> Admitted<'_> {
+        let bytes = estimate.unwrap_or(0);
+        self.acquire(bytes);
+        Admitted {
+            budget: self,
+            bytes,
+            reserved: estimate.is_some(),
+        }
+    }
     /// Waits until `n` more bytes fit and fewer than `max_files` files are in flight. A file larger than the
     /// whole budget is admitted alone.
-    pub(super) fn acquire(&self, n: u64) {
+    fn acquire(&self, n: u64) {
         let mut used = lock(&self.used);
         while used.1 >= self.max_files || (used.0 > 0 && used.0.saturating_add(n) > self.limit) {
             used = self.cv.wait(used).unwrap_or_else(|e| e.into_inner());
@@ -162,7 +174,11 @@ impl Budget {
 }
 
 /// Releases a file's admitted bytes when dropped, so a panic cannot leak budget.
-pub(super) struct Admitted<'a>(pub(super) &'a Budget, pub(super) u64);
+pub(super) struct Admitted<'a> {
+    budget: &'a Budget,
+    bytes: u64,
+    reserved: bool,
+}
 
 impl Admitted<'_> {
     // The worker already owns a file slot. Never wait for memory here: a
@@ -171,30 +187,31 @@ impl Admitted<'_> {
     pub(super) fn reserve(&mut self, bytes: impl FnOnce() -> u64) -> Result<(), PlanFailure> {
         #[cfg(feature = "test-hooks")]
         if let Some(observe) = crate::worker_boundary::DEFER_READS.get() {
-            observe(self.1);
+            observe(self.bytes);
         }
-        if self.1 != 0 {
+        if self.reserved {
             return Ok(());
         }
         let n = bytes();
-        let mut used = lock(&self.0.used);
-        let busy = used.0 != 0 && used.0.saturating_add(n) > self.0.limit;
+        let mut used = lock(&self.budget.used);
+        let busy = used.0 != 0 && used.0.saturating_add(n) > self.budget.limit;
         #[cfg(feature = "test-hooks")]
         let busy = busy || crate::worker_boundary::DEFER_READS.get().is_some();
         if busy {
-            self.0.deferred.store(true, Ordering::Relaxed);
+            self.budget.deferred.store(true, Ordering::Relaxed);
             return Err(PlanFailure::Deferred(n));
         }
         used.0 += n;
-        self.1 = n;
-        self.0.peak.fetch_max(used.0, Ordering::Relaxed);
+        self.bytes = n;
+        self.reserved = true;
+        self.budget.peak.fetch_max(used.0, Ordering::Relaxed);
         Ok(())
     }
 }
 
 impl Drop for Admitted<'_> {
     fn drop(&mut self) {
-        self.0.release(self.1);
+        self.budget.release(self.bytes);
     }
 }
 
@@ -807,11 +824,38 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_byte_retry_is_final_even_beside_an_oversized_file() {
+        let b = Budget::new(1, 2);
+        let attempts = AtomicU64::new(0);
+        let results = admit_all(
+            &thread_pool(2).unwrap(),
+            &b,
+            &CancelToken::default(),
+            &[()],
+            |_| None,
+            |_| Path::new("fill.dds"),
+            |_, mut admitted, _| {
+                attempts.fetch_add(1, Ordering::Relaxed);
+                // The dispatcher can admit a file larger than the limit while
+                // the zero-byte file owns only a slot, in either round.
+                let oversized = b.admit(Some(2));
+                let read = admitted.reserve(|| 0);
+                drop(oversized);
+                read?;
+                Err(PlanFailure::Pack("missing header".into()))
+            },
+        );
+        assert_eq!(attempts.load(Ordering::Relaxed), 2);
+        assert!(matches!(results[0], Some(Err(PlanFailure::Pack(_)))));
+        assert_eq!(*lock(&b.used), (0, 0));
+    }
+
+    #[test]
     fn budget_admits_an_oversized_file_alone_and_releases() {
         let b = Budget::new(10, 8);
-        b.acquire(100);
+        let admitted = b.admit(Some(100));
         assert_eq!(*lock(&b.used), (100, 1));
-        drop(Admitted(&b, 100));
+        drop(admitted);
         assert_eq!(*lock(&b.used), (0, 0));
         b.acquire(4);
         b.acquire(6);

@@ -40,6 +40,17 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+// A second read must still belong to the analysis and cache key from the first.
+fn check_reload(path: &Path, stamp: Option<SourceStamp>) -> Result<(), PlanFailure> {
+    if stamp.is_some() && SourceStamp::of(path) != stamp {
+        return Err(PlanFailure::Load(LoadError::Decode {
+            path: path.to_owned(),
+            msg: "source changed since planning; re-run".into(),
+        }));
+    }
+    Ok(())
+}
+
 impl Engine {
     /// The per-set half of [`Engine::plan_cached`] on `p`: Load, Analyse and Resolve, shaders, packing, fills,
     /// derive, bakes and the plan's events, the keys of the sets whose `set_resolved` says `pbr` (the skeleton's
@@ -336,6 +347,10 @@ impl Engine {
                     drop(pixels.take());
                 }
                 if pixels.is_none() {
+                    #[cfg(feature = "test-hooks")]
+                    if let Some(before) = cache.before_colour_reload.get() {
+                        before();
+                    }
                     *pixels = Some(load(straight)?);
                 }
                 let img = pixels.as_ref().unwrap();
@@ -367,6 +382,12 @@ impl Engine {
                 analysis: a,
                 info,
             }))
+        };
+        let reload = |path: &Path, stamp, straight| {
+            cache.count_loads(1);
+            let (img, _) = crate::load::load_image_as(path, straight).map_err(PlanFailure::Load)?;
+            check_reload(path, stamp)?;
+            Ok(img)
         };
         let resolve_one = |&(set, f): &(&TextureSet, &InputFile),
                            mut admitted: Admitted<'_>,
@@ -450,10 +471,7 @@ impl Engine {
                     if thumb.is_none() {
                         thumb = cache.thumbnail_of(&f.path);
                     }
-                    cache.count_loads(1);
-                    let img = crate::load::load_image_as(&f.path, straight)
-                        .map_err(PlanFailure::Load)?
-                        .0;
+                    let img = reload(&f.path, source, straight)?;
                     enter(Stage::Analyse);
                     Ok(img)
                 },
@@ -467,6 +485,8 @@ impl Engine {
             job.source = source;
             Ok((job, a, info))
         };
+        // A partial plans on the skeleton's request, whose counters are the last full plan's.
+        let progress = req.plan_progress.as_ref().filter(|_| scope.is_none());
         let run_one = |item: &(&TextureSet, &InputFile),
                        admitted: Admitted<'_>,
                        source,
@@ -474,7 +494,7 @@ impl Engine {
                        hit,
                        split| {
             let stage = Cell::new(Stage::Load);
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 resolve_one(item, admitted, &stage, source, hints, hit, split)
             }))
             .unwrap_or_else(|panic| {
@@ -482,16 +502,20 @@ impl Engine {
                     stage.get(),
                     format!("internal error: {}", panic_message(&*panic)),
                 ))
-            })
+            });
+            if let Some(p) = progress {
+                if !matches!(result, Err(PlanFailure::Deferred(_))) {
+                    p.done.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            result
         };
         let pool = thread_pool(req.jobs)?;
         let budget = Budget::new(budget_limit(req), pool.current_num_threads());
         // One slot per work item, so results keep the input order. A slot left empty is a file that was cancelled
         // before its Load started.
         let mut slots: Vec<_> = work.iter().map(|_| None).collect();
-        // A partial plans on the skeleton's request, whose counters are the last full plan's.
-        let progress = req.plan_progress.clone().filter(|_| scope.is_none());
-        if let Some(p) = &progress {
+        if let Some(p) = progress {
             p.total.store(work.len(), Ordering::Relaxed);
         }
         let join = profile::span(Timing::ScopeJoin);
@@ -511,35 +535,29 @@ impl Engine {
                 let source = SourceStamp::of(path);
                 let hit = source.and_then(|s| cache.file(path, s, hints));
                 let est = if hit.is_some() {
-                    0
+                    None
                 } else {
                     let _span = profile::span(Timing::PlanAdmitEstimate);
                     // shortcut: a header that cannot be read yet (a file still being written) reserves 0 bytes, and the
                     // worker then decodes the finished file under that reservation. Upgrade if a plan is run over
                     // folders another program is writing into.
-                    estimated_bytes(path)
+                    Some(estimated_bytes(path))
                 };
-                {
+                let admitted = {
                     let _span = profile::span(Timing::PlanAdmitWait);
-                    budget.acquire(est);
-                }
-                let admitted = Admitted(&budget, est);
+                    budget.admit(est)
+                };
                 #[cfg(feature = "test-hooks")]
                 crate::worker_boundary::run(cache, path, source, hints, cancel);
                 let run_one = &run_one;
-                let progress = &progress;
                 scope.spawn(move |_| {
                     if !cancel.is_cancelled() {
                         *slot = Some(run_one(item, admitted, source, hints, hit, split));
-                        if let Some(p) = progress {
-                            p.done.fetch_add(1, Ordering::Relaxed);
-                        }
                     }
                 });
             }
         });
         drop(join);
-        // Progress already counted each dispatched file once, including deferrals.
         admit_round(
             &pool,
             &budget,
@@ -940,6 +958,10 @@ impl Engine {
                 jobs.push(old);
                 continue;
             }
+            if cancel.is_cancelled() {
+                cancelled.push(old.input);
+                continue;
+            }
             let set: &TextureSet = &read;
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 // The set's suffixes decide some splits, and the copy has one more.
@@ -964,12 +986,8 @@ impl Engine {
                     &mut pixels,
                     &mut |straight| {
                         let n = super::budget::bytes_at(&f.path, dims);
-                        budget.acquire(n);
-                        admitted = Some(Admitted(&budget, n));
-                        cache.count_loads(1);
-                        Ok(crate::load::load_image_as(&f.path, straight)
-                            .map_err(PlanFailure::Load)?
-                            .0)
+                        admitted = Some(budget.admit(Some(n)));
+                        reload(&f.path, old.source, straight)
                     },
                 )?;
                 if let Some(stamp) = old.source.filter(|_| pixels.is_some()) {
@@ -1118,10 +1136,12 @@ impl Engine {
             &packed.candidates,
             |c| {
                 // One decoded source beside the output (the first, counted at the common size when it is enlarged).
-                grown_bytes(c.job.sources.iter().map(|s| s.path.as_path()))
-                    .first()
-                    .copied()
-                    .unwrap_or(0)
+                Some(
+                    grown_bytes(c.job.sources.iter().map(|s| s.path.as_path()))
+                        .first()
+                        .copied()
+                        .unwrap_or(0),
+                )
             },
             |c| &c.virtual_input.output,
             |c, admitted, stage| {
@@ -1304,7 +1324,7 @@ impl Engine {
             &budget,
             cancel,
             &fill_items,
-            |(c, ..)| if cold_fills { fill_bytes(c) } else { 0 },
+            |(c, ..)| cold_fills.then(|| fill_bytes(c)),
             |(_, ji, ..)| jobs[*ji].output.as_path(),
             |&(c, ji, set, f), mut admitted, stage| {
                 let _input = req.profile.as_ref().map(|r| r.enter_input(&c.target));
@@ -1337,6 +1357,8 @@ impl Engine {
                             crate::helper::apply_fill(&mut img, &mut info, &c.fill, prof)
                                 .map_err(PlanFailure::Pack)?;
                         cache.count_loads(2);
+                        check_reload(&c.target, old.source)?;
+                        check_reload(&c.fill.source.path, c.fill.source.stamp)?;
                         stage.set(Stage::Analyse);
                         Ok::<_, PlanFailure>((img, info, replaced))
                     };
@@ -1519,9 +1541,11 @@ impl Engine {
                 cancel,
                 &dp.candidates,
                 |c| {
-                    grown_bytes(c.job.sources.iter().map(|s| s.path.as_path()))
-                        .iter()
-                        .sum()
+                    Some(
+                        grown_bytes(c.job.sources.iter().map(|s| s.path.as_path()))
+                            .iter()
+                            .sum(),
+                    )
                 },
                 |c| &c.input.output,
                 |c, admitted, stage| {

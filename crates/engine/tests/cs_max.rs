@@ -1071,6 +1071,158 @@ fn trials(s: &engine::session::Session) -> u64 {
 }
 
 #[test]
+fn closer_rejects_a_changed_cached_file() {
+    changed_reload("a/rock.png", None);
+}
+
+#[test]
+fn closer_rejects_a_changed_straight_exr() {
+    changed_reload("pbr/rock.exr", None);
+}
+
+#[test]
+fn closer_rejects_a_changed_shader_retype() {
+    changed_reload("pbr/rock.png", None);
+}
+
+#[test]
+fn closer_rejects_a_changed_fill_target() {
+    changed_reload("a/rock.png", Some("a/rock.png"));
+}
+
+#[test]
+fn closer_rejects_a_changed_fill_helper() {
+    changed_reload("a/rock.png", Some("a/rock_opacity.png"));
+}
+
+fn changed_reload(target: &str, fill_edit: Option<&str>) {
+    use engine::session::Session;
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let rep = Reporter::new(Arc::new(NullSink), "reload");
+    let cancel = CancelToken::default();
+    let session = || {
+        Session::new()
+            .unwrap()
+            .with_disk_cache(root.join("cache"), 10_000_000)
+    };
+    let s = session();
+    let exr = target.ends_with(".exr");
+    let retype = target == "pbr/rock.png";
+    let fill = fill_edit.is_some();
+    let colour = move |detail| {
+        let img = trial_image(detail);
+        if exr {
+            DynamicImage::ImageRgba32F(img.to_rgba32f())
+        } else {
+            img
+        }
+    };
+    put(root, target, colour(false));
+    let mut req = request(root, Some("cs-max"), &[]);
+    if fill {
+        put(
+            root,
+            "a/rock_opacity.png",
+            DynamicImage::ImageLuma8(ImageBuffer::from_pixel(64, 64, Luma([255]))),
+        );
+    }
+    if exr {
+        req.overrides
+            .push(parse_set("alpha.exr_straight=true").unwrap());
+    } else if retype {
+        put(root, "pbr/rock_rmaos.png", rgb8(64));
+        s.plan(req.clone(), &rep, &cancel).unwrap();
+        req.overrides
+            .push(parse_set("set:rock.shader=landscape").unwrap());
+    } else {
+        let warm = s
+            .plan(request(root, Some("cs-quality"), &[]), &rep, &cancel)
+            .unwrap();
+        assert_eq!(job(&warm, "rock.png").fill.is_some(), fill);
+    }
+    let changed = root.join("in/textures").join(fill_edit.unwrap_or(target));
+    let original = root.join("original");
+    let edit = changed.clone();
+    let saved = original.clone();
+    let calls = AtomicUsize::new(0);
+    // With a fill, pass one first compares the plain colour file.
+    s.cache()
+        .before_colour_reload
+        .set(Box::new(move || {
+            if calls.fetch_add(1, Relaxed) == usize::from(fill) {
+                std::fs::rename(&edit, &saved).unwrap();
+                colour(true).save(&edit).unwrap();
+            }
+        }))
+        .ok()
+        .unwrap();
+    let before = trials(&s);
+    let p = s.plan(req.clone(), &rep, &cancel).unwrap();
+    assert!(original.exists(), "the trial must reload");
+    assert_eq!(p.failed.len(), 1);
+    assert_eq!(p.failed[0].stage, Stage::Load);
+    assert!(p.failed[0].error.contains("source changed since planning"));
+    assert!(p.failed[0]
+        .error
+        .contains(changed.file_name().unwrap().to_str().unwrap()));
+    assert!(!p.jobs.iter().any(|j| j.input.ends_with(target)));
+    assert_eq!(trials(&s), before + u64::from(fill));
+
+    // Restoring the exact stamp must still need the verdict, both on disk
+    // and in the session (fills have only the latter).
+    std::fs::rename(original, changed).unwrap();
+    let check = |s: &Session| {
+        let before = trials(s);
+        let p = s.plan(req.clone(), &rep, &cancel).unwrap();
+        let j = job(&p, if exr { "rock.exr" } else { "rock.png" });
+        assert_eq!(j.profile.format, Format::Bc6hUf16);
+        assert_eq!(trials(s), before + 1);
+    };
+    if !fill && !exr {
+        check(&session());
+    }
+    check(&s);
+}
+
+#[test]
+fn closer_cancel_during_shader_reloads_stops_the_remaining_reads() {
+    let d = tempfile::tempdir().unwrap();
+    for name in ["rock", "wall", "floor"] {
+        put(d.path(), &format!("pbr/{name}.png"), trial_image(false));
+        put(d.path(), &format!("pbr/{name}_rmaos.png"), rgb8(64));
+    }
+    let s = engine::session::Session::new().unwrap();
+    let rep = Reporter::new(Arc::new(NullSink), "cancel");
+    let cancel = CancelToken::default();
+    let mut req = request(d.path(), Some("cs-max"), &[]);
+    s.plan(req.clone(), &rep, &cancel).unwrap();
+    let before = s.cache().loads();
+    let stop = cancel.clone();
+    s.cache()
+        .before_colour_reload
+        .set(Box::new(move || stop.cancel()))
+        .ok()
+        .unwrap();
+    for name in ["rock", "wall", "floor"] {
+        req.overrides
+            .push(parse_set(&format!("set:{name}.shader=landscape")).unwrap());
+    }
+    let p = s.plan(req, &rep, &cancel).unwrap();
+    assert!(cancel.is_cancelled());
+    assert_eq!(s.cache().loads() - before, 1);
+    let colours = ["rock.png", "wall.png", "floor.png"];
+    let cancelled = colours
+        .iter()
+        .filter(|name| p.cancelled.iter().any(|f| f.ends_with(name)));
+    assert_eq!(cancelled.count(), 2);
+    assert!(p.failed.is_empty());
+    assert!(p.jobs.iter().all(|j| !p.cancelled.contains(&j.input)));
+}
+
+#[test]
 fn closer_only_for_an_eligible_preset_rule() {
     use engine::session::Session;
     let d = tempfile::tempdir().unwrap();
@@ -1367,6 +1519,23 @@ fn closer_is_a_preset_condition_only() {
                 "{msg}"
             );
         }
+    }
+}
+
+#[test]
+fn closer_typo_only_suggests_the_key_in_a_preset() {
+    use engine::config_clean::{clean, Origin};
+    for origin in [Origin::Project, Origin::User, Origin::Preset] {
+        let mut table = "[[rules]]\nmatch={bc6h_close=false}\noverrides={format='bc7'}"
+            .parse()
+            .unwrap();
+        let skipped = clean(&mut table, origin, "rules.toml");
+        assert_eq!(skipped.len(), 1);
+        assert_eq!(
+            skipped[0].reason.contains("bc6h_closer"),
+            origin == Origin::Preset,
+            "{skipped:?}"
+        );
     }
 }
 

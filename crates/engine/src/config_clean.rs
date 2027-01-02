@@ -1038,8 +1038,8 @@ const MATCH_KEYS: [&str; 8] = [
     "alpha",
     "source_alpha",
     "min_bit_depth",
-    "bc6h_closer",
     "subtypes",
+    "bc6h_closer",
 ];
 const EXPORT_KEYS: [&str; 4] = ["also", "skip", "names", "legacy"];
 const FOLDER_KEYS: [&str; 3] = ["pbr", "vanilla", "cm"];
@@ -1513,8 +1513,14 @@ impl Cleaner<'_> {
             None => conditions.push(Fault::missing(at, "match", None)),
             Some(Value::Table(m)) => {
                 let at = child(at, "match");
+                let [shared @ .., preset_only] = &MATCH_KEYS;
+                let known: &[&str] = if self.origin == Origin::Preset {
+                    &MATCH_KEYS
+                } else {
+                    shared
+                };
                 conditions.extend(m.iter().filter_map(|(key, v)| {
-                    if key == "bc6h_closer" && self.origin != Origin::Preset {
+                    if key == *preset_only && self.origin != Origin::Preset {
                         return Some(Fault::value(
                             child(&at, key),
                             v,
@@ -1526,7 +1532,7 @@ impl Cleaner<'_> {
                         let e = crate::policy::compile_glob(v.as_str()?).err()?;
                         Some(Fault::value(child(&at, key), v, e, None))
                     };
-                    field_fault::<RuleMatch>(&MATCH_KEYS, &at, key, v)
+                    field_fault::<RuleMatch>(known, &at, key, v)
                         .or_else(|| (key == "glob").then(bad_glob).flatten())
                 }));
             }
